@@ -16,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/sealing"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -117,6 +118,9 @@ func Telemetry(cfg *config.Config, log port.Logger, jobLabel string) (*metrics.M
 	}
 	for _, w := range pgWarnings {
 		log.Warn("platform-pgcommon metric not registered", map[string]any{"metric": w.Metric, "error": w.Error()})
+	}
+	for _, w := range sealing.InitMetrics() {
+		log.Warn("platform-sealing metric not registered", map[string]any{"metric": w.Metric, "error": w.Err.Error()})
 	}
 	m, err := metrics.New(reg, jobLabel)
 	if err != nil {

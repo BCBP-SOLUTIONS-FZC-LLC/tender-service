@@ -39,8 +39,8 @@ func envWith(extra map[string]string) config.Source {
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": "/x",
 		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x", "INTAKE_STAGING_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
-		"TRANSIT_ERASURE_KEY_TEMPLATE": "x", "TRANSIT_SEALING_KEY_TEMPLATE": "x", "TSA_URL": "x", "SEALING_CHAIN_PATH_TEMPLATE": "x", "TSA_TRUST_BUNDLE_FILE": "/x",
-		"CONVERTER_BASE_URL": "http://x",
+		"TRANSIT_ERASURE_KEY_TEMPLATE": "x",
+		"CONVERTER_BASE_URL":           "http://x",
 	}
 	for k, v := range extra {
 		m[k] = v
@@ -171,19 +171,29 @@ func unreachableSecrets(t *testing.T) *config.Config {
 	}}
 }
 
-// trustBundle writes a self-signed certificate as the timestamp trust bundle of the configuration.
-func trustBundle(t *testing.T, cfg *config.Config) {
+// sealingEnv sets the library's variables for loopback services, with a self-signed certificate as the timestamp trust
+// roots, so that building the sealing clients succeeds and reaches no service.
+func sealingEnv(t *testing.T) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	root := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test timestamp root"}, IsCA: true, BasicConstraintsValid: true,
 		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageCertSign,
-	}, &x509.Certificate{}, &key.PublicKey, key)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "tsa-roots.pem")
 	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
-	cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
+	refused := "http://127.0.0.1:1"
+	for name, value := range map[string]string{
+		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "OPENBAO_AUTH_ROLE": "tender-service",
+		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}",
+		"TSA_URL": refused, "TSA_POLICY_OID": "1.2.3.4", "TSA_TRUST_BUNDLE_ROOTS_FILE": path,
+		"AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
+	} {
+		t.Setenv(name, value)
+	}
 }
 
 func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOwnPool(t *testing.T) {
@@ -212,7 +222,7 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 			assert.Contains(t, deployedJobs(), tc.job)
 
 			cfg := unreachableSecrets(t)
-			trustBundle(t, cfg) // the timestamp client of tenant_checkpoint is built before its pool
+			sealingEnv(t) // the sealing clients of tenant_checkpoint are built before its pool
 			n, err := job.Run(context.Background(), cfg, nil, nopLog{})
 			require.Error(t, err, "a job whose database secret cannot be read fails and does not run")
 			assert.Zero(t, n)
@@ -226,29 +236,31 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 	}
 }
 
-func TestTenantCheckpointBuildsItsTimestampClientBeforeItOpensAPool(t *testing.T) {
+func TestTenantCheckpointBuildsItsSealingClientsBeforeItOpensAPool(t *testing.T) {
 	cases := []struct {
 		name  string
-		setup func(t *testing.T, cfg *config.Config)
+		setup func(t *testing.T)
 		// err is the error of the run, and pool whether it got as far as opening the pool.
 		err  string
 		pool bool
 	}{
-		{"no trust bundle is configured", func(*testing.T, *config.Config) {}, "timestamp trust bundle", false},
-		{"the trust bundle file is missing", func(t *testing.T, cfg *config.Config) {
-			cfg.Storage.TSATrustBundleFile = config.SecretFile(filepath.Join(t.TempDir(), "absent.pem"))
-		}, "timestamp trust bundle", false},
-		{"the trust bundle holds no certificate", func(t *testing.T, cfg *config.Config) {
+		{"no sealing variable is set", func(*testing.T) {}, "sealing configuration", false},
+		{"the trust roots file is missing", func(t *testing.T) {
+			sealingEnv(t)
+			t.Setenv("TSA_TRUST_BUNDLE_ROOTS_FILE", filepath.Join(t.TempDir(), "absent.pem"))
+		}, "TSA_TRUST_BUNDLE_ROOTS_FILE", false},
+		{"the trust roots file holds no certificate", func(t *testing.T) {
+			sealingEnv(t)
 			path := filepath.Join(t.TempDir(), "empty.pem")
 			require.NoError(t, os.WriteFile(path, []byte("not a certificate"), 0o600))
-			cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
-		}, "holds no certificate", false},
-		{"the trust bundle is good", func(t *testing.T, cfg *config.Config) { trustBundle(t, cfg) }, "loop pool", true},
+			t.Setenv("TSA_TRUST_BUNDLE_ROOTS_FILE", path)
+		}, "TSA_TRUST_BUNDLE_ROOTS_FILE", false},
+		{"the sealing settings are good", sealingEnv, "loop pool", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := unreachableSecrets(t)
-			tc.setup(t, cfg)
+			tc.setup(t)
 			_, err := tenantCheckpoint(context.Background(), cfg, nil, nopLog{})
 			require.ErrorContains(t, err, tc.err)
 			if !tc.pool {

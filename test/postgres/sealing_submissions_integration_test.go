@@ -163,7 +163,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		packages: &subPackages{}}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
-		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -1271,7 +1271,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	pool := tenantPool(t, postgres.RoleApp)
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
-		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}),
+		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}),
 		KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
@@ -1621,10 +1621,10 @@ func TestCorrectionReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.
 		status int
 	}{
 		{"the signing service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
+			d.Sealer = newRecordSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
 		}, "SEALING_UNAVAILABLE", 503},
 		{"the timestamp service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
+			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE", 503},
 		{"the object store put fails", func(_ *svcseal.SubmissionDeps, b *sealingBucket) {
 			b.putErr = storeDown
@@ -1900,10 +1900,10 @@ func TestRecordReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.T) {
 		code   string
 	}{
 		{"the signing service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
+			d.Sealer = newRecordSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
 		}, "SEALING_UNAVAILABLE"},
 		{"the timestamp service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
+			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE"},
 		{"the data key is one the cipher refuses", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
 			d.KeyService = sealingShortKey{}
@@ -2728,7 +2728,7 @@ func newOffpkgEnv(t *testing.T) *offpkgEnv {
 	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
-		Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
 		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
 	})

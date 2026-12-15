@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/sealtest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,4 +55,50 @@ func TestSignaturesCountsUnmappedAnswersAsUserProfile(t *testing.T) {
 
 	_, _, err := Signatures(cfg, m).Signature(context.Background(), uuid.New(), uuid.New())
 	assert.Error(t, err)
+}
+
+// sealingSource names the library's variables for loopback services and the root of a fake PKI as the trust roots.
+func sealingSource(t *testing.T) map[string]string {
+	t.Helper()
+	roots := filepath.Join(t.TempDir(), "roots.pem")
+	require.NoError(t, os.WriteFile(roots, sealtest.NewCA(t).Root.PEM, 0o600))
+	refused := "http://127.0.0.1:1"
+	return map[string]string{
+		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}",
+		"TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}", "TSA_URL": refused, "TSA_POLICY_OID": "1.2.3.4",
+		"TSA_TRUST_BUNDLE_ROOTS_FILE": roots, "AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
+	}
+}
+
+func TestSealingBuildsTheLibrarysClientsAndLogsItsWarnings(t *testing.T) {
+	env := sealingSource(t)
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Warn("sealing configuration", gomock.Any()).Times(1)
+	log.EXPECT().Warn(gomock.Not("sealing configuration"), gomock.Any()).AnyTimes()
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	log.EXPECT().Info(gomock.Any(), gomock.Any()).AnyTimes()
+
+	set, err := Sealing(config.MapSource(env), log)
+	require.NoError(t, err, "OPENBAO_AUTH_ROLE defaults to the service's own role, as for the erasure client")
+	assert.NotNil(t, set.Records)
+	assert.NotNil(t, set.PDFs)
+}
+
+func TestSealingRefusesAMissingSetting(t *testing.T) {
+	env := sealingSource(t)
+	delete(env, "TSA_POLICY_OID")
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	_, err := Sealing(config.MapSource(env), log)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "policy OID")
+}
+
+func TestSealingKeepsAnExplicitAuthRole(t *testing.T) {
+	env := sealingSource(t)
+	env["OPENBAO_AUTH_ROLE"] = "other-role"
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	_, err := Sealing(config.MapSource(env), log)
+	assert.NoError(t, err)
 }

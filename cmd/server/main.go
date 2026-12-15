@@ -7,8 +7,11 @@ import (
 	"io"
 	"os"
 
+	"github.com/google/uuid"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
@@ -27,7 +30,7 @@ func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 	if !ok {
 		return 1
 	}
-	proc, err := build(context.Background(), cfg, log)
+	proc, err := build(context.Background(), cfg, src, log)
 	if err != nil {
 		log.Error("start failed", map[string]any{"error": err.Error()})
 		return 1
@@ -38,7 +41,7 @@ func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 	return 0
 }
 
-func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
+func build(ctx context.Context, cfg *config.Config, src config.Source, log port.Logger) (*lifecycle.Process, error) {
 	m, flush, err := boot.Telemetry(cfg, log, metrics.LabelWorkload)
 	if err != nil {
 		return nil, err
@@ -60,8 +63,13 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 	}
 	rdb := valkey.Dial(cfg.Cache.Addr, password)
 	cache := valkey.New(rdb, cfg.Cache.Timeout)
+	sealing, err := storage.Sealing(src, log)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
-	table, err := routes(ctx, cfg, pool, cache, m, log)
+	table, err := routes(ctx, cfg, pool, cache, m, log, sealing)
 	if err != nil {
 		pool.Close()
 		return nil, err
@@ -74,7 +82,10 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		DB:              pool,
 		Schema:          postgres.NewSchemaGate(pool, postgres.SchemaRange(migrations.Supported()), log),
 		ShuttingDown:    proc.Draining,
-		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
+		Info: []httpadapter.Dependency{
+			{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)},
+			{Name: "sealing", Ping: httpadapter.PingFunc(func(ctx context.Context) error { return sealing.Probe(ctx, uuid.Nil) })},
+		},
 		Routes:          table,
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 		RestoreHold:     cfg.Process.RestoreHold,

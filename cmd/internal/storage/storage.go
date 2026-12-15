@@ -1,20 +1,19 @@
-// Package storage builds the object store, the transit client and the timestamp client for the binaries.
+// Package storage builds the object store, the erasure key client and the sealing clients for the binaries.
 package storage
 
 import (
 	"context"
-	"crypto/x509"
-	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	sealconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/config"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/pades"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/timestamp"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/platformsealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/userprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -58,42 +57,34 @@ func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, e
 // sealedPutTimeout is the sealed object put ceiling of the approval's time budget (§7.4.13).
 const sealedPutTimeout = 1200 * time.Millisecond
 
+// Transit reaches the key service for the erasure keys. The sealing keys are the platform-sealing library's (Sealing).
 func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
 	return transit.New(peer.New("openbao", cfg.Storage.OpenBaoAddr, nil, peer.WithMetrics(m)), transit.Config{
-		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate, SealingKeyTemplate: cfg.Storage.SealingKeyTemplate,
-		ChainPathTemplate: cfg.Storage.SealingChainPathTemplate,
-		AuthRole:          cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
+		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
+		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	}).WithMetrics(m)
 }
 
-// Timestamps reaches the timestamp service at TSA_URL and trusts the roots of TSA_TRUST_BUNDLE_FILE (§16.17).
-func Timestamps(cfg *config.Config, m port.Metrics) (*timestamp.Client, error) {
-	roots, err := trustRoots(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return timestamp.New(peer.New("tsa", cfg.Storage.TSAURL, nil, peer.WithMetrics(m)), roots, 2*time.Second), nil
-}
+// defaultAuthRole is the OpenBao role the library logs in with when OPENBAO_AUTH_ROLE is unset, as for the erasure client.
+const defaultAuthRole = "tender-service"
 
-func trustRoots(cfg *config.Config) (*x509.CertPool, error) {
-	bundle, err := cfg.Storage.TSATrustBundleFile.Read()
+// Sealing builds the platform-sealing clients from the library's own variables (LLD §16.16, §16.17). A setting it refuses
+// fails here, at start-up. Its warnings, such as a deprecated variable, go to the log.
+func Sealing(src config.Source, log port.Logger) (*platformsealing.Set, error) {
+	settings, err := sealconfig.FromLookup(func(name string) (string, bool) {
+		v, ok := src(name)
+		if name == "OPENBAO_AUTH_ROLE" && (!ok || strings.TrimSpace(v) == "") {
+			return defaultAuthRole, true
+		}
+		return v, ok
+	})
 	if err != nil {
-		return nil, fmt.Errorf("timestamp trust bundle: %w", err)
+		return nil, fmt.Errorf("sealing configuration: %w", err)
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(bundle)) {
-		return nil, errors.New("timestamp trust bundle holds no certificate")
+	for _, w := range settings.Warnings {
+		log.Warn("sealing configuration", map[string]any{"warning": w})
 	}
-	return roots, nil
-}
-
-// PDFSealer signs approval PDFs with the tenant's sealing key and the timestamp authority's token (§7.4.1 step 5).
-func PDFSealer(cfg *config.Config, keys port.SigningKeys) (*pades.Sealer, error) {
-	roots, err := trustRoots(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return pades.New(keys, cfg.Storage.TSAURL, roots, 2*time.Second), nil
+	return platformsealing.Build(settings, log)
 }
 
 // Signatures reads an approver's signature image from the User Profile service (§16.5).

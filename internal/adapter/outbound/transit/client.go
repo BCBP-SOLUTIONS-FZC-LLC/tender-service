@@ -2,7 +2,6 @@ package transit
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,10 +24,7 @@ const serviceAccountToken = "/var/run/secrets/kubernetes.io/serviceaccount/token
 type Config struct {
 	Mount              string
 	ErasureKeyTemplate string
-	SealingKeyTemplate string
-	// ChainPathTemplate is the KV path of a tenant's sealing certificate chains, one PEM chain per key version.
-	ChainPathTemplate string
-	AuthRole          string
+	AuthRole           string
 	// TokenFile holds a static token for the local dev server; empty means Kubernetes auth.
 	TokenFile string
 	Timeout   time.Duration
@@ -44,7 +40,6 @@ type Client struct {
 	mu      sync.Mutex
 	token   string
 	renewAt time.Time
-	chains  map[string][]*x509.Certificate
 }
 
 func New(p *peer.Client, cfg Config) *Client {

@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/migrate"
+	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -31,6 +34,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	domainseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
@@ -670,4 +674,34 @@ func sweepRefusal(t *testing.T, name string, f *armedFaults, tenant uuid.UUID, c
 		require.Fail(t, "the operation made more than 200 dependency calls")
 	})
 	return failed
+}
+
+// recordSealer seals a record over fake keys and stamps as the library's record sealer does, without verifying the
+// signature, which the fakes cannot make.
+type recordSealer struct {
+	keys   port.SigningKeys
+	stamps port.Timestamps
+}
+
+func newRecordSealer(keys port.SigningKeys, stamps port.Timestamps) recordSealer {
+	return recordSealer{keys: keys, stamps: stamps}
+}
+
+func (r recordSealer) Record(ctx context.Context, tenantID uuid.UUID, v any) (domainseal.Seal, error) {
+	canonical, err := platformseal.Canonical(v)
+	if err != nil {
+		return domainseal.Seal{}, err
+	}
+	digest := sha256.Sum256(canonical)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	sig, version, err := r.keys.Sign(ctx, tenantID, 0, digest[:])
+	if err != nil {
+		return domainseal.Seal{}, err
+	}
+	token, _, err := r.stamps.Stamp(ctx, sig)
+	if err != nil {
+		return domainseal.Seal{}, err
+	}
+	return domainseal.Seal{Version: 1, Canonical: canonical, Hash: hex.EncodeToString(digest[:]), Signature: sig, KeyVersion: version, Token: token,
+		TSAProfile: "platform", SealedAt: at}, nil
 }

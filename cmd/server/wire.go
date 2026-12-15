@@ -22,6 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/platformsealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
@@ -47,7 +48,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, logger port.Logger) (httpadapter.Routes, error) {
+func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, logger port.Logger, sealing *platformsealing.Set) (httpadapter.Routes, error) {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	org := cfg.Peers["ORG_MEMBERSHIP"]
@@ -160,14 +161,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
 	lifecycle.Steps = svclc.NewSteps(tenders, client, client, authoring.Authoring, profiles, cache, cfg.Process.RequestDeadline).
 		WithDecisionSteps(pgseal.NewStore(pool))
-	stamps, err := storage.Timestamps(cfg, m)
-	if err != nil {
-		return httpadapter.Routes{}, err
-	}
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
 		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore, Refs: pgseal.NewStore(pool),
-		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
+		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: sealing.Records,
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
 	}).WithStageTriggers(stageTriggers)
@@ -175,15 +172,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
-	pdfSealer, err := storage.PDFSealer(cfg, crypto)
-	if err != nil {
-		return httpadapter.Routes{}, err
-	}
 	sealStore := pgseal.NewStore(pool)
 	artifactSvc := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
 		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
-		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
+		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: sealing.PDFs, Evidence: log, Outbox: postgres.NewOutbox(),
 		Writes: writes, Idempotency: keys, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m, Log: logger,
@@ -258,7 +251,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	docs.DeployedPhase = config.DeployedPhase
 	submissionDeps := svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
-		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto,
+		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: sealing.Records, KeyService: crypto,
 		Sealed: sealed, Evidence: log, Packages: packages,
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 		Metrics: m, Log: logger,

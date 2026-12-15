@@ -91,29 +91,29 @@ func AllowedIn(kind DecisionKind, state lifecycle.State) bool {
 
 // Decision is a decision record with its approval slots (§2.12).
 type Decision struct {
-	ID              uuid.UUID
-	TenantID        uuid.UUID
-	TenderID        uuid.UUID
-	Kind            DecisionKind
-	Outcome         string
-	State           DecisionState
-	StageID         *uuid.UUID
-	StepKey         *string
-	DeliverableID   *uuid.UUID
-	OfferRound      *int
-	PackageID       *uuid.UUID
-	InvitationID    *uuid.UUID
-	RiskProfileID   *uuid.UUID
-	AccountableID   uuid.UUID
-	TakenAt         time.Time
-	AuthTime        time.Time
-	Inputs          map[string]any
-	RationaleHash   string
-	Protected       string
-	CanonicalHash   *string
-	Seal            []byte
-	TimestampToken  []byte
-	SealKeyVersion  *int
+	ID             uuid.UUID
+	TenantID       uuid.UUID
+	TenderID       uuid.UUID
+	Kind           DecisionKind
+	Outcome        string
+	State          DecisionState
+	StageID        *uuid.UUID
+	StepKey        *string
+	DeliverableID  *uuid.UUID
+	OfferRound     *int
+	PackageID      *uuid.UUID
+	InvitationID   *uuid.UUID
+	RiskProfileID  *uuid.UUID
+	AccountableID  uuid.UUID
+	TakenAt        time.Time
+	AuthTime       time.Time
+	Inputs         map[string]any
+	RationaleHash  string
+	Protected      string
+	CanonicalHash  *string
+	Seal           []byte
+	TimestampToken []byte
+	SealKeyVersion *int
 	// SealVersion and TSAProfile are the seal's format version and timestamp authority profile, set with the seal.
 	SealVersion     *int
 	TSAProfile      *string

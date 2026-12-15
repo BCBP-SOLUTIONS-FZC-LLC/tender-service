@@ -34,6 +34,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
@@ -131,7 +132,7 @@ func adminTx(t *testing.T, adminDSN string, fn func(context.Context, pgx.Tx) err
 	return pgcommon.RunInTx(context.Background(), pool, pgx.TxOptions{}, fn)
 }
 
-func wireConfig(t *testing.T, appDSN, engineURL string) *config.Config {
+func wireConfig(t *testing.T, appDSN, engineURL string) (*config.Config, config.Source) {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -141,10 +142,11 @@ func wireConfig(t *testing.T, appDSN, engineURL string) *config.Config {
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	root := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test timestamp root"}, IsCA: true, BasicConstraintsValid: true,
 		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageCertSign,
-	}, &x509.Certificate{}, &key.PublicKey, key)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	require.NoError(t, err)
 
 	refused := "http://127.0.0.1:1"
@@ -153,9 +155,10 @@ func wireConfig(t *testing.T, appDSN, engineURL string) *config.Config {
 		"VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": write("valkey", "x"), "AWS_REGION": "us-east-1", "DOCUMENT_BUCKET": "documents",
 		"ARTIFACT_BUCKET": "artifacts", "INTAKE_STAGING_BUCKET": "intake", "OBJECT_STORE_SIGNATURE_HOST": "signatures.invalid",
 		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-%s",
-		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-%s", "TSA_URL": refused,
-		"SEALING_CHAIN_PATH_TEMPLATE": "chain/%s", "TSA_TRUST_BUNDLE_FILE": write("tsa.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))),
-		"CALLER_GATEWAY": "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
+		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}", "TSA_URL": refused,
+		"TSA_POLICY_OID": "1.2.3.4", "AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
+		"TSA_TRUST_BUNDLE_ROOTS_FILE": write("tsa.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))),
+		"CALLER_GATEWAY":              "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
 		"CALLER_COMPANY_RECORDS": "company-records", "CALLER_TENDER_REPORTING": "tender-reporting",
 		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export",
 		"WORKFLOW_EXECUTION_BASE_URL": engineURL, "WORKFLOW_EXECUTION_READ_TIMEOUT": "30s", "WORKFLOW_EXECUTION_WRITE_TIMEOUT": "30s",
@@ -166,7 +169,7 @@ func wireConfig(t *testing.T, appDSN, engineURL string) *config.Config {
 	}
 	cfg, err := config.Load(config.API, config.MapSource(env))
 	require.NoError(t, err)
-	return cfg
+	return cfg, config.MapSource(env)
 }
 
 // decisionStepFailure leaves a sealed decision whose step completion failed for good, with the engine's task still open.
@@ -203,7 +206,7 @@ func TestRoutesWireTheDecisionStepReplay(t *testing.T) {
 	engine := &engineStub{task: uuid.New(), instance: uuid.New(), node: "BidDecision", holder: decider}
 	srv := httptest.NewServer(engine)
 	t.Cleanup(srv.Close)
-	cfg := wireConfig(t, appDSN, srv.URL)
+	cfg, src := wireConfig(t, appDSN, srv.URL)
 
 	ctx := context.Background()
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
@@ -215,7 +218,9 @@ func TestRoutesWireTheDecisionStepReplay(t *testing.T) {
 	_ = gincommon.ObservabilityMiddlewares(ginCfg) // the platform library must be initialised before the service's metrics
 	m, err := metrics.New(prometheus.NewRegistry(), metrics.LabelWorkload)
 	require.NoError(t, err)
-	table, err := routes(ctx, cfg, pool, memoryCache{}, m, nopLog{})
+	sealing, err := storage.Sealing(src, nopLog{})
+	require.NoError(t, err)
+	table, err := routes(ctx, cfg, pool, memoryCache{}, m, nopLog{}, sealing)
 	require.NoError(t, err)
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	router, err := httpadapter.NewRouter(httpadapter.Config{

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
@@ -108,7 +109,7 @@ type RiskScore struct {
 // field edited in place keeps the version id, so its value is part of the signature. The values are hashed and never
 // stored.
 func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, values map[string]any, in RiskInputsRecord) (string, error) {
-	canonical, err := Canonical(map[string]any{
+	canonical, err := platformseal.Canonical(map[string]any{
 		"kti_version_id": ktiVersionID, "values": nonNilMap(values), "rule_version": ruleVersion, "positions": nonNil(in.Positions),
 		"deviations": nonNil(in.Deviations), "outcome_ids": nonNil(in.OutcomeIDs),
 	})

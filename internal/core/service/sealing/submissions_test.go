@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -379,10 +380,16 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 	cited := documentsmocks.NewMockCitedMarker(ctrl)
 	cited.EXPECT().MarkCited(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
-	signing := mocks.NewMockSigningKeys(ctrl)
-	signing.EXPECT().Sign(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]byte("sig"), 1, nil).AnyTimes()
-	stamps := mocks.NewMockTimestamps(ctrl)
-	stamps.EXPECT().Stamp(gomock.Any(), gomock.Any()).Return([]byte("token"), r.sentAt, nil).AnyTimes()
+	records := sealingmocks.NewMockRecordSealer(ctrl)
+	records.EXPECT().Record(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, v any) (sealing.Seal, error) {
+		canonical, err := platformseal.Canonical(v)
+		if err != nil {
+			return sealing.Seal{}, err
+		}
+		sum := sha256.Sum256(canonical)
+		return sealing.Seal{Version: 1, Canonical: canonical, Hash: hex.EncodeToString(sum[:]), Signature: []byte("sig"), KeyVersion: 1,
+			Token: []byte("token"), TSAProfile: "platform", SealedAt: r.sentAt}, nil
+	}).AnyTimes()
 	dataKeys := mocks.NewMockKeyService(ctrl)
 	dataKeys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(subPkgKey, "wrapped", 1, nil).AnyTimes()
 	sealed := mocks.NewMockSealedObjects(ctrl)
@@ -400,7 +407,7 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 
 	deps := svcseal.SubmissionDeps{
 		Tx: tx, Store: r.store, Tenders: tenders, Moves: moves, Roles: roles, Authoring: hooks, Keys: keys, Cited: cited,
-		Sealer: svcseal.NewSealer(signing, stamps), KeyService: dataKeys, Sealed: sealed, Evidence: log, Outbox: outbox,
+		Sealer: records, KeyService: dataKeys, Sealed: sealed, Evidence: log, Outbox: outbox,
 		Writes: write.NewRunner(tx, idem), LockYears: 7, Lease: time.Minute,
 	}
 	if withReader {

@@ -1,6 +1,9 @@
 package sealing
 
-import "strconv"
+import (
+	"strconv"
+	"time"
+)
 
 // Metadata keys of a sealed object, written beside the wrapped data key and read back by the
 // reconcilers and the durability job (§7.4.13 step 14, §7.4.15 step 14).
@@ -41,3 +44,6 @@ func sealFacts(meta map[string]string) (version int, profile string) {
 	}
 	return version, profile
 }
+
+// micro is t in UTC at the precision the database keeps, so that a time a seal covers equals the time read back from its row.
+func micro(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }

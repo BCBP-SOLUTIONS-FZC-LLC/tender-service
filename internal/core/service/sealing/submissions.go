@@ -59,7 +59,7 @@ type SubmissionDeps struct {
 	// (§7.4.15 steps 9 and 20); nil in phase 1, where no offer names a package.
 	PackageReader  portcomm.PackageReader
 	PackageObjects port.PackageObjects
-	Sealer         *Sealer
+	Sealer         portseal.RecordSealer
 	KeyService     port.KeyService
 	Sealed         port.SealedObjects
 	Evidence       port.EvidenceLog

@@ -27,7 +27,7 @@ func TestBuildFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 		Process:  config.Process{AppEnv: "dev", ServiceName: "tender-service", ObservabilityDomain: "tender_management"},
 		Database: config.Database{URLFile: config.SecretFile(path), MaxConns: 2},
 	}
-	_, err := build(context.Background(), cfg, nopLog{})
+	_, err := build(context.Background(), cfg, config.MapSource(nil), nopLog{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "app pool")
 }

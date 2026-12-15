@@ -54,9 +54,9 @@ type Artifact struct {
 	AuthTime             *time.Time
 	SealingKeyVersion    *int
 	// TSAProfile is the timestamp authority profile of the PDF's seal, set with the seal.
-	TSAProfile           *string
-	SealedAt             *time.Time
-	Protected            *string
+	TSAProfile *string
+	SealedAt   *time.Time
+	Protected  *string
 }
 
 // ArtifactSeal is what a sealed or unattached artifact records (§7.4.13 steps 22 and 28).
