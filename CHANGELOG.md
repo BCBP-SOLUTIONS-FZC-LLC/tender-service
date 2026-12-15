@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Changed
 
+- `make ci-local` no longer runs `make test-stable`. The five-repeat run of changed tests runs on its own, once after a large piece of work.
 - The service now serves release phase 2 (`config.DeployedPhase` is 2). The phase 2 routes register on the API, every phase 2 reconciler job is built, and the worker consumes the Company Records queue. The API requires `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL`, `CALLER_COMPANY_RECORDS`, `CALLER_TENDER_REPORTING` and an absolute https `TENANT_EXPORT_LINK_BASE_URL`; the worker requires the two peer URLs and `QUEUE_URL_COMPANYRECORDS`; the reconciler requires `CONVERTER_BASE_URL`. `TENANT_EXPORT_WINDOW` must be above zero for the API and the reconciler. The Helm environment values set them, and the blackbox stack, the end-to-end suite and `.env-example` supply them.
 
 ### Fixed

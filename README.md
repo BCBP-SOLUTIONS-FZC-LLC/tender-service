@@ -71,7 +71,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Before a commit | `make check`: format, vet, lint, architecture lint, sqlc drift, unit tests |
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
-| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the five-repeat run of changed tests (`make test-stable`), metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
+| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the end-to-end, Hurl and Schemathesis suites, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
@@ -235,7 +235,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker |
 | All tiers with coverage, race on unit packages | `make test-ci` | Docker |
-| Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main` |
+| Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main`; run once after a large piece of work, not with every `ci-local` |
 | Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |
 | Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev) 8: `brew install hurl`, or a release binary from the Hurl GitHub releases |
 | Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |

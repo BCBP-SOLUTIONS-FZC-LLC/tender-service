@@ -72,7 +72,7 @@ help:
 	@echo "make run               migrate, then start the server (reads .env)"
 	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, WireMock peers, server and worker) at BLACKBOX_URL"
 	@echo "make hurl              run the Hurl suite of test/hurl against the blackbox stack (JUnit in build/hurl)"
-	@echo "make hurl-coverage     count the phase-1 operations the Hurl suite calls"
+	@echo "make hurl-coverage     count the deployed operations the Hurl suite calls"
 	@echo "make schemathesis      Schemathesis over api/openapi.yaml against the blackbox stack (JUnit in build/schemathesis)"
 	@echo "make image             build the image as CI does (GO_PRIVATE_TOKEN or the gh login)"
 	@echo "make image-scan        Trivy scan of the image with CI's severity gate"
@@ -417,6 +417,7 @@ check: fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-
 ci: tidy fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-ci cover-check-pkg alerts-check build
 
 # Every CI check that needs no AWS access, run before a push so CI does not
-# fail on something a local run would have caught.
+# fail on something a local run would have caught. The stability repeat
+# (test-stable) is separate and runs once after a large piece of work.
 .PHONY: ci-local
-ci-local: mod-verify lint-workflows vuln-check ci test-stable test-e2e hurl schemathesis metrics-lint helm-check schema-validate image-scan image-smoke
+ci-local: mod-verify lint-workflows vuln-check ci test-e2e hurl schemathesis metrics-lint helm-check schema-validate image-scan image-smoke

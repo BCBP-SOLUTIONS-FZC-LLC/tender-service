@@ -89,7 +89,7 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - `make test-ci` splits the database tier into `POSTGRES_SHARDS` processes (default 4). A failing line carries its shard, `[postgres 2/4]`; `.github/scripts/test-postgres-shard.sh --list 2 4` lists that shard's tests, and `.github/scripts/test-postgres-shard.sh 2 4 out.cov` re-runs it.
 - A test runs clean under the race detector.
 - A test is deterministic: no `time.Sleep`, no `os.Setenv` (use `t.Setenv`), no fixed port, no assertion that compares the host clock with a time the database or another clock set, and no assertion that depends on map order. `check-test-rules.sh` scans for the first four.
-- A new or changed test passes five repeats, with the race detector for a unit test. `make test-stable` repeats the changed Test functions since `origin/main` (the whole package when a helper or `TestMain` changed); `make ci-local` runs it before a push; CI does not. `make test-stable-full` repeats every changed package whole with the race detector on every tier, before a release.
+- A new or changed test passes five repeats, with the race detector for a unit test. `make test-stable` repeats the changed Test functions since `origin/main` (the whole package when a helper or `TestMain` changed); it runs on its own, once after a large piece of work, and neither `make ci-local` nor CI runs it. `make test-stable-full` repeats every changed package whole with the race detector on every tier, before a release.
 
 ## Linting
 
