@@ -36,6 +36,8 @@ type Client struct {
 	now     func() time.Time
 	login   func(ctx context.Context) (string, time.Duration, error)
 	metrics port.Metrics
+	// saToken is the path of the pod's ServiceAccount token.
+	saToken string
 
 	mu      sync.Mutex
 	token   string
@@ -43,7 +45,7 @@ type Client struct {
 }
 
 func New(p *peer.Client, cfg Config) *Client {
-	c := &Client{peer: p, cfg: cfg, now: time.Now, metrics: port.NopMetrics{}}
+	c := &Client{peer: p, cfg: cfg, now: time.Now, metrics: port.NopMetrics{}, saToken: serviceAccountToken}
 	c.login = c.kubernetesLogin
 	if cfg.TokenFile != "" {
 		c.login = c.fileToken
@@ -265,7 +267,7 @@ func (c *Client) fileToken(context.Context) (string, time.Duration, error) {
 }
 
 func (c *Client) kubernetesLogin(ctx context.Context) (string, time.Duration, error) {
-	jwt, err := os.ReadFile(serviceAccountToken)
+	jwt, err := os.ReadFile(c.saToken)
 	if err != nil {
 		return "", 0, fmt.Errorf("read service account token: %w", err)
 	}
