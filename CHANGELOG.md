@@ -163,6 +163,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Added
 
+- Release phase 2 tenant-level documents and library promotion, served once `config.DeployedPhase` is 2:
+  - Tenant-level documents: upload URLs and recording for a version that belongs to no Tender, with purpose `library_item` or `vendor_prequalification`, evidence in the tenant chain, and the internal version read Company Records uses to check a version it is given. The encryption job announces a `library_item` version with no Tender, and its purge announces the purge (LLD §5.2.2.3, §7.2.21).
+  - Library promotion of an approved Section text version to an approved answer of the Company Records content library, with the call-then-commit write and its stale-lease repair. A closed restricted Tender is promoted by a Tender Admin with the cleaned `text`, which the library item takes in place of the content (LLD §5.2.3.2.10, §7.6.9).
 - Release phase 2 Commercial, served once `config.DeployedPhase` is 2 (LLD §7.6):
   - Revised offers: a `revised_offer` decision with outcome `make` moves the Submitted Tender back to Active with a new submission deadline and starts a new `bid_preparation` Stage that reopens the named Deliverables, also when the decision is sealed by its last approval, and emits `TenderRevisionStarted`. A `revised_offer` Submission names the record it revises, needs a compiled offer sealed after the latest `make`, and moves the Active Tender to Submitted (LLD §7.4.15). A request, deadline or Deliverable that changed while the decision waited refuses that approval with `422 DECISION_REFERENCE_INVALID` (LLD §7.4.5, §7.4.6, §7.1.22).
   - Security records: list, creation, detail, update and status change of bid, performance, advance payment and retention securities (LLD §7.6.3).
