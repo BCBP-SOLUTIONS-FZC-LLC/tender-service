@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.29 |
+| Version | 0.30 |
 | Date | 2026-12-15 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -2930,7 +2930,7 @@ One item in the Clarification Register (§2.11).
 
 Constraints: `CHECK (round > 0)`; `CHECK (vendor_id IS NULL OR package_id IS NOT NULL)`; `CHECK ((raised_by_department_id IS NULL) = from_counterparty)`; `CHECK (NOT late OR NOT from_counterparty)`; `CHECK ((state = 'drafted') = (issued_at IS NULL))`; `CHECK ((state = 'accepted') = (accepted_at IS NOT NULL))`; `CHECK (state NOT IN ('responded', 'followed_up') OR responded_at IS NOT NULL)`; `CHECK (state <> 'accepted' OR from_counterparty OR responded_at IS NOT NULL)`; `CHECK (NOT from_counterparty OR state IN ('issued', 'accepted'))`.
 
-Indexes: `clarification_item_author_idx` on `(tenant_id, authored_by_subject_id)`, the erasure and the subject access export; `clarification_item_tender_id_idx` on `(tenant_id, tender_id, id)`, ListClarificationItems, MaxClarificationRound, CountClarificationItemsOfTender (the Register of a Tender, keyset by id); `clarification_item_tender_open_idx` on `(tenant_id, tender_id)`, INCLUDE (state, package_id) WHERE state IN ('drafted', 'issued', 'responded'), ListUnresolvedClarificationItems, ListClarificationItems with open_only (open obligations of a Tender); `clarification_item_tender_id_state_idx` on `(tender_id, state)`, open obligations of a Tender; `clarification_item_package_idx` on `(package_id)` where `package_id IS NOT NULL`, a package's vendor items; `clarification_item_parent_item_id_idx` on `(parent_item_id)`, follow-up chains.
+Indexes: `clarification_item_author_idx` on `(tenant_id, authored_by_subject_id, id)`, the erasure and the subject access export; `clarification_item_tender_id_idx` on `(tenant_id, tender_id, id)`, ListClarificationItems, MaxClarificationRound, CountClarificationItemsOfTender (the Register of a Tender, keyset by id); `clarification_item_tender_open_idx` on `(tenant_id, tender_id)`, INCLUDE (state, package_id) WHERE state IN ('drafted', 'issued', 'responded'), ListUnresolvedClarificationItems, ListClarificationItems with open_only (open obligations of a Tender); `clarification_item_tender_id_state_idx` on `(tender_id, state)`, open obligations of a Tender; `clarification_item_package_idx` on `(package_id)` where `package_id IS NOT NULL`, a package's vendor items; `clarification_item_parent_item_id_idx` on `(parent_item_id)`, follow-up chains.
 
 #### `gap`
 
@@ -4058,6 +4058,7 @@ A job or loop finds its items across tenants through a claim function. The funct
 | `claim_all_chains` | Weekly full chain verification (`chain_verification_full`) | Every chain, paged by the same keyset. Read only. | primary key | every chain |
 | `claim_checkpoint_tenants` | Tenant checkpoint (`tenant_checkpoint`) | The tenants that have a chain, paged by tenant id. Read only. | `chain_head_updated_idx` | every tenant |
 | `claim_privacy_requests` | Erasure and subject access jobs (`erasure`, `subject_access`) | Pending requests of one kind. Sets `job_lease_until` to now plus the lease, `SKIP LOCKED`. | `privacy_request_pending_idx` | a few |
+| `claim_expired_privacy_exports` | Subject access job (`subject_access`), export removal | Completed requests whose export has passed `export_expires_at`, oldest first. | `privacy_request_export_expiry_idx` | a few |
 | `claim_restore_tenants` | Restore reconciliation (`restore_reconciliation`) | The tenants that have a chain, paged by tenant id. Read only. A tenant whose `RestoreApplied` entry for the point exists is skipped by the job. | `chain_head_updated_idx` | every tenant |
 | `claim_kti_extractions` | Extraction loop, every 15 seconds | Tenders whose `kti_extraction_due_at` has passed. Moves the due time on by `EXTRACTION_LEASE` and returns it, `SKIP LOCKED`. | `tender_kti_extraction_due_at_idx` | a few |
 
@@ -5571,10 +5572,10 @@ These routes carry no `/tenders/:tender_id`, so the restricted-Tender overlay do
 | :--- | :--- |
 | Route | `GET /api/v1/privacy/subject-access-requests/:request_id/export` |
 | Purpose | Streams the decrypted JSON export of a completed subject access request. The export is encrypted under the tenant's erasure key, so the bytes pass through the service. |
-| Who may call it | Tenant Admin. |
+| Who may call it | The Tenant Admin who made the request (§19.5 step 7). Another admin answers `403 ROLE_INSUFFICIENT`. |
 | Request | None. |
 | Response | 200 with the export as `application/json` and `Content-Disposition: attachment`. |
-| Errors | `PRIVACY_REQUEST_NOT_FOUND` 404 for an unknown, pending or expired request, `OBJECT_STORE_UNAVAILABLE` 503, `ENCRYPTION_UNAVAILABLE` 503 |
+| Errors | `ROLE_INSUFFICIENT` 403, `PRIVACY_REQUEST_NOT_FOUND` 404 for an unknown or pending request or one past `export_expires_at`, `OBJECT_STORE_UNAVAILABLE` 503, `ENCRYPTION_UNAVAILABLE` 503 |
 | Idempotency and concurrency | Read. No key. |
 | Fresh authentication | No. |
 | Evidence and events | None. |
@@ -7266,7 +7267,7 @@ The rules and the assembly are §2.13.9 and §7.4.24 to §7.4.27.
 | Route and method | `GET /api/v1/tenders/:tender_id/submission-packages` (operation `listSubmissionPackages`) |
 | Purpose | The Tender's packages, newest first. |
 | Who may call it | Any member with standing. On a restricted Tender: a grant at view level or above. |
-| Request | Query: `cursor`, `limit` (1 to 100, default 20). |
+| Request | Query: `cursor`, `limit` (1 to 100, default 50). |
 | Response | `200` `items` of `SubmissionPackage` without `manifest` and `checks`; `next_cursor`. |
 | Errors | `INVALID_CURSOR` 400; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | Read. |
@@ -10722,7 +10723,7 @@ Writes, in one transaction at read committed isolation, after locking the Tender
 17. For `expression_of_interest` move the Stage `in_progress` to `responded`. For `prequalification` move it to `submitted`.
 18. For `clarification` move the named register items from `drafted` to `issued` through the authoring module and set their issuing record.
 19. For `vendor_package` set `issued_submission_id` on the named invitations. When the record names no addendum, move the Package `drafting` to `issued`.
-20. Mark `cited` on the proof document, the attachments and the addendum. Set object lock on the package archive and its converted files until `ARTIFACT_LOCK_YEARS` after `sent_at`. A `client_letter` record that names a document version with role `addendum` marks its `addendum_acknowledged` returnable supplied through the documents module, in the same transaction, and appends `ReturnableMarked` with the field key and the status. A version already supplied is left unchanged and no entry is appended. A correction of a client letter does the same (§2.8.1).
+20. Mark `cited` on the proof document, the attachments and the addendum. The object lock on the package archive and its converted files, until `ARTIFACT_LOCK_YEARS` after `sent_at`, is set before the transaction, because the object store is a peer; a record then refused leaves the lock in place until it ends, and the bucket's lifecycle rule removes the objects. A `client_letter` record that names a document version with role `addendum` marks its `addendum_acknowledged` returnable supplied through the documents module, in the same transaction, and appends `ReturnableMarked` with the field key and the status. A version already supplied is left unchanged and no entry is appended. A correction of a client letter does the same (§2.8.1).
 21. Append `SubmissionRecorded`. Enqueue `TenderSubmissionIssued` and the lifecycle event of any move. The `TenderMoved` and `StageMoved` entries of steps 16 and 17 carry cause `submission` and the fields `submission_id` and `submission_kind`. Complete the idempotency row.
 
 Result and failures:
@@ -10876,7 +10877,7 @@ Route `POST /api/v1/tenders/:tender_id/submission-packages`.
 2. The body names `kind` (`main_offer` or `revised_offer`), `envelope` in two-envelope mode, `artifact_ids` and `native_file_version_ids`.
 3. The Tender is Active, otherwise `409 SUBMISSION_NOT_ALLOWED_IN_STATE`, or `409 TENDER_CLOSED` when it is closed.
 4. The artifacts meet 7.4.15 steps 6 and 8, otherwise `409 OFFER_NOT_APPROVED` or `422 SUBMISSION_REFERENCE_INVALID`. Each native-file version is the current content version of an Approved native-file Deliverable of the Tender, otherwise `422 SUBMISSION_REFERENCE_INVALID`. The envelope follows 7.4.15 step 11, otherwise `422 ENVELOPE_INVALID`.
-5. The request holds at most `PACKAGE_MAX_FILES` files, otherwise `422 PACKAGE_LIMIT_EXCEEDED`.
+5. The request holds at most `PACKAGE_MAX_FILES` files, otherwise `422 PACKAGE_LIMIT_EXCEEDED`. This check runs before the checks of step 4.
 6. In one transaction the service locks the Tender, moves the earlier live package of the same kind and envelope that no Submission record names to `superseded`, inserts the package in `assembling` with the rule set in force copied whole, its source and its hash, and completes the idempotency row.
 7. The answer is `202` with the package in `assembling`.
 
@@ -10894,7 +10895,7 @@ The `packaging` CronJob runs every minute. It claims one package in `assembling`
 8. In one transaction the job moves the package to `assembled` with the manifest, the checks, the failed-check count, the object key, the hash, the size and the time, and appends `SubmissionPackageAssembled` with the package id, kind, envelope, rules hash, package hash and failed-check count.
 9. A transit engine, storage or converter failure that is not a property of a file leaves the package in `assembling` with the next attempt after the backoff of §15.1 rule 9. The third failed attempt moves it to `failed` with `converter_unavailable` or `object_store_unavailable`. An archive over `PACKAGE_MAX_BYTES` moves it to `failed` with `limit_exceeded`.
 10. A run that passes its deadline of 30 minutes leaves the package for the next run, which starts it again. Objects of an earlier attempt are overwritten under the same keys.
-11. A package moved to `superseded` while the job worked on it is not moved to `assembled`, and its objects are removed with the Tender.
+11. A package moved to `superseded` while the job worked on it is not moved to `assembled`. The job deletes the archive and converted files it wrote for it, and logs any it cannot delete.
 12. The job publishes no event. A person sees the result by reading the package.
 
 #### 7.4.27 Submission package reads and download
@@ -12235,6 +12236,7 @@ The Tender Service and the Domain Profile Service share the rules of this sectio
 | `tsa` | Timestamp service |
 | `s3` | Object storage |
 | `valkey` | Cache |
+| `converter` | Document converter of the packaging job (§12.11 rule 11) |
 
 ### 13.2 Logging
 
@@ -13719,7 +13721,7 @@ Every variable has the default shown unless marked required. A required variable
 | `PACKAGE_MAX_BYTES` | `4294967296` | Largest package archive, and the ceiling of a package-size rule (§7.4.24, §7.4.26) |
 | `PACKAGE_CONVERSION_MAX_BYTES` | `524288000` | Largest file the packaging job converts (§7.4.26) |
 | `PACKAGE_CONVERSION_TIMEOUT` | `120s` | Bound of one conversion (§7.4.26) |
-| `CONVERTER_BASE_URL` | none | Address of the converter Deployment; the packaging job fails each attempt without it (§12.11 rule 11) |
+| `CONVERTER_BASE_URL` | none | Address of the converter Deployment (§12.11 rule 11). Required for the reconciler from release phase 2; the chart derives it from the converter's port |
 
 **Rate limits.** `RATE_LIMIT_<LIMITER>_PER_USER` and `RATE_LIMIT_<LIMITER>_PER_TENANT`, with `<LIMITER>` one of `GENERATION`, `EXTRACTION`, `UPLOAD_URL` and `RENDER`, and `RATE_LIMIT_EXPORT_DOWNLOAD_PER_EXPORT`. The defaults are §14.5.
 
@@ -14216,7 +14218,7 @@ The version purge of a single deleted document version is §7.2 and the handover
 3. For `user` it finds every row whose author column names the subject: comment bodies, gap descriptions and assumptions, Clarification Register text, post-bid text, decision rationale, counterparty response notes, the reason of each two-person rule waiver the subject opened (`switched_off_by`) and the entry text of §3.9. It tombstones each, in transactions of at most 100 rows. A decision rationale and a counterparty response note take the `redacted` marker of §7.4.3 step 2 in place of a tombstone. A value already tombstoned is skipped, so a repeated run changes nothing.
 4. For `user` it also deletes the person's drafting preferences and section drafts.
 5. For `contact` it rewrites the owner's protected object once, removing the contact's name and keeping the entry, its id and its other fields. The request checks only that the owner exists, because reading the entry needs the key service, which the request makes no call to; an entry that is gone is a no-op.
-6. For `document_version` it purges the version at once through the version purge of §7.2, with the deleted reason `erasure`. A cited version is refused when the request is made. A version cited after the request keeps the request `pending`, and the stuck-request alert fires after 24 hours.
+6. For `document_version` it purges the version at once, with the deleted reason `erasure`. A first transaction soft-deletes the version, which refuses a cited version and stops a later citation; the job then deletes the stored object; a second transaction marks the version purged and appends the entries and the event of §7.2.8 step 5. A run that stops between them leaves a deleted, unpurged version, which the next run completes. A cited version is refused when the request is made. A version cited after the request keeps the request `pending`, and the stuck-request alert fires after 24 hours.
 7. When every row is done the job sets the request `completed`, appends `ErasureApplied` to the tenant chain with the request id and the count per table, and enqueues `TenderErasureApplied` for the Audit Log.
 8. A restricted Tender's rows are erased like any other. The request names no Tender for `user` and `contact`, so no grant is needed.
 9. The service does not learn of erasures made in IAM. An erasure in IAM scrubs the profile and leaves the Tender Service's text in place until the tenant files a request here.
@@ -14237,7 +14239,7 @@ The version purge of a single deleted document version is §7.2 and the handover
 4. It holds the text of every comment, gap, register item, post-bid item, decision rationale, counterparty note, two-person rule waiver reason and evidence entry text the subject authored, decrypted. A text already tombstoned is left out.
 5. It lists the document versions the subject uploaded, read from the `DocumentVersionReceived` entries, with their names and Tenders.
 6. It holds the subject's drafting preferences.
-7. An item of a restricted Tender is included in full only when the requester holds a grant at view level on that Tender. Otherwise it appears as the Tender id, the item kind and a count, marked `withheld`.
+7. An item of a restricted Tender, an evidence entry on its chain included, is included in full only when the requester holds a grant at view level on that Tender. Otherwise it appears as the Tender id, the item kind and a count, marked `withheld`. Because the export depends on the requester's grants, only the requester downloads it.
 8. The export is one JSON document encrypted under the tenant's erasure key, stored under `tenants/{tenant}/privacy/{request}/export.json`. The object holds the wrapped data key, prefixed by its length in 4 bytes, then the sealed document; the key's context is the table `privacy_request` and the request id. Writing it sets the request `completed` with `export_expires_at` and appends `SubjectAccessCompleted`.
 9. The job removes the export after `SUBJECT_ACCESS_EXPORT_DAYS` and sets the request `expired`.
 10. The person's profile, memberships and grants are answered by IAM.
@@ -15443,3 +15445,4 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | 0.27 | 14 December 2026 | The joint-venture partner rules are stated in full. A write seals the changed list before its transaction, because the key service is a peer, and swaps it in under the Tender lock only when the stored ciphertext is still the one read, making three attempts in all before `409 OPTIMISTIC_LOCK_CONFLICT`. A creation takes an `Idempotency-Key` and an update or removal takes none, so their error lists drop the key codes and the creation lists `IDEMPOTENCY_KEY_REQUIRED` and `OPTIMISTIC_LOCK_CONFLICT`. The entry version's form and the order of the entry checks are stated; an update naming no field writes nothing; a null `contact_name` clears the contact. Shares are exact decimals from 0 to 100, a list holds at most 500 contributions, and the stored list's fields and the evidence payloads (`partner_id`, `actor_id`, `at`) are named. A document names its partner by `partner_id` from phase 2, checked before the recording transaction, with its refusals stated; a document version read shows `partner_id`; files expanded from an archive carry the archive's Package, vendor and partner. Every Submission record kind holds the `partners` list of the entries not removed when it is prepared. The partner routes name both key service calls, the removal route answers no `415`, `OPTIMISTIC_LOCK_CONFLICT` also covers an entry version and a lost list swap, and the erasure of a partner contact swaps the list in as a partner write does (§2.13.5, §2.18.6, §3.3, §3.9, §3.10, §5.2.2.1, §5.2.6.5, §7.2.2, §7.4.15, §7.6.11, §19.3, Appendix A). |
 | 0.28 | 15 December 2026 | A tenant-level version's object key is `tenants/<tenant>/documents/<version id>`. A `library_item` version is announced to Ingestion once encrypted, a vendor's prequalification never: the encryption job sets `announced_at` on it when it enqueues `TenderDocumentVersionReceived` with no Tender, and the purge of a tenant-level version enqueues `TenderDocumentPurged` only when the version was announced. A promotion names a text content version, a file version answering `404 CONTENT_VERSION_NOT_FOUND`, and is allowed on a closed Tender. A restricted Tender that is not closed is refused; once it is closed, a Tender Admin promotes from it with the cleaned `text`, which the library item takes in place of the content, and `text` for any other Tender answers `400 VALIDATION_FAILED`; `LibraryPromotionRecorded` names the Section and the library item version and carries `text_replaced` and `text_sha256`, and the stored request holds the given text. The transaction after the call records the promotion without checking the restriction again. An approver files the library item only under a department they approve for. The stale-lease repair of a promotion releases the row of a Tender restricted since the request when no `text` was given. A bid cost update checks `record_version` before the currency rule. A partner share is a plain decimal with at most three integer digits and four decimal places, and a Tender holds at most 100 partner entries. The Submission recording route lists `ENCRYPTION_UNAVAILABLE` (§2.7, §2.18.5, §3, §3.4, §5.2.1.1.5, §5.2.2.3.2, §5.2.3.2.10, §5.2.4.3, §5.2.6.5, §6.2.2.1, §7.2.19, §7.2.21, §7.3.1 rule 4, §7.6.9, §7.6.11, Appendix A, Appendix B item B12). |
 | 0.29 | 15 December 2026 | The converter is a Deployment of its own whose network policy admits only the packaging job's pods and allows no egress; for `pdf_a` it remediates the output to PDF/A-2b and validates the result, a remaining violation being a failed validation, and `CONVERTER_BASE_URL` names it. `package_hash` is the archive's hash before encryption. The whole-Tender purge deletes a package's archive and converted files from the artifact bucket. The package download answers a `Range` outside the archive with `416`. A Clarification Register item records `authored_by_subject_id`, indexed for the erasure and the subject access export; erasing the author tombstones the whole text, response included. A decision rationale and a counterparty note take the `redacted` marker on erasure, an already tombstoned value is skipped, a contact's erasure removes the name and checks only that the owner exists, `handover_sender` owners are refused, and a version cited after the request keeps it `pending`. A reader shows a tombstoned text as empty. The subject access export holds waiver reasons and evidence entry texts, leaves tombstoned texts out, reads evidence one monthly partition range at a time up to the month after the current one, and stores the wrapped key before the sealed document (§2.18.6, §3, §3.6, §3.9, §3.10, §5.2.4.6, §7.4.26, §7.6.11, §12.11 rule 11, §17, §18, §19.4, §19.5, Appendix A). |
+| 0.30 | 15 December 2026 | Only the Tenant Admin who made a subject access request downloads its export, another admin answering `403 ROLE_INSUFFICIENT`, and a request past `export_expires_at` answers `404`; evidence entries on a restricted Tender's chain are withheld like its other items. A document version's erasure soft-deletes it in a first transaction, deletes the object, then marks it purged in a second. The erasure job sets `erasure_oldest_pending_age_seconds`. The packaging job deletes the objects it wrote for a package superseded while it worked. The package objects' lock is set before the Submission record's transaction. The package request checks its file limit before the artifact and native-file checks. The package list's default limit is 50. `claim_expired_privacy_exports` joins the claim functions. `clarification_item_author_idx` ends with `id`. `CONVERTER_BASE_URL` is required for the reconciler from release phase 2, and the converter is a `dependency` value of the peer metrics (§3, §3.9, §5.2.1.13.5, §5.2.4.6, §7.4.15, §7.4.25, §7.4.26, §13.1, §17, §19.4, §19.5). |
