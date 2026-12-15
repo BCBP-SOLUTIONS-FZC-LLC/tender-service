@@ -5,7 +5,9 @@ package apispec
 import (
 	_ "embed"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -20,8 +22,16 @@ var methods = map[string]bool{
 	"get": true, "put": true, "post": true, "delete": true, "patch": true, "head": true, "options": true,
 }
 
+// The embedded files never change, so each is parsed once; every router built in a test would otherwise parse the
+// whole OpenAPI file again. Callers get their own copy.
+var (
+	parsedOperations = sync.OnceValues(func() (map[string]bool, error) { return operations(OpenAPI) })
+	parsedMessages   = sync.OnceValues(func() (map[string]bool, error) { return messages(AsyncAPI) })
+)
+
 func Operations() (map[string]bool, error) {
-	return operations(OpenAPI)
+	ops, err := parsedOperations()
+	return maps.Clone(ops), err
 }
 
 func operations(doc []byte) (map[string]bool, error) {
@@ -44,7 +54,8 @@ func operations(doc []byte) (map[string]bool, error) {
 
 // Messages lists the message names of the AsyncAPI file's components.
 func Messages() (map[string]bool, error) {
-	return messages(AsyncAPI)
+	msgs, err := parsedMessages()
+	return maps.Clone(msgs), err
 }
 
 func messages(doc []byte) (map[string]bool, error) {

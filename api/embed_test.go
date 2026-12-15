@@ -20,6 +20,24 @@ func TestOperations(t *testing.T) {
 	assert.True(t, ops["GET /api/v1/tenders"])
 }
 
+func TestOperationsAndMessagesReturnACopyEachCall(t *testing.T) {
+	ops, err := Operations()
+	require.NoError(t, err)
+	delete(ops, "GET /api/v1/tenders")
+	ops["GET /not-in-the-spec"] = true
+	again, err := Operations()
+	require.NoError(t, err)
+	assert.True(t, again["GET /api/v1/tenders"])
+	assert.False(t, again["GET /not-in-the-spec"])
+
+	msgs, err := Messages()
+	require.NoError(t, err)
+	delete(msgs, "TenderReceived")
+	msgsAgain, err := Messages()
+	require.NoError(t, err)
+	assert.True(t, msgsAgain["TenderReceived"])
+}
+
 func TestOperationsIgnoresPathLevelKeysAndRejectsMalformedYAML(t *testing.T) {
 	ops, err := operations([]byte("paths:\n  /x:\n    parameters: []\n    get: {}\n"))
 	require.NoError(t, err)
