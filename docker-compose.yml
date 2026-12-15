@@ -146,6 +146,8 @@ services:
     depends_on:
       openbao:
         condition: service_healthy
+      pki:
+        condition: service_healthy
     environment:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: dev-root-token
@@ -157,7 +159,12 @@ services:
         tenant=00000000-0000-0000-0000-000000000001
         bao write -f transit/keys/tender-erasure-$$tenant type=aes256-gcm96 derived=true
         bao write -f transit/keys/tender-sealing-$$tenant type=ecdsa-p256
-        echo "openbao transit ready for tenant $$tenant"
+        # The tenant's sealing certificate chain: the test PKI certifies the sealing key's public key, and the chain
+        # goes to KV at TRANSIT_SEALING_CHAIN_PATH_TEMPLATE, so a PDF seal on the local stack finds it.
+        bao read -format=json transit/keys/tender-sealing-$$tenant | sed -n 's/.*"public_key": *"\([^"]*\)".*/\1/p' | sed 's/\\n/@/g' | tr '@' '\n' > /tmp/sealing-public.pem
+        wget -q -O /tmp/sealing-chain.pem --post-file=/tmp/sealing-public.pem http://pki:8081/issue/sealing
+        bao kv put -mount=secret tender-sealing/$$tenant 1=@/tmp/sealing-chain.pem
+        echo "openbao transit and sealing chain ready for tenant $$tenant"
     restart: "no"
 
   pki:
@@ -165,7 +172,7 @@ services:
     # OCSP responder and CRLs, and the issuer of the timestamp authority's key and chain and of sealing certificates.
     # pkisrv is a static binary built by `make pkisrv` and mounted into a shell-less image; it writes the trust files
     # to ${PKI_DIR} (default build/pki) at each start, so a restart makes a new root: restart tsa and augmenter with
-    # it, and run scripts/dev-secrets.sh again. The service reads the files there (.env-example). PKI_USER makes the
+    # it, and run openbao-init again to certify the sealing key under the new root. The service reads the files there (.env-example). PKI_USER makes the
     # files the host user's on Linux.
     image: gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
     user: "${PKI_USER:-0:0}"
