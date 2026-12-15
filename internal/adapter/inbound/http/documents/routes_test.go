@@ -24,25 +24,33 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
+// builtPhase is the latest release phase the module's routes belong to.
+const builtPhase = 2
+
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
-	r, err := web.NewRouter(web.Config{
-		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
-		AppEnv: "dev", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
-		Routes: routes,
-	})
-	require.NoError(t, err, "every route is an operation of api/openapi.yaml")
-	registered := map[string]bool{}
-	for _, rt := range r.Routes() {
-		registered[rt.Method+" "+rt.Path] = true
-	}
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
 	require.NoError(t, err)
-	for _, rt := range routes.User {
-		assert.True(t, registered[rt.Method+" "+web.UserPrefix+rt.Path], rt.Path)
-		method, path, _ := strings.Cut(web.SpecOperation(web.UserPrefix, rt), " ")
-		fresh, _ := doc.Paths.Find(path).GetOperation(method).Extensions["x-fresh-auth"].(bool)
-		assert.Equal(t, fresh, rt.FreshAuth, path)
+	for _, phase := range []int{config.DeployedPhase, builtPhase} {
+		r, err := web.NewRouter(web.Config{
+			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),
+			Routes: routes,
+		})
+		require.NoError(t, err, "every route is an operation of api/openapi.yaml")
+		registered := map[string]bool{}
+		for _, rt := range r.Routes() {
+			registered[rt.Method+" "+rt.Path] = true
+		}
+		for _, rt := range routes.User {
+			assert.Equal(t, rt.Phase <= phase, registered[rt.Method+" "+web.UserPrefix+rt.Path], "phase %d: %s", phase, rt.Path)
+			method, path, _ := strings.Cut(web.SpecOperation(web.UserPrefix, rt), " ")
+			fresh, _ := doc.Paths.Find(path).GetOperation(method).Extensions["x-fresh-auth"].(bool)
+			assert.Equal(t, fresh, rt.FreshAuth, path)
+		}
+		for _, rt := range routes.Internal {
+			assert.Equal(t, rt.Phase <= phase, registered[rt.Method+" "+web.InternalPrefix+rt.Path], "phase %d: %s", phase, rt.Path)
+		}
 	}
 }
 
@@ -60,7 +68,7 @@ func serveRefusals(t *testing.T, rows []refusal) {
 	t.Helper()
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
-		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		AppEnv: "test", DeployedPhase: builtPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
 		Routes: Routes(Services{}),
 	})
 	require.NoError(t, err)

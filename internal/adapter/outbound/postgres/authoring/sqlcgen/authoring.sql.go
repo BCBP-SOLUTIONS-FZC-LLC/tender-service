@@ -1888,6 +1888,34 @@ func (q *Queries) GetGenerationCitation(ctx context.Context, arg GetGenerationCi
 	return i, err
 }
 
+const getLibraryPromotionEntry = `-- name: GetLibraryPromotionEntry :one
+SELECT occurred_at, payload
+FROM evidence_log
+WHERE tenant_id = $1 AND chain_key = $2 AND entry_type = 'LibraryPromotionRecorded'
+  AND payload->>'content_version_id' = $3::text
+ORDER BY seq
+LIMIT 1
+`
+
+type GetLibraryPromotionEntryParams struct {
+	TenantID         uuid.UUID `db:"tenant_id"`
+	ChainKey         uuid.UUID `db:"chain_key"`
+	ContentVersionID string    `db:"content_version_id"`
+}
+
+type GetLibraryPromotionEntryRow struct {
+	OccurredAt time.Time       `db:"occurred_at"`
+	Payload    json.RawMessage `db:"payload"`
+}
+
+// The entry that records a content version's promotion to the library, in the Tender's chain (LLD §7.6.9 step 8).
+func (q *Queries) GetLibraryPromotionEntry(ctx context.Context, arg GetLibraryPromotionEntryParams) (GetLibraryPromotionEntryRow, error) {
+	row := q.db.QueryRow(ctx, getLibraryPromotionEntry, arg.TenantID, arg.ChainKey, arg.ContentVersionID)
+	var i GetLibraryPromotionEntryRow
+	err := row.Scan(&i.OccurredAt, &i.Payload)
+	return i, err
+}
+
 const getLiveArtifactOfDeliverable = `-- name: GetLiveArtifactOfDeliverable :one
 SELECT id, state, rendered_hash, created_at FROM artifact
 WHERE tenant_id = $1 AND deliverable_id = $2 AND state <> 'voided'

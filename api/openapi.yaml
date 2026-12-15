@@ -5090,6 +5090,12 @@ components:
           format: date
           nullable: true
           description: The review date set when there is no validity end.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 50000
+          description: Replaces the content text in the new library answer. Required to promote from a closed restricted
+            Tender, where only a Tender Admin may promote, and refused for any other Tender.
       description: Request body of `POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions/{version_id}/library-promotion`.
     LiveStage:
       type: object
@@ -15757,15 +15763,20 @@ paths:
       - Sections
       summary: Library promotion
       description: Promote an approved content version to an `approved_answer` in the Company Records
-        Service's content library. Refused on a restricted Tender.
+        Service's content library. Refused on an open restricted Tender. A closed restricted Tender is promoted by a
+        Tender Admin with `text`, which the library answer carries instead of the content.
       operationId: promoteToLibrary
       x-error-codes:
+        '400':
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
         - ROLE_INSUFFICIENT
         '404':
         - CONTENT_VERSION_NOT_FOUND
+        - SECTION_NOT_FOUND
+        - TENDER_NOT_FOUND
         '409':
         - CONTENT_NOT_APPROVED
         - IDEMPOTENCY_KEY_IN_FLIGHT
@@ -15805,6 +15816,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LibraryPromotion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

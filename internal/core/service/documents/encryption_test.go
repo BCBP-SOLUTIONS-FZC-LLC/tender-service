@@ -103,3 +103,59 @@ func TestEncryptionReportsABacklogForAFullBatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, raised, "a short claim leaves none")
 }
+
+func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing.T) {
+	purpose := func(p string) *string { return &p }
+	tenant, tender := uuid.New(), uuid.New()
+	wrapped := "vault:v1:k"
+	version := func(p *string, tenderID *uuid.UUID, archive *string) documents.Version {
+		return documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: tenderID, TenantLevel: tenderID == nil, TenantPurpose: p,
+			WrappedDataKey: &wrapped, ArchiveExpansion: archive, ObjectKey: "k"}
+	}
+	pending := "pending"
+	libraryDup := version(purpose(documents.PurposeLibraryItem), nil, nil)
+	tests := []struct {
+		name       string
+		done       documents.Version
+		dup        *documents.Version
+		wantEvents int
+	}{
+		{"a library_item version", version(purpose(documents.PurposeLibraryItem), nil, nil), nil, 1},
+		{"a vendor_prequalification version", version(purpose(documents.PurposeVendorPrequalification), nil, nil), nil, 0},
+		{"a library_item version and its duplicate", version(purpose(documents.PurposeLibraryItem), nil, nil), &libraryDup, 2},
+		{"a version of a Tender", version(nil, &tender, nil), nil, 1},
+		{"an archive of a Tender", version(nil, &tender, &pending), nil, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store, tx, out, tenders := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockOutbox(ctrl), lifecyclemocks.NewMockTenderAccess(ctrl)
+			tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+			if tt.done.TenderID != nil {
+				tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{}, nil)
+			}
+			var dups []documents.Version
+			if tt.dup != nil {
+				dups = append(dups, *tt.dup)
+			}
+			store.EXPECT().CompleteEncryption(gomock.Any(), tenant, tt.done.ID, "up", "ov", 1).Return(tt.done, dups, nil)
+			if tt.wantEvents > 0 {
+				out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+					require.Len(t, evs, tt.wantEvents)
+					for _, ev := range evs {
+						assert.Equal(t, documents.EventDocumentVersionReceived, ev.Type)
+						if tt.done.TenderID == nil {
+							assert.Equal(t, tenant, ev.OrderingKey, "a tenant-level version is ordered by the tenant")
+							assert.NotContains(t, ev.Payload, "tender_id")
+						}
+					}
+					return nil
+				})
+			}
+			e := NewEncryption(EncryptionConfig{}, tx, store, tenders, nil, nil, out, nil, nil)
+
+			require.NoError(t, e.finish(context.Background(), tt.done, "up", "ov", 1))
+		})
+	}
+}

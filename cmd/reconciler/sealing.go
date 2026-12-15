@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/companyrecords"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
@@ -126,9 +127,16 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
 	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg, m)
 	authStore := pgauth.NewStore(pool)
+	cr := cfg.Peers["COMPANY_RECORDS"]
+	objects, err := storage.Objects(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
 	handoff := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
-		Profiles: extraction.Profiles(cfg, cache, m),
+		Profiles: extraction.Profiles(cfg, cache, m), Objects: objects, Crypto: storage.Transit(cfg, m), Promotions: authStore,
+		Promoter: companyrecords.New(peer.New("company-records", cr.BaseURL, nil, peer.WithMetrics(m)), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")),
+		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease,
 	})
 	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Roles: handoff, Cited: pgdoc.NewStore(pool), Engine: client,
@@ -152,7 +160,7 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
 	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
-		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Repair(handoff, svcauth.ResultLibraryPromotion).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
 		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})

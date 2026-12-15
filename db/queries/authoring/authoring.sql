@@ -971,3 +971,12 @@ WHERE cv.tenant_id = sqlc.arg(tenant_id) AND cv.cited_document_version_ids @> AR
 DELETE FROM generation_citation
 WHERE generation_id IN (
   SELECT generation_id FROM generation_citation WHERE expires_at <= now() LIMIT sqlc.arg(batch_limit));
+
+-- name: GetLibraryPromotionEntry :one
+-- The entry that records a content version's promotion to the library, in the Tender's chain (LLD §7.6.9 step 8).
+SELECT occurred_at, payload
+FROM evidence_log
+WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND entry_type = 'LibraryPromotionRecorded'
+  AND payload->>'content_version_id' = sqlc.arg(content_version_id)::text
+ORDER BY seq
+LIMIT 1;

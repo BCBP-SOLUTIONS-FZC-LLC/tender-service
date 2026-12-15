@@ -1,0 +1,21 @@
+{
+  "mappings": [
+    {
+      "name": "company-records: a promoted approved answer is created",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/company-records/api/v1/internal/tenants/[0-9a-f-]{36}/library/items",
+        "headers": { "Idempotency-Key": { "matches": ".+" } }
+      },
+      "response": {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "item_id": "0198c0a2-0000-7000-8000-0000000000e1",
+          "version_id": "0198c0a2-0000-7000-8000-0000000000e2",
+          "version_no": 1
+        }
+      }
+    }
+  ]
+}

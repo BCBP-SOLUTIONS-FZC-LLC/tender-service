@@ -17,6 +17,31 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(hando
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
+-- name: InsertTenantDocumentVersion :one
+-- A tenant-level version, uploaded for a library item or a vendor's prequalification (LLD §7.2.21 step 3). The id is
+-- the upload id. A duplicate carries its original's object and key, as a Tender's duplicate does.
+INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
+                              content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
+                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
+        sqlc.narg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
+        sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id),
+        sqlc.narg(wrapped_data_key), sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(announced_at))
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
+
+-- name: FindLiveTenantOriginalByHash :one
+-- Duplicate arrival test among the tenant-level versions of one tenant (document_tenant_hash_uq).
+SELECT * FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tenant_level AND content_hash = sqlc.arg(content_hash)
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+
+-- name: GetTenantDocumentVersion :one
+-- The mesh-only read of the Company Records Service (LLD §7.2.21 step 8). Only a tenant-level version that is not purged.
+SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL)::boolean AS deleted, received_at
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;
+
 -- name: GetDocumentVersion :one
 SELECT * FROM document_version WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
@@ -330,11 +355,12 @@ UPDATE document_version SET encryption_next_part = sqlc.arg(next_part)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
 
 -- name: CompleteEncryption :one
--- announced_at marks the versions the job announces: those of a Tender that are live and not archives (§7.2.19 step 6).
+-- announced_at marks the versions the job announces: those of a Tender and the library_item versions of the tenant that are live
+-- and not archives (§7.2.19 step 6).
 UPDATE document_version SET object_version_id = sqlc.arg(object_version_id), wrapped_data_key = encryption_wrapped_key_pending,
   data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
   encryption_wrapped_key_pending = NULL, encryption_attempts = 0,
-  announced_at = CASE WHEN tender_id IS NOT NULL AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
+  announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id)
 RETURNING *;
 
@@ -342,7 +368,7 @@ RETURNING *;
 -- Each duplicate that names the version takes its object and key (§7.2.19 step 5).
 UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_data_key = o.wrapped_data_key,
   data_key_version = o.data_key_version, encrypted_at = o.encrypted_at,
-  announced_at = CASE WHEN d.tender_id IS NOT NULL AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
+  announced_at = CASE WHEN (d.tender_id IS NOT NULL OR d.tenant_purpose = 'library_item') AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
 WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
   AND d.wrapped_data_key IS NULL

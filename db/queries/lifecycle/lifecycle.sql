@@ -563,23 +563,6 @@ LIMIT sqlc.arg(page_size);
 UPDATE document_version SET cited = true
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited;
 
--- name: InsertTenantDocumentVersion :one
--- A tenant-level version, uploaded for a library item or a vendor's prequalification. The id is the upload id.
-INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
-                              content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
-        sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
-        sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id))
-ON CONFLICT (id) DO NOTHING
-RETURNING *;
-
--- name: GetTenantDocumentVersion :one
--- The mesh-only read of the Company Records Service. Only a tenant-level version that is not purged.
-SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL) AS deleted, received_at
-FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;
-
 -- name: CountPendingEngineCalls :one
 SELECT count(*) AS pending FROM stage
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)

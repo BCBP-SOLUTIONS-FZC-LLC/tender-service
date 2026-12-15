@@ -134,3 +134,73 @@ func (mr *MockStoreMockRecorder) Versions(ctx, tenantID, tenderID, documentID, a
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Versions", reflect.TypeOf((*MockStore)(nil).Versions), ctx, tenantID, tenderID, documentID, afterVersionNo, limit)
 }
+
+// MockTenantStore is a mock of TenantStore interface.
+type MockTenantStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockTenantStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockTenantStoreMockRecorder is the mock recorder for MockTenantStore.
+type MockTenantStoreMockRecorder struct {
+	mock *MockTenantStore
+}
+
+// NewMockTenantStore creates a new mock instance.
+func NewMockTenantStore(ctrl *gomock.Controller) *MockTenantStore {
+	mock := &MockTenantStore{ctrl: ctrl}
+	mock.recorder = &MockTenantStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTenantStore) EXPECT() *MockTenantStoreMockRecorder {
+	return m.recorder
+}
+
+// InsertTenant mocks base method.
+func (m *MockTenantStore) InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertTenant", ctx, v)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// InsertTenant indicates an expected call of InsertTenant.
+func (mr *MockTenantStoreMockRecorder) InsertTenant(ctx, v any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertTenant", reflect.TypeOf((*MockTenantStore)(nil).InsertTenant), ctx, v)
+}
+
+// LiveTenantOriginal mocks base method.
+func (m *MockTenantStore) LiveTenantOriginal(ctx context.Context, tenantID uuid.UUID, hash string) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveTenantOriginal", ctx, tenantID, hash)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveTenantOriginal indicates an expected call of LiveTenantOriginal.
+func (mr *MockTenantStoreMockRecorder) LiveTenantOriginal(ctx, tenantID, hash any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveTenantOriginal", reflect.TypeOf((*MockTenantStore)(nil).LiveTenantOriginal), ctx, tenantID, hash)
+}
+
+// TenantView mocks base method.
+func (m *MockTenantStore) TenantView(ctx context.Context, tenantID, versionID uuid.UUID) (documents.TenantView, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenantView", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.TenantView)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenantView indicates an expected call of TenantView.
+func (mr *MockTenantStoreMockRecorder) TenantView(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenantView", reflect.TypeOf((*MockTenantStore)(nil).TenantView), ctx, tenantID, versionID)
+}

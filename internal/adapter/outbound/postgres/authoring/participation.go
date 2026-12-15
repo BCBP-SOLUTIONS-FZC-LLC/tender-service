@@ -232,3 +232,27 @@ func (s *Store) OutcomeRow(ctx context.Context, tenantID, outcomeID uuid.UUID) (
 	})
 	return outcome(r), err
 }
+
+// PromotedItem reads the LibraryPromotionRecorded entry of a content version in the Tender's chain (§7.6.9 step 8).
+func (s *Store) PromotedItem(ctx context.Context, tenantID, tenderID, contentVersionID uuid.UUID) (portauth.PromotedItem, error) {
+	var row sqlcgen.GetLibraryPromotionEntryRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetLibraryPromotionEntry(ctx, sqlcgen.GetLibraryPromotionEntryParams{
+			TenantID: tenantID, ChainKey: tenderID, ContentVersionID: contentVersionID.String(),
+		})
+		return e
+	})
+	if err != nil {
+		return portauth.PromotedItem{}, err
+	}
+	var p struct {
+		ItemID    uuid.UUID `json:"library_item_id"`
+		VersionID uuid.UUID `json:"library_item_version_id"`
+		VersionNo int       `json:"library_item_version_no"`
+	}
+	if err := json.Unmarshal(row.Payload, &p); err != nil {
+		return portauth.PromotedItem{}, err
+	}
+	return portauth.PromotedItem{LibraryItem: portauth.LibraryItem{ItemID: p.ItemID, VersionID: p.VersionID, VersionNo: p.VersionNo}, PromotedAt: row.OccurredAt}, nil
+}

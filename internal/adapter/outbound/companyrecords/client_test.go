@@ -2,6 +2,7 @@ package companyrecords
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 )
 
 func serve(t *testing.T, status int, body string, seen *[]*http.Request) *Client {
@@ -77,4 +80,147 @@ func TestRecordsPageFailures(t *testing.T) {
 
 	_, err = serve(t, http.StatusOK, `{"items":["not an object"]}`, &seen).RecordsPage(context.Background(), uuid.New(), "")
 	assert.Error(t, err, "an item that is not a JSON object fails the page")
+}
+
+func promoteServer(t *testing.T, answers []func(w http.ResponseWriter), seen *[]*http.Request, bodies *[]map[string]any) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		*seen, *bodies = append(*seen, r), append(*bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		answers[min(len(*seen), len(answers))-1](w)
+	}))
+	t.Cleanup(srv.Close)
+	return New(peer.New("company_records", srv.URL, nil), 5*time.Second).WithWriteTimeout(time.Second)
+}
+
+func answer(status int, body string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func TestPromote(t *testing.T) {
+	tenant, source, tender, user, dept := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	item, version := uuid.New(), uuid.New()
+	until := "2027-06-30"
+	call := portauth.LibraryPromotionCall{Title: "Safety", Text: "We comply.", OwningDepartmentID: dept, ValidUntil: &until,
+		SourceContentVersionID: source, SourceTenderID: tender, RequestedByUserID: user}
+	created := `{"item_id":"` + item.String() + `","version_id":"` + version.String() + `","version_no":1}`
+	want := portauth.LibraryItem{ItemID: item, VersionID: version, VersionNo: 1}
+
+	for _, status := range []int{http.StatusCreated, http.StatusOK} {
+		t.Run("an answer of "+http.StatusText(status)+" is the item", func(t *testing.T) {
+			var seen []*http.Request
+			var bodies []map[string]any
+			c := promoteServer(t, []func(http.ResponseWriter){answer(status, created)}, &seen, &bodies)
+
+			got, err := c.Promote(context.Background(), tenant, "promotion-"+source.String(), call)
+
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			require.Len(t, seen, 1)
+			assert.Equal(t, http.MethodPost, seen[0].Method)
+			assert.Equal(t, "/api/v1/internal/tenants/"+tenant.String()+"/library/items", seen[0].URL.Path)
+			assert.Equal(t, "promotion-"+source.String(), seen[0].Header.Get("Idempotency-Key"))
+			assert.Equal(t, "iam-system", seen[0].Header.Get("x-user-id"))
+			assert.Equal(t, tenant.String(), seen[0].Header.Get("x-tenant-id"))
+			assert.Equal(t, "approved_answer", bodies[0]["kind"])
+			assert.Equal(t, "We comply.", bodies[0]["text"])
+			assert.Equal(t, source.String(), bodies[0]["source_content_version_id"])
+			assert.Equal(t, until, bodies[0]["valid_until"])
+			assert.NotContains(t, bodies[0], "review_by")
+		})
+	}
+
+	t.Run("a review-by date is sent instead of a validity end", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusCreated, created)}, &seen, &bodies)
+		review := "2027-01-31"
+		reviewCall := call
+		reviewCall.ValidUntil, reviewCall.ReviewBy = nil, &review
+
+		_, err := c.Promote(context.Background(), tenant, "k", reviewCall)
+
+		require.NoError(t, err)
+		assert.Equal(t, review, bodies[0]["review_by"])
+		assert.NotContains(t, bodies[0], "valid_until")
+	})
+
+	t.Run("one retry with the same key follows an unavailable answer", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusServiceUnavailable, `{}`), answer(http.StatusCreated, created)}, &seen, &bodies)
+
+		got, err := c.Promote(context.Background(), tenant, "k1", call)
+
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.Len(t, seen, 2)
+		assert.Equal(t, "k1", seen[0].Header.Get("Idempotency-Key"))
+		assert.Equal(t, "k1", seen[1].Header.Get("Idempotency-Key"))
+	})
+
+	t.Run("two unavailable answers are COMPANY_RECORDS_UNAVAILABLE after exactly two calls", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusServiceUnavailable, `{}`)}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
+		assert.Len(t, seen, 2)
+	})
+
+	t.Run("a refused connection is COMPANY_RECORDS_UNAVAILABLE", func(t *testing.T) {
+		c := New(peer.New("company_records", "http://127.0.0.1:1", nil), time.Second).WithWriteTimeout(time.Second)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
+	})
+
+	t.Run("a validity refusal keeps its code and is not retried", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, `{"errorCode":"LIBRARY_VALIDITY_REQUIRED"}`)}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.LibraryValidityRequired, e.Code)
+		assert.Len(t, seen, 1)
+	})
+
+	t.Run("a refusal no mapping covers is an internal error", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusForbidden, `{"errorCode":"CALLER_NOT_ADMITTED"}`)}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.InternalError, e.Code)
+	})
+
+	t.Run("an answer that is not the item is an internal error", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusCreated, `not json`)}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.InternalError, e.Code)
+	})
 }

@@ -91,6 +91,71 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 	return version(row), true, nil
 }
 
+// liveTenantOriginalIndex is the unique index of one live tenant-level original of identical bytes per tenant.
+const liveTenantOriginalIndex = "document_tenant_hash_uq"
+
+// InsertTenant records a tenant-level version. A repeated upload id inserts nothing and reports false.
+func (s *Store) InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
+	conf, err := pg.Numeric(ptr(strconv.FormatFloat(v.RoleConfidence, 'f', 3, 64)))
+	if err != nil {
+		return v, false, err
+	}
+	p := sqlcgen.InsertTenantDocumentVersionParams{
+		ID: v.ID, TenantID: v.TenantID, TenantPurpose: pg.Text(v.TenantPurpose), DocumentID: v.DocumentID, ObjectKey: v.ObjectKey,
+		ObjectVersionID: pg.Text(v.ObjectVersionID), ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType,
+		ReceivedAt: v.ReceivedAt, DocumentRole: v.Role, RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf,
+		Name: pg.Text(v.Name), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
+		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
+	}
+	if v.DataKeyVersion != nil {
+		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
+	}
+	var row sqlcgen.DocumentVersion
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.InsertTenantDocumentVersion(ctx, p)
+		return e
+	})
+	switch {
+	case errors.Is(err, pgcommon.ErrNoRows):
+		return v, false, nil
+	case pgcommon.IsUniqueViolation(err) && pgcommon.ConstraintName(err) == liveTenantOriginalIndex:
+		return v, false, documents.ErrOriginalExists
+	case err != nil:
+		return v, false, err
+	}
+	return version(row), true, nil
+}
+
+func (s *Store) LiveTenantOriginal(ctx context.Context, tenantID uuid.UUID, hash string) (documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.FindLiveTenantOriginalByHash(ctx, sqlcgen.FindLiveTenantOriginalByHashParams{TenantID: tenantID, ContentHash: hash})
+		return e
+	})
+	return one(row, err)
+}
+
+func (s *Store) TenantView(ctx context.Context, tenantID, versionID uuid.UUID) (documents.TenantView, error) {
+	var row sqlcgen.GetTenantDocumentVersionRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetTenantDocumentVersion(ctx, sqlcgen.GetTenantDocumentVersionParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return documents.TenantView{}, documents.ErrNotFound
+	}
+	if err != nil {
+		return documents.TenantView{}, err
+	}
+	return documents.TenantView{
+		ID: row.ID, Purpose: row.TenantPurpose.String, Name: pg.FromText(row.Name), MediaType: row.MediaType, SizeBytes: row.SizeBytes,
+		ContentHash: row.ContentHash, IngestState: documents.IngestState(row.IngestState), Deleted: row.Deleted, ReceivedAt: row.ReceivedAt,
+	}, nil
+}
+
 func (s *Store) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
 	var row sqlcgen.DocumentVersion
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -221,7 +286,7 @@ func many(rows []sqlcgen.DocumentVersion) []documents.Version {
 func version(r sqlcgen.DocumentVersion) documents.Version {
 	v := documents.Version{
 		ID: r.ID, TenantID: r.TenantID, TenderID: pg.FromUUID(r.TenderID), HandoverID: pg.FromUUID(r.HandoverID),
-		DocumentID: r.DocumentID, VersionNo: int(r.VersionNo), ArchiveVersionID: pg.FromUUID(r.ArchiveVersionID),
+		TenantLevel: r.TenantLevel, TenantPurpose: pg.FromText(r.TenantPurpose), DocumentID: r.DocumentID, VersionNo: int(r.VersionNo), ArchiveVersionID: pg.FromUUID(r.ArchiveVersionID),
 		PackageID: pg.FromUUID(r.PackageID), PartnerID: pg.FromUUID(r.PartnerID), VendorID: pg.FromUUID(r.VendorID), ObjectKey: r.ObjectKey,
 		ObjectVersionID: pg.FromText(r.ObjectVersionID), WrappedDataKey: pg.FromText(r.WrappedDataKey),
 		EncryptedAt: pg.FromTimestamp(r.EncryptedAt), AnnouncedAt: pg.FromTimestamp(r.AnnouncedAt), ContentHash: r.ContentHash, SizeBytes: r.SizeBytes, MediaType: r.MediaType,

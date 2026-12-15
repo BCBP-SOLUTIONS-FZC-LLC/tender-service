@@ -30,6 +30,7 @@ type Services struct {
 	Extractions *svcdoc.Extractions
 	Addenda     *svcdoc.Addenda
 	Log         errorLogger
+	Callers     Callers
 	// DeployedPhase gates the vendor-offer fields of a recording.
 	DeployedPhase int
 }
@@ -50,7 +51,7 @@ func Routes(s Services) web.Routes {
 	h := &handlers{docs: s.Documents, log: s.Log, phase: s.DeployedPhase}
 	base := "/tenders/:tender_id/documents"
 	version := base + "/:document_id/versions/:version_id"
-	return web.Routes{User: append(versionRoutes(s), []web.Route{
+	return web.Join(web.Routes{User: append(versionRoutes(s), []web.Route{
 		{Method: http.MethodPost, Path: base + "/upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.uploadURLs}},
 		{Method: http.MethodPost, Path: base + "/archive-upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.archiveURL}},
 		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.record}},
@@ -58,7 +59,7 @@ func Routes(s Services) web.Routes {
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes()).Plus((&keyHandlers{keys: s.Keys, extractions: s.Extractions}).routes()).
-		Plus((&addendumHandlers{addenda: s.Addenda}).routes())
+		Plus((&addendumHandlers{addenda: s.Addenda}).routes()), (&tenantHandlers{docs: s.Documents}).routes(s.Callers))
 }
 
 type uploadJSON struct {
@@ -105,20 +106,28 @@ func (h *handlers) uploadURLs(c *gin.Context) {
 	if !ok {
 		return
 	}
+	files, err := parseFiles(body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	slots, err := h.docs.UploadURLs(c.Request.Context(), web.Caller(c), tid, files, false)
+	respondSlots(c, slots, err)
+}
+
+// parseFiles reads the files of an UploadUrlRequest and checks each against the OpenAPI schema.
+func parseFiles(body []byte) ([]documents.Upload, error) {
 	var req struct {
 		Files []uploadJSON `json:"files"`
 	}
 	if err := web.DecodeJSON(body, &req); err != nil {
-		web.AbortWithError(c, err)
-		return
+		return nil, err
 	}
 	if len(req.Files) == 0 {
-		web.AbortWithError(c, web.Validation("files", "is required"))
-		return
+		return nil, web.Validation("files", "is required")
 	}
 	if len(req.Files) > documents.MaxBatch {
-		web.AbortWithError(c, errcode.New(errcode.UploadBatchTooLarge, ""))
-		return
+		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
 	files := make([]documents.Upload, len(req.Files))
 	var bad []*errcode.FieldError
@@ -127,11 +136,9 @@ func (h *handlers) uploadURLs(c *gin.Context) {
 		files[i], bad = u, append(bad, fe...)
 	}
 	if err := web.Fields(bad...); err != nil {
-		web.AbortWithError(c, err)
-		return
+		return nil, err
 	}
-	slots, err := h.docs.UploadURLs(c.Request.Context(), web.Caller(c), tid, files, false)
-	respondSlots(c, slots, err)
+	return files, nil
 }
 
 func (h *handlers) archiveURL(c *gin.Context) {

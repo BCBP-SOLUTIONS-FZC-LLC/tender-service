@@ -4024,7 +4024,7 @@ components:
         tender_id:
           type: string
           format: uuid
-          description: Id of the Tender.
+          description: Id of the Tender. Absent for a tenant-level version.
         document_id:
           type: string
           format: uuid

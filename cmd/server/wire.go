@@ -17,6 +17,7 @@ import (
 	procurementhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/procurement"
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/companyrecords"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
@@ -117,7 +118,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	authStore := pgauth.NewStore(pool)
 	lifecycle.Reporting = svclc.NewReporting(tx, store, authStore, pgcomm.NewStore(pool))
-	gen, tok := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"]
+	gen, tok, cr := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"], cfg.Peers["COMPANY_RECORDS"]
 	counter, _ := cache.(port.Counter)
 	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
 	stages.WithArtifacts(artifacts)
@@ -131,7 +132,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
 			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
 			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
-			Keys: docs.Keys, Terms: docs.Keys, Metrics: m, Log: logger,
+			Keys: docs.Keys, Terms: docs.Keys, Metrics: m, Log: logger, Promotions: authStore,
+			Promoter:     companyrecords.New(peer.New("company-records", cr.BaseURL, nil, withM), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")),
 			Generation:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
 			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
 			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
@@ -244,7 +246,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	partners := svccomm.NewPartners(svccomm.PartnerDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
 	})
-	docs.Documents.WithOffers(packages).WithPartners(partners)
+	docs.Documents.WithOffers(packages).WithPartners(partners).WithTenantDocuments(docStore, depts)
+	docs.Callers = documentshttp.Callers{CompanyRecords: cfg.Callers.CompanyRecords}
 	docs.DeployedPhase = config.DeployedPhase
 	submissionDeps := svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,

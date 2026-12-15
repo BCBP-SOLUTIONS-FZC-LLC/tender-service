@@ -203,7 +203,12 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		}
 		var events []port.Event
 		for _, d := range append([]documents.Version{done}, dups...) {
-			if d.TenderID != nil && d.ArchiveExpansion == nil && d.DeletedAt == nil {
+			switch {
+			case !d.Announceable():
+			case d.TenderID == nil:
+				// A tenant-level library_item version is announced with no Tender (§7.2.19 step 6).
+				events = append(events, TenantReceivedEvent(d))
+			default:
 				recorded = append(recorded, d.ReceivedAt)
 				events = append(events, port.Event{
 					Type: documents.EventDocumentVersionReceived, TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),

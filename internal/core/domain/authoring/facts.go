@@ -23,6 +23,7 @@ const (
 	EntryCommentReopened    = "CommentReopened"
 	EntryReviewForced       = "ReviewForced"
 	EntryProfileMoved       = "DeliverableProfileMoved"
+	EntryLibraryPromotion   = "LibraryPromotionRecorded"
 )
 
 // Causes of DeliverableMoved (§7.3.27).
@@ -43,6 +44,8 @@ const (
 )
 
 func init() {
+	evidence.RegisterShape(EntryLibraryPromotion, "content_version_id", "section_id", "library_item_id", "library_item_version_id",
+		"library_item_version_no", "text_replaced", "text_sha256")
 	evidence.RegisterShape(EntryReviewRecorded, "id", "tenant_id", "section_id", "content_version_id", "tier", "approved",
 		"actor_subject_id", "return_target_node_key", "created_at", "comment_ids", "section_state", "tier_reached")
 	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",

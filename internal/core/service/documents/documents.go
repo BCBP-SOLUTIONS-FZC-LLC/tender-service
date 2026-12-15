@@ -45,6 +45,8 @@ type Documents struct {
 	cfg      Config
 	tenders  portlc.TenderAccess
 	store    portdoc.Store
+	tenant   portdoc.TenantStore
+	sysDepts port.SystemDepartments
 	objects  port.ObjectStore
 	profiles port.ProfileSource
 	evidence port.EvidenceLog
@@ -133,6 +135,16 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 	if _, err := s.openTender(ctx, id, tenderID); err != nil {
 		return nil, err
 	}
+	return s.mintSlots(ctx, id, files, archive, func(hash string) (documents.Version, error) {
+		return s.store.LiveOriginal(ctx, id.TenantID, tenderID, hash)
+	})
+}
+
+// mintSlots checks the batch and mints one staging slot per file; original finds the live original of a file's bytes
+// in the scope of the upload (§7.2.1 steps 3 to 5, §7.2.21 step 2).
+func (s *Documents) mintSlots(ctx context.Context, id identity.Identity, files []documents.Upload, archive bool,
+	original func(hash string) (documents.Version, error),
+) ([]documents.Slot, error) {
 	if len(files) > documents.MaxBatch {
 		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
@@ -152,7 +164,7 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 			return nil, err
 		}
 		slots[i] = documents.Slot{ClientFileID: f.ClientFileID, UploadID: vid, URL: put.URL, Headers: put.Headers, ExpiresAt: s.now().Add(presignTTL)}
-		if orig, err := s.store.LiveOriginal(ctx, id.TenantID, tenderID, f.SHA256); err == nil {
+		if orig, err := original(f.SHA256); err == nil {
 			slots[i].DuplicateOfID = &orig.ID
 		} else if !errors.Is(err, documents.ErrNotFound) {
 			return nil, err
@@ -223,7 +235,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	holders := s.tenders.Holders(ctx, tender, id.UserID)
 	var recorded []documents.Version
 	var dupObjects []string
-	_, replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		recorded, dupObjects = nil, nil
 		t, err := s.tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -293,14 +305,13 @@ func (s *Documents) prepareOffers(ctx context.Context, id identity.Identity, ten
 
 // local runs the recording transaction, again once when a concurrent recording of the same bytes took the live
 // original, so that the second version becomes a duplicate of the first (§7.2.2 step 6).
-func (s *Documents) local(ctx context.Context, tenantID uuid.UUID, key *write.Key, fn func(context.Context) (idempotency.Result, error)) (idempotency.Result, bool, error) {
-	var res idempotency.Result
+func (s *Documents) local(ctx context.Context, tenantID uuid.UUID, key *write.Key, fn func(context.Context) (idempotency.Result, error)) (bool, error) {
 	var replayed bool
 	err := rerunOnOriginal(func() (err error) {
-		res, replayed, err = s.writes.Local(ctx, tenantID, key, fn)
+		_, replayed, err = s.writes.Local(ctx, tenantID, key, fn)
 		return err
 	})
-	return res, replayed, err
+	return replayed, err
 }
 
 // rerunOnOriginal runs a recording transaction again once when it lost the live original to a concurrent recording.
@@ -366,8 +377,7 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 	dup := err == nil
 	switch {
 	case dup:
-		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
-		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		inherit(&v, orig)
 		if v.WrappedDataKey != nil && v.ArchiveExpansion == nil {
 			at := s.now()
 			v.AnnouncedAt = &at
@@ -422,6 +432,12 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		}
 	}
 	return out, dup, nil
+}
+
+// inherit gives a duplicate its original's object and the four encryption values (§7.2.19 step 5).
+func inherit(v *documents.Version, orig documents.Version) {
+	v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
+	v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
 }
 
 func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.Event {
@@ -632,11 +648,15 @@ func deref(s *string) string {
 }
 
 func receivedFacts(v documents.Version) map[string]any {
-	return map[string]any{
-		"document_version_id": v.ID, "document_id": v.DocumentID, "tender_id": v.TenderID, "version_no": v.VersionNo,
+	p := map[string]any{
+		"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo,
 		"content_hash": v.ContentHash, "size_bytes": v.SizeBytes, "media_type": v.MediaType, "document_role": v.Role,
 		"role_source": string(v.RoleSource), "name_sha256": evidence.HashText(nameOf(v)),
 	}
+	if v.TenderID != nil {
+		p["tender_id"] = v.TenderID
+	}
+	return p
 }
 
 func nameOf(v documents.Version) string {

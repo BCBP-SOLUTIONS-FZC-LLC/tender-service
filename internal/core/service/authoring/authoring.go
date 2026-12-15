@@ -73,6 +73,9 @@ type Deps struct {
 	FileMaxBytes int64
 	// Metrics counts the failures the module cannot answer; nil records nothing.
 	Metrics port.Metrics
+	// Promoter and Promotions serve the library promotion route of release phase 2 (§7.6.9); both are nil before it.
+	Promoter   portauth.LibraryPromoter
+	Promotions portauth.PromotionStore
 }
 
 // Authoring holds the module's write use cases (§7.3).

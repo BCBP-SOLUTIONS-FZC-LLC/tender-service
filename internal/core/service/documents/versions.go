@@ -644,8 +644,6 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		if err != nil {
 			return idempotency.Result{}, err
 		}
-		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
-		// Tenant-level documents arrive in release phase 2.
 		if !deleted {
 			if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
 				return idempotency.Result{}, err
@@ -653,6 +651,15 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		}
 		if err := s.appendText(ctx, id, entryID, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged), text); err != nil {
 			return idempotency.Result{}, err
+		}
+		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
+		if purged.HandedToIngestion() {
+			if err := s.outbox.Enqueue(ctx, port.Event{
+				Type: documents.EventDocumentPurged, TenantID: purged.TenantID, OrderingKey: purged.TenantID, Subject: purged.TenantID.String(),
+				Payload: documents.PurgedEvent(purged),
+			}); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
 	})
