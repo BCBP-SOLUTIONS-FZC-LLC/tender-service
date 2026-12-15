@@ -44,6 +44,7 @@ errors = []
 # (file, literal) pairs that look like a fixed port but are only compared, never bound or dialled.
 PORT_ALLOW = {
     ("cmd/internal/boot/boot_test.go", ":8080"): "asserts the address NewServer derives from its port argument",
+    ("test/e2e/main_e2e_test.go", "0.0.0.0:8081"): "the test PKI's listen address inside its own container; the host reaches it on a mapped port",
     ("test/e2e/harness_e2e_test.go", "http://localhost:4566/"): "the queue URL inside the Floci container, read by the AWS CLI run "
                                                                  "there; the host reaches Floci on a mapped port",
 }
