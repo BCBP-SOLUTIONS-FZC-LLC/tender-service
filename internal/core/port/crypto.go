@@ -61,6 +61,8 @@ type PDFSeal struct {
 type PDFSealed struct {
 	PDF        []byte
 	KeyVersion int
+	// TSAProfile is the timestamp authority profile that issued the signature's timestamp.
+	TSAProfile string
 	SealedAt   time.Time
 }
 

@@ -328,6 +328,7 @@ func reused(seal sealing.ArtifactSeal, meta map[string]string) (sealing.Artifact
 		return seal, errcode.Wrap(errcode.InternalError, "", errors.New("the sealed object has no readable key version, seal time or hash"))
 	}
 	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = meta[metaSealedHash], meta[metaSignature], version, sealedAt
+	_, seal.TSAProfile = sealFacts(meta)
 	if h := meta[metaEmbeddedHash]; h != "" {
 		seal.EmbeddedFileHash = &h
 	}
@@ -354,6 +355,7 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 	}
 	sum := sha256.Sum256(sealed.PDF)
 	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = hex.EncodeToString(sum[:]), r.imageHex, sealed.KeyVersion, sealed.SealedAt
+	seal.TSAProfile = sealed.TSAProfile
 	done := s.stage("data_key")
 	dataKey, wrapped, _, err := s.d.Keys.DataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
 	done()
@@ -364,7 +366,7 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 		metaTender: r.t.ID.String(), metaApprover: id.UserID.String(), metaRoles: strings.Join(id.Roles, ","), metaDepartments: departmentList(id),
 		metaTask: r.step.ID.String(), metaAuthTime: r.authTime.UTC().Format(time.RFC3339Nano), metaSignature: r.imageHex,
 		metaDepartment: r.d.OwningDepartmentID.String(), metaKeyVersion: strconv.Itoa(sealed.KeyVersion), metaWrappedKey: wrapped,
-		metaSealedHash: seal.Hash, metaSealedAt: sealed.SealedAt.UTC().Format(time.RFC3339Nano),
+		metaSealedHash: seal.Hash, metaSealedAt: sealed.SealedAt.UTC().Format(time.RFC3339Nano), metaTSAProfile: sealed.TSAProfile,
 	}
 	retain := sealed.SealedAt.AddDate(s.d.LockYears, 0, 0)
 	if native != nil {

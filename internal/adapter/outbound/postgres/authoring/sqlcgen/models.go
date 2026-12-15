@@ -2151,6 +2151,7 @@ type Artifact struct {
 	RecordVersion        int64              `db:"record_version"`
 	CreatedAt            time.Time          `db:"created_at"`
 	UpdatedAt            time.Time          `db:"updated_at"`
+	TsaProfile           string             `db:"tsa_profile"`
 }
 
 type AutomationRun struct {
@@ -2384,6 +2385,8 @@ type DecisionRecord struct {
 	RecordVersion        int64              `db:"record_version"`
 	CreatedAt            time.Time          `db:"created_at"`
 	UpdatedAt            time.Time          `db:"updated_at"`
+	SealVersion          int32              `db:"seal_version"`
+	TsaProfile           string             `db:"tsa_profile"`
 }
 
 type Deliverable struct {
@@ -2963,6 +2966,8 @@ type SubmissionRecord struct {
 	SealedAt               time.Time         `db:"sealed_at"`
 	Source                 string            `db:"source"`
 	CreatedAt              time.Time         `db:"created_at"`
+	SealVersion            int32             `db:"seal_version"`
+	TsaProfile             string            `db:"tsa_profile"`
 }
 
 type TenantDeparture struct {

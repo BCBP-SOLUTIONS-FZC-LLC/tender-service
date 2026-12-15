@@ -76,6 +76,10 @@ func TestRestoreObjectsRecreateLostSubmissionRecordsFromTheirSealedObjects(t *te
 		require.NoError(t, err)
 		originals[r.ID] = got
 	}
+	// The letter's object says it was sealed under another format and profile; the offer's object says nothing of either.
+	e.sealed.meta[letter.SealedObjectKey]["seal-version"], e.sealed.meta[letter.SealedObjectKey]["tsa-profile"] = "2", "public"
+	delete(e.sealed.meta[offer.SealedObjectKey], "seal-version")
+	delete(e.sealed.meta[offer.SealedObjectKey], "tsa-profile")
 	loseSubmissions(t, letter.ID, offer.ID)
 	job := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
 		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: subDataKeys{}, Evidence: pgevidence.NewLog(),
@@ -100,6 +104,13 @@ func TestRestoreObjectsRecreateLostSubmissionRecordsFromTheirSealedObjects(t *te
 		assert.Equal(t, want.SealedObjectKey, row.SealedObjectKey)
 		assert.Equal(t, want.SealedHash, row.SealedHash)
 		assert.Equal(t, want.SealKeyVersion, row.SealKeyVersion)
+		if id == letter.ID {
+			assert.Equal(t, 2, row.SealVersion, "the seal's format version comes back from the object's metadata")
+			assert.Equal(t, "public", row.TSAProfile, "and its timestamp authority profile")
+		} else {
+			assert.Equal(t, 1, row.SealVersion, "an object with no seal version is the first format")
+			assert.Equal(t, "platform", row.TSAProfile, "and the one profile")
+		}
 		assert.True(t, want.SealedAt.Equal(row.SealedAt), "sealed_at")
 		assert.Equal(t, want.Source, row.Source)
 		var entries int

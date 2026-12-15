@@ -234,6 +234,9 @@ func TestBidDecisionSealsAndActivatesTheTender(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, got.State, "a decision with no slot is sealed at creation (§7.4.2 step 14)")
 	require.NotNil(t, got.CanonicalHash)
 	assert.Equal(t, 3, *got.SealKeyVersion)
+	version, profile := sealColumns(t, "decision_record", got.ID)
+	assert.Equal(t, 1, version, "the seal's format version is stored")
+	assert.Equal(t, "platform", profile, "the seal's timestamp authority profile is stored")
 	assert.Equal(t, "Strong fit with our pipeline.", *got.Rationale)
 	assert.Equal(t, "active", tenderState(t, e.tender), "a sealed bid moves the Tender to Active (§7.4.5)")
 	var stageState string

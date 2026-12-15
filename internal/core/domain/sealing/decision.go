@@ -114,6 +114,9 @@ type Decision struct {
 	Seal            []byte
 	TimestampToken  []byte
 	SealKeyVersion  *int
+	// SealVersion and TSAProfile are the seal's format version and timestamp authority profile, set with the seal.
+	SealVersion     *int
+	TSAProfile      *string
 	SealedAt        *time.Time
 	StepTaskID      *uuid.UUID
 	StepCompletedAt *time.Time

@@ -42,6 +42,6 @@ func (s *Sealer) Record(ctx context.Context, tenantID uuid.UUID, v any) (sealing
 	if err != nil {
 		return sealing.Seal{}, err
 	}
-	return sealing.Seal{Canonical: canonical, Hash: hex.EncodeToString(digest[:]), Signature: sig, KeyVersion: version, Token: token,
-		SealedAt: at}, nil
+	return sealing.Seal{Version: 1, Canonical: canonical, Hash: hex.EncodeToString(digest[:]), Signature: sig, KeyVersion: version, Token: token,
+		TSAProfile: "platform", SealedAt: at}, nil
 }

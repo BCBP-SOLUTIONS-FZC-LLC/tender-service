@@ -133,9 +133,11 @@ type packageIssue struct {
 
 // stored is what the sealed object put leaves for the transaction.
 type stored struct {
-	hash       string
-	keyVersion int
-	sealedAt   time.Time
+	hash        string
+	keyVersion  int
+	sealVersion int
+	tsaProfile  string
+	sealedAt    time.Time
 }
 
 // Record checks a record, seals and stores it, and writes the record, its moves and its event in one transaction. A
@@ -727,6 +729,8 @@ type sealedObject struct {
 	Signature      []byte          `json:"signature"`
 	KeyVersion     int             `json:"key_version"`
 	TimestampToken []byte          `json:"timestamp_token"`
+	SealVersion    int             `json:"seal_version"`
+	TSAProfile     string          `json:"tsa_profile"`
 	SealedAt       time.Time       `json:"sealed_at"`
 }
 
@@ -744,7 +748,7 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 		return stored{}, err
 	}
 	body, err := json.Marshal(sealedObject{Record: seal.Canonical, RecordSHA256: seal.Hash, Signature: seal.Signature, KeyVersion: seal.KeyVersion,
-		TimestampToken: seal.Token, SealedAt: seal.SealedAt.UTC()})
+		TimestampToken: seal.Token, SealVersion: seal.Version, TSAProfile: seal.TSAProfile, SealedAt: seal.SealedAt.UTC()})
 	if err != nil {
 		return stored{}, err
 	}
@@ -759,7 +763,8 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 	plainSum, storedSum := sha256.Sum256(body), sha256.Sum256(ciphertext)
 	plainHash := hex.EncodeToString(plainSum[:])
 	meta := map[string]string{metaWrappedKey: wrapped, metaTender: p.tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
-		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:])}
+		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:]),
+		metaSealVersion: strconv.Itoa(seal.Version), metaTSAProfile: seal.TSAProfile}
 	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	err = s.d.Sealed.PutSealed(ctx, p.objectKey, ciphertext, retain, meta)
 	if err != nil && !errors.Is(err, port.ErrObjectExists) {
@@ -772,7 +777,7 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 		out, _, rerr := s.reuse(ctx, p.objectKey)
 		return out, rerr
 	}
-	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealedAt: seal.SealedAt}, nil
+	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealVersion: seal.Version, tsaProfile: seal.TSAProfile, sealedAt: seal.SealedAt}, nil
 }
 
 // lockPackage holds the package archive and its converted files in compliance mode as long as the record (§7.4.15 step 20).
@@ -811,7 +816,8 @@ func (s *Submissions) reuse(ctx context.Context, objectKey string) (stored, bool
 	if verr != nil || terr != nil || hash == "" {
 		return stored{}, false, errcode.Wrap(errcode.InternalError, "", fmt.Errorf("sealed record %s has no key version, time or hash", objectKey))
 	}
-	return stored{hash: hash, keyVersion: version, sealedAt: at}, true, nil
+	sealVersion, tsaProfile := sealFacts(meta)
+	return stored{hash: hash, keyVersion: version, sealVersion: sealVersion, tsaProfile: tsaProfile, sealedAt: at}, true, nil
 }
 
 // effect writes the record in the transaction: the record, its evidence entry and event, the moves of its kind, the issue
@@ -838,7 +844,8 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 		ID: p.id, TenantID: cur.TenantID, TenderID: cur.ID, Kind: b.Kind, Channel: b.Channel, SentAt: b.SentAt, IssuedBy: id.UserID,
 		Envelope: b.Envelope, GroupID: b.GroupID, RevisesID: b.RevisesID, PackageID: b.PackageID, AboutDocumentVersionID: b.AboutDocumentVersion,
 		ProofDocumentVersionID: b.ProofDocumentVersion, ProofKind: b.ProofKind, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
-		SealedHash: out.hash, SealKeyVersion: out.keyVersion, SealedAt: out.sealedAt, Source: sealing.SourceManual,
+		SealedHash: out.hash, SealKeyVersion: out.keyVersion, SealVersion: out.sealVersion, TSAProfile: out.tsaProfile, SealedAt: out.sealedAt,
+		Source: sealing.SourceManual,
 	}
 	if p.pkg != nil {
 		rec.SubmissionPackageID, rec.SubmissionPackageHash = &p.pkg.ID, &p.pkg.Hash

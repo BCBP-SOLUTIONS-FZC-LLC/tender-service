@@ -236,6 +236,7 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 			if sealed {
 				rec.State, rec.CanonicalHash, rec.Seal, rec.SealKeyVersion = sealing.DecisionSealed, &seal.Hash, seal.Signature, &seal.KeyVersion
 				rec.TimestampToken, rec.SealedAt = seal.Token, &seal.SealedAt
+				rec.SealVersion, rec.TSAProfile = &seal.Version, &seal.TSAProfile
 			}
 			return s.commit(ctx, id, rec, dr)
 		},

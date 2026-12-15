@@ -88,7 +88,7 @@ func (s *Sealer) SealPDF(ctx context.Context, tenantID uuid.UUID, in port.PDFSea
 	if err := s.trustedTimestamp(out.Bytes()); err != nil {
 		return port.PDFSealed{}, errcode.Wrap(errcode.TimestampUnavailable, "", err)
 	}
-	return port.PDFSealed{PDF: out.Bytes(), KeyVersion: version, SealedAt: at}, nil
+	return port.PDFSealed{PDF: out.Bytes(), KeyVersion: version, TSAProfile: "platform", SealedAt: at}, nil
 }
 
 // oidSignatureTimeStamp is the CMS unsigned attribute that carries the signature's RFC 3161 token (RFC 3161 annex A).

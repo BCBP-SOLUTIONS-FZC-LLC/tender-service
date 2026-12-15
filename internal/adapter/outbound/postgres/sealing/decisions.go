@@ -43,6 +43,7 @@ func (s *Store) InsertDecision(ctx context.Context, d sealing.Decision) (sealing
 		RiskProfileID: pg.UUID(d.RiskProfileID), AccountableSubjectID: d.AccountableID, TakenAt: d.TakenAt, AuthTime: d.AuthTime,
 		Inputs: inputs, RationaleHash: d.RationaleHash, CanonicalHash: pg.Text(d.CanonicalHash), Seal: d.Seal,
 		SealKeyVersion: int4(d.SealKeyVersion), TimestampToken: d.TimestampToken, SealedAt: pg.Timestamp(d.SealedAt), Protected: d.Protected,
+		SealVersion: int4(d.SealVersion), TsaProfile: pg.Text(d.TSAProfile),
 	}
 	err = s.q(ctx, func(q *sqlcgen.Queries) error {
 		if _, err := q.InsertDecisionRecord(ctx, p); err != nil {
@@ -281,7 +282,8 @@ func (s *Store) SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal s
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
 		_, err := q.SealAwaitingDecision(ctx, sqlcgen.SealAwaitingDecisionParams{
 			CanonicalHash: pg.Text(&seal.Hash), Seal: seal.Signature, SealKeyVersion: int4(&version), TimestampToken: seal.Token,
-			SealedAt: pg.Timestamp(&seal.SealedAt), TenantID: tenantID, ID: id,
+			SealedAt: pg.Timestamp(&seal.SealedAt), SealVersion: int32(seal.Version), TsaProfile: seal.TSAProfile, //nolint:gosec // a format version
+			TenantID: tenantID, ID: id,
 		})
 		return err
 	})
@@ -412,7 +414,7 @@ func decision(r sqlcgen.DecisionRecord) (sealing.Decision, error) {
 	if err := json.Unmarshal(r.Inputs, &inputs); err != nil {
 		return sealing.Decision{}, err
 	}
-	return sealing.Decision{
+	d := sealing.Decision{
 		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Kind: sealing.DecisionKind(r.Kind), Outcome: r.Outcome,
 		State: sealing.DecisionState(r.State), StageID: pg.FromUUID(r.StageID), StepKey: pg.FromText(r.StepKey),
 		DeliverableID: pg.FromUUID(r.DeliverableID), OfferRound: fromInt4(r.OfferRound), PackageID: pg.FromUUID(r.PackageID),
@@ -421,7 +423,12 @@ func decision(r sqlcgen.DecisionRecord) (sealing.Decision, error) {
 		CanonicalHash: pg.FromText(r.CanonicalHash), SealKeyVersion: fromInt4(r.SealKeyVersion), SealedAt: pg.FromTimestamp(r.SealedAt),
 		StepTaskID: pg.FromUUID(r.StepTaskID), StepCompletedAt: pg.FromTimestamp(r.StepCompletedAt), CancelledAt: pg.FromTimestamp(r.CancelledAt),
 		CancelledBy: pg.FromUUID(r.CancelledBySubjectID), CancelReason: pg.FromText(r.CancelReason), RecordVersion: r.RecordVersion,
-	}, nil
+	}
+	if r.Seal != nil {
+		version, profile := int(r.SealVersion), r.TsaProfile
+		d.SealVersion, d.TSAProfile = &version, &profile
+	}
+	return d, nil
 }
 
 func int4(v *int) pgtype.Int4 {
