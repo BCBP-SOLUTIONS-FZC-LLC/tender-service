@@ -222,9 +222,9 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Age of the oldest pending erasure request, set at the end of each erasure run; drives `TenderErasureRequestStuck` | yes |
-| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export_build`, `destruction` | Age of the oldest departure whose export build or destruction has not finished; drives `TenderDepartureStuck` | phase 2 |
+| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export`, `destruction`, `cleanup` | Age of the oldest departing tenant with work in a step, set on every run of the `departure` job (a step with no work reads 0); drives `TenderDepartureStuck` | yes |
 | `..._purge_oldest_due_age_seconds` | gauge | none | - | Age of the oldest Tender due for purge (§19.2 rule 9) | yes |
-| `..._destroyed_keys_found_total` | counter | none | - | A destroyed key present again (§20.4 rule 6) | phase 2 |
+| `..._destroyed_keys_found_total` | counter | none | - | An erasure key the `destruction_reconciler` job found present after its destruction (§20.4 rule 6); drives `TenderErasureKeyFoundAfterDestruction` | yes |
 
 ### Recovery
 

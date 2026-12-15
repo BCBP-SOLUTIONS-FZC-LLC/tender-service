@@ -7,13 +7,14 @@ The Tender Service is one Go module with four binaries and six modules. Its desi
 | Workload | Kubernetes object | Binary | Service account | Database credentials | Serves |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | API | Deployment `tender-service` | `cmd/server` | `tender-service` | Application role, one pool | User routes under `/api/v1` and internal routes under `/api/v1/internal` on port 8080; metrics on port 9090 |
-| Worker | Deployment `tender-worker` | `cmd/worker` | `tender-worker` | Loop login `tender_loop` in the loop and inbox pools, the relay role, the system role for the gauges | The loops of LLD §15.4, the inbound consumers, the outbox relay and the database-state gauges; health and metrics on port 9090 |
+| Worker | Deployment `tender-worker` | `cmd/worker` | `tender-worker` | Loop login `tender_loop` in the loop and inbox pools, the relay role, the system role for the gauges | The loops of LLD §15.4, the inbound consumers (including `TenantStateChanged` and `TenantMembershipsPurged` for tenant departure), the outbox relay and the database-state gauges; health and metrics on port 9090 |
 | CronJobs | One CronJob per job of LLD §15.2 | `cmd/reconciler --job <name>` | `tender-service`, or `tender-departure` for `departure` and `destruction_reconciler` | The role LLD §15.2 names for the job | Nothing |
 | Migration | Helm pre-install and pre-upgrade hook Job | `cmd/migrate` | `tender-service` | Migration role | Nothing |
+| Converter | Deployment and Service `tender-converter`, rendered when the `packaging` CronJob is enabled | Gotenberg image, not a binary of this module | None; no service account token | None | PDF and PDF/A conversion for the `packaging` job on the converter port. A NetworkPolicy admits that job's pods only and allows no egress |
 
 - Neither the API nor the worker holds a purge or migration credential.
 - Each workload refuses to start when a pool's connected role differs from the role that pool expects (LLD §17.2 rule 3).
-- The CronJob list and the phase of each job are in [cmd/reconciler/main.go](../../cmd/reconciler/main.go).
+- The CronJob list and the phase of each job are in [cmd/reconciler/main.go](../../cmd/reconciler/main.go). The phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging`; the packaging job reaches the converter through `CONVERTER_BASE_URL`.
 - The chart is [deploy/helm/tender-service](../../deploy/helm/tender-service).
 
 ## Modules
@@ -25,11 +26,11 @@ The service is one deployable of six modules. One transaction per state change a
 | Lifecycle and Stages, with the evidence and integrity tables | `lifecycle` | §2.1 to §2.3, §2.5, §2.16, §2.17 | §3.3, §3.9 | §5.2.1 | §7.1 |
 | Documents and Key Tender Information | `documents` | §2.7, §2.8 | §3.4 | §5.2.2 | §7.2 |
 | Authoring and Review | `authoring` | §2.9 to §2.11, §2.15 | §3.5 | §5.2.3 | §7.3 |
-| Sealing and Decisions, with Client Packaging | `sealing` | §2.12, §2.13 | §3.6 | §5.2.4 | §7.4 |
+| Sealing and Decisions | `sealing` | §2.12, §2.13 | §3.6 | §5.2.4 | §7.4 |
 | Procurement and Registers | `procurement` | §2.6, §2.14 | §3.7 | §5.2.5 | §7.5 |
-| Commercial Records | `commercial` | §2.4, §2.18 | §3.8 | §5.2.6 | §7.6 |
+| Commercial Records, with Client Packaging | `commercial` | §2.4, §2.18, and §2.13.9 for Client Packaging | §3.8 | §5.2.6, and §5.2.4.6 for Client Packaging | §7.6, and §7.4.24 to §7.4.26 for Client Packaging |
 
-Each module has its own package tree in each layer, its own tag group in `api/openapi.yaml` and an owner in `.github/CODEOWNERS`.
+The LLD describes Client Packaging in the Sealing and Decisions sections; its code is in `commercial`. Each module has its own package tree in each layer, its own tag group in `api/openapi.yaml` and an owner in `.github/CODEOWNERS`.
 
 ## Layers
 
@@ -65,7 +66,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
 | 3, waiting on another team | Mail handovers with client matching |
 
-- The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase.
+- The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase. Migration `000005` (privacy job claims: a function grant, an expired-export claim function, the author column of a Clarification Register item and an index) and `000006` (tenant export parts, the manifest hash, the closed-to-destroying move and an index) add no table.
 - `config.DeployedPhase` is the phase a build serves. It decides which routes, reconciler jobs, inbound queues, peers and callers run.
 - A route of a later phase is absent from the router of an earlier phase.
 - The exact route list of each phase is LLD §1.3.
