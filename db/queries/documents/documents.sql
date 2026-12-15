@@ -412,6 +412,14 @@ UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NULL
 RETURNING *;
 
+-- name: EraseVersionNow :one
+-- An erasure request deletes the version with the reason erasure unless a deletion is already recorded, and brings its
+-- purge time to now so the purge follows in the same transaction (LLD section 19.4 step 6). A cited version matches no row.
+UPDATE document_version SET deleted_at = COALESCE(deleted_at, now()), deleted_reason = COALESCE(deleted_reason, 'erasure'),
+                            purge_due_at = LEAST(COALESCE(purge_due_at, now()), now())
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND purged_at IS NULL AND NOT cited
+RETURNING *;
+
 -- ---------- Key Tender Information extraction (§7.2.18) ----------
 
 -- name: ListIndexedVersionIds :many

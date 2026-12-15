@@ -21,6 +21,8 @@ type Services struct {
 	Reporting   *svclc.Reporting
 	Dashboard   *svclc.Dashboard
 	Steps       *svclc.Steps
+	Privacy     *svclc.Privacy
+	Exports     *svclc.SubjectExports
 	Reject      RejectFunc
 	Callers     Callers
 }
@@ -37,9 +39,10 @@ func Routes(s Services) web.Routes {
 	db := &dashboardHandlers{Dashboard: s.Dashboard}
 	st := &stepHandlers{Steps: s.Steps}
 	rj := &rejectionHandlers{tenders: s.Tenders, reject: s.Reject}
+	pv := &privacyHandlers{Privacy: s.Privacy, Exports: s.Exports}
 	return web.Routes{
 		User: slices.Concat(db.routes(), t.routes(), t.moveRoutes(), t.stageRoutes(), st.routes(), rj.routes(), b.routes(), f.routes(), d.routes(), g.routes(),
-			r.routes()),
+			r.routes(), pv.routes()),
 		Internal: i.routes(s.Callers),
 	}
 }

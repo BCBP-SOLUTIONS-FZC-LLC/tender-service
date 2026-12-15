@@ -1,0 +1,583 @@
+package lifecycle
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+)
+
+// sarKey is a fixed data key; the wrapped form is the text "wrapped:" and the key.
+var sarKey = bytes.Repeat([]byte{7}, 32)
+
+type sarRig struct {
+	job     *SubjectAccess
+	store   *lifecyclemocks.MockSubjectAccessStore
+	tenant  uuid.UUID
+	req     lifecycle.PrivacyRequest
+	tables  map[string][]lifecycle.AuthoredRow
+	entries []portlc.EvidenceRef
+	uploads []portlc.UploadedVersion
+	prefs   []portlc.Preference
+	// restricted names the restricted Tenders; granted the Tenders the requester may view.
+	restricted []uuid.UUID
+	granted    map[uuid.UUID]bool
+	objects    map[string][]byte
+	deleted    []string
+	expired    []portlc.PrivacyClaim
+	expireErr  error
+	deleteErr  error
+	putErr     error
+	log        []evidence.Draft
+	completed  int
+	days       []int
+	grantCalls int
+	// noClaims makes the pending claim answer none.
+	noClaims bool
+	// shortGrants makes the grant check answer fewer grants than it was asked.
+	shortGrants bool
+	// fail names a port call that fails with the error.
+	fail map[string]error
+}
+
+func newSarRig(t *testing.T) *sarRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	user, requester := uuid.New(), uuid.New()
+	r := &sarRig{
+		store: lifecyclemocks.NewMockSubjectAccessStore(ctrl), tenant: uuid.New(), tables: map[string][]lifecycle.AuthoredRow{},
+		granted: map[uuid.UUID]bool{}, objects: map[string][]byte{},
+	}
+	r.req = lifecycle.PrivacyRequest{ID: uuid.New(), TenantID: r.tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyPending,
+		SubjectKind: lifecycle.SubjectUser, SubjectUserID: &user, RequestedBy: requester}
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+			if err := r.fail["decrypt"]; err != nil {
+				return nil, err
+			}
+			out := make([][]byte, len(items))
+			for i, it := range items {
+				out[i] = []byte(strings.TrimPrefix(it.Ciphertext, "enc:"))
+			}
+			return out, nil
+		}).AnyTimes()
+	keys := mocks.NewMockKeyService(ctrl)
+	keys.EXPECT().DataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+			return sarKey, "wrapped-key", 1, r.fail["datakey"]
+		}).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(sarKey, nil).AnyTimes()
+	objects := mocks.NewMockObjectStore(ctrl)
+	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string, _ map[string]string) (string, error) {
+		return "up-" + key, errors.Join(r.putErr, r.fail["start"])
+	}).AnyTimes()
+	objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), gomock.Any(), int32(1), gomock.Any()).DoAndReturn(
+		func(_ context.Context, key, _ string, _ int32, body []byte) error {
+			r.objects[key] = body
+			return r.fail["part"]
+		}).AnyTimes()
+	objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, string, string) (string, error) { return "v1", r.fail["complete_upload"] }).AnyTimes()
+	objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").DoAndReturn(func(_ context.Context, key, _ string) (io.ReadCloser, error) {
+		b, ok := r.objects[key]
+		if !ok {
+			return nil, port.ErrObjectMissing
+		}
+		return io.NopCloser(bytes.NewReader(b)), nil
+	}).AnyTimes()
+	removal := mocks.NewMockRetentionObjects(ctrl)
+	removal.EXPECT().DeleteDocumentObject(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string) error {
+		r.deleted = append(r.deleted, key)
+		return r.deleteErr
+	}).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().BatchCheck(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+		r.grantCalls++
+		if err := r.fail["grants"]; err != nil {
+			return nil, err
+		}
+		if r.shortGrants {
+			return nil, nil
+		}
+		out := make([]access.Grant, len(pairs))
+		for i, p := range pairs {
+			assert.Equal(t, r.req.RequestedBy, p.UserID, "the grant is the requester's")
+			if r.granted[p.TenderID] {
+				out[i] = access.Grant{Level: access.LevelView}
+			}
+		}
+		return out, nil
+	}).AnyTimes()
+	log := mocks.NewMockEvidenceLog(ctrl)
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		r.log = append(r.log, d)
+		return evidence.Entry{Draft: d}, nil
+	}).AnyTimes()
+	logger := mocks.NewMockLogger(ctrl)
+	logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+
+	r.store.EXPECT().ClaimPrivacyRequests(gomock.Any(), lifecycle.PrivacyKindSubjectAccess, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, string, int, time.Duration) ([]portlc.PrivacyClaim, error) {
+			if err := r.fail["claim"]; err != nil {
+				return nil, err
+			}
+			if r.noClaims {
+				return nil, nil
+			}
+			return []portlc.PrivacyClaim{{TenantID: r.tenant, RequestID: r.req.ID}}, nil
+		}).AnyTimes()
+	r.store.EXPECT().ClaimExpiredExports(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, int) ([]portlc.PrivacyClaim, error) { return r.expired, r.fail["claim_expired"] }).AnyTimes()
+	r.store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) (lifecycle.PrivacyRequest, error) {
+			return r.req, r.fail["request"]
+		}).AnyTimes()
+	r.store.EXPECT().AuthoredPage(gomock.Any(), gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, table string, _, _, after uuid.UUID, limit int) ([]lifecycle.AuthoredRow, error) {
+			if err := r.fail["page"]; err != nil {
+				return nil, err
+			}
+			var out []lifecycle.AuthoredRow
+			for _, row := range r.tables[table] {
+				if strings.Compare(row.ID.String(), after.String()) > 0 && len(out) < limit {
+					out = append(out, row)
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	r.store.EXPECT().EvidenceByActor(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, _ time.Time, afterID uuid.UUID, limit int) ([]portlc.EvidenceRef, error) {
+			if err := r.fail["entries"]; err != nil {
+				return nil, err
+			}
+			var out []portlc.EvidenceRef
+			for _, e := range r.entries {
+				if strings.Compare(e.ID.String(), afterID.String()) > 0 && len(out) < limit {
+					out = append(out, e)
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	r.store.EXPECT().UploadedVersions(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, _ time.Time, afterID uuid.UUID, limit int) ([]portlc.UploadedVersion, error) {
+			if err := r.fail["versions"]; err != nil {
+				return nil, err
+			}
+			var out []portlc.UploadedVersion
+			for _, v := range r.uploads {
+				if strings.Compare(v.EntryID.String(), afterID.String()) > 0 && len(out) < limit {
+					out = append(out, v)
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	r.store.EXPECT().Preferences(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) ([]portlc.Preference, error) {
+			return r.prefs, r.fail["prefs"]
+		}).AnyTimes()
+	r.store.EXPECT().Restricted(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+			if err := r.fail["restricted"]; err != nil {
+				return nil, err
+			}
+			var out []uuid.UUID
+			for _, id := range ids {
+				for _, x := range r.restricted {
+					if x == id {
+						out = append(out, id)
+					}
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	r.store.EXPECT().CompleteExport(gomock.Any(), r.tenant, r.req.ID, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, key string, days int) (lifecycle.PrivacyRequest, bool, error) {
+			if err := r.fail["complete"]; err != nil {
+				return lifecycle.PrivacyRequest{}, false, err
+			}
+			r.completed++
+			r.days = append(r.days, days)
+			done := r.req
+			at := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
+			done.ExportObjectKey, done.ExportExpiresAt, done.State = &key, &at, lifecycle.PrivacyCompleted
+			return done, true, nil
+		}).AnyTimes()
+	r.store.EXPECT().ExpireExport(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, r.expireErr }).AnyTimes()
+
+	r.job = NewSubjectAccess(SubjectAccessDeps{Tx: tx, Store: r.store, Grants: grants, Crypto: crypto, Keys: keys, Objects: objects, Removal: removal,
+		Evidence: log, Log: logger, Days: 30})
+	r.job.now = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
+	return r
+}
+
+// export reads back the document the job put in the bucket.
+func (r *sarRig) export(t *testing.T) map[string]any {
+	t.Helper()
+	body := r.objects[lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)]
+	require.NotEmpty(t, body, "the job put the export")
+	n := int(uint32(body[0])<<24 | uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3]))
+	wrapped := string(body[4 : 4+n])
+	assert.Equal(t, "wrapped-key", wrapped)
+	plain, err := r.job.d.Keys.UnwrapDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
+	require.NoError(t, err)
+	got, err := io.ReadAll(envelope.NewDecryptReader(plain, bytes.NewReader(body[4+n:])))
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(got, &doc))
+	return doc
+}
+
+func TestSubjectAccessBuildsTheExport(t *testing.T) {
+	r := newSarRig(t)
+	open, hidden, shown := uuid.New(), uuid.New(), uuid.New()
+	ids := ersIDs(4)
+	tomb := "enc:" + string(lifecycle.Tombstone(time.Now(), uuid.New()))
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{
+		{ID: ids[0], TenderID: &open, Protected: `enc:{"body":"open comment"}`},
+		{ID: ids[1], TenderID: &hidden, Protected: `enc:{"body":"secret one"}`},
+		{ID: ids[2], TenderID: &hidden, Protected: `enc:{"body":"secret two"}`},
+		{ID: ids[3], TenderID: &open, Protected: tomb},
+	}
+	r.tables[lifecycle.TablePostBidItem] = []lifecycle.AuthoredRow{{ID: uuid.New(), TenderID: &shown, Protected: "enc:123"}}
+	r.tables[lifecycle.TableDecision] = []lifecycle.AuthoredRow{
+		{ID: uuid.New(), TenderID: &open, Protected: lifecycle.Redacted},
+		{ID: uuid.New(), TenderID: &open, Protected: `enc:{"rationale":"go"}`},
+	}
+	r.tables[lifecycle.TableWaiver] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ""}}
+	r.entries = []portlc.EvidenceRef{{ID: uuid.New(), OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ChainKey: open, Seq: 4, EntryType: "CommentPosted"}}
+	name := "bid.pdf"
+	r.uploads = []portlc.UploadedVersion{
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &hidden},
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &shown},
+	}
+	r.prefs = []portlc.Preference{{Capability: "summarise", Automation: true}}
+	r.restricted = []uuid.UUID{hidden, shown}
+	r.granted[shown] = true
+
+	n, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	doc := r.export(t)
+	assert.Equal(t, r.req.SubjectUserID.String(), doc["subject_id"])
+	assert.Len(t, doc["evidence_entries"], 1)
+	assert.Len(t, doc["uploaded_versions"], 1, "the version of the restricted Tender without a grant is withheld")
+	assert.Len(t, doc["drafting_preferences"], 1)
+	var kinds []string
+	for _, x := range doc["texts"].([]any) {
+		kinds = append(kinds, x.(map[string]any)["kind"].(string))
+	}
+	assert.ElementsMatch(t, []string{lifecycle.TableComment, lifecycle.TablePostBidItem, lifecycle.TableDecision}, kinds,
+		"a tombstone, the redaction marker and an empty value are left out, and the withheld comments are not listed")
+	assert.Equal(t, []any{
+		map[string]any{"tender_id": hidden.String(), "kind": "comment", "count": float64(2), "withheld": true},
+		map[string]any{"tender_id": hidden.String(), "kind": "document_version", "count": float64(1), "withheld": true},
+	}, doc["withheld"])
+	for _, x := range doc["texts"].([]any) {
+		if x.(map[string]any)["kind"] == lifecycle.TablePostBidItem {
+			assert.Equal(t, "123", x.(map[string]any)["text"], "a post-bid text stays a string")
+		}
+	}
+	require.Len(t, r.log, 1)
+	assert.Equal(t, lifecycle.EntrySubjectAccessCompleted, r.log[0].EntryType)
+	assert.Equal(t, evidence.JobActor("subject_access"), r.log[0].Actor)
+	assert.Equal(t, []int{30}, r.days)
+	assert.Equal(t, 1, r.grantCalls, "one batch call for the restricted Tenders")
+}
+
+func TestSubjectAccessWithholdsNothingWhenNoTenderIsRestricted(t *testing.T) {
+	r := newSarRig(t)
+	tender := uuid.New()
+	r.tables[lifecycle.TableGap] = []lifecycle.AuthoredRow{{ID: uuid.New(), TenderID: &tender, Protected: `enc:{"description":"d"}`}}
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	doc := r.export(t)
+	assert.Empty(t, doc["withheld"])
+	assert.Len(t, doc["texts"], 1)
+	assert.Zero(t, r.grantCalls, "no grant call without a restricted Tender")
+}
+
+func TestSubjectAccessPagesLongLists(t *testing.T) {
+	r := newSarRig(t)
+	for _, id := range ersIDs(subjectAccessEvidence + 5) {
+		r.entries = append(r.entries, portlc.EvidenceRef{ID: id, OccurredAt: time.Now(), ChainKey: uuid.New(), EntryType: "E"})
+	}
+	for _, id := range ersIDs(subjectAccessPage * 2) {
+		r.tables[lifecycle.TableGap] = append(r.tables[lifecycle.TableGap], lifecycle.AuthoredRow{ID: id, Protected: `enc:{"d":"x"}`})
+		r.uploads = append(r.uploads, portlc.UploadedVersion{EntryID: id, OccurredAt: time.Now(), VersionID: uuid.New()})
+	}
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	doc := r.export(t)
+	assert.Len(t, doc["evidence_entries"], subjectAccessEvidence+5)
+	assert.Len(t, doc["texts"], subjectAccessPage*2)
+	assert.Len(t, doc["uploaded_versions"], subjectAccessPage*2)
+}
+
+func TestSubjectAccessIgnoresARequestThatIsNotPending(t *testing.T) {
+	r := newSarRig(t)
+	r.req.State = lifecycle.PrivacyCompleted
+
+	n, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Empty(t, r.objects)
+	assert.Empty(t, r.log)
+}
+
+func TestSubjectAccessFailureLeavesTheRequestPending(t *testing.T) {
+	r := newSarRig(t)
+	r.putErr = errors.New("bucket down")
+
+	n, err := r.job.RunOnce(context.Background())
+
+	require.ErrorContains(t, err, "bucket down")
+	assert.Zero(t, n)
+	assert.Zero(t, r.completed)
+	assert.Empty(t, r.log)
+}
+
+func TestSubjectAccessRemovesExpiredExports(t *testing.T) {
+	cases := []struct {
+		name      string
+		deleteErr error
+		expireErr error
+		want      int
+		wantErr   string
+	}{
+		{name: "an expired export", want: 1},
+		{name: "an object that cannot be deleted stays for the next run", deleteErr: errors.New("bucket down"), wantErr: "bucket down"},
+		{name: "a request that cannot be marked expired", expireErr: errors.New("database down"), wantErr: "database down"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSarRig(t)
+			r.noClaims = true
+			expired := portlc.PrivacyClaim{TenantID: r.tenant, RequestID: uuid.New()}
+			r.expired = []portlc.PrivacyClaim{expired}
+			r.deleteErr, r.expireErr = c.deleteErr, c.expireErr
+
+			n, err := r.job.RunOnce(context.Background())
+
+			assert.Equal(t, c.want, n)
+			if c.wantErr != "" {
+				require.ErrorContains(t, err, c.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []string{lifecycle.ExportObjectKeyOf(r.tenant, expired.RequestID)}, r.deleted)
+		})
+	}
+}
+
+func TestSubjectExportDownload(t *testing.T) {
+	admin := func(r *sarRig) identity.Identity {
+		return identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+	}
+	cases := []struct {
+		name  string
+		setup func(*sarRig)
+		id    func(*sarRig) identity.Identity
+		want  errcode.Code
+	}{
+		{name: "a completed export"},
+		{name: "a request still pending", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyPending }, want: errcode.PrivacyRequestNotFound},
+		{name: "an expired request", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyExpired }, want: errcode.PrivacyRequestNotFound},
+		{name: "an erasure request", setup: func(r *sarRig) { r.req.Kind = lifecycle.PrivacyKindErasure }, want: errcode.PrivacyRequestNotFound},
+		{name: "an export object that is gone", setup: func(r *sarRig) { clear(r.objects) }, want: errcode.PrivacyRequestNotFound},
+		{name: "a caller who is no Tenant Admin", id: func(r *sarRig) identity.Identity {
+			return identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+		}, want: errcode.RoleInsufficient},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSarRig(t)
+			_, err := r.job.RunOnce(context.Background())
+			require.NoError(t, err)
+			key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+			r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+			if c.setup != nil {
+				c.setup(r)
+			}
+			store := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
+			store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
+			svc := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects})
+			id := admin(r)
+			if c.id != nil {
+				id = c.id(r)
+			}
+
+			got, err := svc.Download(context.Background(), id, r.req.ID)
+
+			if c.want != (errcode.Code{}) {
+				e, ok := errcode.As(err)
+				require.True(t, ok, "%v", err)
+				assert.Equal(t, c.want, e.Code)
+				return
+			}
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal(got, &doc))
+			assert.Equal(t, r.req.ID.String(), doc["request_id"])
+		})
+	}
+}
+
+func TestSubjectExportDownloadRefusals(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+	id := identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantOwner}}
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
+	store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
+	store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, gomock.Any()).Return(lifecycle.PrivacyRequest{}, lifecycle.ErrNotFound).AnyTimes()
+	tx := r.job.d.Tx
+
+	cases := []struct {
+		name    string
+		keys    func() port.KeyService
+		objects func() port.ObjectStore
+		reqID   uuid.UUID
+		want    errcode.Code
+		plain   string
+	}{
+		{name: "an unknown request", reqID: uuid.New(), want: errcode.PrivacyRequestNotFound},
+		{name: "a bucket that fails", reqID: r.req.ID, want: errcode.ObjectStoreUnavailable, objects: func() port.ObjectStore {
+			o := mocks.NewMockObjectStore(ctrl)
+			o.EXPECT().Get(gomock.Any(), key, "").Return(nil, errors.New("bucket down"))
+			return o
+		}},
+		{name: "a body that breaks off", reqID: r.req.ID, want: errcode.ObjectStoreUnavailable, objects: func() port.ObjectStore {
+			o := mocks.NewMockObjectStore(ctrl)
+			o.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(&brokenReader{}), nil)
+			return o
+		}},
+		{name: "an object that is no export", reqID: r.req.ID, plain: "not an export", objects: func() port.ObjectStore {
+			o := mocks.NewMockObjectStore(ctrl)
+			o.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(strings.NewReader("ab")), nil)
+			return o
+		}},
+		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, keys: func() port.KeyService {
+			k := mocks.NewMockKeyService(ctrl)
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(nil, errors.New("keys down"))
+			return k
+		}},
+		{name: "a key that does not open the document", reqID: r.req.ID, plain: "subject access export", keys: func() port.KeyService {
+			k := mocks.NewMockKeyService(ctrl)
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(bytes.Repeat([]byte{9}, 32), nil)
+			return k
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			keys, objects := r.job.d.Keys, r.job.d.Objects
+			if c.keys != nil {
+				keys = c.keys()
+			}
+			if c.objects != nil {
+				objects = c.objects()
+			}
+
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects}).Download(context.Background(), id, c.reqID)
+
+			require.Error(t, err)
+			if c.want != (errcode.Code{}) {
+				e, ok := errcode.As(err)
+				require.True(t, ok, "%v", err)
+				assert.Equal(t, c.want, e.Code)
+				return
+			}
+			assert.ErrorContains(t, err, c.plain)
+		})
+	}
+}
+
+type brokenReader struct{}
+
+func (*brokenReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
+	cases := []struct {
+		table, plain, want string
+	}{
+		{lifecycle.TableComment, `{"a":1}`, `{"a":1}`},
+		{lifecycle.TableEntryText, `"quoted"`, `"quoted"`},
+		{lifecycle.TableEntryText, `plain words`, `"plain words"`},
+		{lifecycle.TablePostBidItem, `42`, `"42"`},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, string(textJSON(c.table, []byte(c.plain))), c.table+" "+c.plain)
+	}
+}
+
+func TestSubjectAccessFailureOfAPortLeavesTheRequestPending(t *testing.T) {
+	down := errors.New("peer down")
+	tender := uuid.New()
+	for _, call := range []string{"request", "entries", "page", "decrypt", "versions", "prefs", "restricted", "grants", "datakey", "start", "part", "complete_upload", "complete"} {
+		t.Run(call, func(t *testing.T) {
+			r := newSarRig(t)
+			r.tables[lifecycle.TableGap] = []lifecycle.AuthoredRow{{ID: uuid.New(), TenderID: &tender, Protected: `enc:{"d":"x"}`}}
+			r.uploads = []portlc.UploadedVersion{{EntryID: uuid.New(), OccurredAt: time.Now(), VersionID: uuid.New(), TenderID: &tender}}
+			r.restricted = []uuid.UUID{tender}
+			r.fail = map[string]error{call: down}
+
+			n, err := r.job.RunOnce(context.Background())
+
+			require.ErrorContains(t, err, "peer down")
+			assert.Zero(t, n)
+			assert.Empty(t, r.log, "no completion entry")
+		})
+	}
+	t.Run("a claim", func(t *testing.T) {
+		r := newSarRig(t)
+		r.fail = map[string]error{"claim": down}
+		_, err := r.job.RunOnce(context.Background())
+		require.ErrorContains(t, err, "peer down")
+	})
+	t.Run("an expiry claim", func(t *testing.T) {
+		r := newSarRig(t)
+		r.fail = map[string]error{"claim_expired": down}
+		_, err := r.job.RunOnce(context.Background())
+		require.ErrorContains(t, err, "peer down")
+	})
+	t.Run("a grant check that answers fewer grants than Tenders", func(t *testing.T) {
+		r := newSarRig(t)
+		r.tables[lifecycle.TableGap] = []lifecycle.AuthoredRow{{ID: uuid.New(), TenderID: &tender, Protected: `enc:{"d":"x"}`}}
+		r.restricted, r.shortGrants = []uuid.UUID{tender}, true
+		_, err := r.job.RunOnce(context.Background())
+		require.ErrorContains(t, err, "answered 0 of 1")
+	})
+}

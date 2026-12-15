@@ -86,6 +86,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Bindings:    svclc.NewBindings(tx, store, definition, log),
 		Failures:    svclc.NewFailures(access, store, writes, log, crypto).WithExtractions(trigger),
 		Sharing:     sharing,
+		Privacy:     svclc.NewPrivacy(svclc.PrivacyDeps{Tx: tx, Store: store, Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes}),
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
 		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox(), grants),
@@ -100,6 +101,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
+	lifecycle.Exports = svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: crypto, Objects: objects})
 	ing := cfg.Peers["INGESTION"]
 	docStore := pgdoc.NewStore(pool)
 	docs := documentshttp.Services{
