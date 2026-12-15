@@ -108,13 +108,37 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 	}
 	built, err := j.build(ctx, p)
 	if err == nil {
-		return j.record(ctx, p, built)
+		moved, err := j.record(ctx, p, built)
+		if err == nil && !moved {
+			j.discard(ctx, p, built)
+		}
+		return moved, err
 	}
 	var f *packageFailure
 	if !errors.As(err, &f) || ctx.Err() != nil {
 		return false, err
 	}
 	return false, j.fail(ctx, p, f)
+}
+
+// discard deletes the objects written for a package superseded while the job worked: no row names them, so the Tender's
+// purge could not find them (§7.4.26 step 11). An object left behind is logged and not retried.
+func (j *PackagingJob) discard(ctx context.Context, p commercial.SubmissionPackage, b built) {
+	keys := []string{b.assembled.ObjectKey}
+	for _, e := range b.assembled.Manifest {
+		if e.ConvertedKey != "" {
+			keys = append(keys, e.ConvertedKey)
+		}
+	}
+	for _, key := range keys {
+		info, err := j.d.Objects.Head(ctx, key)
+		if err == nil {
+			err = j.d.Objects.DeleteVersion(ctx, key, info.VersionID)
+		}
+		if err != nil && !errors.Is(err, port.ErrObjectMissing) {
+			j.log("superseded package object left behind", p, map[string]any{"key": key, "error": err.Error()})
+		}
+	}
 }
 
 // fail records a failed attempt: the backoff for a peer that did not answer, the third such attempt or a terminal reason

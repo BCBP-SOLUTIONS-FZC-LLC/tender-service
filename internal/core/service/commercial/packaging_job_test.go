@@ -519,6 +519,36 @@ func TestPackagingJob_RunOnce_RecordsOnlyWhatIsStillAssembling(t *testing.T) {
 	}
 }
 
+func TestPackagingJob_RunOnce_DeletesTheObjectsOfAPackageSupersededWhileItWorked(t *testing.T) {
+	archive := func(r *pjRig) string { return commercial.ArchiveKey(r.p.TenantID, r.p.ID) }
+	converted := func(r *pjRig) string { return commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1) }
+	t.Run("both objects deleted", func(t *testing.T) {
+		r := newPJRig(t)
+		r.recorded = false
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.NotContains(t, r.objects.objs, archive(r))
+		assert.NotContains(t, r.objects.objs, converted(r))
+		assert.Empty(t, r.log.lines)
+	})
+	t.Run("a delete that fails is logged and the run ends without error", func(t *testing.T) {
+		r := newPJRig(t)
+		r.recorded = false
+		r.objects.deleteEr = io.ErrUnexpectedEOF
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		require.Len(t, r.log.lines, 2, "one line per object left behind")
+		assert.Equal(t, "warn", r.log.lines[0].level)
+	})
+	t.Run("a package that moved keeps its objects", func(t *testing.T) {
+		r := newPJRig(t)
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.Contains(t, r.objects.objs, archive(r))
+		assert.Contains(t, r.objects.objs, converted(r))
+	})
+}
+
 func TestPackagingJob_RunOnce_FailureWrite(t *testing.T) {
 	t.Run("recording the failure fails", func(t *testing.T) {
 		r := newPJRig(t)
