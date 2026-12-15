@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.30 |
+| Version | 0.31 |
 | Date | 2026-12-15 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -3912,6 +3912,10 @@ The departure of one tenant from the opening of its window to the destruction of
 | `export_id` | `uuid` | The tenant export. Set when the export build starts. |
 | `export_ready_at` | `timestamptz` | When the export was built and verified. |
 | `export_token_sha256` | `text` | SHA-256 of the 256-bit token of the emailed download link. NULL until Notification fetches the link. Refused after destruction. |
+| `export_link_protected` | `text` | Transit ciphertext of the link token, returned to a replayed link request. Cleared with the export. |
+| `export_parts` | `jsonb` | The parts of the built export with their sizes and hashes. Set with export_ready_at. |
+| `export_manifest_sha256` | `text` | SHA-256 of the export manifest. Set with export_ready_at. |
+| `last_attempt_at` | `timestamptz` | When the departure job last worked on the row. The touch trigger leaves `updated_at` unchanged for it. |
 | `destruction_step` | `smallint NOT NULL DEFAULT 0` | The last destruction step of section 19.6 that completed, 0 to 8. A run resumes at the next step. |
 | `destruction_started_at` | `timestamptz` | Set when TenantMembershipsPurged arrives. |
 | `destroyed_at` | `timestamptz` | Set when step 8 completes. |
@@ -5455,12 +5459,12 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | Facet | Detail |
 | :--- | :--- |
 | Route | `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` |
-| Purpose | Gives the Notification Service the download link of a ready tenant export, to send to the Tenant Owner. Each call mints a new 256-bit token, stores only its SHA-256 on the departure record and invalidates the previous token. |
+| Purpose | Gives the Notification Service the download link of a ready tenant export, to send to the Tenant Owner. A call with a new `Idempotency-Key` mints a new 256-bit token, stores its SHA-256 and the token encrypted under the tenant's erasure key on the departure record, and invalidates the previous token. |
 | Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: notification-system`, `x-tenant-roles: notification-system` and `x-tenant-id` equal to the path tenant. A request whose `x-user-id` is not `notification-system` answers `401 IDENTITY_MISSING`, a caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `notification-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). Only the Notification dispatcher is on the allow-list. |
 | Request | None. |
 | Response | 200 `TenantExportLink`: `export_id`, `link` (the front-end URL with the token in its fragment), `expires_at`, `recipient` (the Tenant Owner's contact address recorded at the opening of the window). |
-| Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `TENANT_EXPORT_NOT_FOUND` 404, `ENCRYPTION_UNAVAILABLE` 503 |
-| Idempotency and concurrency | No key. A repeated call mints a new token and the earlier link stops working. |
+| Errors | `IDEMPOTENCY_KEY_REQUIRED` 400, `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `TENANT_EXPORT_NOT_FOUND` 404 (also once the window has passed), `IDEMPOTENCY_KEY_REUSED` 422, `ENCRYPTION_UNAVAILABLE` 503 |
+| Idempotency and concurrency | `Idempotency-Key` required. A replay returns the link first minted, so a retry of the dispatcher keeps the link it already sent. |
 | Fresh authentication | No. |
 | Evidence and events | No evidence entry and no event. The link carries a credential and stays out of the event stream. |
 | Peers called | Key-management transit engine (decrypts the recipient address). |
@@ -13704,6 +13708,8 @@ Every variable has the default shown unless marked required. A required variable
 | `ARCHIVE_MAX_RATIO` | `100` | §12.12 |
 | `ARTIFACT_LOCK_YEARS` | `10` | §16.15 |
 | `SUBJECT_ACCESS_EXPORT_DAYS` | `30` | §19.5 |
+| `TENANT_EXPORT_WINDOW` | `720h` | How long the emailed export link lasts after the window opens; above zero from release phase 2 (§19.6) |
+| `TENANT_EXPORT_LINK_BASE_URL` | none | The front-end page of the emailed export link, an absolute https URL; required for the API from release phase 2 (§19.6) |
 | `ENGINE_RETRY_BASE`, `ENGINE_RETRY_CAP`, `ENGINE_RETRY_JITTER`, `ENGINE_RETRY_MAX_ATTEMPTS` | `15s`, `15m`, `0.2`, `24` | §7.1.20 step 18, §16.1.3 rules 10 and 11 |
 | `DECISION_STEP_GRACE`, `DECISION_STEP_WINDOW` | `30s`, `24h` | §7.4.9 |
 | `AUTOMATION_START_WINDOW`, `AUTOMATION_QUIET_BOUND` | `10m`, `30m` | §7.3.26 items 3 and 4 |
@@ -14250,15 +14256,17 @@ The departure job carries a tenant from the opening of its departure window to t
 
 | Trigger | Departure state | Action |
 | :--- | :--- | :--- |
-| `TenantStateChanged` with status `cancelled` | `window_open` | Record the Tenant Owner's contact address read from IAM (§16.4), encrypted. Start the export build |
+| `TenantStateChanged` with status `cancelled` | `window_open` | Start the export build. The departure job reads the Tenant Owner's contact address from IAM (§16.4) and records it encrypted, so the consumer calls no peer |
 | Export built and verified | `export_ready` | Offer the export in the interface and enqueue `TenderTenantExportReady`. Notification fetches the link from §5.2.1.12.4 and sends it to the recorded address |
-| `TenantStateChanged` with status `suspended` | unchanged | The interface offer ends because users can no longer log in. The emailed link keeps working |
+| `TenantStateChanged` with status `suspended` | unchanged | The interface offer ends because users can no longer log in. The emailed link keeps working until `TENANT_EXPORT_WINDOW` after the window opened |
 | `TenantStateChanged` with status `active` or `trial` before the purge | `closed` | Delete the export objects. The tenant continues |
 | `TenantMembershipsPurged` | `destroying`, then `destroyed` at step 8 | Destruction (below), whether or not the export was downloaded |
 
 1. An operator suspension from `active` or `trial` opens no window.
 2. A `TenantStateChanged` older than the one applied, by `changed_at`, is ignored.
-3. A `TenantMembershipsPurged` with no open window, such as a trial tenant's hard deletion, runs the destruction with no export.
+3. A `TenantMembershipsPurged` with no open window, such as a trial tenant's hard deletion, runs the destruction with no export. A closed record moves to `destroying` too. The event carries no `changed_at`, so its time is the envelope's.
+4. The consumer moves the row under a row lock; a move that finds the row changed fails, and the event is redelivered.
+5. The departure job takes destructions first and the other rows by their last attempt, oldest first, so a tenant that keeps failing does not hold up the others.
 
 **Export.**
 
@@ -14267,10 +14275,10 @@ The departure job carries a tenant from the opening of its departure window to t
 3. Each evidence entry carries its payload for hash verification. Its entry-text row carries the decrypted text for reading, and its SHA-256 matches the hash in the payload.
 4. The export carries the public key of every sealing key version and the certificate chains, so seals verify after the tenant has gone.
 5. A manifest lists every file with its SHA-256 and is sealed with the tenant's sealing key and timestamped.
-6. The export is written in parts of at most 5 GiB under `tenants/{tenant}/export/`, encrypted under the tenant's erasure key at rest.
+6. The export is written in ZIP parts of at most 5 GiB, `part-0001.zip` onwards, under `tenants/{tenant}/export/{export id}/`, each encrypted with its own data key under the tenant's erasure key, beside `manifest.json` and the sealed and timestamped `manifest-seal.json`. A multipart upload that fails is aborted.
 7. The interface route `GET /api/v1/tenant-export` lists the parts for a Tenant Owner or Tenant Admin, and `GET /api/v1/tenant-export/parts/:part_name/content` streams a decrypted part (§5.2.1.14).
-8. The emailed link carries a 256-bit token in its fragment, minted when Notification fetches the link (§5.2.1.12.4). The front end posts it to `POST /api/v1/public/tenant-exports/:export_id/parts/:part_name/content`, which streams the decrypted part. The service stores only the token's SHA-256, answers only for that export, rate-limits the route, and refuses the token after destruction.
-9. Every download of a part from byte 0 enqueues `TenderTenantExportDownloaded` for the Audit Log with the export id and the part.
+8. The emailed link carries a 256-bit token in its fragment, minted when Notification fetches the link (§5.2.1.12.4). The front end posts it to `POST /api/v1/public/tenant-exports/:export_id/parts/:part_name/content`, which streams the decrypted part. The service checks the token against its SHA-256, answers only for that export, refuses it once `TENANT_EXPORT_WINDOW` has passed since the window opened, rate-limits the route, and refuses the token after destruction.
+9. Every download of a part enqueues `TenderTenantExportDownloaded` for the Audit Log with the export id, the part and the byte range served.
 
 **Destruction.** The steps run in this order. A failed step stops the run and the next run resumes at that step.
 
@@ -15446,3 +15454,4 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | 0.28 | 15 December 2026 | A tenant-level version's object key is `tenants/<tenant>/documents/<version id>`. A `library_item` version is announced to Ingestion once encrypted, a vendor's prequalification never: the encryption job sets `announced_at` on it when it enqueues `TenderDocumentVersionReceived` with no Tender, and the purge of a tenant-level version enqueues `TenderDocumentPurged` only when the version was announced. A promotion names a text content version, a file version answering `404 CONTENT_VERSION_NOT_FOUND`, and is allowed on a closed Tender. A restricted Tender that is not closed is refused; once it is closed, a Tender Admin promotes from it with the cleaned `text`, which the library item takes in place of the content, and `text` for any other Tender answers `400 VALIDATION_FAILED`; `LibraryPromotionRecorded` names the Section and the library item version and carries `text_replaced` and `text_sha256`, and the stored request holds the given text. The transaction after the call records the promotion without checking the restriction again. An approver files the library item only under a department they approve for. The stale-lease repair of a promotion releases the row of a Tender restricted since the request when no `text` was given. A bid cost update checks `record_version` before the currency rule. A partner share is a plain decimal with at most three integer digits and four decimal places, and a Tender holds at most 100 partner entries. The Submission recording route lists `ENCRYPTION_UNAVAILABLE` (§2.7, §2.18.5, §3, §3.4, §5.2.1.1.5, §5.2.2.3.2, §5.2.3.2.10, §5.2.4.3, §5.2.6.5, §6.2.2.1, §7.2.19, §7.2.21, §7.3.1 rule 4, §7.6.9, §7.6.11, Appendix A, Appendix B item B12). |
 | 0.29 | 15 December 2026 | The converter is a Deployment of its own whose network policy admits only the packaging job's pods and allows no egress; for `pdf_a` it remediates the output to PDF/A-2b and validates the result, a remaining violation being a failed validation, and `CONVERTER_BASE_URL` names it. `package_hash` is the archive's hash before encryption. The whole-Tender purge deletes a package's archive and converted files from the artifact bucket. The package download answers a `Range` outside the archive with `416`. A Clarification Register item records `authored_by_subject_id`, indexed for the erasure and the subject access export; erasing the author tombstones the whole text, response included. A decision rationale and a counterparty note take the `redacted` marker on erasure, an already tombstoned value is skipped, a contact's erasure removes the name and checks only that the owner exists, `handover_sender` owners are refused, and a version cited after the request keeps it `pending`. A reader shows a tombstoned text as empty. The subject access export holds waiver reasons and evidence entry texts, leaves tombstoned texts out, reads evidence one monthly partition range at a time up to the month after the current one, and stores the wrapped key before the sealed document (§2.18.6, §3, §3.6, §3.9, §3.10, §5.2.4.6, §7.4.26, §7.6.11, §12.11 rule 11, §17, §18, §19.4, §19.5, Appendix A). |
 | 0.30 | 15 December 2026 | Only the Tenant Admin who made a subject access request downloads its export, another admin answering `403 ROLE_INSUFFICIENT`, and a request past `export_expires_at` answers `404`; evidence entries on a restricted Tender's chain are withheld like its other items. A document version's erasure soft-deletes it in a first transaction, deletes the object, then marks it purged in a second. The erasure job sets `erasure_oldest_pending_age_seconds`. The packaging job deletes the objects it wrote for a package superseded while it worked. The package objects' lock is set before the Submission record's transaction. The package request checks its file limit before the artifact and native-file checks. The package list's default limit is 50. `claim_expired_privacy_exports` joins the claim functions. `clarification_item_author_idx` ends with `id`. `CONVERTER_BASE_URL` is required for the reconciler from release phase 2, and the converter is a `dependency` value of the peer metrics (§3, §3.9, §5.2.1.13.5, §5.2.4.6, §7.4.15, §7.4.25, §7.4.26, §13.1, §17, §19.4, §19.5). |
+| 0.31 | 15 December 2026 | Tenant departure is specified as built. The departure job reads and records the Tenant Owner's contact; the purge event's time is the envelope's; a closed record can move to `destroying`; the consumer moves the row under a lock; the job takes destructions first and rotates the rest by `last_attempt_at`. The export is ZIP parts under `tenants/{tenant}/export/{export id}/`, each with its own data key, with `manifest.json` and `manifest-seal.json`, and a failed multipart upload is aborted. The emailed link is refused once `TENANT_EXPORT_WINDOW` has passed, every download is audited with its byte range, and the link route takes `Idempotency-Key` and returns the first link on a replay, keeping the token encrypted in `export_link_protected`. `tenant_departure` gains `export_parts`, `export_manifest_sha256`, `last_attempt_at` and `export_link_protected`, and the window and link base URL are configuration (§3.9, §5.2.1.12.4, §17, §19.6). |
