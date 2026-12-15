@@ -19120,6 +19120,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '416':
+          description: The Range lies outside the archive. The body is empty and `Content-Range` gives the archive's size
+            (RFC 9110 §15.5.17).
+          headers:
+            Content-Range:
+              description: '`bytes */<size>`.'
+              schema:
+                type: string
         '500':
           $ref: '#/components/responses/InternalServerError'
         '502':
