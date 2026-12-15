@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +39,39 @@ func TestTransitCountsAFailedDecrypt(t *testing.T) {
 
 	_, err := Transit(cfg, m).Decrypt(context.Background(), uuid.New(), []port.Protected{{Table: "t", RowID: uuid.New(), Ciphertext: "vault:v1:x"}})
 	assert.Error(t, err)
+}
+
+// The erasure client trusts the server certificate of OPENBAO_CA_FILE and refuses it without that root.
+func TestTransitTrustsTheConfiguredCA(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":["encryption key not found"]}`))
+	}))
+	defer srv.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("t"), 0o600))
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	item := []port.Protected{{Table: "t", RowID: uuid.New(), Ciphertext: "vault:v1:x"}}
+	newCfg := func(roots *x509.CertPool) *config.Config {
+		return &config.Config{Storage: config.Storage{
+			OpenBaoAddr: srv.URL, TransitMount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}",
+			OpenBaoTokenFile: config.SecretFile(token), OpenBaoRootCAs: roots,
+		}}
+	}
+
+	t.Run("with the CA the server answers", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("key_missing")
+		_, err := Transit(newCfg(pool), m).Decrypt(context.Background(), uuid.New(), item)
+		assert.Error(t, err)
+	})
+	t.Run("without the CA the certificate is refused", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure(gomock.Not("key_missing"))
+		_, err := Transit(newCfg(nil), m).Decrypt(context.Background(), uuid.New(), item)
+		assert.Error(t, err)
+	})
 }
 
 // The signature client counts a refusal no mapping covers under the dependency name of LLD §13.1.

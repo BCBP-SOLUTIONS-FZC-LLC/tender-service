@@ -1,7 +1,14 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -243,6 +250,55 @@ func TestReplicaBucketsAreAllSetOrNone(t *testing.T) {
 			assert.Contains(t, err.Error(), "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET")
 		})
 	}
+}
+
+func selfSignedPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "openbao test ca"},
+		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<32, 0), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestOpenBaoCAFile(t *testing.T) {
+	t.Run("unset leaves the system roots", func(t *testing.T) {
+		cfg, err := Load(API, MapSource(apiEnv()))
+		require.NoError(t, err)
+		assert.Nil(t, cfg.Storage.OpenBaoRootCAs)
+	})
+	t.Run("a PEM file becomes the root pool", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ca.pem")
+		require.NoError(t, os.WriteFile(path, selfSignedPEM(t), 0o600))
+		env := apiEnv()
+		env["OPENBAO_CA_FILE"] = path
+		cfg, err := Load(API, MapSource(env))
+		require.NoError(t, err)
+		require.NotNil(t, cfg.Storage.OpenBaoRootCAs)
+	})
+	for name, content := range map[string][]byte{"empty": {}, "not PEM": []byte("plain text")} {
+		t.Run(name+" file is refused", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ca.pem")
+			require.NoError(t, os.WriteFile(path, content, 0o600))
+			env := apiEnv()
+			env["OPENBAO_CA_FILE"] = path
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "OPENBAO_CA_FILE")
+		})
+	}
+	t.Run("an unreadable file is refused", func(t *testing.T) {
+		env := apiEnv()
+		env["OPENBAO_CA_FILE"] = filepath.Join(t.TempDir(), "missing.pem")
+		_, err := Load(API, MapSource(env))
+		require.ErrorIs(t, err, ErrInvalid)
+		assert.Contains(t, err.Error(), "OPENBAO_CA_FILE")
+	})
 }
 
 func TestLoadUnknownWorkload(t *testing.T) {

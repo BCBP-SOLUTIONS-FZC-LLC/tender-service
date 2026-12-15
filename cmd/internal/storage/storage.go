@@ -3,7 +3,9 @@ package storage
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -58,8 +60,15 @@ func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, e
 const sealedPutTimeout = 1200 * time.Millisecond
 
 // Transit reaches the key service for the erasure keys. The sealing keys are the platform-sealing library's (Sealing).
+// OPENBAO_CA_FILE, when set, is the root the key service's certificate chains to, as for the library.
 func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
-	return transit.New(peer.New("openbao", cfg.Storage.OpenBaoAddr, nil, peer.WithMetrics(m)), transit.Config{
+	var rt http.RoundTripper
+	if cfg.Storage.OpenBaoRootCAs != nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = &tls.Config{RootCAs: cfg.Storage.OpenBaoRootCAs, MinVersion: tls.VersionTLS12}
+		rt = t
+	}
+	return transit.New(peer.New("openbao", cfg.Storage.OpenBaoAddr, rt, peer.WithMetrics(m)), transit.Config{
 		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
 		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	}).WithMetrics(m)

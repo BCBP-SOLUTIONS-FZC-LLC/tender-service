@@ -4,8 +4,10 @@
 package config
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -129,8 +131,10 @@ type Storage struct {
 	OpenBaoAddr           string
 	OpenBaoAuthRole       string
 	OpenBaoTokenFile      SecretFile
-	TransitMount          string
-	ErasureKeyTemplate    string
+	// OpenBaoRootCAs holds the roots read from OPENBAO_CA_FILE for the erasure key client; nil leaves the system roots.
+	OpenBaoRootCAs     *x509.CertPool
+	TransitMount       string
+	ErasureKeyTemplate string
 }
 
 type Rules struct {
@@ -410,6 +414,7 @@ func loadStorage(r *reader, w Workload) Storage {
 		ReplicaDocumentBucket: r.str("REPLICA_DOCUMENT_BUCKET", ""),
 		ReplicaArtifactBucket: r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
+	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
 	set := 0
 	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
 		if v != "" {
@@ -420,6 +425,25 @@ func loadStorage(r *reader, w Workload) Storage {
 		r.invalid = append(r.invalid, "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET (all three or none)")
 	}
 	return st
+}
+
+// loadRootCAs reads the PEM roots a variable names. An unreadable file or one with no certificate fails start-up.
+func loadRootCAs(r *reader, name string) *x509.CertPool {
+	path, ok := r.raw(name)
+	if !ok {
+		return nil
+	}
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		r.invalid = append(r.invalid, name+" (unreadable file)")
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		r.invalid = append(r.invalid, name+" (no PEM certificate)")
+		return nil
+	}
+	return pool
 }
 
 func loadRules(r *reader, w Workload) Rules {
