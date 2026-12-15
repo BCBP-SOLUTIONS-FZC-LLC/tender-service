@@ -442,6 +442,8 @@ deps:
       - domain_authoring
       - port_commercial
       - domain_commercial
+      - port_sealing
+      - domain_sealing
       - config
 
   pg:
