@@ -495,8 +495,8 @@ func TestHelmOpenBaoIsHttpsWithItsCA(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(chart, overlay))
 		require.NoError(t, err)
 		var values struct {
-			Env     map[string]string         `yaml:"env"`
-			Secrets map[string]any `yaml:"secrets"`
+			Env     map[string]string `yaml:"env"`
+			Secrets map[string]any    `yaml:"secrets"`
 		}
 		require.NoError(t, yaml.Unmarshal(raw, &values))
 		ca, _ := values.Secrets["openbaoCa"].(map[string]any)
