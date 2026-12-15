@@ -88,6 +88,7 @@ func Join(lists ...Routes) Routes {
 	for _, l := range lists {
 		out.User = append(out.User, l.User...)
 		out.Internal = append(out.Internal, l.Internal...)
+		out.Public = append(out.Public, l.Public...)
 	}
 	return out
 }

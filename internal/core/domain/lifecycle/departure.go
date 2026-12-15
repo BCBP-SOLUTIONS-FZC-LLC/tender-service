@@ -1,0 +1,275 @@
+package lifecycle
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+)
+
+// States of a tenant's departure record (§3.9, §19.6).
+const (
+	DepartureWindowOpen  = "window_open"
+	DepartureExportReady = "export_ready"
+	DepartureClosed      = "closed"
+	DepartureDestroying  = "destroying"
+	DepartureDestroyed   = "destroyed"
+)
+
+// Statuses of TenantStateChanged that move a departure (§19.6).
+const (
+	TenantCancelled = "cancelled"
+	TenantActive    = "active"
+	TenantTrial     = "trial"
+)
+
+// Evidence entry, events and the reason of the destruction register (§6.2.1.19, §6.2.1.20, §6.2.1.28, §19.6).
+const (
+	EntryTenantDepartureMoved = "TenantDepartureMoved"
+
+	EventTenantExportReady      = "TenderTenantExportReady"
+	EventTenantExportDownloaded = "TenderTenantExportDownloaded"
+	EventTenantKeyDestroyed     = "TenderTenantKeyDestroyed"
+
+	ReasonTenantDeparture = "tenant_departure"
+
+	ChannelInterface   = "interface"
+	ChannelEmailedLink = "emailed_link"
+)
+
+// The files of an export beside its parts (§19.6 export step 5).
+const (
+	ManifestName     = "manifest.json"
+	ManifestSealName = "manifest-seal.json"
+	// ExportPartSize is the most plain bytes a part holds (§19.6 export step 6).
+	ExportPartSize int64 = 5 << 30
+)
+
+// DestructionSteps is the number of destruction steps of §19.6.
+const DestructionSteps = 8
+
+// Kinds of sealed object the export carries, named by their table, which is also the table of their data key's context.
+const (
+	SealedArtifact   = "artifact"
+	SealedSubmission = "submission_record"
+	// DepartureTable is the table of the context an export's data keys and the owner's address are wrapped under; the row id is
+	// the export id for a data key and the tenant id for the address.
+	DepartureTable = "tenant_departure"
+	// DocumentTable is the table of a document version's data key context.
+	DocumentTable = "document_version"
+)
+
+// ExportTable is a record table the export carries as one JSON line per row. A protected table's `protected` column is
+// decrypted into the line (§19.6 export steps 1 and 3).
+type ExportTable struct {
+	Name      string
+	Protected bool
+}
+
+// ExportTables are the record tables of the export: the Tenders, decision records with their approvals, counterparty
+// responses, award records (the outcome), Submission records, artifacts and document versions.
+var ExportTables = []ExportTable{
+	{"tender", true}, {"decision_record", true}, {"decision_approval", false}, {"counterparty_response", true},
+	{"tender_outcome", false}, {"submission_record", false}, {"artifact", true}, {"document_version", false},
+}
+
+func init() {
+	evidence.RegisterShape(EntryTenantDepartureMoved, "from_state", "to_state", "cause")
+}
+
+// Departure is the departure record of one tenant (§3.9 tenant_departure).
+type Departure struct {
+	TenantID           uuid.UUID
+	State              string
+	LastStateChangedAt *time.Time
+	WindowOpenedAt     *time.Time
+	ExportID           *uuid.UUID
+	ExportReadyAt      *time.Time
+	ExportParts        []ExportPart
+	ExportManifestHash string
+	ExportTokenSHA256  string
+	DestructionStep    int
+	DestructionStarted *time.Time
+	DestroyedAt        *time.Time
+	Protected          string
+}
+
+// ExportPart is one downloadable file of an export: a data part, the manifest or its seal. SizeBytes is the plain size.
+type ExportPart struct {
+	PartName  string `json:"part_name"`
+	SizeBytes int64  `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
+}
+
+// OfferedInInterface is true while the interface lists the export: the window is open or the export ready (§5.2.1.14.1).
+func (d Departure) OfferedInInterface() bool {
+	return d.State == DepartureWindowOpen || d.State == DepartureExportReady
+}
+
+// Part finds a part of the export by name; the parts are the closed set a request's part name is checked against.
+func (d Departure) Part(name string) (ExportPart, bool) {
+	for _, p := range d.ExportParts {
+		if p.PartName == name {
+			return p, true
+		}
+	}
+	return ExportPart{}, false
+}
+
+var partName = regexp.MustCompile(`^part-[0-9]{4}\.zip$`)
+
+// PartNameOf is the name of the n-th data part, counted from 1.
+func PartNameOf(n int) string { return fmt.Sprintf("part-%04d.zip", n) }
+
+// IsExportFile reports whether name is a name the builder gives a file: a data part, the manifest or its seal.
+func IsExportFile(name string) bool {
+	return name == ManifestName || name == ManifestSealName || partName.MatchString(name)
+}
+
+// ExportObjectKey is the key of an export file (§19.6 export step 6).
+func ExportObjectKey(tenantID uuid.UUID, name string) string {
+	return ExportPrefix(tenantID) + name
+}
+
+// ExportPrefix is the prefix every export object of the tenant lies under.
+func ExportPrefix(tenantID uuid.UUID) string { return "tenants/" + tenantID.String() + "/export/" }
+
+// TenantPrefix is the prefix of everything the tenant's objects lie under (§19.6 destruction step 5).
+func TenantPrefix(tenantID uuid.UUID) string { return "tenants/" + tenantID.String() + "/" }
+
+// NewLinkToken mints the 256-bit token of an emailed link from 32 random bytes and returns it with the SHA-256 the record
+// keeps (§19.6 export step 8).
+func NewLinkToken(random []byte) (token, sha string, err error) {
+	if len(random) != 32 {
+		return "", "", errors.New("a link token holds 256 bits")
+	}
+	token = base64.RawURLEncoding.EncodeToString(random)
+	return token, TokenSHA256(token), nil
+}
+
+// TokenSHA256 is the lower-case hex SHA-256 of a token as posted.
+func TokenSHA256(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidToken reports whether a posted token is 256 bits of base64url.
+func ValidToken(token string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	return err == nil && len(raw) == 32
+}
+
+// TokenMatches compares a posted token with the stored hash in constant time. No stored hash matches nothing.
+func (d Departure) TokenMatches(token string) bool {
+	if d.ExportTokenSHA256 == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(TokenSHA256(token)), []byte(d.ExportTokenSHA256)) == 1
+}
+
+// StartsAtByteZero reports whether a Range header (empty for none) asks for the first byte of a body of size bytes, which
+// makes the call one that the download event records (§19.6 export step 9).
+func StartsAtByteZero(header string, size int64) bool {
+	const unit = "bytes="
+	if header == "" {
+		return true
+	}
+	if len(header) < len(unit) || header[:len(unit)] != unit {
+		return true
+	}
+	spec := header[len(unit):]
+	for i := 0; i < len(spec); i++ {
+		if spec[i] == ',' {
+			spec = spec[:i]
+			break
+		}
+	}
+	for i := 0; i < len(spec); i++ {
+		if spec[i] != '-' {
+			continue
+		}
+		start, end := spec[:i], spec[i+1:]
+		if start == "" {
+			n, err := strconv.ParseInt(end, 10, 64)
+			return err != nil || n >= size
+		}
+		n, err := strconv.ParseInt(start, 10, 64)
+		return err != nil || n == 0
+	}
+	return true
+}
+
+// DepartureMovedFacts is the TenantDepartureMoved entry of the tenant chain: the move and what caused it (§3.9).
+func DepartureMovedFacts(from, to, cause string) map[string]any {
+	return map[string]any{"from_state": from, "to_state": to, "cause": cause}
+}
+
+// Causes of a departure move, the `cause` of TenantDepartureMoved.
+const (
+	CauseTenantCancelled  = "tenant_cancelled"
+	CauseTenantReactivate = "tenant_reactivated"
+	CauseMembershipsPurge = "memberships_purged"
+	CauseExportBuilt      = "export_built"
+	CauseDestroyed        = "destroyed"
+)
+
+// ExportReadyEvent is the TenderTenantExportReady payload; it carries no link and no token (§6.2.1.28).
+func ExportReadyEvent(exportID uuid.UUID, expiresAt time.Time, parts int) map[string]any {
+	return map[string]any{"export_id": exportID, "expires_at": expiresAt.UTC(), "part_count": parts}
+}
+
+// ExportDownloadedEvent is the TenderTenantExportDownloaded payload (§6.2.1.20).
+func ExportDownloadedEvent(exportID uuid.UUID, part, channel string) map[string]any {
+	return map[string]any{"export_id": exportID, "part_name": part, "channel": channel}
+}
+
+// KeyDestroyedEvent is the TenderTenantKeyDestroyed payload (§6.2.1.19).
+func KeyDestroyedEvent(keyName, reason string, recordedAt time.Time) map[string]any {
+	return map[string]any{"key_name": keyName, "reason": reason, "recorded_at": recordedAt.UTC()}
+}
+
+// KeyDestruction is a row of the destruction register (§3.9 key_destruction).
+type KeyDestruction struct {
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	KeyName     string
+	Reason      string
+	RecordedAt  time.Time
+	DestroyedAt *time.Time
+	AuditEvent  uuid.UUID
+}
+
+// NextState is the state a TenantStateChanged moves a departure to, with the cause, and whether it moves at all. A row
+// of state "" is a tenant with no record. Statuses other than the three the machine names move nothing (§19.6).
+func NextState(current, status string) (to, cause string, moves bool) {
+	switch status {
+	case TenantCancelled:
+		if current == "" || current == DepartureClosed {
+			return DepartureWindowOpen, CauseTenantCancelled, true
+		}
+	case TenantActive, TenantTrial:
+		if current == DepartureWindowOpen || current == DepartureExportReady {
+			return DepartureClosed, CauseTenantReactivate, true
+		}
+	}
+	return "", "", false
+}
+
+// StateAfterPurge is the state TenantMembershipsPurged moves a departure to, and whether it moves. A tenant already
+// destroying or destroyed moves nowhere, so a repeated purge event finds the departure finished (§3.9).
+func StateAfterPurge(current string) (string, bool) {
+	switch current {
+	case "", DepartureWindowOpen, DepartureExportReady, DepartureClosed:
+		return DepartureDestroying, true
+	}
+	return "", false
+}

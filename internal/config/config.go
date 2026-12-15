@@ -139,24 +139,28 @@ type Storage struct {
 }
 
 type Rules struct {
-	FreshAuthMaxAge           time.Duration
-	DocumentMaxBytes          int64
-	ArchiveMaxBytes           int64
-	ArchiveMaxEntries         int64
-	ArchiveMaxExpandedBytes   int64
-	ArchiveMaxRatio           int64
-	ArtifactLockYears         int64
-	SubjectAccessExportDays   int64
-	EngineRetryBase           time.Duration
-	EngineRetryCap            time.Duration
-	EngineRetryJitter         float64
-	EngineRetryMaxAttempts    int64
-	DecisionStepGrace         time.Duration
-	DecisionStepWindow        time.Duration
-	AutomationStartWindow     time.Duration
-	AutomationQuietBound      time.Duration
-	VendorIssueFlagHours      int64
-	ExtractionCoalesceWindow  time.Duration
+	FreshAuthMaxAge          time.Duration
+	DocumentMaxBytes         int64
+	ArchiveMaxBytes          int64
+	ArchiveMaxEntries        int64
+	ArchiveMaxExpandedBytes  int64
+	ArchiveMaxRatio          int64
+	ArtifactLockYears        int64
+	SubjectAccessExportDays  int64
+	EngineRetryBase          time.Duration
+	EngineRetryCap           time.Duration
+	EngineRetryJitter        float64
+	EngineRetryMaxAttempts   int64
+	DecisionStepGrace        time.Duration
+	DecisionStepWindow       time.Duration
+	AutomationStartWindow    time.Duration
+	AutomationQuietBound     time.Duration
+	VendorIssueFlagHours     int64
+	ExtractionCoalesceWindow time.Duration
+	// ExportLinkBaseURL is the front-end page the emailed export link opens; the token follows in its fragment (§5.2.1.12.4).
+	ExportLinkBaseURL string
+	// ExportWindow is how long after the window opens the emailed link lasts (§19.6 export step 8).
+	ExportWindow              time.Duration
 	ExtractionRetryBase       time.Duration
 	LoopInterval              time.Duration
 	LoopPassBudget            time.Duration
@@ -463,6 +467,8 @@ func loadRules(r *reader, w Workload) Rules {
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
+		ExportLinkBaseURL:         r.str("TENANT_EXPORT_LINK_BASE_URL", ""),
+		ExportWindow:              r.duration("TENANT_EXPORT_WINDOW", 30*24*time.Hour),
 	}
 }
 

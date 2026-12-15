@@ -40,5 +40,8 @@ var Events = []string{
 	EventResumed,
 	EventStageStartFailed,
 	EventStageTriggerMet,
+	EventTenantExportDownloaded,
+	EventTenantExportReady,
+	EventTenantKeyDestroyed,
 	EventWithdrawn,
 }

@@ -192,24 +192,29 @@ func (s *Store) Purge(ctx context.Context, tenantID, tenderID uuid.UUID) (map[st
 			}
 			return fmt.Errorf("lock tender: %w", err)
 		}
-		for _, step := range purgeSteps {
-			n, err := step.run(ctx, q, tenantID, tenderID)
-			if err != nil {
-				return fmt.Errorf("purge %s: %w", step.table, err)
-			}
-			if n > 0 {
-				counts[step.table] = n
-			}
-		}
-		if err := q.ClearReissuedTender(ctx, sqlcgen.ClearReissuedTenderParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
-			return fmt.Errorf("clear reissue references: %w", err)
-		}
-		n, err := q.PurgeTenderRow(ctx, sqlcgen.PurgeTenderRowParams{TenantID: tenantID, TenderID: tenderID})
-		if err != nil {
-			return fmt.Errorf("purge tender: %w", err)
-		}
-		counts["tender"] = n
-		return nil
+		return purgeRows(ctx, q, tenantID, tenderID, counts)
 	})
 	return counts, found, err
+}
+
+// purgeRows deletes a locked Tender's rows, children first, and counts them (§19.2 step 5, §19.6 destruction step 6).
+func purgeRows(ctx context.Context, q *sqlcgen.Queries, tenantID, tenderID uuid.UUID, counts map[string]int64) error {
+	for _, step := range purgeSteps {
+		n, err := step.run(ctx, q, tenantID, tenderID)
+		if err != nil {
+			return fmt.Errorf("purge %s: %w", step.table, err)
+		}
+		if n > 0 {
+			counts[step.table] = n
+		}
+	}
+	if err := q.ClearReissuedTender(ctx, sqlcgen.ClearReissuedTenderParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
+		return fmt.Errorf("clear reissue references: %w", err)
+	}
+	n, err := q.PurgeTenderRow(ctx, sqlcgen.PurgeTenderRowParams{TenantID: tenantID, TenderID: tenderID})
+	if err != nil {
+		return fmt.Errorf("purge tender: %w", err)
+	}
+	counts["tender"] = n
+	return nil
 }

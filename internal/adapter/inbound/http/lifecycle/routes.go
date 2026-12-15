@@ -10,21 +10,22 @@ import (
 )
 
 type Services struct {
-	Tenders     *svclc.Tenders
-	Assignment  *svclc.Assignment
-	Bindings    *svclc.Bindings
-	Failures    *svclc.Failures
-	Sharing     *svclc.Sharing
-	Grants      *svclc.Grants
-	Restriction *svclc.Restriction
-	Internal    *svclc.Internal
-	Reporting   *svclc.Reporting
-	Dashboard   *svclc.Dashboard
-	Steps       *svclc.Steps
-	Privacy     *svclc.Privacy
-	Exports     *svclc.SubjectExports
-	Reject      RejectFunc
-	Callers     Callers
+	Tenders       *svclc.Tenders
+	Assignment    *svclc.Assignment
+	Bindings      *svclc.Bindings
+	Failures      *svclc.Failures
+	Sharing       *svclc.Sharing
+	Grants        *svclc.Grants
+	Restriction   *svclc.Restriction
+	Internal      *svclc.Internal
+	Reporting     *svclc.Reporting
+	Dashboard     *svclc.Dashboard
+	Steps         *svclc.Steps
+	Privacy       *svclc.Privacy
+	Exports       *svclc.SubjectExports
+	TenantExports *svclc.TenantExports
+	Reject        RejectFunc
+	Callers       Callers
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
@@ -40,10 +41,12 @@ func Routes(s Services) web.Routes {
 	st := &stepHandlers{Steps: s.Steps}
 	rj := &rejectionHandlers{tenders: s.Tenders, reject: s.Reject}
 	pv := &privacyHandlers{Privacy: s.Privacy, Exports: s.Exports}
+	te := &tenantExportHandlers{Exports: s.TenantExports}
 	return web.Routes{
 		User: slices.Concat(db.routes(), t.routes(), t.moveRoutes(), t.stageRoutes(), st.routes(), rj.routes(), b.routes(), f.routes(), d.routes(), g.routes(),
-			r.routes(), pv.routes()),
-		Internal: i.routes(s.Callers),
+			r.routes(), pv.routes(), te.userRoutes()),
+		Internal: slices.Concat(i.routes(s.Callers), te.internalRoutes(s.Callers)),
+		Public:   te.publicRoutes(),
 	}
 }
 

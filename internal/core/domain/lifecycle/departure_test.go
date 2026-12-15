@@ -1,0 +1,138 @@
+package lifecycle
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+)
+
+func TestNextStateFollowsTheMachineOfTheDepartureRecord(t *testing.T) {
+	cases := []struct {
+		current, status, to string
+		moves               bool
+	}{
+		{"", TenantCancelled, DepartureWindowOpen, true},
+		{DepartureClosed, TenantCancelled, DepartureWindowOpen, true},
+		{DepartureWindowOpen, TenantCancelled, "", false},
+		{DepartureExportReady, TenantCancelled, "", false},
+		{DepartureDestroying, TenantCancelled, "", false},
+		{DepartureWindowOpen, TenantActive, DepartureClosed, true},
+		{DepartureExportReady, TenantTrial, DepartureClosed, true},
+		{"", TenantActive, "", false},
+		{DepartureClosed, TenantActive, "", false},
+		{DepartureDestroying, TenantActive, "", false},
+		{DepartureWindowOpen, "suspended", "", false},
+		{"", "offboarded", "", false},
+	}
+	for _, c := range cases {
+		to, cause, moves := NextState(c.current, c.status)
+		assert.Equal(t, c.moves, moves, "%q on %q", c.status, c.current)
+		assert.Equal(t, c.to, to, "%q on %q", c.status, c.current)
+		assert.Equal(t, moves, cause != "", "a move names its cause")
+	}
+}
+
+func TestStateAfterPurgeMovesEveryStateButAFinishedOne(t *testing.T) {
+	for _, from := range []string{"", DepartureWindowOpen, DepartureExportReady, DepartureClosed} {
+		to, ok := StateAfterPurge(from)
+		assert.True(t, ok, from)
+		assert.Equal(t, DepartureDestroying, to)
+	}
+	for _, from := range []string{DepartureDestroying, DepartureDestroyed} {
+		_, ok := StateAfterPurge(from)
+		assert.False(t, ok, "a repeated purge event moves nothing from %s", from)
+	}
+}
+
+func TestExportNamesAreAClosedSet(t *testing.T) {
+	assert.Equal(t, "part-0007.zip", PartNameOf(7))
+	for _, name := range []string{"part-0001.zip", "part-9999.zip", ManifestName, ManifestSealName} {
+		assert.True(t, IsExportFile(name), name)
+	}
+	for _, name := range []string{"", "part-1.zip", "part-0001.zip/../x", "../part-0001.zip", "part-0001.ZIP", "manifest.json.bak", "part-00001.zip"} {
+		assert.False(t, IsExportFile(name), name)
+	}
+	tenant := uuid.New()
+	assert.Equal(t, "tenants/"+tenant.String()+"/export/part-0001.zip", ExportObjectKey(tenant, PartNameOf(1)))
+	assert.Equal(t, "tenants/"+tenant.String()+"/", TenantPrefix(tenant))
+	assert.Equal(t, "tenants/"+tenant.String()+"/export/", ExportPrefix(tenant))
+}
+
+func TestDeparturePartLookupAndOffer(t *testing.T) {
+	d := Departure{State: DepartureExportReady, ExportParts: []ExportPart{{PartName: "part-0001.zip", SizeBytes: 3, SHA256: "ab"}}}
+	p, ok := d.Part("part-0001.zip")
+	assert.True(t, ok)
+	assert.EqualValues(t, 3, p.SizeBytes)
+	_, ok = d.Part("part-0002.zip")
+	assert.False(t, ok)
+	assert.True(t, d.OfferedInInterface())
+	assert.True(t, Departure{State: DepartureWindowOpen}.OfferedInInterface())
+	for _, s := range []string{DepartureClosed, DepartureDestroying, DepartureDestroyed} {
+		assert.False(t, Departure{State: s}.OfferedInInterface(), s)
+	}
+}
+
+func TestLinkTokenIs256BitsAndOnlyItsHashIsKept(t *testing.T) {
+	token, sha, err := NewLinkToken(bytes.Repeat([]byte{7}, 32))
+	require.NoError(t, err)
+	assert.Len(t, token, 43)
+	assert.True(t, ValidToken(token))
+	assert.Equal(t, TokenSHA256(token), sha)
+	assert.Len(t, sha, 64)
+	_, _, err = NewLinkToken([]byte{1, 2})
+	assert.Error(t, err)
+
+	d := Departure{ExportTokenSHA256: sha}
+	assert.True(t, d.TokenMatches(token))
+	other, _, _ := NewLinkToken(bytes.Repeat([]byte{8}, 32))
+	assert.False(t, d.TokenMatches(other))
+	assert.False(t, Departure{}.TokenMatches(token), "no minted token matches nothing")
+	for _, bad := range []string{"", "short", token + "A", "!!!!"} {
+		assert.False(t, ValidToken(bad), bad)
+	}
+}
+
+func TestStartsAtByteZero(t *testing.T) {
+	cases := map[string]bool{
+		"":                 true,
+		"bytes=0-":         true,
+		"bytes=0-99":       true,
+		"bytes=0-9,20-29":  true,
+		"bytes=100-":       false,
+		"bytes=5-9":        false,
+		"bytes=-10":        false,
+		"bytes=-1000":      true,
+		"items=5-9":        true,
+		"bytes=x-y":        true,
+		"bytes=-x":         true,
+		"bytes=nodash":     true,
+		"bytes=10-19,0-5":  false,
+		"bytes=0-9, 20-29": true,
+	}
+	for header, want := range cases {
+		assert.Equal(t, want, StartsAtByteZero(header, 100), header)
+	}
+}
+
+func TestDepartureFactsAndEvents(t *testing.T) {
+	assert.Equal(t, map[string]any{"from_state": "a", "to_state": "b", "cause": "c"}, DepartureMovedFacts("a", "b", "c"))
+	require.NoError(t, evidence.Validate(evidence.Draft{
+		ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Now(), EntryType: EntryTenantDepartureMoved,
+		Actor: evidence.JobActor("departure"), Payload: DepartureMovedFacts(DepartureWindowOpen, DepartureExportReady, CauseExportBuilt),
+	}), "the entry has a registered shape")
+
+	id := uuid.New()
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.FixedZone("x", 3600))
+	ready := ExportReadyEvent(id, at, 3)
+	assert.Equal(t, map[string]any{"export_id": id, "expires_at": at.UTC(), "part_count": 3}, ready)
+	assert.NotContains(t, ready, "link")
+	assert.NotContains(t, ready, "token")
+	assert.Equal(t, map[string]any{"export_id": id, "part_name": "p", "channel": ChannelInterface}, ExportDownloadedEvent(id, "p", ChannelInterface))
+	assert.Equal(t, map[string]any{"key_name": "k", "reason": ReasonTenantDeparture, "recorded_at": at.UTC()}, KeyDestroyedEvent("k", ReasonTenantDeparture, at))
+}

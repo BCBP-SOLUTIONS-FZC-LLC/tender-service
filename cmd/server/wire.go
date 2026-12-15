@@ -122,6 +122,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	lifecycle.Reporting = svclc.NewReporting(tx, store, authStore, pgcomm.NewStore(pool))
 	gen, tok, cr := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"], cfg.Peers["COMPANY_RECORDS"]
 	counter, _ := cache.(port.Counter)
+	lifecycle.TenantExports = svclc.NewTenantExports(svclc.TenantExportDeps{
+		Tx: tx, Store: store, Objects: objects, Keys: crypto, Crypto: crypto, Outbox: postgres.NewOutbox(),
+		Limiter: ratelimit.New(counter).WithMetrics(m), PerMinute: cfg.Limits.ExportDownloadPerExport,
+		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow,
+	})
 	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
 	stages.WithArtifacts(artifacts)
 	authoring := authoringhttp.Services{

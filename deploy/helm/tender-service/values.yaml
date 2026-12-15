@@ -447,6 +447,8 @@ env:
   PACKAGE_CONVERSION_MAX_BYTES: "524288000"
   PACKAGE_CONVERSION_TIMEOUT: 120s
   CONVERTER_BASE_URL: ""   # phase 2; empty renders http://tender-converter:<converter.port>
+  TENANT_EXPORT_LINK_BASE_URL: https://app.tender.example/tenant-export   # phase 2, the page of the emailed export link
+  TENANT_EXPORT_WINDOW: 720h   # phase 2, how long the emailed link lasts after the window opens
   # Rate limits (§14.5)
   RATE_LIMIT_GENERATION_PER_USER: "10"
   RATE_LIMIT_GENERATION_PER_TENANT: "120"

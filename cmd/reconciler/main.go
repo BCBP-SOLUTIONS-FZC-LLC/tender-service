@@ -53,8 +53,8 @@ var jobs = map[string]Job{
 	"company_copy_resync":       {Phase: 2, Run: companyCopyResync},
 	"erasure":                   {Phase: 2, Run: erasure},
 	"subject_access":            {Phase: 2, Run: subjectAccess},
-	"departure":                 {Phase: 2},
-	"destruction_reconciler":    {Phase: 2},
+	"departure":                 {Phase: 2, Run: departure},
+	"destruction_reconciler":    {Phase: 2, Run: destructionReconciler},
 	"packaging":                 {Phase: 2, Run: packaging},
 }
 
