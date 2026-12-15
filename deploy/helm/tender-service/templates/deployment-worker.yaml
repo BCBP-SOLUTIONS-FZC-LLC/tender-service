@@ -4,7 +4,7 @@ consumers, the outbox relay and the database-state gauges. Health and metrics
 on 9090 only; no user or internal route. Holds the loop, system and outbox
 relay credentials, never the application, purge or migration one (§12.13).
 */ -}}
-{{- $credentials := list "loopDatabase" "systemDatabase" "relayDatabase" "valkeyPassword" "tsaTrustBundle" }}
+{{- $credentials := list "loopDatabase" "systemDatabase" "relayDatabase" "valkeyPassword" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

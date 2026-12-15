@@ -60,8 +60,11 @@ env:
   TRANSIT_MOUNT: transit
   TRANSIT_ERASURE_KEY_TEMPLATE: tender-erasure-{tenant_id}
   TRANSIT_SEALING_KEY_TEMPLATE: tender-sealing-{tenant_id}
-  SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
+  TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
   TSA_URL: https://tsa.example.invalid/tsr       # confirm: the Platform's timestamp provider
+  TSA_POLICY_OID: ""                              # confirm: the Platform\'s timestamp policy, required at start-up
+  AUGMENTER_URL: http://pades-augmenter.platform.svc.cluster.local:8080   # confirm: Platform
+  AUGMENTER_MESH_MTLS: "true"
   TENANT_EXPORT_LINK_BASE_URL: https://app.tender.example/tenant-export   # confirm: the page of the emailed export link
 
 secrets:
@@ -73,6 +76,7 @@ secrets:
   migrationDatabase: { storePath: tender/prod/db/migration }
   valkeyPassword: { storePath: tender/prod/valkey }
   tsaTrustBundle: { storePath: tender/prod/tsa-trust-bundle }
+  sealingTrustBundle: { storePath: tender/prod/sealing-trust-bundle }
 
 serviceAccounts:
   api: { roleArn: "arn:aws:iam::000000000000:role/tender-service-prod" }        # confirm account

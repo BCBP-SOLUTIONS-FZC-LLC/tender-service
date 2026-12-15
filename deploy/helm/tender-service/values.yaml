@@ -409,9 +409,14 @@ env:
   OPENBAO_AUTH_ROLE: tender-service
   TRANSIT_MOUNT: ""
   TRANSIT_ERASURE_KEY_TEMPLATE: ""
+  # Read by the platform-sealing library, not by the service's own settings
   TRANSIT_SEALING_KEY_TEMPLATE: ""
-  SEALING_CHAIN_PATH_TEMPLATE: ""
+  TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: ""
   TSA_URL: ""
+  TSA_MESH_MTLS: "false"
+  TSA_POLICY_OID: ""
+  AUGMENTER_URL: ""
+  AUGMENTER_MESH_MTLS: "false"
   # Domain rules and bounds
   FRESH_AUTH_MAX_AGE_SECONDS: "900"
   DOCUMENT_MAX_BYTES: "1073741824"
@@ -465,7 +470,7 @@ env:
 # mountPath/<credential>/<key>; envVar names that path. Each workload mounts
 # only its own: API database; worker loopDatabase, systemDatabase,
 # relayDatabase; each CronJob its item role's credential; the migration Job
-# migrationDatabase. valkeyPassword and tsaTrustBundle go to API, worker and jobs.
+# migrationDatabase. valkeyPassword goes to API, worker and jobs; tsaTrustBundle and sealingTrustBundle go to API and jobs.
 secrets:
   mountPath: /var/run/secrets/tender
   database:
@@ -504,8 +509,14 @@ secrets:
     key: password
     storePath: ""
   tsaTrustBundle:
-    envVar: TSA_TRUST_BUNDLE_FILE
+    envVar: TSA_TRUST_BUNDLE_ROOTS_FILE
     secretName: tender-tsa-trust-bundle
+    key: bundle.pem
+    storePath: ""
+  # The roots every sealing certificate must chain to (platform-sealing, SEALING_TRUST_BUNDLE_ROOTS_FILE)
+  sealingTrustBundle:
+    envVar: SEALING_TRUST_BUNDLE_ROOTS_FILE
+    secretName: tender-sealing-trust-bundle
     key: bundle.pem
     storePath: ""
 
@@ -623,6 +634,13 @@ mesh:
       namespace: openbao
       podLabel: openbao
       workloads: [api, worker, cronjobs]
+    # The PAdES augmenter adds revocation evidence to a sealed PDF; only the API seals PDFs.
+    - name: pades-augmenter
+      host: pades-augmenter.platform.svc.cluster.local   # confirm: Platform
+      port: 8080
+      namespace: platform
+      podLabel: pades-augmenter
+      workloads: [api]
     - name: company-records
       host: company-records.tender-app.svc.cluster.local
       port: 8080

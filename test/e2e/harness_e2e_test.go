@@ -82,8 +82,10 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"OBJECT_STORE_SIGNATURE_HOST": fakes.signatureHost,
 		"OPENBAO_ADDR":                infra.openbao, "OPENBAO_TOKEN_FILE": path("openbao_token"), "TRANSIT_MOUNT": "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant_id}", "TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant_id}",
-		"SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
-		"TSA_URL":                     infra.tsa, "TSA_TRUST_BUNDLE_FILE": path("tsa-trust-bundle.pem"),
+		"TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
+		"TSA_URL":                             infra.tsa, "TSA_TRUST_BUNDLE_ROOTS_FILE": path("tsa-trust-bundle.pem"), "TSA_POLICY_OID": "1.2.3.4",
+		// The augmenter and the PKI with OCSP and CRL are not in the stack yet: a PDF seal fails for want of them.
+		"AUGMENTER_URL": "http://127.0.0.1:1", "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
 		// The signature image host is a TLS fake; the server trusts its certificate through the default transport.
 		"SSL_CERT_FILE":  path("signature-ca.pem"),
 		"CALLER_GATEWAY": "gateway/envoy-gateway", "CALLER_DELEGATION": "iam/iam-delegation",
