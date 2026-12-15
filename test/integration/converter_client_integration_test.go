@@ -3,7 +3,11 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
 	"testing"
 	"time"
 
@@ -20,7 +24,7 @@ func TestConverterAgainstGotenberg(t *testing.T) {
 	ctx := context.Background()
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "gotenberg/gotenberg:8.40.0@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996",
+			Image:        "gotenberg/gotenberg:9.14.0@sha256:8edd96f0388e01c5f6b1ea84fe53d5f98abcd68a444030260004551f84433cf9",
 			ExposedPorts: []string{"3000/tcp"},
 			WaitingFor:   wait.ForHTTP("/health").WithPort("3000/tcp").WithStartupTimeout(2 * time.Minute),
 		},
@@ -37,4 +41,44 @@ func TestConverterAgainstGotenberg(t *testing.T) {
 		require.NoError(t, err, format)
 		assert.True(t, commercial.IsPDF(out), format)
 	}
+
+	// A pdf_a result passes the converter's own PDF/A-2b validation (LLD §7.4.26 step 4).
+	pdfa, err := client.Convert(ctx, "note.txt", []byte("A submission note.\n"), commercial.FormatPDFA)
+	require.NoError(t, err)
+	verdict := convValidate(t, base, pdfa)
+	assert.True(t, verdict.Compliant, "violations: %v", verdict.Violations)
+
+	// A PDF input under pdf_a goes through the pipe and is validated as well.
+	again, err := client.Convert(ctx, "in.pdf", pdfa, commercial.FormatPDFA)
+	require.NoError(t, err)
+	assert.True(t, convValidate(t, base, again).Compliant)
+}
+
+type convertConverterVerdict struct {
+	Compliant  bool              `json:"compliant"`
+	Violations []json.RawMessage `json:"violations"`
+}
+
+// convValidate asks Gotenberg itself whether a PDF is PDF/A-2b.
+func convValidate(t *testing.T, base string, pdf []byte) convertConverterVerdict {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("files", "check.pdf")
+	require.NoError(t, err)
+	_, err = part.Write(pdf)
+	require.NoError(t, err)
+	require.NoError(t, w.WriteField("profile", "PDF/A-2b"))
+	require.NoError(t, w.Close())
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/forms/pdf/validate", &buf)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var out map[string]convertConverterVerdict
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+	require.Contains(t, out, "check.pdf")
+	return out["check.pdf"]
 }

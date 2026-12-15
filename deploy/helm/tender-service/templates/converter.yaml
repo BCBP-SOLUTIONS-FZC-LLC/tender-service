@@ -46,7 +46,7 @@ spec:
             - gotenberg
             - --api-timeout={{ $c.apiTimeout }}
             - --chromium-disable-routes=true
-            - --api-disable-health-check-logging=true
+            - --api-disable-health-check-route-telemetry=true
           ports:
             - name: http
               containerPort: {{ $c.port }}

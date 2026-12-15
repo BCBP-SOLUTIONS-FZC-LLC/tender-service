@@ -3,6 +3,7 @@ package converter
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,9 +18,14 @@ import (
 )
 
 const (
-	route = "/forms/libreoffice/convert"
+	convertRoute  = "/forms/libreoffice/convert"
+	pipeRoute     = "/forms/pdf/pipe"
+	validateRoute = "/forms/pdf/validate"
+	validatedName = "converted.pdf"
 	// pdfaProfile is the PDF/A level every pdf_a rule asks for (LLD §2.13.9 item 8).
 	pdfaProfile = "PDF/A-2b"
+	// stages is the Gotenberg 9 post-processing of a pdf_a rule.
+	stages = `[{"op":"remediate","profile":"PDF/A-2b"}]`
 	// residualHeader is set by a converter that validates its output and finds a rule it could not fix.
 	residualHeader = "Gotenberg-Remediation-Residual"
 	maxAnswer      = 4 << 30
@@ -44,46 +50,96 @@ func New(base string, hc *http.Client, maxBytes int64, timeout time.Duration) *C
 
 var _ portcomm.Converter = (*Client)(nil)
 
-// Convert answers the PDF of the file, PDF/A-2b when format is pdf_a. A file over the size limit is refused before it is
-// sent. A refusal of the file is ErrConversionFailed, ErrConversionTooLarge, ErrConversionTimeout or ErrConversionInvalid;
-// any other error is a converter that did not answer.
+// Convert answers the PDF of the file, PDF/A-2b when format is pdf_a. A pdf_a file is converted with the remediate stage
+// and the result is validated against PDF/A-2b; a residual violation or a non compliant verdict is ErrConversionInvalid
+// (LLD §2.13.9 item 8, §7.4.26 step 4). A file over the size limit is refused before it is sent. A refusal of the file is
+// ErrConversionFailed, ErrConversionTooLarge, ErrConversionTimeout or ErrConversionInvalid; any other error is a converter
+// that did not answer.
 func (c *Client) Convert(ctx context.Context, name string, body []byte, format string) ([]byte, error) {
 	if int64(len(body)) > c.maxBytes {
 		return nil, portcomm.ErrConversionTooLarge
 	}
-	payload, contentType := form(name, body, format)
+	pdfIn := commercial.IsPDF(body)
+	if pdfIn && format != commercial.FormatPDFA {
+		return body, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+route, payload)
+	path, fields := convertRoute, map[string]string(nil)
+	if pdfIn {
+		path = pipeRoute
+	}
+	if format == commercial.FormatPDFA {
+		fields = map[string]string{"stages": stages}
+	}
+	out, header, err := c.post(ctx, path, name, body, fields)
 	if err != nil {
 		return nil, err
+	}
+	if !commercial.IsPDF(out) {
+		return nil, fmt.Errorf("%w: the answer is not a PDF", portcomm.ErrConversionFailed)
+	}
+	if format != commercial.FormatPDFA {
+		return out, nil
+	}
+	if v := header.Get(residualHeader); v != "" && v != "0" {
+		return nil, fmt.Errorf("%w: %d residual findings", portcomm.ErrConversionInvalid, atoi(v))
+	}
+	if err := c.validate(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// validate asks the converter to check the PDF against PDF/A-2b.
+func (c *Client) validate(ctx context.Context, pdf []byte) error {
+	out, _, err := c.post(ctx, validateRoute, validatedName, pdf, map[string]string{"profile": pdfaProfile})
+	if err != nil {
+		return err
+	}
+	var verdicts map[string]struct {
+		Compliant bool `json:"compliant"`
+	}
+	if err := json.Unmarshal(out, &verdicts); err != nil {
+		return fmt.Errorf("%w: the validation answer is unreadable: %w", portcomm.ErrConverterUnavailable, err)
+	}
+	v, ok := verdicts[validatedName]
+	if !ok {
+		return fmt.Errorf("%w: the validation answer lacks the file", portcomm.ErrConverterUnavailable)
+	}
+	if !v.Compliant {
+		return fmt.Errorf("%w: the file is not PDF/A-2b", portcomm.ErrConversionInvalid)
+	}
+	return nil
+}
+
+// post sends one multipart request and answers the body and headers of a 200.
+func (c *Client) post(ctx context.Context, path, name string, body []byte, fields map[string]string) ([]byte, http.Header, error) {
+	payload, contentType := form(name, body, fields)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, payload)
+	if err != nil {
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.transport(ctx, err)
+		return nil, nil, c.transport(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusGatewayTimeout, http.StatusRequestTimeout:
-		return nil, portcomm.ErrConversionTimeout
+		return nil, nil, portcomm.ErrConversionTimeout
 	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusInternalServerError:
-		return nil, fmt.Errorf("%w: status %d", portcomm.ErrConversionFailed, resp.StatusCode)
+		return nil, nil, fmt.Errorf("%w: status %d", portcomm.ErrConversionFailed, resp.StatusCode)
 	default:
-		return nil, fmt.Errorf("%w: status %d", portcomm.ErrConverterUnavailable, resp.StatusCode)
-	}
-	if v := resp.Header.Get(residualHeader); v != "" && v != "0" {
-		return nil, fmt.Errorf("%w: %d residual findings", portcomm.ErrConversionInvalid, atoi(v))
+		return nil, nil, fmt.Errorf("%w: status %d", portcomm.ErrConverterUnavailable, resp.StatusCode)
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return nil, c.transport(ctx, err)
+		return nil, nil, c.transport(ctx, err)
 	}
-	if !commercial.IsPDF(out) {
-		return nil, fmt.Errorf("%w: the answer is not a PDF", portcomm.ErrConversionFailed)
-	}
-	return out, nil
+	return out, resp.Header, nil
 }
 
 // transport tells the time limit of one file from a converter that is down.
@@ -105,9 +161,8 @@ func atoi(s string) int {
 	return n
 }
 
-// form is the multipart request. The converter of the 8.x line takes the PDF/A level as a field of the form. Writes to
-// a buffer do not fail.
-func form(name string, body []byte, format string) (*bytes.Buffer, string) {
+// form is the multipart request. Writes to a buffer do not fail.
+func form(name string, body []byte, fields map[string]string) (*bytes.Buffer, string) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	h := textproto.MIMEHeader{}
@@ -115,8 +170,8 @@ func form(name string, body []byte, format string) (*bytes.Buffer, string) {
 	h.Set("Content-Type", "application/octet-stream")
 	part, _ := w.CreatePart(h)
 	_, _ = part.Write(body)
-	if format == commercial.FormatPDFA {
-		_ = w.WriteField("pdfa", pdfaProfile)
+	for k, v := range fields {
+		_ = w.WriteField(k, v)
 	}
 	_ = w.Close()
 	return &buf, w.FormDataContentType()
