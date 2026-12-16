@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -188,6 +190,126 @@ func TestConsumersSampleQueueAndDeadLetterDepth(t *testing.T) {
 	dead, _ := gaugeValue(t, reg, "platform_dlq_depth", "wf-q")
 	assert.InDelta(t, 3, depth, 0)
 	assert.InDelta(t, 2, dead, 0)
+}
+
+// glueStub answers the Glue JSON protocol's GetSchemaByDefinition for the registry. A schema in missing is answered with
+// EntityNotFoundException, and one in pending with a PENDING version; every other schema gets its own AVAILABLE version.
+type glueStub struct {
+	missing, pending map[string]bool
+	mu               sync.Mutex
+	asked            []string
+	ids              map[string]string
+}
+
+func newGlueStub(t *testing.T, missing, pending map[string]bool) *glueStub {
+	t.Helper()
+	s := &glueStub{missing: missing, pending: pending, ids: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_GLUE", srv.URL)
+	return s
+}
+
+func (s *glueStub) serve(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SchemaId struct{ RegistryName, SchemaName string }
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := in.SchemaId.SchemaName
+	s.asked = append(s.asked, in.SchemaId.RegistryName+"/"+name)
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	if s.missing[name] {
+		w.Header().Set("X-Amzn-Errortype", "EntityNotFoundException")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"__type":"EntityNotFoundException","Message":"Schema version is not found"}`))
+		return
+	}
+	if s.ids[name] == "" {
+		s.ids[name] = uuid.NewString()
+	}
+	status := "AVAILABLE"
+	if s.pending[name] {
+		status = "PENDING"
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"SchemaVersionId": s.ids[name], "Status": status, "DataFormat": "JSON"})
+}
+
+func publishConfig(registry string) *config.Config {
+	return &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events:  config.Events{SchemaRegistryName: registry},
+	}
+}
+
+func TestPublishCodecFramesEveryProducedEventWithItsRegistryVersion(t *testing.T) {
+	stub := newGlueStub(t, nil, nil)
+	produced, err := apispec.Produced()
+	require.NoError(t, err)
+
+	codec, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	require.NoError(t, err)
+	assert.Len(t, stub.asked, len(produced), "one lookup per produced event type")
+	for _, asked := range stub.asked {
+		assert.True(t, strings.HasPrefix(asked, "tender-events/"), asked)
+	}
+	framed, schemaID, err := codec.Encode(t.Context(), "TenderActivated", json.RawMessage(`{"a":1}`))
+	require.NoError(t, err)
+	assert.Equal(t, stub.ids["TenderActivated"], schemaID, "dataschema names the version of the schema")
+	assert.Equal(t, byte(0x03), framed[0])
+	assert.JSONEq(t, `{"a":1}`, string(framed[18:]))
+}
+
+func TestPublishCodecStopsTheWorkerNamingTheTypeNotRegistered(t *testing.T) {
+	newGlueStub(t, map[string]bool{"TenderActivated": true}, nil)
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, `"TenderActivated"`)
+}
+
+func TestPublishCodecStopsTheWorkerForAVersionNotYetAvailable(t *testing.T) {
+	newGlueStub(t, nil, map[string]bool{"TenderHeld": true})
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, `"TenderHeld"`)
+	assert.ErrorContains(t, err, "PENDING")
+}
+
+func TestPublishCodecStopsTheWorkerWhenTheRegistryIsUnreachable(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_GLUE", "http://127.0.0.1:1")
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, "tender-events")
+}
+
+func TestPublishCodecRefusesAnEmptyRegistryName(t *testing.T) {
+	stub := newGlueStub(t, nil, nil)
+
+	_, err := publishCodec(t.Context(), publishConfig(""))
+
+	assert.ErrorContains(t, err, "Registry is required")
+	assert.Empty(t, stub.asked, "an empty name never falls back to plain JSON (§17.1.3 rule 6)")
+}
+
+func TestRelayStopsBeforeBuildingThePublisherWhenAnEventTypeIsNotRegistered(t *testing.T) {
+	newGlueStub(t, map[string]bool{"TenderActivated": true}, nil)
+	cfg := publishConfig("tender-events")
+	cfg.Events.TopicARN = "arn:aws:sns:ap-south-1:123456789012:tender-events"
+
+	_, err := relay(t.Context(), cfg, nil, nopLog{})
+
+	assert.ErrorContains(t, err, `"TenderActivated"`)
 }
 
 func TestServiceAccountRegisteredDeletesTheCachedPrincipal(t *testing.T) {

@@ -154,7 +154,7 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 
 ## Integrating with other services
 
-- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry.
+- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry. The outbox stores plain JSON; the relay frames each payload with the 18-byte Glue header of its schema version and names that version in `dataschema` ([internal/adapter/outbound/eventbus](internal/adapter/outbound/eventbus)). The worker looks up the version of every produced event type once, by the schema definition it embeds, when it starts, and stops with the type named when the registry does not hold it. The registry must therefore hold the release's schemas before the worker starts (`make schema-verify` checks it), and the worker's IAM role needs `glue:GetSchemaByDefinition` on the registry and its schemas, with the Glue endpoint reachable as SNS is.
 - **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records, and the membership events `TenantStateChanged` and `TenantMembershipsPurged`, which move a departing tenant's record). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
 - **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
 
@@ -183,7 +183,7 @@ Configuration comes from environment variables, read and validated per workload 
 | :--- | :--- | :--- |
 | PostgreSQL 19 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
 | Valkey | Caches and rate-limit counters | §11 |
-| SNS, SQS and the Glue schema registry | Events out and in | §6, §17.1.3 |
+| SNS, SQS and the Glue schema registry | Events out and in; the registry gives the worker the schema version of each produced event at its start | §6, §17.1.3 |
 | S3 with object lock | Documents and sealed artifacts | §16.15 |
 | OpenBao transit engine | Erasure and sealing keys | §16.16 |
 | RFC 3161 timestamp service | Timestamps on sealed artifacts | §16.17 |

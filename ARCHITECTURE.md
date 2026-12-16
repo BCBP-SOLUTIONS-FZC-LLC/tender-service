@@ -7,7 +7,7 @@ The Tender Service is one Go module with four binaries. Its design is the Tender
 | Binary | Runs as | Does |
 | :--- | :--- | :--- |
 | `cmd/server` | `tender-service` Deployment | The HTTP API: user routes under `/api/v1`, service-to-service routes under `/api/v1/internal`, probes, and metrics on a separate port |
-| `cmd/worker` | `tender-worker` Deployment | Event consumers (including the membership events that move a departing tenant's record), the outbox relay and the loops. It serves probes and metrics only |
+| `cmd/worker` | `tender-worker` Deployment | Event consumers (including the membership events that move a departing tenant's record), the outbox relay and the loops. The relay frames each payload in the Glue schema registry format, after resolving the schema versions of every produced event at start. It serves probes and metrics only |
 | `cmd/reconciler` | One CronJob per job | Runs one named job and exits. The job list and phases are in `cmd/reconciler/main.go`; the phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging` |
 | `cmd/migrate` | The pre-upgrade Job | Applies the events library's outbox and inbox migrations, then the service migrations |
 

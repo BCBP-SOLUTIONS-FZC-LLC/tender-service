@@ -106,6 +106,36 @@ func TestSubmissionRecordingRouteListsReturnablesOutstandingAmongItsConflicts(t 
 	assert.Contains(t, op.Codes["409"], "RETURNABLES_OUTSTANDING", "§7.4.15 step 5")
 }
 
+func TestProducedListsTheMessagesOfTheTenderEventsChannel(t *testing.T) {
+	got, err := Produced()
+	require.NoError(t, err)
+
+	assert.Equal(t, "TenderReceived", got[0], "file order")
+	assert.Contains(t, got, "TenderActivated")
+	assert.NotContains(t, got, "TenantStateChanged", "a consumed event is no produced event")
+	all, err := Messages()
+	require.NoError(t, err)
+	for _, name := range got {
+		assert.True(t, all[name], "%s is a message of the components", name)
+	}
+	assert.Len(t, got, len(slicesDistinct(got)), "no name is listed twice")
+}
+
+func slicesDistinct(names []string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+func TestProducedRejectsMalformedYAMLAndAFileWithoutTheChannel(t *testing.T) {
+	_, err := produced([]byte("channels: ["))
+	assert.ErrorContains(t, err, "api/asyncapi.yaml")
+	_, err = produced([]byte("channels:\n  other/events: {}\n"))
+	assert.ErrorContains(t, err, "tender/events")
+}
+
 func TestMessages(t *testing.T) {
 	got, err := Messages()
 	require.NoError(t, err)

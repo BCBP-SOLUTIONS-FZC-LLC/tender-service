@@ -902,6 +902,39 @@ func (tn *e2eTenant) event(queueVar, eventType string, subject uuid.UUID, data a
 	return id
 }
 
+// onTheWire reads the subscriber queue of the tender-events topic until a message of the tenant has the given type, and
+// answers its envelope. The queue holds every tenant's events; each poll hides the ones it receives, so the messages of
+// other tenants never stop the wait. It runs the AWS CLI inside the Floci container like event does.
+func (tn *e2eTenant) onTheWire(eventType string) map[string]any {
+	tn.t.Helper()
+	var found map[string]any
+	e2eEventually(tn.t, 60*time.Second, "the "+eventType+" event of the tenant reaches the subscriber queue", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		code, out, err := e2eSuite.infra.flociC.Exec(ctx, []string{"aws", "--region", e2eRegion, "sqs", "receive-message",
+			"--queue-url", "http://localhost:4566/" + e2eAccount + "/tender-gateway-q", "--max-number-of-messages", "10",
+			"--wait-time-seconds", "1"}, tcexec.Multiplexed())
+		require.NoError(tn.t, err)
+		b, _ := io.ReadAll(out)
+		require.Equal(tn.t, 0, code, "receive-message: %s", b)
+		if len(b) == 0 {
+			return false
+		}
+		var received struct{ Messages []struct{ Body string } }
+		require.NoError(tn.t, json.Unmarshal(b, &received), "%s", b)
+		for _, m := range received.Messages {
+			var env map[string]any
+			require.NoError(tn.t, json.Unmarshal([]byte(m.Body), &env))
+			if env["tenant_id"] == tn.id.String() && env["type"] == eventType {
+				found = env
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
 // published waits until the relay has published an outbox event of the tenant of each given type, and answers every
 // published type, sorted.
 func (tn *e2eTenant) published(types ...string) []string {

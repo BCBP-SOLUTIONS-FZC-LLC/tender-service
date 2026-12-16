@@ -99,7 +99,7 @@ network:
   egressCidrs:
     database: ["10.10.0.0/24"]       # confirm: pooler subnet
     cache: ["10.10.1.0/24"]          # confirm: cache subnet
-    awsEndpoints: ["10.10.2.0/24"]   # confirm: VPC endpoints of S3, SNS, SQS, STS
+    awsEndpoints: ["10.10.2.0/24"]   # confirm: VPC endpoints of S3, SNS, SQS, Glue (the worker's schema version lookup), STS
   callerPodLabels:
     gateway: { app.kubernetes.io/name: envoy }
     delegation: { app.kubernetes.io/name: iam-delegation }

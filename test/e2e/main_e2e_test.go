@@ -28,6 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/glue"
+	gluetypes "github.com/aws/aws-sdk-go-v2/service/glue/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +39,9 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/eventbus"
 )
 
 // e2eSuite is what TestMain starts once for every test of the package.
@@ -171,11 +176,13 @@ type e2eInfra struct {
 	openbao    string
 	floci      string
 	flociC     testcontainers.Container
-	tsa        string
-	pki        string
-	pkiDir     string
-	augmenter  string
-	network    *testcontainers.DockerNetwork
+	// schemaVersions is the registry version of each produced event type, as the Glue registry holds it.
+	schemaVersions map[string]string
+	tsa            string
+	pki            string
+	pkiDir         string
+	augmenter      string
+	network        *testcontainers.DockerNetwork
 }
 
 func (i *e2eInfra) terminate() {
@@ -370,7 +377,40 @@ func e2eFloci(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 		b, _ := io.ReadAll(out)
 		return c, fmt.Errorf("floci setup: exit %d: %s", code, b)
 	}
-	return c, nil
+	infra.schemaVersions, err = e2eRegistry(ctx, infra.floci)
+	return c, err
+}
+
+// e2eRegistry registers the produced events' schemas in the tender-events Glue registry, as the schema-registry workflow
+// does for a release (LLD §17.1.4), and answers each type's schema version. The worker looks these up when it starts
+// and stops without them (§6.1).
+func e2eRegistry(ctx context.Context, endpoint string) (map[string]string, error) {
+	produced, err := apispec.Produced()
+	if err != nil {
+		return nil, err
+	}
+	definitions, err := eventbus.Definitions(produced)
+	if err != nil {
+		return nil, err
+	}
+	client := glue.New(glue.Options{
+		Region: e2eRegion, BaseEndpoint: aws.String(endpoint), Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+	if _, err := client.CreateRegistry(ctx, &glue.CreateRegistryInput{RegistryName: aws.String("tender-events")}); err != nil {
+		return nil, fmt.Errorf("create registry: %w", err)
+	}
+	versions := make(map[string]string, len(produced))
+	for _, name := range produced {
+		out, err := client.CreateSchema(ctx, &glue.CreateSchemaInput{
+			RegistryId: &gluetypes.RegistryId{RegistryName: aws.String("tender-events")}, SchemaName: aws.String(name),
+			DataFormat: gluetypes.DataFormatJson, Compatibility: gluetypes.CompatibilityBackward, SchemaDefinition: aws.String(definitions[name]),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create schema %s: %w", name, err)
+		}
+		versions[name] = aws.ToString(out.SchemaVersionId)
+	}
+	return versions, nil
 }
 
 // e2eAugmenterImage is the real PAdES augmenter (LLD §16.17). The image is private to the organisation and linux/amd64

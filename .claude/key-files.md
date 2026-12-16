@@ -4,6 +4,7 @@ The files that carry the critical logic of `tender-service`. [ARCHITECTURE.md](.
 
 - **`cmd/server/main.go`**: the API composition root. The router on `HTTP_PORT`, metrics on `METRICS_PORT`, the drain-then-stop shutdown.
 - **`cmd/worker/main.go`**: the worker. Its four pools (loop, inbox, system, relay), each checked against its expected role, and health with the loop heartbeats.
+- **`cmd/worker/events.go`**: the relay and the consumers. `publishCodec` resolves the registry version of every produced event type at start, and `relay` frames each payload with it. **`internal/adapter/outbound/eventbus/`**: the registry lookup (`registry.go`) and the embedded schema files in the form `schema-gov register` uploads (`schemas.go`, `schemas/`).
 - **`cmd/reconciler/main.go`**: the job table of LLD §15.2 with each job's phase; one run per invocation.
 - **`cmd/migrate/main.go`**: the migration Job. It applies the service migrations and the events library's outbox and inbox migrations.
 - **`cmd/internal/boot/boot.go`**: configuration load, the logger and the HTTP library's configuration. **`cmd/internal/lifecycle/`**: start and graceful stop.
