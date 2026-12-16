@@ -200,6 +200,25 @@ func TestRecomputeRiskProfile(t *testing.T) {
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "§7.4.21 step 2")
 }
 
+func TestRiskRecompute_NewVersion_WritesItsEvidenceAndEventFacts(t *testing.T) {
+	e := newRiskEnv(t)
+	kti := e.key(t, 75.0, "30")
+	got, _, err := e.recompute("first")
+	require.NoError(t, err)
+	p := got.Profile
+
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RiskProfileComputed'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"risk_profile_id": p.ID.String(), "version_no": float64(1), "kti_version_id": kti.String(),
+		"rule_version": "r1", "score": "37.50", "recommend_bid": true, "input_signature": p.Inputs.Signature}, "§7.4.20 step 10")
+
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderRecommendationReady'`,
+		e.tender.String())
+	require.Len(t, events, 1)
+	assert.Subset(t, events[0], map[string]any{"tender_id": e.tender.String(), "risk_profile_id": p.ID.String(), "version_no": float64(1),
+		"kti_version_id": kti.String(), "rule_version": "r1", "score": 37.5, "recommend_bid": true}, "§6.2.4.6")
+}
+
 // sealingRiskRewriteKey edits a Key Tender Information version in place, as a field correction does, so its id stays.
 func sealingRiskRewriteKey(t *testing.T, e *riskEnv, id uuid.UUID, payment, warranty any) {
 	t.Helper()

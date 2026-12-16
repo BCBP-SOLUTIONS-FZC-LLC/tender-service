@@ -823,6 +823,31 @@ func TestCorrectSubmission(t *testing.T) {
 	assert.Equal(t, got.ID, *third.CorrectsID)
 }
 
+func TestRecordAndCorrectSubmission_WriteTheirEvidenceAndEventFacts(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	first, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	fixed, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: e.offer()})
+	require.NoError(t, err)
+
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionRecorded'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"submission_id": first.ID.String(), "kind": "main_offer", "channel": first.Channel,
+		"sent_at": first.SentAt.UTC().Format(time.RFC3339Nano), "sealed_hash": first.SealedHash, "seal_key_version": float64(first.SealKeyVersion)}, "§7.4.15 step 21")
+	corrections := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionCorrected'`, e.tender)
+	require.Len(t, corrections, 1)
+	assert.Subset(t, corrections[0], map[string]any{"corrected_submission_id": first.ID.String(), "submission_id": fixed.ID.String(),
+		"sealed_hash": fixed.SealedHash}, "§7.4.16 step 8")
+
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSubmissionIssued'`,
+		e.tender.String())
+	require.Len(t, events, 1, "a correction enqueues no event")
+	assert.Subset(t, events[0], map[string]any{"tender_id": e.tender.String(), "submission_id": first.ID.String(), "kind": "main_offer",
+		"channel": first.Channel, "source": "person", "issuer_id": e.id.UserID.String(), "sealed_hash": first.SealedHash,
+		"included_artifact_ids": []any{e.artifact.String()}, "invitation_ids": []any{}}, "§6.2.4.3")
+}
+
 func TestListAndGetSubmissions(t *testing.T) {
 	e := newSubEnv(t)
 	sent := time.Now().UTC().Truncate(time.Second)
@@ -1383,6 +1408,21 @@ func TestCorrectionRefusalsStoreNothing(t *testing.T) {
 			require.NoError(t, err)
 			return first, svcseal.CorrectionInput{SubmissionBody: e.offer(), SameEnvelope: &commercial}
 		}, "CORRECTION_MISMATCH", 422},
+		{"a group other than the record's", func(t *testing.T, e *subEnv) (sealing.Submission, svcseal.CorrectionInput) {
+			e.activate(t)
+			insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{Fields: []documents.KeyField{{
+				Key: sealing.FieldEnvelopes, Group: "submission", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+				Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": "two"}}}})
+			group := uuid.New()
+			body := e.offer()
+			body.Envelope, body.GroupID = &technical, &group
+			first, _, err := e.record("technical", body)
+			require.NoError(t, err)
+			return first, svcseal.CorrectionInput{SubmissionBody: e.offer(), SameGroup: &missing}
+		}, "CORRECTION_MISMATCH", 422},
+		{"a Package on a record that has none", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
+			in.SamePackage = &missing
+		}), "CORRECTION_MISMATCH", 422},
 		{"an attachment that does not exist", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
 			in.AttachmentVersions = []uuid.UUID{missing}
 		}), "SUBMISSION_REFERENCE_INVALID", 422},

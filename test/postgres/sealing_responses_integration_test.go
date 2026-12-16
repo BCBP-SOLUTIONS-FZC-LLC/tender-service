@@ -4,7 +4,9 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -299,6 +301,20 @@ func TestRecordRefusals(t *testing.T) {
 	assert.Equal(t, "none", *ok.WorkflowCompletion, "a kind the profile maps to no node completes nothing")
 }
 
+func TestRecordResponse_NamingADocumentVersion_KeepsItOnTheRow(t *testing.T) {
+	e := newRespEnv(t)
+	document := insertDocumentVersion(t, e.id.TenantID, e.tender)
+
+	got, _, err := e.record("with-document", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply, DocumentVersionID: &document})
+	require.NoError(t, err)
+	require.NotNil(t, got.DocumentVersionID)
+	assert.Equal(t, document, *got.DocumentVersionID)
+	var stored *uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT document_version_id FROM counterparty_response WHERE id = $1`, got.ID).Scan(&stored))
+	require.NotNil(t, stored, "the row keeps the document version the response names (§7.4.18 step 4)")
+	assert.Equal(t, document, *stored)
+}
+
 func TestRecordFailedOutsideAnswerWritesAFailureRecord(t *testing.T) {
 	e := newRespEnv(t, "active", "submitted")
 	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
@@ -377,6 +393,75 @@ func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersRes
 	fixed, _, err := e.correct("extension-later", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-04-01")})
 	require.NoError(t, err)
 	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
+}
+
+// outcomeFake records the superseding awards handed to the outcome record.
+type outcomeFake struct {
+	awards  []lifecycle.AwardFacts
+	reasons []*string
+	err     error
+}
+
+func (o *outcomeFake) CorrectAward(_ context.Context, _ evidence.Actor, _ string, _, _ uuid.UUID, a lifecycle.AwardFacts, reason *string) error {
+	o.awards, o.reasons = append(o.awards, a), append(o.reasons, reason)
+	return o.err
+}
+
+func TestCorrectResponse_SupersedingAward_HandsItsFactsToTheOutcomeRecord(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	outcomes := &outcomeFake{}
+	e.svc.WithOutcomes(outcomes)
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	assert.Empty(t, outcomes.awards, "a recording hands nothing to the outcome record")
+
+	fixed := respAward(true)
+	fixed.ContractValue, fixed.ReasonCategory = new("2600000.00"), new("best_value")
+	_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: fixed})
+	require.NoError(t, err)
+	require.Len(t, outcomes.awards, 1, "a superseding award updates the outcome record (§7.4.19 step 5)")
+	assert.Equal(t, "2026-12-03", outcomes.awards[0].AwardedOn)
+	assert.Equal(t, "2600000.00", *outcomes.awards[0].Value)
+	assert.Equal(t, "best_value", *outcomes.reasons[0])
+
+	outcomes.err = errors.New("the outcome record is down")
+	page, _, err := e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	_, _, err = e.correct("fix-failing", page[0].ID, svcseal.CorrectInput{ResponseInput: fixed})
+	require.ErrorIs(t, err, outcomes.err, "a failure of the outcome record fails the correction")
+	after, _, err := e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.Equal(t, page[0].ID, after[0].ID, "the failed correction stored nothing")
+}
+
+func TestCorrectResponse_NamingAnotherKind_AnswersSupersedeMismatchAndSupersedesNothing(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	other := sealing.ResponseClientVerdict
+
+	_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: respAward(true), SameKind: &other})
+	assert.Equal(t, "SUPERSEDE_MISMATCH", codeName(t, err), "the kind cannot change (§7.4.19 step 3)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Superseded)
+}
+
+func TestCorrectResponse_CallerOutsideTenderBDAndNotAdmin_AnswersRoleInsufficientAndSupersedesNothing(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	member := e.id
+	member.Roles = []string{"tender_member"}
+
+	_, _, err = e.svc.Correct(e.ctx, member, &write.Key{Value: "role", Fingerprint: "role"}, e.tender, first.ID,
+		svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{ReceivedAt: time.Now().UTC(), AwardKind: new("letter_of_award"), AwardedOn: new("2026-12-03")}})
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a response is corrected by Tender/BD or a Tender Admin (§7.4.19 step 1)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Superseded)
 }
 
 func TestListAndGetResponses(t *testing.T) {
@@ -518,6 +603,55 @@ func TestResponseEventRecipients(t *testing.T) {
 			assert.ElementsMatch(t, tt.want(e.id.UserID), eventRecipients(t, e.tender, "TenderSubmissionResponseReceived"), "§6.2.4.3")
 		})
 	}
+}
+
+// responseJSONRows reads the JSON documents a query returns, one per row.
+func responseJSONRows(t *testing.T, query string, args ...any) []map[string]any {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+		out = append(out, doc)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestRecordAndCorrectWriteTheirEvidenceAndEventFacts(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	in := respAward(true)
+	in.Text = sealing.ResponseText{CounterpartyReason: new("Best technical score.")}
+	first, _, err := e.record("first", in)
+	require.NoError(t, err)
+	second, _, err := e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: in})
+	require.NoError(t, err)
+	plain, err := json.Marshal(in.Text)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	hash := hex.EncodeToString(sum[:])
+
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'CounterpartyResponseRecorded' ORDER BY seq`, e.tender)
+	require.Len(t, entries, 2)
+	recorded := map[string]any{"response_id": first.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award", "text_hash": hash}
+	assert.Subset(t, entries[0], recorded, "the recording binds the response, its grade and the hash of its text (§7.4.18 step 11)")
+	assert.NotContains(t, entries[0], "supersedes_response_id")
+	corrected := map[string]any{"response_id": second.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award", "text_hash": hash,
+		"supersedes_response_id": first.ID.String()}
+	assert.Subset(t, entries[1], corrected, "the correction names the response it supersedes (§7.4.19 step 7)")
+
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSubmissionResponseReceived'
+		ORDER BY ordering_seq`, e.tender.String())
+	require.Len(t, events, 2)
+	assert.Subset(t, events[0], map[string]any{"response_id": first.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award",
+		"contract_value": "2500000.50", "currency": "AED", "awarded_on": "2026-12-03"})
+	assert.NotContains(t, events[0], "supersedes_response_id")
+	assert.Subset(t, events[1], map[string]any{"response_id": second.ID.String(), "favourable": true, "supersedes_response_id": first.ID.String()})
 }
 
 // answerAbsorbed is why a failure of the outside answer is not returned: the recorded response stands and the answer
