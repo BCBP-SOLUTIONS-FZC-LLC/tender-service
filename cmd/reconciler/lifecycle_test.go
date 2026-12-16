@@ -19,3 +19,9 @@ func TestRestoreReconciliationNeedsItsRestorePoint(t *testing.T) {
 	assert.ErrorContains(t, err, "RESTORE_POINT")
 	assert.NotContains(t, err.Error(), "required")
 }
+
+func TestRestoreReconciliationNeedsTheAuditLogAddress(t *testing.T) {
+	t.Setenv(restorePointVar, "2026-12-03T08:00:00Z")
+	_, err := restoreReconciliation(context.Background(), &config.Config{}, nil, nil)
+	assert.ErrorContains(t, err, "AUDIT_LOG_BASE_URL is required")
+}

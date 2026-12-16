@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -234,6 +235,65 @@ func ErasureRequestedEvent(r PrivacyRequest) map[string]any {
 		p["legal_determination_ref"] = *r.LegalDeterminationRef
 	}
 	return p
+}
+
+// ParseErasureRequested rebuilds the pending request an ErasureRequestedEvent payload describes, with its original id and
+// requester. An incomplete payload, or one whose basis or subject kind is unknown, answers an error that names the
+// fields and carries none of their values (§20.6 row Erasures and departures).
+func ParseErasureRequested(tenantID uuid.UUID, payload []byte) (PrivacyRequest, error) {
+	var p struct {
+		RequestID             *uuid.UUID `json:"request_id"`
+		SubjectKind           string     `json:"subject_kind"`
+		SubjectID             *uuid.UUID `json:"subject_id"`
+		OwnerKind             *string    `json:"owner_kind"`
+		OwnerID               *uuid.UUID `json:"owner_id"`
+		EntryID               *uuid.UUID `json:"entry_id"`
+		TenderID              *uuid.UUID `json:"tender_id"`
+		LegalDeterminationRef *string    `json:"legal_determination_ref"`
+		Reference             string     `json:"reference"`
+		Basis                 string     `json:"basis"`
+		RequestedBy           *uuid.UUID `json:"requested_by_subject_id"`
+		RequestedAt           string     `json:"requested_at"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return PrivacyRequest{}, errors.New("the payload is not an erasure request event")
+	}
+	in := ErasureInput{SubjectKind: p.SubjectKind, Basis: p.Basis, Reference: p.Reference}
+	switch p.SubjectKind {
+	case SubjectUser:
+		in.UserID = p.SubjectID
+	case SubjectContact:
+		in.OwnerKind, in.OwnerID, in.EntryID = p.OwnerKind, p.OwnerID, p.EntryID
+	case SubjectDocumentVersion:
+		in.TenderID, in.DocumentVersionID, in.LegalDeterminationRef = p.TenderID, p.SubjectID, p.LegalDeterminationRef
+	}
+	var problems []string
+	if p.RequestID == nil {
+		problems = append(problems, "request_id: is required")
+	}
+	if p.RequestedBy == nil {
+		problems = append(problems, "requested_by_subject_id: is required")
+	}
+	if err := in.Check(); err != nil {
+		if e, ok := errcode.As(err); ok {
+			for _, f := range e.Fields {
+				problems = append(problems, f.Field+": "+f.Message)
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return PrivacyRequest{}, errors.New(strings.Join(problems, "; "))
+	}
+	r := PrivacyRequest{
+		ID: *p.RequestID, TenantID: tenantID, Kind: PrivacyKindErasure, State: PrivacyPending, SubjectKind: in.SubjectKind,
+		SubjectUserID: in.UserID, ContactOwnerKind: in.OwnerKind, ContactOwnerID: in.OwnerID, ContactEntryID: in.EntryID,
+		TenderID: in.TenderID, DocumentVersionID: in.DocumentVersionID, LegalDeterminationRef: in.LegalDeterminationRef,
+		Basis: &in.Basis, Reference: in.Reference, RequestedBy: *p.RequestedBy,
+	}
+	if at, err := time.Parse(time.RFC3339Nano, p.RequestedAt); err == nil {
+		r.CreatedAt = at.UTC()
+	}
+	return r, nil
 }
 
 // SubjectAccessRequestedFacts is the SubjectAccessRequested entry (§19.5 step 1).

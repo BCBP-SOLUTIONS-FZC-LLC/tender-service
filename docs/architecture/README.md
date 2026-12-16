@@ -15,6 +15,7 @@ The Tender Service is one Go module with four binaries and six modules. Its desi
 - Neither the API nor the worker holds a purge or migration credential.
 - Each workload refuses to start when a pool's connected role differs from the role that pool expects (LLD §17.2 rule 3).
 - The CronJob list and the phase of each job are in [cmd/reconciler/main.go](../../cmd/reconciler/main.go). The phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging`; the packaging job reaches the converter through `CONVERTER_BASE_URL`.
+- The `restore_reconciliation` job reads the IAM Audit Log through `AUDIT_LOG_BASE_URL` ([internal/adapter/outbound/auditlog](../../internal/adapter/outbound/auditlog)) and stops at start without it. Every other workload leaves the variable optional.
 - The chart is [deploy/helm/tender-service](../../deploy/helm/tender-service).
 
 ## Modules

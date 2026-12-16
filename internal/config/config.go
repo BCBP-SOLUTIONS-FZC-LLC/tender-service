@@ -366,8 +366,8 @@ var peerTimeouts = map[string]map[string]time.Duration{
 
 var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
 
-// optionalPeers are read when set and never required: the Audit Log's reconciliation route is not settled, so no
-// phase 1 call reads it.
+// optionalPeers are read when set and never required by the API or the worker. Only the restore_reconciliation job reads
+// the Audit Log (§20.6), and it stops at start when the address is empty.
 var optionalPeers = map[string]bool{"AUDIT_LOG": true}
 
 func loadPeers(r *reader, w Workload) map[string]Peer {

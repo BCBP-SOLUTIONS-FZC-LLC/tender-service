@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Added
+
+- The `restore_reconciliation` job replays Tender restrictions and erasure requests from the IAM Audit Log after a restore, lists the lost applied erasures and key destructions in its report, and stops at start without `AUDIT_LOG_BASE_URL` (LLD §16.8, §20.6).
+
 ### Changed
 
 - Platform libraries: platform-sealing v0.2.0, platform-events v2.5.0 and platform-pgcommon v2.2.1 (with pgx v5.13.0 and the AWS SDK it raises). The sealed formats are unchanged. `TRANSIT_RETRIES`, `TSA_RETRIES` and `AUGMENTER_RETRIES` set to `0` now mean no retries (they meant one), and a negative value or more than 10 stops start-up; the chart sets none of them. Retries back off with jitter. The readiness check with no probe tenant still leaves the key service out, which the library now requires the service to say explicitly. An outbox record that SNS refuses for access or KMS reasons now stays pending instead of being dead-lettered, so it shows on the existing oldest-pending alert, and a record that keeps timing out now dead-letters when other records of its batch publish. CI installs platform-schemagov v0.5.0.

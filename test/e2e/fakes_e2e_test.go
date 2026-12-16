@@ -108,7 +108,7 @@ func e2eStartFakes() (*e2eFakes, error) {
 		"WORKFLOW_EXECUTION": f.engineRoutes, "WORKFLOW_DEFINITION": f.definitionRoutes, "TENDER_ACL": f.aclRoutes,
 		"CATALOG": f.catalogRoutes, "ORG_MEMBERSHIP": f.orgRoutes, "USER_PROFILE": f.profileRoutes, "TOKEN_SERVICE": f.tokenRoutes,
 		"ENTITLEMENTS": f.entitlementRoutes, "LLM_GENERATION": f.generationRoutes, "INGESTION": f.ingestionRoutes,
-		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": func(*http.ServeMux) {},
+		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": f.auditLogRoutes,
 		"COMPANY_RECORDS": func(*http.ServeMux) {}, "TENDER_REPORTING": func(*http.ServeMux) {},
 	}
 	for _, name := range e2ePeers {
@@ -575,6 +575,13 @@ func (f *e2eFakes) orgRoutes(mux *http.ServeMux) {
 				{"department_id": e2eFinDept, "name": "Finance", "is_active": true},
 			}})
 		}))
+}
+
+// auditLogRoutes answers the restore reconciliation's tenant entry read with no entries, for every tenant.
+func (f *e2eFakes) auditLogRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/internal/audit/events", func(w http.ResponseWriter, _ *http.Request) {
+		e2eWrite(w, http.StatusOK, map[string]any{"events": []any{}, "next_cursor": nil})
+	})
 }
 
 func (f *e2eFakes) profileRoutes(mux *http.ServeMux) {

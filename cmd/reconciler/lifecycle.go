@@ -11,13 +11,17 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/auditlog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -83,11 +87,15 @@ func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log
 	return n, err
 }
 
-// restorePointVar names the time the restore runbook restored the database to, in RFC 3339.
-const restorePointVar = "RESTORE_POINT"
+const (
+	// restorePointVar names the time the restore runbook restored the database to, in RFC 3339.
+	restorePointVar = "RESTORE_POINT"
+	// auditLogVar is the Audit Log address, which only this job requires (§20.6 rule 3).
+	auditLogVar = "AUDIT_LOG_BASE_URL"
+)
 
 // restoreReconciliation reconciles the tenants written after the restore point (§20.6). The runbook starts it once
-// with RESTORE_POINT set, while RESTORE_HOLD holds the service.
+// with RESTORE_POINT set, while RESTORE_HOLD holds the service. It stops at start without the Audit Log address.
 func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	raw := os.Getenv(restorePointVar)
 	if raw == "" {
@@ -96,6 +104,10 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	point, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", restorePointVar, err)
+	}
+	auditPeer := cfg.Peers["AUDIT_LOG"]
+	if auditPeer.BaseURL == "" {
+		return 0, errors.New(auditLogVar + " is required")
 	}
 	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
@@ -112,8 +124,13 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: storage.Transit(cfg, m),
 		Evidence: pgevidence.NewLog().WithMetrics(m),
 	})
+	audit := auditlog.New(peer.New("audit-log", auditPeer.BaseURL, nil, peer.WithMetrics(m)), auditPeer.Timeout(""))
+	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{
+		Store: pgcomm.NewStore(pool), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
+	})
 	reports, err := svclc.NewRestore(tx, store, store, engine.Client(cfg, m), pgevidence.NewLog().WithMetrics(m), log,
-		int(cfg.Database.ReconcilerBatch)).WithChains(chains).WithSealed(objects).RunOnce(ctx, point)
+		int(cfg.Database.ReconcilerBatch)).WithChains(chains).WithSealed(objects).
+		WithAuditLog(audit, store, postgres.NewOutbox(), outcomes).RunOnce(ctx, point)
 	log.Info("restore reconciliation finished", map[string]any{"cronjob": "restore_reconciliation", "tenants": len(reports)})
 	return len(reports), err
 }

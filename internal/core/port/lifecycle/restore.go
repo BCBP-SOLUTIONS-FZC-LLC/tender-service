@@ -2,9 +2,12 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
 // LiveInstance is a Stage whose engine instance has not ended.
@@ -60,4 +63,33 @@ type SealedRecovery struct {
 // the rows whose object carries what they need (§20.6).
 type SealedRecoverer interface {
 	RecoverSealed(ctx context.Context, tenantID uuid.UUID, since time.Time) (SealedRecovery, error)
+}
+
+// AuditEntry is one entry of the Audit Log's tenant read: the Tender event's payload as the service published it, and
+// the entry's id and time.
+type AuditEntry struct {
+	ID         string
+	OccurredAt time.Time
+	EntryType  string
+	Metadata   json.RawMessage
+}
+
+// AuditLog reads a tenant's entries of the named Tender event types from the Audit Log (§16.8 AL-7).
+type AuditLog interface {
+	// TenantEntries returns every entry of the types recorded at or after from, oldest first.
+	TenantEntries(ctx context.Context, tenantID uuid.UUID, from time.Time, entryTypes []string) ([]AuditEntry, error)
+}
+
+// RestoreReplayStore is what the replay of the Audit Log's entries reads and writes, in the caller's tenant
+// transaction (§20.6 rows IAM, and Erasures and departures).
+type RestoreReplayStore interface {
+	// GetForUpdate locks the Tender row; lifecycle.ErrNotFound when it is gone.
+	GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error)
+	Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error)
+	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
+	// PrivacyRequest answers lifecycle.ErrNotFound when no row names the request.
+	PrivacyRequest(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.PrivacyRequest, error)
+	InsertPrivacyRequest(ctx context.Context, r lifecycle.PrivacyRequest) (lifecycle.PrivacyRequest, error)
+	TenderExists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
+	VersionCited(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (cited, found bool, err error)
 }

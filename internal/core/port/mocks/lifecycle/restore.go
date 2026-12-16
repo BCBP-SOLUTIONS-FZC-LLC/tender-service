@@ -14,7 +14,8 @@ import (
 	reflect "reflect"
 	time "time"
 
-	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -59,10 +60,10 @@ func (mr *MockRestoreStoreMockRecorder) ClaimRestoreTenants(ctx, after, limit an
 }
 
 // LiveInstances mocks base method.
-func (m *MockRestoreStore) LiveInstances(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.LiveInstance, error) {
+func (m *MockRestoreStore) LiveInstances(ctx context.Context, tenantID uuid.UUID) ([]lifecycle0.LiveInstance, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "LiveInstances", ctx, tenantID)
-	ret0, _ := ret[0].([]lifecycle.LiveInstance)
+	ret0, _ := ret[0].([]lifecycle0.LiveInstance)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -74,10 +75,10 @@ func (mr *MockRestoreStoreMockRecorder) LiveInstances(ctx, tenantID any) *gomock
 }
 
 // OpenDeliverablesOfStages mocks base method.
-func (m *MockRestoreStore) OpenDeliverablesOfStages(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]lifecycle.DeliverableStep, error) {
+func (m *MockRestoreStore) OpenDeliverablesOfStages(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]lifecycle0.DeliverableStep, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "OpenDeliverablesOfStages", ctx, tenantID, stageIDs)
-	ret0, _ := ret[0].([]lifecycle.DeliverableStep)
+	ret0, _ := ret[0].([]lifecycle0.DeliverableStep)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -173,10 +174,10 @@ func (m *MockSealedRecoverer) EXPECT() *MockSealedRecovererMockRecorder {
 }
 
 // RecoverSealed mocks base method.
-func (m *MockSealedRecoverer) RecoverSealed(ctx context.Context, tenantID uuid.UUID, since time.Time) (lifecycle.SealedRecovery, error) {
+func (m *MockSealedRecoverer) RecoverSealed(ctx context.Context, tenantID uuid.UUID, since time.Time) (lifecycle0.SealedRecovery, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RecoverSealed", ctx, tenantID, since)
-	ret0, _ := ret[0].(lifecycle.SealedRecovery)
+	ret0, _ := ret[0].(lifecycle0.SealedRecovery)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -185,4 +186,174 @@ func (m *MockSealedRecoverer) RecoverSealed(ctx context.Context, tenantID uuid.U
 func (mr *MockSealedRecovererMockRecorder) RecoverSealed(ctx, tenantID, since any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecoverSealed", reflect.TypeOf((*MockSealedRecoverer)(nil).RecoverSealed), ctx, tenantID, since)
+}
+
+// MockAuditLog is a mock of AuditLog interface.
+type MockAuditLog struct {
+	ctrl     *gomock.Controller
+	recorder *MockAuditLogMockRecorder
+	isgomock struct{}
+}
+
+// MockAuditLogMockRecorder is the mock recorder for MockAuditLog.
+type MockAuditLogMockRecorder struct {
+	mock *MockAuditLog
+}
+
+// NewMockAuditLog creates a new mock instance.
+func NewMockAuditLog(ctrl *gomock.Controller) *MockAuditLog {
+	mock := &MockAuditLog{ctrl: ctrl}
+	mock.recorder = &MockAuditLogMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockAuditLog) EXPECT() *MockAuditLogMockRecorder {
+	return m.recorder
+}
+
+// TenantEntries mocks base method.
+func (m *MockAuditLog) TenantEntries(ctx context.Context, tenantID uuid.UUID, from time.Time, entryTypes []string) ([]lifecycle0.AuditEntry, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenantEntries", ctx, tenantID, from, entryTypes)
+	ret0, _ := ret[0].([]lifecycle0.AuditEntry)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenantEntries indicates an expected call of TenantEntries.
+func (mr *MockAuditLogMockRecorder) TenantEntries(ctx, tenantID, from, entryTypes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenantEntries", reflect.TypeOf((*MockAuditLog)(nil).TenantEntries), ctx, tenantID, from, entryTypes)
+}
+
+// MockRestoreReplayStore is a mock of RestoreReplayStore interface.
+type MockRestoreReplayStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockRestoreReplayStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockRestoreReplayStoreMockRecorder is the mock recorder for MockRestoreReplayStore.
+type MockRestoreReplayStoreMockRecorder struct {
+	mock *MockRestoreReplayStore
+}
+
+// NewMockRestoreReplayStore creates a new mock instance.
+func NewMockRestoreReplayStore(ctrl *gomock.Controller) *MockRestoreReplayStore {
+	mock := &MockRestoreReplayStore{ctrl: ctrl}
+	mock.recorder = &MockRestoreReplayStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRestoreReplayStore) EXPECT() *MockRestoreReplayStoreMockRecorder {
+	return m.recorder
+}
+
+// GetForUpdate mocks base method.
+func (m *MockRestoreReplayStore) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetForUpdate", ctx, tenantID, id)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetForUpdate indicates an expected call of GetForUpdate.
+func (mr *MockRestoreReplayStoreMockRecorder) GetForUpdate(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockRestoreReplayStore)(nil).GetForUpdate), ctx, tenantID, id)
+}
+
+// InsertPrivacyRequest mocks base method.
+func (m *MockRestoreReplayStore) InsertPrivacyRequest(ctx context.Context, r lifecycle.PrivacyRequest) (lifecycle.PrivacyRequest, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertPrivacyRequest", ctx, r)
+	ret0, _ := ret[0].(lifecycle.PrivacyRequest)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertPrivacyRequest indicates an expected call of InsertPrivacyRequest.
+func (mr *MockRestoreReplayStoreMockRecorder) InsertPrivacyRequest(ctx, r any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertPrivacyRequest", reflect.TypeOf((*MockRestoreReplayStore)(nil).InsertPrivacyRequest), ctx, r)
+}
+
+// PrivacyRequest mocks base method.
+func (m *MockRestoreReplayStore) PrivacyRequest(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.PrivacyRequest, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrivacyRequest", ctx, tenantID, id)
+	ret0, _ := ret[0].(lifecycle.PrivacyRequest)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrivacyRequest indicates an expected call of PrivacyRequest.
+func (mr *MockRestoreReplayStoreMockRecorder) PrivacyRequest(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrivacyRequest", reflect.TypeOf((*MockRestoreReplayStore)(nil).PrivacyRequest), ctx, tenantID, id)
+}
+
+// Restrict mocks base method.
+func (m *MockRestoreReplayStore) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Restrict", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Restrict indicates an expected call of Restrict.
+func (mr *MockRestoreReplayStoreMockRecorder) Restrict(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restrict", reflect.TypeOf((*MockRestoreReplayStore)(nil).Restrict), ctx, tenantID, tenderID)
+}
+
+// TenderExists mocks base method.
+func (m *MockRestoreReplayStore) TenderExists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenderExists", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenderExists indicates an expected call of TenderExists.
+func (mr *MockRestoreReplayStoreMockRecorder) TenderExists(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenderExists", reflect.TypeOf((*MockRestoreReplayStore)(nil).TenderExists), ctx, tenantID, tenderID)
+}
+
+// VersionCited mocks base method.
+func (m *MockRestoreReplayStore) VersionCited(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "VersionCited", ctx, tenantID, tenderID, versionID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// VersionCited indicates an expected call of VersionCited.
+func (mr *MockRestoreReplayStoreMockRecorder) VersionCited(ctx, tenantID, tenderID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VersionCited", reflect.TypeOf((*MockRestoreReplayStore)(nil).VersionCited), ctx, tenantID, tenderID, versionID)
+}
+
+// WorkingDepartments mocks base method.
+func (m *MockRestoreReplayStore) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WorkingDepartments", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WorkingDepartments indicates an expected call of WorkingDepartments.
+func (mr *MockRestoreReplayStoreMockRecorder) WorkingDepartments(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WorkingDepartments", reflect.TypeOf((*MockRestoreReplayStore)(nil).WorkingDepartments), ctx, tenantID, tenderID)
 }

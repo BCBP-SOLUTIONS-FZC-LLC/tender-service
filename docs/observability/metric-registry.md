@@ -95,6 +95,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `workflow-definition` | Workflow Engine, Definition |
 | `tender-acl` | Tender ACL Service |
 | `org-membership` | Org & Membership |
+| `audit-log` | IAM Audit Log, tenant entry read of the restore reconciliation |
 | `catalog` | Catalog department list |
 | `user-profile` | User Profile, signature and availability reads |
 | `signature-image` | Signature image fetch from object storage |
