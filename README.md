@@ -210,7 +210,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 - The chart is [deploy/helm/tender-service](deploy/helm/tender-service), with values for `dev`, `staging` and `prod`.
 - It deploys the API and worker Deployments, one CronJob per reconciler job, the converter Deployment, Service and NetworkPolicy (a Gotenberg pod only the packaging job reaches, rendered when the `packaging` CronJob is enabled), the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
 - The chart requires a digest-pinned image.
-- `make helm-check` lints the chart and validates the rendered manifests for every environment.
+- `make helm-check` lints the chart, validates the rendered manifests for every environment, and checks the peers and the identity of the jobs that call other services.
 - Workloads, configuration, migrations and pipeline gates are in LLD §17.
 
 ## Observability

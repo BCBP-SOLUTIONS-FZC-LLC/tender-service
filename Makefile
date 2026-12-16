@@ -58,7 +58,7 @@ help:
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
 	@echo "make alerts-check      promtool check and test of the alert rules"
 	@echo "make metrics-lint      the HTTP library's metrics lint over a real scrape"
-	@echo "make helm-check        helm lint, render and kubeconform"
+	@echo "make helm-check        helm lint, render, kubeconform, job egress and identity"
 	@echo "make extract-schemas   write the event schemas from the AsyncAPI file"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
 	@echo "make schema-pull       pull the schema governance image"

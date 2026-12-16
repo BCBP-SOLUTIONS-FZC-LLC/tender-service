@@ -81,6 +81,9 @@ Returned as YAML; read with fromYaml.
 {{- $sa := "api" -}}
 {{- if has $name $departureSA -}}
 {{- $sa = "departure" -}}
+{{- else if eq $name "restore_reconciliation" -}}
+{{- /* the Audit Log admits only the worker to its tenant entry read (§16.8) */ -}}
+{{- $sa = "worker" -}}
 {{- end -}}
 {{- $class := "cronjobOrdinary" -}}
 {{- if has $name $medium -}}
@@ -96,11 +99,12 @@ resourceClass: {{ $class }}
 
 {{/*
 Pod label app.kubernetes.io/name of a job: tender-departure for jobs under
-the departure ServiceAccount, tender-service otherwise.
+the departure ServiceAccount, tender-worker for the restore job under the
+worker's, tender-service otherwise.
 */}}
 {{- define "tender.jobAppName" -}}
 {{- $facts := include "tender.jobFacts" . | fromYaml -}}
-{{- if eq $facts.serviceAccount "departure" -}}tender-departure{{- else -}}tender-service{{- end -}}
+{{- if eq $facts.serviceAccount "departure" -}}tender-departure{{- else if eq $facts.serviceAccount "worker" -}}tender-worker{{- else -}}tender-service{{- end -}}
 {{- end }}
 
 {{/*

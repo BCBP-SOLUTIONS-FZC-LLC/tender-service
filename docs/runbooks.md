@@ -188,7 +188,7 @@ Anchor `pod-restarting`.
 | :--- | :--- |
 | `TenderPodRestarting` | ticket |
 
-Procedure covers: Read the restarted container's last log and exit reason, the liveness failures of its loops and its memory against the limit.
+Procedure covers: Read the restarted container's last log and exit reason, the liveness failures of its loops and its memory against the limit. A worker that stops at start naming an event type: register that schema version in the `tender-events` registry (`make schema-verify` checks), or give its role `glue:GetSchemaByDefinition`.
 
 ## Stale jobs and loops
 
@@ -204,7 +204,7 @@ Anchor `job-stale`.
 | `TenderJobNeverSucceeded` | ticket |
 | `TenderShardStale` | ticket |
 
-Procedure covers: Inspect the CronJob, its last pod, its Pushgateway group and the Kubernetes Job status; re-run by hand. A CronJob that never succeeded: read its run outcome and item counts in its group.
+Procedure covers: Inspect the CronJob, its last pod, its Pushgateway group and the Kubernetes Job status; re-run by hand. A CronJob that never succeeded: read its run outcome and item counts in its group. An outcome of `failure` with no error in the log means items were left for a later run, counted under `retry`.
 
 ## Lagging loops
 
@@ -243,7 +243,7 @@ Anchor `outbox-stuck`.
 | `TenderEventPropagationSlowBurn` | ticket |
 | `TenderOutboxStuck` | ticket |
 
-Procedure covers: Relay health, SNS and KMS permissions, ordering blocks. A record that SNS refuses for access or KMS reasons stays pending until the permission is fixed.
+Procedure covers: Relay health, SNS and KMS permissions, ordering blocks. A record that SNS refuses for access or KMS reasons stays pending until the permission is fixed. A worker that does not start for a missing schema version publishes nothing (`pod-restarting`).
 
 ## Dead-letter drain
 
@@ -327,7 +327,7 @@ Anchor `restore-and-reconciliation`.
 | :--- | :--- |
 | `TenderRestoreHoldOn` | ticket |
 
-Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3).
+Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3). The `restore_reconciliation` Job needs `AUDIT_LOG_BASE_URL` and runs under the ServiceAccount `tender-worker`. Before the hold clears, the operator runs again the key destructions and the unresolved erasures its report lists (LLD §20.4, §20.6).
 
 ## Projection rebuild
 

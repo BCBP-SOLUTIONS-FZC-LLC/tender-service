@@ -50,7 +50,7 @@ Error codes come from LLD Appendix A. A new code is added to the LLD first, then
 1. The event is a message of `api/asyncapi.yaml`: the `tender/events` channel for a produced event, or its queue's channel for a consumed one.
 2. A produced event is enqueued through `port.Outbox` inside the transaction of its state change, ordered by the Tender id.
 3. A consumed event's handler claims the envelope id in the inbox in the same transaction as its writes.
-4. The payload schema is registered by `schema-registry.yml` when the change reaches `main`.
+4. The worker embeds the payload schema (`make extract-schemas`). `schema-registry.yml` registers it when the change reaches `main`, and the worker stops at start while the registry lacks it (`make schema-verify`).
 
 ### A migration or a query
 
@@ -73,7 +73,7 @@ A metric is built in `internal/adapter/outbound/metrics` with a gincommon constr
 
 ### A CronJob or a loop
 
-A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase, and a CronJob entry in the chart's values. A loop runs in the worker and exports its heartbeat (LLD §15.4, §13.5).
+A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase, and a CronJob entry in the chart's values. A loop runs in the worker and exports its heartbeat (LLD §15.4, §13.5). Work left for a later run is reported with `port.ItemResult`, so the run counts as a failure and the staleness alert sees it. A job that calls a peer is named in that peer's `workloads` in `mesh.peers`.
 
 ## Testing requirements
 
