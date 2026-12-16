@@ -32,7 +32,7 @@ COVERAGE_THRESHOLD ?= 95
 # The alert rules of LLD §13.3 and their promtool tests, shipped by the chart.
 ALERTS_DIR := deploy/helm/tender-service/files
 
-SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5
 SCHEMA_GOV_PLATFORM ?= linux/amd64
 
 .PHONY: help
