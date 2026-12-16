@@ -15,6 +15,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Operator action required.** The chart names the Workflow Engine as it is deployed: hosts `workflow-definition-service` and `workflow-execution-service-api`, pod labels `workflow-definition-service` and `workflow-execution-service`. It named `workflow-definition` and `workflow-execution`, which no chart deploys. An environment that replaces `mesh.peers` or sets the two base URLs itself changes them too.
+- The `deadline` and `approval_reconciler` jobs may reach the Definition Service, the Token Service and the Domain Profile Service, which they read before they start a Package's Stage. Their NetworkPolicies dropped those calls, so a Package with an offer could not close (LLD §17.11). `make helm-check` checks it.
 - The deadline job counts Packages closed at their offer due date and securities that expired (`tender_management_tender_service_packages_closed_total`, `tender_management_tender_service_securities_expired_total`).
 - The deadline job warns of the dates of a Tender On hold, those of the state it left, with an empty `recipients` list, where it skipped a held Tender. A Tender in a terminal state still raises no warning (LLD §7.1.33).
 - The retention purge keeps a Tender Rejected at intake 3 years from its `terminal_at`, and every other closed Tender for the tenant's `record_retention_years` (7 with no settings row), where it applied the tenant's years to all. The oldest-due age gauge and the purge's lock use the same period (LLD §19.2).

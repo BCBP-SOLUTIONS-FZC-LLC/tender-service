@@ -563,17 +563,17 @@ mesh:
   # names; an environment that differs replaces the whole list.
   peers:
     - name: workflow-execution
-      host: workflow-execution.workflow-app.svc.cluster.local
+      host: workflow-execution-service-api.workflow-app.svc.cluster.local
       port: 8080
       namespace: workflow-app
-      podLabel: workflow-execution
+      podLabel: workflow-execution-service
       workloads: [api, worker, decision_step, approval_reconciler, authoring_alignment, authoring_runs, restore_reconciliation]
     - name: workflow-definition
-      host: workflow-definition.workflow-app.svc.cluster.local
+      host: workflow-definition-service.workflow-app.svc.cluster.local
       port: 8080
       namespace: workflow-app
-      podLabel: workflow-definition
-      workloads: [api]
+      podLabel: workflow-definition-service
+      workloads: [api, deadline, approval_reconciler]
     - name: tender-acl
       host: iam-tender-acl.iam.svc.cluster.local
       port: 8080
@@ -609,7 +609,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-token-service
-      workloads: [api, worker]
+      workloads: [api, worker, deadline, approval_reconciler]
     - name: entitlements
       host: commercial-entitlements.commercial.svc.cluster.local
       port: 8080
@@ -633,7 +633,7 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200

@@ -97,6 +97,25 @@ run_combo "base+prod+phase2" -f "${CHART_DIR}/values-prod.yaml" \
   --set mesh.callers.tenderReporting=tender-app/tender-reporting \
   --set mesh.callers.mailIntake=mail-intake/mail-intake
 
+# ── Job egress (LLD §17.11) ───────────────────────────────────────────────
+# These two jobs start Stages, so they read the workflow, the profile and the
+# automation principal; the default deny drops a peer their policy does not name.
+echo "::group::job egress"
+policies=$(helm template "${RELEASE_NAME}" "${CHART_DIR}" "${SHARED_SETS[@]}" \
+  --namespace "${NAMESPACE}" -f "${BASE_VALUES}" -f "${CHART_DIR}/values-prod.yaml" \
+  -s templates/networkpolicy.yaml)
+for job in deadline approval-reconciler; do
+  policy=$(awk -v name="  name: tender-job-${job}" \
+    '/^---/ { on = 0 } $0 == name { on = 1 } on' <<<"${policies}")
+  for peer in workflow-definition-service iam-token-service domain-profile; do
+    if ! grep -q "app.kubernetes.io/name: ${peer}$" <<<"${policy}"; then
+      echo "::error file=${BASE_VALUES},title=job egress::the ${job} job cannot reach ${peer}"
+      FAILED=1
+    fi
+  done
+done
+echo "::endgroup::"
+
 if [ "${FAILED}" -ne 0 ]; then
   echo ""
   echo "::error::Helm check failed — see grouped output above for details."
