@@ -154,6 +154,55 @@ func waiverServe(t *testing.T, tenant uuid.UUID, method, body string, wire func(
 	return w
 }
 
+func TestSettingsJSON_BidCostCategories_AreAlwaysRenderedAsAList(t *testing.T) {
+	assert.Equal(t, []domaincomm.BidCostCategory{}, settingsJSON(domaincomm.Settings{})["bid_cost_categories"], "no categories render as [], never null")
+	own := []domaincomm.BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}
+	assert.Equal(t, own, settingsJSON(domaincomm.Settings{BidCostCategories: own})["bid_cost_categories"])
+}
+
+func TestSettingsPatchBidCostCategories_ListAndNullAndRefusals(t *testing.T) {
+	tenant := uuid.New()
+	stored := domaincomm.Settings{RecordVersion: 1, BidCostCategories: []domaincomm.BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}}
+	locked := func(store *commercialmocks.MockSettingsStore, _ *mocks.MockEncrypter) {
+		store.EXPECT().Ensure(gomock.Any(), tenant).Return(nil)
+		store.EXPECT().SettingsForUpdate(gomock.Any(), tenant).Return(stored, nil)
+	}
+	problem := func(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		var p map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p))
+		return p
+	}
+
+	t.Run("null keeps the stored list", func(t *testing.T) {
+		w := waiverServe(t, tenant, http.MethodPatch, `{"record_version":1,"bid_cost_categories":null}`, locked)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.JSONEq(t, `[{"key":"legal","label":"Legal","active":true}]`, string(mustJSON(t, problem(t, w)["bid_cost_categories"])))
+	})
+	t.Run("an entry without its flag names the field", func(t *testing.T) {
+		w := waiverServe(t, tenant, http.MethodPatch, `{"record_version":1,"bid_cost_categories":[{"key":"legal","label":"Legal"}]}`, locked)
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+		assert.Equal(t, "SETTING_OUT_OF_RANGE", problem(t, w)["errorCode"])
+		assert.Contains(t, w.Body.String(), "bid_cost_categories[0].active")
+	})
+	t.Run("a list that leaves out a stored key is refused", func(t *testing.T) {
+		w := waiverServe(t, tenant, http.MethodPatch, `{"record_version":1,"bid_cost_categories":[]}`, locked)
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+		assert.Equal(t, "SETTING_OUT_OF_RANGE", problem(t, w)["errorCode"])
+	})
+	t.Run("a list that is not a list is a malformed body", func(t *testing.T) {
+		w := waiverServe(t, tenant, http.MethodPatch, `{"record_version":1,"bid_cost_categories":"legal"}`, func(*commercialmocks.MockSettingsStore, *mocks.MockEncrypter) {})
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	})
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
+}
+
 func TestSettingsPatchAnswersAReasonOutsideASwitchOffWithItsField(t *testing.T) {
 	// The store has no expectation: the patch is refused before the row is read.
 	w := waiverServe(t, uuid.New(), http.MethodPatch, `{"record_version":1,"two_person_rule":true,"two_person_rule_off_reason":"why"}`,

@@ -2435,7 +2435,7 @@ func (q *Queries) RecordPackageAttemptFailed(ctx context.Context, arg RecordPack
 const replaceApprovalLimits = `-- name: ReplaceApprovalLimits :one
 UPDATE tenant_settings SET approval_limits = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
 `
 
 type ReplaceApprovalLimitsParams struct {
@@ -2464,6 +2464,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BidCostCategories,
 	)
 	return i, err
 }
@@ -2471,7 +2472,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 const replaceContractPositions = `-- name: ReplaceContractPositions :one
 UPDATE tenant_settings SET contract_positions = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
 `
 
 type ReplaceContractPositionsParams struct {
@@ -2500,6 +2501,7 @@ func (q *Queries) ReplaceContractPositions(ctx context.Context, arg ReplaceContr
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BidCostCategories,
 	)
 	return i, err
 }
@@ -3129,25 +3131,27 @@ SET two_person_rule = COALESCE($1, two_person_rule),
     deadline_warning_days = COALESCE($8::text[]::int[], deadline_warning_days),
     base_currency = COALESCE($9::text, base_currency),
     single_senior_approver = COALESCE($10, single_senior_approver),
-    returnables_hard_stop = COALESCE($11, returnables_hard_stop)
-WHERE tenant_id = $12 AND record_version = $13
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at
+    returnables_hard_stop = COALESCE($11, returnables_hard_stop),
+    bid_cost_categories = COALESCE($12::jsonb, bid_cost_categories)
+WHERE tenant_id = $13 AND record_version = $14
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
 `
 
 type UpdateTenantScalarSettingsParams struct {
-	TwoPersonRule                pgtype.Bool `db:"two_person_rule"`
-	ClearWaiver                  bool        `db:"clear_waiver"`
-	WaiverID                     pgtype.UUID `db:"waiver_id"`
-	HandoverHoldDays             pgtype.Int4 `db:"handover_hold_days"`
-	DeletedDocumentRetentionDays pgtype.Int4 `db:"deleted_document_retention_days"`
-	RecordRetentionYears         pgtype.Int4 `db:"record_retention_years"`
-	WonReviewDays                pgtype.Int4 `db:"won_review_days"`
-	DeadlineWarningDays          []string    `db:"deadline_warning_days"`
-	BaseCurrency                 pgtype.Text `db:"base_currency"`
-	SingleSeniorApprover         pgtype.Bool `db:"single_senior_approver"`
-	ReturnablesHardStop          pgtype.Bool `db:"returnables_hard_stop"`
-	TenantID                     uuid.UUID   `db:"tenant_id"`
-	RecordVersion                int64       `db:"record_version"`
+	TwoPersonRule                pgtype.Bool     `db:"two_person_rule"`
+	ClearWaiver                  bool            `db:"clear_waiver"`
+	WaiverID                     pgtype.UUID     `db:"waiver_id"`
+	HandoverHoldDays             pgtype.Int4     `db:"handover_hold_days"`
+	DeletedDocumentRetentionDays pgtype.Int4     `db:"deleted_document_retention_days"`
+	RecordRetentionYears         pgtype.Int4     `db:"record_retention_years"`
+	WonReviewDays                pgtype.Int4     `db:"won_review_days"`
+	DeadlineWarningDays          []string        `db:"deadline_warning_days"`
+	BaseCurrency                 pgtype.Text     `db:"base_currency"`
+	SingleSeniorApprover         pgtype.Bool     `db:"single_senior_approver"`
+	ReturnablesHardStop          pgtype.Bool     `db:"returnables_hard_stop"`
+	BidCostCategories            json.RawMessage `db:"bid_cost_categories"`
+	TenantID                     uuid.UUID       `db:"tenant_id"`
+	RecordVersion                int64           `db:"record_version"`
 }
 
 func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTenantScalarSettingsParams) (TenantSetting, error) {
@@ -3163,6 +3167,7 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 		arg.BaseCurrency,
 		arg.SingleSeniorApprover,
 		arg.ReturnablesHardStop,
+		arg.BidCostCategories,
 		arg.TenantID,
 		arg.RecordVersion,
 	)
@@ -3184,6 +3189,7 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BidCostCategories,
 	)
 	return i, err
 }

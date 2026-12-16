@@ -79,14 +79,15 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 	return nil
 }
 
-// requireBidCost refuses a move to Won or Lost while the Tender's currency or any of the four bid cost categories is
-// missing. A category of zero is filled (LLD §7.6.12 rule 8).
+// requireBidCost refuses a move to Won or Lost while the Tender's currency or any of the four required bid cost
+// categories is missing. A category of zero is filled, and the optional and tenant categories never make up for a
+// required one (LLD §2.18.7 item 4).
 func (s *Tenders) requireBidCost(ctx context.Context, cur lifecycle.Tender) error {
 	items, err := s.store.BidCostItems(ctx, cur.TenantID, cur.ID)
 	if err != nil {
 		return err
 	}
-	if cur.BidCostCurrency == nil || len(items) < len(lifecycle.BidCostCategories) {
+	if cur.BidCostCurrency == nil || lifecycle.MissingRequiredBidCost(items) {
 		return errcode.New(errcode.BidCostRequired, "")
 	}
 	return nil

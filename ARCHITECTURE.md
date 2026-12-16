@@ -56,7 +56,7 @@ Their boundaries:
 
 `config.DeployedPhase` is the release phase this build serves: 2. A build serves the routes, jobs, inbound queues, peers and callers of its phase and earlier phases.
 
-The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims), `000006` (tenant export parts) and `000007` (seal version and timestamp profile) add columns, functions and indexes, no table. Each phase decides which of the following run:
+The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims), `000006` (tenant export parts), `000007` (seal version and timestamp profile) and `000008` (bid cost category keys: the category becomes text and the tenant settings hold the tenant's own list) add columns, functions and indexes, no table. Each phase decides which of the following run:
 
 - routes, each of which names its phase in its module's route list (`internal/adapter/inbound/http/<module>/routes.go`);
 - reconciler jobs;

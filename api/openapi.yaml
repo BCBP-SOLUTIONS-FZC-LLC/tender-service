@@ -1423,30 +1423,72 @@ components:
         and cleared by null, and a category not named is left as it is.
     BidCostCategories:
       type: object
-      additionalProperties: false
+      maxProperties: 27
+      additionalProperties:
+        type: string
+        pattern: ^\d{1,14}(\.\d{1,2})?$
+        nullable: true
+        description: Cost of the category, an amount of zero or more in the bid cost currency, with at
+          most fourteen integer digits and two decimal places. Null clears it in a request.
+      description: The bid cost by category key. A key is a standard category (`staff_time`, `consultants`,
+        `printing_courier`, `bonds`, `materials`, `equipment`, `other`) or one of the tenant's own
+        categories, 1 to 64 lowercase letters, digits and underscores starting with a letter
+        (`^[a-z][a-z0-9_]{0,63}$`), at most 27 keys. A key that is neither, and an amount for a retired
+        category the Tender holds no amount in, answer `400 VALIDATION_FAILED` naming `categories.<key>`.
+        In a request each key is optional, an amount sets or replaces the category and null clears it. A
+        Tender may change or clear an amount it already holds in a retired category. In a response only
+        the categories that are set appear.
+    BidCostCategoryOffer:
+      type: object
       properties:
-        staff_time:
+        key:
           type: string
-          pattern: ^\d{1,15}(\.\d{1,2})?$
-          nullable: true
-          description: Cost of staff time, an amount of zero or more in the bid cost currency.
-        consultants:
+          pattern: ^[a-z][a-z0-9_]{0,63}$
+          description: The category key.
+        label:
           type: string
-          pattern: ^\d{1,15}(\.\d{1,2})?$
           nullable: true
-          description: Cost of consultants, an amount of zero or more in the bid cost currency.
-        printing_courier:
+          minLength: 1
+          maxLength: 100
+          description: The tenant's label. Null for a standard category, which the front end names.
+        standard:
+          type: boolean
+          description: True for one of the seven standard categories.
+        required:
+          type: boolean
+          description: True for the four categories a move to Won or Lost needs filled, which are staff
+            time, consultants, printing and courier, and bonds.
+        active:
+          type: boolean
+          description: False for a retired tenant category the Tender holds an amount in.
+      required:
+      - key
+      - label
+      - standard
+      - required
+      - active
+      description: A bid cost category a Tender can hold.
+    BidCostCategorySetting:
+      type: object
+      properties:
+        key:
           type: string
-          pattern: ^\d{1,15}(\.\d{1,2})?$
-          nullable: true
-          description: Cost of printing and courier, an amount of zero or more in the bid cost currency.
-        bonds:
+          pattern: ^[a-z][a-z0-9_]{0,63}$
+          description: The category key. It is not a standard key and appears once in the list.
+        label:
           type: string
-          pattern: ^\d{1,15}(\.\d{1,2})?$
-          nullable: true
-          description: Cost of bonds, an amount of zero or more in the bid cost currency.
-      description: The bid cost by category. In a request each key is optional, a number sets or replaces
-        the category and null clears it. In a response only the categories that are set appear.
+          minLength: 1
+          maxLength: 100
+          description: The label, 1 to 100 characters after trimming, unique in the list ignoring case.
+            Changing it shows on every Tender, closed ones included.
+        active:
+          type: boolean
+          description: False retires the category. A retired category stays in the list.
+      required:
+      - key
+      - label
+      - active
+      description: One of a tenant's own bid cost categories (§7.6.14 step 18).
     ClarificationAcceptRequest:
       type: object
       required:
@@ -9484,6 +9526,12 @@ components:
             $ref: '#/components/schemas/ContractPosition'
           description: A list of positions. Each names a Key Tender Information field key, an accepted
             bound and an optional fallback bound.
+        bid_cost_categories:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/BidCostCategorySetting'
+          description: The tenant's own bid cost categories, in display order, at most 20.
         record_version:
           type: integer
           description: The record version. Send it back unchanged on an update; a stale value answers
@@ -9504,6 +9552,7 @@ components:
       - returnables_hard_stop
       - approval_limits
       - contract_positions
+      - bid_cost_categories
       - record_version
       - updated_at
       description: The tenant's review rule, approval limits, standard contract positions, handover hold
@@ -9577,6 +9626,17 @@ components:
           type: boolean
           description: When true, a main or revised offer is refused while a required returnable is
             outstanding.
+        bid_cost_categories:
+          type: array
+          nullable: true
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/BidCostCategorySetting'
+          description: The tenant's own bid cost categories as the whole ordered list, at most 20. Null or
+            omitted keeps the stored list. A list that leaves out a stored key, repeats a key or a label
+            (ignoring case), or holds a standard key or a malformed entry answers
+            `422 SETTING_OUT_OF_RANGE` naming the entry. A category is retired with `active` false and
+            never removed.
       required:
       - record_version
       description: The tenant's review rule, approval limits, standard contract positions, handover hold
@@ -9856,6 +9916,14 @@ components:
           description: ISO 4217.
         categories:
           $ref: '#/components/schemas/BidCostCategories'
+        bid_cost_categories:
+          type: array
+          maxItems: 27
+          items:
+            $ref: '#/components/schemas/BidCostCategoryOffer'
+          description: The categories the Tender can hold, in display order. The standard ones, the
+            tenant's active ones, and a retired one the Tender holds an amount in. A Tender list page
+            carries neither this nor `categories`.
         regime:
           type: string
           nullable: true
@@ -11027,7 +11095,8 @@ paths:
       summary: Bid cost
       description: Sets or clears the effort spent on the bid and the cost of the bid by category. The
         Tender's `bid_cost_amount` is the sum of the categories and is null when none is set. The
-        response also returns `categories`.
+        response also returns `categories` and `bid_cost_categories`. A category key is a standard
+        key or one of the tenant's own, checked under the Tender lock.
       operationId: putBidCost
       x-error-codes:
         '400':

@@ -27,14 +27,18 @@ import (
 type fixture struct {
 	// bidCost is what the store answers for the Tender's bid cost categories.
 	bidCost []lifecycle.BidCostItem
-	svc     *Tenders
-	store   *lifecyclemocks.MockStore
-	grants  *mocks.MockGrants
-	log     *mocks.MockEvidenceLog
-	out     *mocks.MockOutbox
-	keys    *mocks.MockIdempotencyStore
-	crypto  *mocks.MockEncrypter
-	bd      uuid.UUID
+	// tenantCategories is what the store answers for the tenant's own bid cost categories.
+	tenantCategories []lifecycle.TenantBidCostCategory
+	// shareErr fails the locking read of the tenant's categories.
+	shareErr error
+	svc      *Tenders
+	store    *lifecyclemocks.MockStore
+	grants   *mocks.MockGrants
+	log      *mocks.MockEvidenceLog
+	out      *mocks.MockOutbox
+	keys     *mocks.MockIdempotencyStore
+	crypto   *mocks.MockEncrypter
+	bd       uuid.UUID
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -52,6 +56,17 @@ func newFixture(t *testing.T) *fixture {
 	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	f.store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) ([]lifecycle.BidCostItem, error) { return f.bidCost, nil }).AnyTimes()
+	tenantCategories := func(context.Context, uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+		return f.tenantCategories, nil
+	}
+	f.store.EXPECT().TenantBidCostCategories(gomock.Any(), gomock.Any()).DoAndReturn(tenantCategories).AnyTimes()
+	f.store.EXPECT().ShareTenantBidCostCategories(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, tenant uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+			if f.shareErr != nil {
+				return nil, f.shareErr
+			}
+			return tenantCategories(ctx, tenant)
+		}).AnyTimes()
 	a := NewAccess(depts, f.grants, f.store)
 	f.svc = NewTenders(a, f.store, f.log, f.out, write.NewRunner(tx, f.keys), f.crypto)
 	return f
@@ -459,6 +474,7 @@ func TestCreate_DepartmentLookupFailsOnTheReadBack_AnswersUnavailableAfterTheCom
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	store.EXPECT().TenantBidCostCategories(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	svc := NewTenders(NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, log, out, write.NewRunner(tx, keys), crypto)
 	var created lifecycle.Tender
 	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
@@ -613,6 +629,89 @@ func TestSetBidCost_Categories(t *testing.T) {
 
 		assert.ErrorIs(t, err, boom)
 	})
+}
+
+func TestSetBidCost_Keys(t *testing.T) {
+	id := admin()
+	tid := uuid.New()
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 1}
+	tenant := []lifecycle.TenantBidCostCategory{{Key: "legal", Label: "Legal", Active: true}, {Key: "old", Label: "Old", Active: false}}
+	held := []lifecycle.BidCostItem{{Category: "old", Amount: "5.00"}}
+	call := func(f *fixture, c map[lifecycle.BidCostCategory]*string) (Detail, error) {
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		return f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Currency: ptr("AED"), Categories: c})
+	}
+	refused := func(t *testing.T, f *fixture, c map[lifecycle.BidCostCategory]*string, field string) {
+		t.Helper()
+		// No SetBidCostItems or UpdateBidCost expectation: a write before the refusal fails the test.
+		_, err := call(f, c)
+		require.Equal(t, errcode.ValidationFailed, codeOf(t, err))
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 1)
+		assert.Equal(t, field, e.Fields[0].Field)
+	}
+	accepted := func(t *testing.T, f *fixture, c map[lifecycle.BidCostCategory]*string) {
+		t.Helper()
+		f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, c).Return(nil)
+		f.store.EXPECT().UpdateBidCost(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(tender, nil)
+		f.appends(lifecycle.EntryTenderUpdated, 2)
+		_, err := call(f, c)
+		require.NoError(t, err)
+	}
+
+	t.Run("an unknown key is refused", func(t *testing.T) {
+		f := newFixture(t)
+		f.tenantCategories = tenant
+		refused(t, f, map[lifecycle.BidCostCategory]*string{"nope": ptr("1.00")}, "categories.nope")
+	})
+	t.Run("another tenant's key is unknown", func(t *testing.T) {
+		f := newFixture(t) // this tenant has no categories of its own
+		refused(t, f, map[lifecycle.BidCostCategory]*string{"legal": ptr("1.00")}, "categories.legal")
+	})
+	t.Run("an amount for a retired category the Tender holds nothing in is refused", func(t *testing.T) {
+		f := newFixture(t)
+		f.tenantCategories = tenant
+		refused(t, f, map[lifecycle.BidCostCategory]*string{"old": ptr("1.00")}, "categories.old")
+	})
+	t.Run("a retired category the Tender holds can change and clear", func(t *testing.T) {
+		f := newFixture(t)
+		f.tenantCategories, f.bidCost = tenant, held
+		accepted(t, f, map[lifecycle.BidCostCategory]*string{"old": ptr("9.00")})
+		f = newFixture(t)
+		f.tenantCategories, f.bidCost = tenant, held
+		accepted(t, f, map[lifecycle.BidCostCategory]*string{"old": nil})
+	})
+	t.Run("a standard optional key and an active tenant key are accepted", func(t *testing.T) {
+		f := newFixture(t)
+		f.tenantCategories = tenant
+		accepted(t, f, map[lifecycle.BidCostCategory]*string{"materials": ptr("1.00"), "legal": ptr("2.00")})
+	})
+	t.Run("a failed read of the tenant's list is returned and nothing is written", func(t *testing.T) {
+		boom := errors.New("read failed")
+		f := newFixture(t)
+		f.shareErr = boom
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1})
+		assert.ErrorIs(t, err, boom)
+	})
+}
+
+func TestGet_ListsTheCategoriesTheTenderCanHold(t *testing.T) {
+	id := admin()
+	tid := uuid.New()
+	f := newFixture(t)
+	f.tenantCategories = []lifecycle.TenantBidCostCategory{{Key: "legal", Label: "Legal", Active: true}, {Key: "old", Label: "Old", Active: false}}
+	f.bidCost = []lifecycle.BidCostItem{{Category: "old", Amount: "5.00"}}
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}, nil)
+
+	d, err := f.svc.Get(context.Background(), id, tid)
+
+	require.NoError(t, err)
+	require.Len(t, d.BidCostCategories, 9)
+	assert.Equal(t, lifecycle.BidCostCategoryView{Key: "legal", Label: ptr("Legal"), Active: true}, d.BidCostCategories[7])
+	assert.Equal(t, lifecycle.BidCostCategoryView{Key: "old", Label: ptr("Old")}, d.BidCostCategories[8])
 }
 
 func TestAccept(t *testing.T) {

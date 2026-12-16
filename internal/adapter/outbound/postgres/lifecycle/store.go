@@ -3,8 +3,11 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,13 +190,10 @@ func (s *Store) BidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID) 
 
 func (s *Store) SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID, changes map[lifecycle.BidCostCategory]*string) error {
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		for _, c := range lifecycle.BidCostCategories {
-			amount, named := changes[c]
-			if !named {
-				continue
-			}
+		for _, c := range slices.Sorted(maps.Keys(changes)) {
+			amount := changes[c]
 			if amount == nil {
-				if err := q.DeleteBidCostItem(ctx, sqlcgen.DeleteBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: sqlcgen.BidCostCategory(c)}); err != nil {
+				if err := q.DeleteBidCostItem(ctx, sqlcgen.DeleteBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: string(c)}); err != nil {
 					return err
 				}
 				continue
@@ -202,12 +202,40 @@ func (s *Store) SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUI
 			if err != nil {
 				return fmt.Errorf("category %s: %w", c, err)
 			}
-			if err := q.UpsertBidCostItem(ctx, sqlcgen.UpsertBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: sqlcgen.BidCostCategory(c), Amount: n}); err != nil {
+			if err := q.UpsertBidCostItem(ctx, sqlcgen.UpsertBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: string(c), Amount: n}); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func (s *Store) TenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+	return s.tenantCategories(ctx, func(q *sqlcgen.Queries) ([]byte, error) { return q.GetTenantBidCostCategories(ctx, tenantID) })
+}
+
+func (s *Store) ShareTenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+	return s.tenantCategories(ctx, func(q *sqlcgen.Queries) ([]byte, error) { return q.ShareTenantBidCostCategories(ctx, tenantID) })
+}
+
+func (s *Store) tenantCategories(ctx context.Context, read func(*sqlcgen.Queries) ([]byte, error)) ([]lifecycle.TenantBidCostCategory, error) {
+	var raw []byte
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		raw, e = read(q)
+		return e
+	})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []lifecycle.TenantBidCostCategory
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("bid_cost_categories: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error) {

@@ -14,8 +14,8 @@ import (
 )
 
 func filledBidCost() []lifecycle.BidCostItem {
-	out := make([]lifecycle.BidCostItem, 0, len(lifecycle.BidCostCategories))
-	for _, c := range lifecycle.BidCostCategories {
+	out := make([]lifecycle.BidCostItem, 0, len(lifecycle.RequiredBidCostCategories))
+	for _, c := range lifecycle.RequiredBidCostCategories {
 		out = append(out, lifecycle.BidCostItem{Category: c, Amount: "0.00"})
 	}
 	return out
@@ -39,6 +39,9 @@ func TestApplyResponse_BidCostMissing_RefusesTheMovesToWonAndLost(t *testing.T) 
 		"no category":              {nil, &aed},
 		"three of four categories": {filledBidCost()[:3], &aed},
 		"no currency":              {filledBidCost(), nil},
+		// A count of rows would pass these, because the optional and tenant categories make up the numbers.
+		"six categories without bonds": {append(filledBidCost()[:3:3], lifecycle.BidCostItem{Category: "materials", Amount: "1.00"},
+			lifecycle.BidCostItem{Category: "other", Amount: "1.00"}, lifecycle.BidCostItem{Category: "legal", Amount: "1.00"}), &aed},
 	}
 	for moveName, m := range moves {
 		for stateName, s := range states {
@@ -54,6 +57,16 @@ func TestApplyResponse_BidCostMissing_RefusesTheMovesToWonAndLost(t *testing.T) 
 			})
 		}
 	}
+}
+
+func TestRequireBidCost_OptionalAndTenantCategoriesBesideTheFour_Passes(t *testing.T) {
+	f := newFixture(t)
+	aed := "AED"
+	f.bidCost = append(filledBidCost(), lifecycle.BidCostItem{Category: "materials", Amount: "1.00"}, lifecycle.BidCostItem{Category: "legal", Amount: "0.00"})
+
+	err := f.svc.requireBidCost(context.Background(), lifecycle.Tender{ID: uuid.New(), TenantID: uuid.New(), BidCostCurrency: &aed})
+
+	assert.NoError(t, err, "zero counts as filled (§2.18.7 item 4)")
 }
 
 func TestApplyResponse_ConditionalAward_IsNotRefusedForTheBidCost(t *testing.T) {
