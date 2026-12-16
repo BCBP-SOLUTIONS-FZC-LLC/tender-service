@@ -256,14 +256,14 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Job | Runs |
 | :--- | :--- |
 | Validate / Test | Every test tier with merged coverage (the unit tier with the race detector), the per-package and total coverage gates, the end-to-end tier, the architecture lint. The five-repeat run of the changed tests, Hurl and Schemathesis run locally in `make ci-local` |
-| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, event schema validation |
+| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, event schema validation, the `CHANGELOG.md` entry a code change needs |
 | Validate / Dependencies | OWASP Dependency-Check on `go.mod`, failing at CVSS 7; suppressions only in `config/dependency-check-suppressions.xml` |
 | Build image | Hadolint, then the image build into the cache |
-| Trivy | The image scan, with SARIF upload |
+| Trivy | The image scan, with SARIF upload on `main` |
 | Push | On `main` only: push, sign, SBOM and provenance |
 | PR summary | One comment with each job's result and the total coverage |
 
-Other workflows: `changelog-check.yml` (a code change needs a `CHANGELOG.md` entry), `schema-registry.yml` (registers the event schemas), `schema-prune.yml` (monthly orphan report), `schema-health-quarterly.yml` (lifecycle and version review), `release.yml` (tagged releases).
+Other workflows: `schema-registry.yml` (registers the event schemas), `schema-prune.yml` (monthly orphan report), `schema-health-quarterly.yml` (lifecycle and version review), `release.yml` (tagged releases).
 
 ## Versioning and releases
 

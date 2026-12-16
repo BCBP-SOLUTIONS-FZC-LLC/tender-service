@@ -7,10 +7,11 @@
 # .github/scripts/stage-produced-event-schemas.sh.
 #
 # Triggers:
-#   pull_request → main (schemas changed)   → pr-check   (validate only)
 #   push → main  (schemas changed)          → staging    (validate, usage, lifecycle, diff, register)
 #   release published                       → production
 #   workflow_dispatch                       → chosen environment
+#
+# validate-quality.yml validates and stages the schemas of a pull request.
 #
 # Rules of §17.1.4: the tool does not create the registry (infrastructure
 # provisions it); the usage check runs before the lifecycle check, which needs
@@ -22,11 +23,6 @@
 name: Glue Schema Registry
 
 "on":
-  pull_request:
-    branches: [main]
-    paths:
-      - 'internal/adapter/outbound/eventbus/schemas/*.json'
-      - 'api/asyncapi.yaml'
   push:
     branches: [main]
     paths:
@@ -57,32 +53,6 @@ env:
   SCHEMA_DIR: internal/adapter/outbound/eventbus/schemas
 
 jobs:
-  pr-check:
-    name: Validate schemas (PR)
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
-
-      - name: Set up Python (schema-gov)
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-
-      # Installed from source: the GHCR image's Actions-access allow-list may
-      # not include this repository. GO_PRIVATE_TOKEN authorizes the clone.
-      - name: Install schema-gov (platform-schemagov v0.5.0)
-        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.5.0"
-
-      - name: Validate schemas
-        run: schema-gov validate --asyncapi api/asyncapi.yaml --schema-dir "$SCHEMA_DIR"
-
-      - name: Stage produced schemas
-        run: bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas
-
   register:
     name: Register schemas → ${{ github.event_name == 'release' && 'production' || inputs.environment || 'staging' }}
     runs-on: ubuntu-latest

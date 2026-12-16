@@ -152,6 +152,8 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Trivy scan — SARIF upload
+        # On main only: on a pull request the upload adds a check of its own.
+        if: github.event_name != 'pull_request'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: tender-service-ci-test
@@ -163,6 +165,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SARIF to GitHub Security tab
+        if: github.event_name != 'pull_request'
         uses: github/codeql-action/upload-sarif@v4.37.4
         continue-on-error: true
         with:

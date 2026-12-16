@@ -160,7 +160,7 @@ The [pull request template](.github/pull_request_template.md) holds the checklis
 - `make check` passes, and `make test-postgres` when the database is involved;
 - the platform guards pass;
 - the event schemas validate (`make schema-validate`);
-- `CHANGELOG.md` has an entry under `Unreleased` for a change under `cmd/`, `internal/`, `db/`, `api/` or `deploy/` (`changelog-check.yml` enforces it).
+- `CHANGELOG.md` has an entry under `Unreleased` for a change under `cmd/`, `internal/`, `db/`, `api/` or `deploy/` (the quality job enforces it).
 
 ## Commit style
 
