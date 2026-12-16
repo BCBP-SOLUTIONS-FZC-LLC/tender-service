@@ -1133,7 +1133,7 @@ components:
     TenderErasureRequested:
       name: TenderErasureRequested
       title: Tender erasure requested
-      summary: When a Tenant Admin files an erasure request (§19.4).
+      summary: When a Tenant Admin or a Tenant Owner files an erasure request (§19.4).
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
