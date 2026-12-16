@@ -17,6 +17,36 @@ import (
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 )
 
+func TestPurgeReportsItsItemResults(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, tx, log := docmocks.NewMockPurgeStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
+	evidenceLog := mocks.NewMockEvidenceLog(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	log.EXPECT().Error("document purge failed", gomock.Any())
+	version := func() documents.Version {
+		return documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenantLevel: true}
+	}
+	failing, gone, due := version(), version(), version()
+	store.EXPECT().DeleteUnnamed(gomock.Any(), 10).Return(nil, nil)
+	store.EXPECT().DuePurges(gomock.Any(), 10).Return([]documents.Version{failing, gone, due}, nil)
+	store.EXPECT().ObjectSharers(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(1, nil).Times(3)
+	store.EXPECT().Purge(gomock.Any(), failing.TenantID, failing.ID).Return(documents.Version{}, assert.AnError)
+	store.EXPECT().Purge(gomock.Any(), gone.TenantID, gone.ID).Return(documents.Version{}, documents.ErrNotFound)
+	store.EXPECT().Purge(gomock.Any(), due.TenantID, due.ID).Return(due, nil)
+	evidenceLog.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	ctx, items := port.WithItemResults(context.Background())
+
+	n, err := NewPurge(tx, store, mocks.NewMockObjectStore(ctrl), evidenceLog, mocks.NewMockOutbox(ctrl), log, 10).RunOnce(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, map[string]int{port.ItemSkipped: 1, port.ItemRetry: 1, port.ItemTerminal: 0}, items.Counts(),
+		"a version already purged is skipped, and the failed one waits for the next run")
+}
+
 func TestPurgeAnnouncesWhatIngestionSaw(t *testing.T) {
 	tenant, tender := uuid.New(), uuid.New()
 	announced := time.Now()

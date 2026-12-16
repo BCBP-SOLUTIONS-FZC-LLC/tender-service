@@ -97,6 +97,9 @@ func TestLoopSplitsItsClaimedItemsByResult(t *testing.T) {
 	assert.Equal(t, map[string]int{"done": 2, "skipped": 1, "retry": 1, "terminal": 2}, m.seen[0].Items)
 	assert.Equal(t, map[string]int{"done": 0, "skipped": 0, "retry": 1, "terminal": 0}, m.seen[1].Items, "the counts belong to one pass")
 	assert.Equal(t, map[string]int{"done": 3, "skipped": 0, "retry": 0, "terminal": 0}, m.seen[2].Items)
+	assert.Equal(t, port.JobFailure, m.seen[1].Outcome)
+	assert.False(t, m.seen[1].Succeeded, "a pass that left an item for later did not finish every item it claimed (§15.4 rule 6)")
+	assert.True(t, m.seen[2].Succeeded)
 }
 
 func TestLoopReportsABacklogWhenAPassStopsAtItsBatch(t *testing.T) {

@@ -22,11 +22,13 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -95,6 +97,46 @@ func TestRunItemsAddsTheReportedResultsToDone(t *testing.T) {
 	port.ItemResult(ctx, port.ItemRetry)
 
 	assert.Equal(t, map[string]int{"done": 4, "skipped": 1, "retry": 2, "terminal": 0}, runItems(4, results))
+}
+
+func TestARunThatLeavesAnItemForTheNextRunRecordsNoSuccess(t *testing.T) {
+	_ = gincommon.ObservabilityMiddlewares(gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"})
+	// recorded gives the outcome of a run that reported one item as result, and whether it set the last-success time.
+	recorded := func(result string) (outcome string, succeeded bool) {
+		reg := prometheus.NewRegistry()
+		m, err := metrics.New(reg, metrics.LabelCronJob)
+		require.NoError(t, err)
+		ctx, items := port.WithItemResults(context.Background())
+		port.ItemResult(ctx, result)
+
+		report(&config.Config{}, m, nopLog{}, "document_purge", time.Now(), 1, items, nil)
+
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			switch f.GetName() {
+			case "tender_management_tender_service_job_last_success_timestamp_seconds":
+				succeeded = true
+			case "tender_management_tender_service_job_last_run_outcome":
+				for _, series := range f.GetMetric() {
+					for _, label := range series.GetLabel() {
+						if label.GetName() == "outcome" && series.GetGauge().GetValue() == 1 {
+							outcome = label.GetValue()
+						}
+					}
+				}
+			}
+		}
+		return outcome, succeeded
+	}
+
+	outcome, succeeded := recorded(port.ItemRetry)
+	assert.Equal(t, port.JobFailure, outcome)
+	assert.False(t, succeeded, "so the staleness alert sees items that keep failing (§15.5 rule 4)")
+
+	outcome, succeeded = recorded(port.ItemSkipped)
+	assert.Equal(t, port.JobSuccess, outcome)
+	assert.True(t, succeeded)
 }
 
 // pushes counts the requests a Pushgateway stand-in receives.

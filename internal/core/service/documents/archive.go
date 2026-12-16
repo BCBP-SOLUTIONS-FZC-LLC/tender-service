@@ -69,42 +69,58 @@ func (a *Archives) WithMetrics(m port.Metrics) *Archives {
 	return a
 }
 
-// RunOnce expands one claimed archive.
+// RunOnce expands one claimed archive. It returns 1 when the archive was expanded or refused, and reports any other
+// result of the item (§13.5).
 func (a *Archives) RunOnce(ctx context.Context) (int, error) {
 	refs, err := a.store.ClaimArchives(ctx, 1, a.cfg.Lease)
 	if err != nil {
 		return 0, err
 	}
+	done := 0
 	for _, ref := range refs {
-		if err := a.expand(ctx, ref); err != nil {
+		result, err := a.expand(ctx, ref)
+		if err != nil {
 			a.log.Error("archive expansion failed", map[string]any{
 				"cronjob": archiveJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
 			})
 		}
+		if result == "" {
+			done++
+			continue
+		}
+		port.ItemResult(ctx, result)
 	}
-	return len(refs), nil
+	return done, nil
 }
 
-func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) error {
+// expand returns the item's result, empty once the archive was expanded or refused, and the cause of a failed pass.
+func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) (string, error) {
 	var v documents.Version
 	err := a.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
 		v, err = a.store.Get(ctx, ref.TenantID, ref.VersionID)
 		return err
 	})
-	if err != nil || v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() {
-		return err
+	if err != nil {
+		return port.ItemRetry, err
+	}
+	if v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() {
+		return port.ItemSkipped, nil
 	}
 	err = a.process(ctx, v)
-	if err == nil || ctx.Err() != nil {
-		return err
+	if err == nil {
+		return "", nil
+	}
+	if ctx.Err() != nil {
+		return port.ItemRetry, err
 	}
 	return a.fail(ctx, v, err)
 }
 
 // fail counts the failed pass, moves the next attempt out with the backoff of §7.1.20 step 14, and at the bound records a
-// terminal failure and quarantines the archive (§7.2.3 step 8).
-func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) error {
+// terminal failure and quarantines the archive (§7.2.3 step 8). It returns the item's result, terminal at the bound and
+// retry before it, and the cause.
+func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) (string, error) {
 	terminal := false
 	err := a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		terminal = false
@@ -123,12 +139,13 @@ func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) e
 		return a.store.QuarantineArchive(ctx, v.TenantID, v.ID, documents.ArchiveFailed)
 	})
 	if err != nil {
-		return err
+		return port.ItemRetry, err
 	}
 	if terminal {
 		a.metrics.ArchiveExpansion(documents.ArchiveFailed)
+		return port.ItemTerminal, cause
 	}
-	return cause
+	return port.ItemRetry, cause
 }
 
 func (a *Archives) process(ctx context.Context, v documents.Version) error {

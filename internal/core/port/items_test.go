@@ -22,6 +22,21 @@ func TestItemResultsCountEachResultAndKeepZeros(t *testing.T) {
 	assert.Equal(t, 3, r.Total())
 }
 
+func TestRunOutcomeIsASuccessOnlyWhenNoItemIsLeftForALaterRun(t *testing.T) {
+	outcome := func(err error, results ...string) string {
+		ctx, r := WithItemResults(context.Background())
+		for _, result := range results {
+			ItemResult(ctx, result)
+		}
+		return r.Outcome(err)
+	}
+	assert.Equal(t, JobSuccess, outcome(nil))
+	assert.Equal(t, JobSuccess, outcome(nil, ItemSkipped, ItemTerminal), "neither item is tried again")
+	assert.Equal(t, JobFailure, outcome(nil, ItemSkipped, ItemRetry))
+	assert.Equal(t, JobError, outcome(assert.AnError))
+	assert.Equal(t, JobError, outcome(assert.AnError, ItemRetry))
+}
+
 func TestItemResultsAreSafeAcrossGoroutines(t *testing.T) {
 	ctx, r := WithItemResults(context.Background())
 	var wg sync.WaitGroup

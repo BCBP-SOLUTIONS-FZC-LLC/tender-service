@@ -47,6 +47,18 @@ func (r *ItemResults) Counts() map[string]int {
 	return map[string]int{ItemSkipped: int(r.skipped.Load()), ItemRetry: int(r.retry.Load()), ItemTerminal: int(r.terminal.Load())}
 }
 
+// Outcome is the run's outcome: an error when the run itself failed, a failure when it left an item for a later run,
+// else a success. Only a success moves the last-success time, so items that keep failing make the job stale (§13.5).
+func (r *ItemResults) Outcome(err error) string {
+	if err != nil {
+		return JobError
+	}
+	if r.retry.Load() > 0 {
+		return JobFailure
+	}
+	return JobSuccess
+}
+
 // Total is the items counted under any result.
 func (r *ItemResults) Total() int {
 	return int(r.skipped.Load() + r.retry.Load() + r.terminal.Load())
