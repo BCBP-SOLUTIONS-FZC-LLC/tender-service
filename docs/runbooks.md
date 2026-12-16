@@ -243,7 +243,7 @@ Anchor `outbox-stuck`.
 | `TenderEventPropagationSlowBurn` | ticket |
 | `TenderOutboxStuck` | ticket |
 
-Procedure covers: Relay health, SNS permissions, ordering blocks.
+Procedure covers: Relay health, SNS and KMS permissions, ordering blocks. A record that SNS refuses for access or KMS reasons stays pending until the permission is fixed.
 
 ## Dead-letter drain
 
