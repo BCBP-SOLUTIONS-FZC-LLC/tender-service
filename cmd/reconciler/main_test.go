@@ -324,7 +324,8 @@ type bucketRequests struct {
 
 func (b *bucketRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	b.paths = append(b.paths, r.Method+" "+r.URL.Path)
+	// The SDK writes a bucket-level path with or without its trailing slash, depending on its version.
+	b.paths = append(b.paths, r.Method+" "+strings.TrimSuffix(r.URL.Path, "/"))
 	b.regions = append(b.regions, signingRegion(r.Header.Get("Authorization")))
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/xml")
@@ -387,7 +388,7 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		require.NoError(t, retention.DeleteDocumentObject(ctx, "documents/d"))
 		_, err = retention.DeleteSealedObject(ctx, "sealed/s")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"GET /document-bucket/", "GET /artifact-bucket/"}, requests.seen())
+		assert.Equal(t, []string{"GET /document-bucket", "GET /artifact-bucket"}, requests.seen())
 	})
 	t.Run("the replica retention client reaches the replica buckets in the replica region, and is absent when none is configured", func(t *testing.T) {
 		none, err := storage.ReplicaRetention(ctx, cfg)
@@ -405,7 +406,7 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		require.NoError(t, replica.DeleteDocumentObject(ctx, "documents/d"))
 		_, err = replica.DeleteSealedObject(ctx, "sealed/s")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"GET /replica-document-bucket/", "GET /replica-artifact-bucket/"}, requests.seen()[before:])
+		assert.Equal(t, []string{"GET /replica-document-bucket", "GET /replica-artifact-bucket"}, requests.seen()[before:])
 		assert.Equal(t, []string{"eu-central-1", "eu-central-1"}, requests.regionsSeen()[before:])
 	})
 	t.Run("the durability reconciler's client reads the artifact bucket", func(t *testing.T) {
