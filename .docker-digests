@@ -13,3 +13,5 @@ ghcr.io/sigstore/timestamp-server:v1.2.8 sha256:0b9658f9f4f6f6310363c32713fdf173
 prom/pushgateway:v1.11.1 sha256:03738d278e082ee9821df730c741b3b465c251fc2b68a85883def301a55a6215
 gotenberg/gotenberg:9.14.0 sha256:8edd96f0388e01c5f6b1ea84fe53d5f98abcd68a444030260004551f84433cf9
 ghcr.io/bcbp-solutions-fzc-llc/platform-pades-augmenter:v1.0.0 sha256:5fac48ac190bfb74b59eda944a7b1b559703751aaed8af26b78945b09f79ecd4
+ghcr.io/bcbp-solutions-fzc-llc/iam-catalog-admin:sha-6d8a202 sha256:b78ede33e727a25cd858842685499eab35152eed57b079c7f7e0e5bf4c5acf54
+ghcr.io/bcbp-solutions-fzc-llc/iam-org-membership:sha-d29eb10 sha256:762024ec593372dbc5a570f7cc9937375d7737ee3a9461f41d3888605cd6dae1

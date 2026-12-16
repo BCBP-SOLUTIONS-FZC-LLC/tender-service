@@ -1,7 +1,6 @@
 # Tenant settings, approval limits and the company's contract positions. The
-# settings are tenant-wide, so this file works in a tenant of its own (the id
-# of an upload slot it asks for, unique per run and never an evidence chain
-# key) and changes nothing other files read.
+# settings are tenant-wide, so this file works in a tenant of its own
+# (settings_tenant of run.sh) and changes nothing other files read.
 #
 # GET   /api/v1/tenant-settings
 # PATCH /api/v1/tenant-settings
@@ -11,27 +10,6 @@
 # PUT   /api/v1/company-positions
 #
 # The tenant's own bid cost categories come last, on a Tender of this tenant, so the versions above stay as they are.
-
-POST {{base_url}}/api/v1/tenders
-x-tenant-id: {{tenant}}
-x-user-id: {{admin_user}}
-x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{newDate}}
-Idempotency-Key: {{newUuid}}
-{"title": "Settings tenant id"}
-HTTP 201
-[Captures]
-tender_id: jsonpath "$.id"
-
-POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
-x-tenant-id: {{tenant}}
-x-user-id: {{admin_user}}
-x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{newDate}}
-{"files": [{"client_file_id": "id.pdf", "name": "id.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
-HTTP 200
-[Captures]
-settings_tenant: jsonpath "$.slots[0].upload_id"
 
 # The defaults, read by a Tenant Admin.
 GET {{base_url}}/api/v1/tenant-settings

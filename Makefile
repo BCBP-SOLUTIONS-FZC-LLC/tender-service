@@ -71,7 +71,7 @@ help:
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
 	@echo "make run               migrate, then start the server (reads .env)"
-	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, WireMock peers, server and worker) at BLACKBOX_URL"
+	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, real and WireMock peers, server and worker) at BLACKBOX_URL"
 	@echo "make hurl              run the Hurl suite of test/hurl against the blackbox stack (JUnit in build/hurl)"
 	@echo "make hurl-coverage     count the deployed operations the Hurl suite calls"
 	@echo "make schemathesis      Schemathesis over api/openapi.yaml against the blackbox stack (JUnit in build/schemathesis)"
@@ -336,7 +336,8 @@ run: migrate
 	bash -c 'set -a && source .env && set +a && $(GO) run ./cmd/server'
 
 # Blackbox stack (scripts/blackbox.sh): the compose dependencies under their own
-# project and host ports, WireMock for the peers (test/stubs) and the server and
+# project and host ports, the real Catalog Admin and Org & Membership, WireMock for
+# the other peers (test/stubs) and the server and
 # worker binaries on the host. It stays up between `make hurl` runs and other
 # suites that reuse BLACKBOX_URL, until `make blackbox-down`.
 BLACKBOX_PROJECT             ?= tender-blackbox
@@ -354,11 +355,14 @@ BLACKBOX_TSA_PORT            ?= 23004
 BLACKBOX_AUGMENTER_PORT      ?= 23005
 BLACKBOX_PUSHGATEWAY_PORT    ?= 29092
 BLACKBOX_WIREMOCK_PORT       ?= 28089
+BLACKBOX_ORG_MEMBERSHIP_PORT ?= 28091
+BLACKBOX_CATALOG_PORT        ?= 28092
 BLACKBOX_URL                 ?= http://localhost:$(BLACKBOX_HTTP_PORT)
 HURL_REPORT_DIR              ?= build/hurl
 export BLACKBOX_PROJECT BLACKBOX_DIR BLACKBOX_HTTP_PORT BLACKBOX_METRICS_PORT BLACKBOX_WORKER_METRICS_PORT \
 	BLACKBOX_POSTGRES_PORT BLACKBOX_PGBOUNCER_PORT BLACKBOX_VALKEY_PORT BLACKBOX_FLOCI_PORT BLACKBOX_MINIO_PORT \
-	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_AUGMENTER_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT BLACKBOX_URL HURL_REPORT_DIR
+	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_AUGMENTER_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT \
+	BLACKBOX_ORG_MEMBERSHIP_PORT BLACKBOX_CATALOG_PORT BLACKBOX_URL HURL_REPORT_DIR
 
 .PHONY: blackbox
 blackbox: build pkisrv

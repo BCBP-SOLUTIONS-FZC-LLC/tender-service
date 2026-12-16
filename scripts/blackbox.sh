@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Blackbox stack of the Tender Service: the compose dependencies, WireMock for
-# every peer, and the server and worker binaries on the host, configured by
+# Blackbox stack of the Tender Service: the compose dependencies, the real
+# Catalog Admin and Org & Membership, WireMock for the other peers, and the server and worker binaries on the host, configured by
 # environment only. `make blackbox`, `make blackbox-down` and `make hurl` call
 # it; every port comes from a BLACKBOX_* variable the Makefile sets.
 #
 # Usage: bash scripts/blackbox.sh up|down|status|env
+#        bash scripts/blackbox.sh tenant <id>...   creates each tenant in Org & Membership
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,11 +25,14 @@ TSA_PORT="${BLACKBOX_TSA_PORT:-23004}"
 AUGMENTER_PORT="${BLACKBOX_AUGMENTER_PORT:-23005}"
 PUSHGATEWAY_PORT="${BLACKBOX_PUSHGATEWAY_PORT:-29092}"
 WIREMOCK_PORT="${BLACKBOX_WIREMOCK_PORT:-28089}"
+ORG_MEMBERSHIP_PORT="${BLACKBOX_ORG_MEMBERSHIP_PORT:-28091}"
+CATALOG_PORT="${BLACKBOX_CATALOG_PORT:-28092}"
 READY_TRIES="${BLACKBOX_READY_TRIES:-60}"
 
 export BLACKBOX_POSTGRES_PORT="$POSTGRES_PORT" BLACKBOX_PGBOUNCER_PORT="$PGBOUNCER_PORT" BLACKBOX_VALKEY_PORT="$VALKEY_PORT" \
   BLACKBOX_FLOCI_PORT="$FLOCI_PORT" BLACKBOX_MINIO_PORT="$MINIO_PORT" BLACKBOX_OPENBAO_PORT="$OPENBAO_PORT" \
-  BLACKBOX_TSA_PORT="$TSA_PORT" BLACKBOX_AUGMENTER_PORT="$AUGMENTER_PORT" BLACKBOX_PUSHGATEWAY_PORT="$PUSHGATEWAY_PORT" BLACKBOX_WIREMOCK_PORT="$WIREMOCK_PORT"
+  BLACKBOX_TSA_PORT="$TSA_PORT" BLACKBOX_AUGMENTER_PORT="$AUGMENTER_PORT" BLACKBOX_PUSHGATEWAY_PORT="$PUSHGATEWAY_PORT" BLACKBOX_WIREMOCK_PORT="$WIREMOCK_PORT" \
+  BLACKBOX_ORG_MEMBERSHIP_PORT="$ORG_MEMBERSHIP_PORT" BLACKBOX_CATALOG_PORT="$CATALOG_PORT"
 
 # The test PKI writes its trust files under the blackbox directory; the TSA and the augmenter read them there. pkisrv
 # is the static binary of `make pkisrv`, run as the host user so the files stay removable on Linux.
@@ -36,6 +40,31 @@ PKI_DIR_ABS="$(mkdir -p "$DIR/pki" && cd "$DIR/pki" && pwd)"
 export PKI_DIR="$PKI_DIR_ABS" PKISRV_BIN="${PKISRV_BIN:-$PWD/build/pkisrv}" PKI_USER="$(id -u):$(id -g)"
 
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.blackbox.yml "$@"; }
+
+peer_sql() {
+  local database="$1" file="$2"
+  shift 2
+  compose exec -T iam-postgres psql -q -v ON_ERROR_STOP=1 -U postgres -d "$database" "$@" <"test/peers/$file.sql" >/dev/null
+}
+
+wait_peer() {
+  for _ in $(seq 1 90); do
+    if curl -fsS --max-time 2 "http://localhost:$2/readyz" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  echo "$1 did not become ready" >&2
+  compose logs --tail 30 "$1" >&2 || true
+  exit 1
+}
+
+# The two IAM services take no tenant without an identity provider and events, so their rows are
+# written to the stack's own throwaway database.
+peers_up() {
+  compose up -d catalog-admin org-membership
+  wait_peer catalog-admin "$CATALOG_PORT"
+  wait_peer org-membership "$ORG_MEMBERSHIP_PORT"
+  peer_sql catalog_admin departments
+}
 
 url() { printf 'http://localhost:%s' "$HTTP_PORT"; }
 
@@ -104,8 +133,8 @@ AUGMENTER_URL=http://localhost:$AUGMENTER_PORT/v1/extend
 WORKFLOW_EXECUTION_BASE_URL=$wm/workflow-execution
 WORKFLOW_DEFINITION_BASE_URL=$wm/workflow-definition
 TENDER_ACL_BASE_URL=$wm/tender-acl
-CATALOG_BASE_URL=$wm/catalog
-ORG_MEMBERSHIP_BASE_URL=$wm/org-membership
+CATALOG_BASE_URL=http://localhost:$CATALOG_PORT
+ORG_MEMBERSHIP_BASE_URL=http://localhost:$ORG_MEMBERSHIP_PORT
 USER_PROFILE_BASE_URL=$wm/user-profile
 TOKEN_SERVICE_BASE_URL=$wm/token-service
 ENTITLEMENTS_BASE_URL=$wm/entitlements
@@ -156,6 +185,7 @@ up() {
   # Floci has exited during its first start on a fresh volume; one more start settles it.
   compose up -d --wait --wait-timeout 300 "${services[@]}" ||
     { echo "a dependency did not become healthy; starting once more" >&2; compose up -d --wait --wait-timeout 300 "${services[@]}"; }
+  peers_up
   compose up --exit-code-from minio-init minio-init >/dev/null 2>&1
   compose up --exit-code-from openbao-init openbao-init >/dev/null 2>&1
   PGBOUNCER_ADDR="localhost:$PGBOUNCER_PORT" POSTGRES_ADDR="localhost:$POSTGRES_PORT" bash scripts/dev-secrets.sh "$DIR/secrets" >/dev/null
@@ -190,5 +220,6 @@ case "${1:-}" in
   down) down ;;
   status) if ready; then echo "up at $(url)"; else echo "down"; exit 1; fi ;;
   env) write_env ;;
-  *) echo "usage: $0 up|down|status|env" >&2; exit 2 ;;
+  tenant) shift; for id in "$@"; do peer_sql org_membership tenant -v tenant="$id"; done ;;
+  *) echo "usage: $0 up|down|status|env|tenant <id>..." >&2; exit 2 ;;
 esac

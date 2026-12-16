@@ -29,6 +29,7 @@ ST_TENANT=$(uuid)
 ST_USER=$(uuid)
 ST_DEPARTMENTS="$BD_DEPARTMENT:approver"
 export ST_TENANT ST_USER ST_DEPARTMENTS
+bash scripts/blackbox.sh tenant "$ST_TENANT"
 
 key() {
   curl -fsS --max-time 10 -X POST -H "X-Vault-Token: dev-root-token" -d "$2" "$OPENBAO/v1/transit/keys/$1" >/dev/null

@@ -105,7 +105,8 @@ test/postgres/     database tests on PostgreSQL 19
 test/integration/  adapter tests against MinIO and Valkey
 test/e2e/          end-to-end flows over the built binaries
 test/hurl/         Hurl suite against the blackbox stack
-test/stubs/        WireMock mappings of the peers
+test/stubs/        WireMock mappings of the peers that do not run from their image
+test/peers/        Databases and rows of the real peers of the blackbox stack
 test/schemathesis/ Schemathesis run script, hooks and baseline
 ```
 
@@ -245,7 +246,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
 - The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci, the test PKI, the timestamp server (signing with a key the PKI issues) and the real augmenter in containers, and answers for every peer with in-test fakes. Each tenant's sealing certificate comes from the test PKI, and the approval flow checks the stored PDF offline with the library's `pades.Verifier` and asserts PAdES-B-LT. The augmenter image is private: log in to `ghcr.io` before the first run, and in CI the job's own `GITHUB_TOKEN` does it. It walks one flow per module and one Tender from creation to Won, then purge and restore.
-- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter (`make blackbox` builds `build/pkisrv` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
+- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), the real Catalog Admin and Org & Membership from their published images (private: log in to `ghcr.io` with a token that has `read:packages`; `scripts/blackbox.sh tenant <id>` creates a tenant in them), WireMock answering for the other peers from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter (`make blackbox` builds `build/pkisrv` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
 - `make schemathesis` runs the examples, coverage, fuzzing and stateful phases over the deployed operations of `api/openapi.yaml` against the same stack, with the seed, one worker and the expected statuses of `schemathesis.toml`, and writes a JUnit report to `build/schemathesis/`. `test/schemathesis/baseline.json` holds the failures recorded as findings, each with its reason; any other failure fails the run.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
