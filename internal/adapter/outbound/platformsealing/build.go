@@ -66,5 +66,9 @@ func Build(s *sealconfig.Settings, log port.Logger) (*Set, error) {
 // Probe checks that the timestamp service answers and, with a probe tenant, that its sealing key and chain are readable.
 // A zero tenant leaves the key service out of the check.
 func (s *Set) Probe(ctx context.Context, tenant uuid.UUID) error {
-	return sealing.Probe(ctx, sealing.ProbeTargets{Transit: s.transit, ProbeTenant: tenant, TSA: s.tsa})
+	targets := sealing.ProbeTargets{TSA: s.tsa}
+	if tenant != uuid.Nil {
+		targets.Transit, targets.ProbeTenant = s.transit, tenant
+	}
+	return sealing.Probe(ctx, targets)
 }
