@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,8 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 type nopLogger struct{}
@@ -104,4 +107,54 @@ func TestFailedAfterStepIsCountedAndAcknowledged(t *testing.T) {
 	require.NoError(t, c.Inject(envelopeOf(uuid.New(), "Failing")), "the message is acknowledged")
 	assert.Equal(t, []string{"Failing"}, spy.failed)
 	assert.Empty(t, dlq.Sent())
+}
+
+// rerunClaimer runs the transaction function twice, as a deadlock does: the first run is rolled back.
+type rerunClaimer struct{}
+
+func (rerunClaimer) Process(ctx context.Context, _ string, _ events.Envelope[json.RawMessage], fn func(context.Context) error) error {
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	return fn(ctx)
+}
+
+func TestAFailedHandlerStopsTheRestAndDeletesNoKey(t *testing.T) {
+	down := errors.New("database down")
+	var applied []string
+	apply := func(name string, err error) Handler {
+		return Handler{Apply: func(context.Context, Event, any) ([]string, error) {
+			applied = append(applied, name)
+			return []string{"key-" + name}, err
+		}}
+	}
+	after := Handler{After: func(context.Context, Event, any) error { applied = append(applied, "after"); return nil }}
+	// The strict cache mock expects no call, so a deleted key fails the test.
+	cache := mocks.NewMockCache(gomock.NewController(t))
+	d := NewDispatcher(Queue{Name: "q", Consumer: "membership", Handlers: map[string][]Handler{
+		"T": {apply("first", nil), apply("second", down), apply("third", nil), after},
+	}}, &countingClaimer{}, cache, &mock.DLQPublisher{}, port.NopMetrics{}, nopLogger{})
+	d.now = func() time.Time { return time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC) }
+
+	err := d.Handle(context.Background(), envelopeOf(uuid.New(), "T"))
+
+	require.ErrorIs(t, err, down, "the queue delivers the event again")
+	assert.Equal(t, []string{"first", "second"}, applied)
+}
+
+func TestARerunTransactionDeletesTheKeysOfItsLastRunOnly(t *testing.T) {
+	run := 0
+	cache := mocks.NewMockCache(gomock.NewController(t))
+	cache.EXPECT().Delete(gomock.Any(), "run-2").Times(1)
+	d := NewDispatcher(Queue{Name: "q", Consumer: "membership", Handlers: map[string][]Handler{"T": {{
+		Apply: func(context.Context, Event, any) ([]string, error) {
+			run++
+			return []string{"run-" + strconv.Itoa(run)}, nil
+		},
+	}}}}, rerunClaimer{}, cache, &mock.DLQPublisher{}, port.NopMetrics{}, nopLogger{})
+	d.now = func() time.Time { return time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC) }
+
+	require.NoError(t, d.Handle(context.Background(), envelopeOf(uuid.New(), "T")))
+
+	assert.Equal(t, 2, run, "the transaction did run twice")
 }

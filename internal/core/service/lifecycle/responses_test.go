@@ -24,12 +24,16 @@ func filledBidCost() []lifecycle.BidCostItem {
 // A move to Won or Lost is refused before any other store call, so the fixture's strict store holds no other
 // expectation: a write on the way to the refusal would fail the test (LLD §7.6.12 rule 8).
 func TestApplyResponse_BidCostMissing_RefusesTheMovesToWonAndLost(t *testing.T) {
+	conditional := awardConditional
 	yes, no := true, false
 	id := admin()
 	moves := map[string]portlc.ResponseMove{
 		"a favourable award":            {Kind: responseAward, Favourable: &yes},
 		"an unfavourable award":         {Kind: responseAward, Favourable: &no},
 		"a failed qualification result": {Kind: responseQualification, Favourable: &no},
+		// The recording service refuses these first. Here they never pass as favourable.
+		"a qualification result with no answer": {Kind: responseQualification},
+		"a conditional award with no answer":    {Kind: responseAward, AwardKind: &conditional},
 	}
 	aed := "AED"
 	states := map[string]struct {

@@ -195,9 +195,13 @@ func TestLoadRefusals(t *testing.T) {
 		"bad duration":        {map[string]string{"REQUEST_DEADLINE": "soon"}, "REQUEST_DEADLINE"},
 		"negative duration":   {map[string]string{"CACHE_TIMEOUT": "-1s"}, "CACHE_TIMEOUT"},
 		"bad integer":         {map[string]string{"DB_MAX_CONNS": "many"}, "DB_MAX_CONNS"},
+		"negative integer":    {map[string]string{"TX_RETRY_ATTEMPTS": "-1"}, "TX_RETRY_ATTEMPTS"},
 		"bad bool":            {map[string]string{"RESTORE_HOLD": "maybe"}, "RESTORE_HOLD"},
 		"bad float":           {map[string]string{"ENGINE_RETRY_JITTER": "x"}, "ENGINE_RETRY_JITTER"},
 		"ratio above one":     {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "2"}, "OTEL_TRACES_SAMPLER_ARG"},
+		"ratio not a number":  {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "NaN"}, "OTEL_TRACES_SAMPLER_ARG"},
+		"endless jitter":      {map[string]string{"ENGINE_RETRY_JITTER": "Inf"}, "ENGINE_RETRY_JITTER"},
+		"pool beyond a pool":  {map[string]string{"DB_MAX_CONNS": "4294967297"}, "DB_MAX_CONNS (from 1 to 2147483647)"},
 		"bad port":            {map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT"},
 		"grace too short":     {map[string]string{"SHUTDOWN_GRACE": "5s"}, "SHUTDOWN_GRACE"},
 		"retry inverted":      {map[string]string{"TX_RETRY_MIN": "1s", "TX_RETRY_MAX": "10ms"}, "TX_RETRY_MIN"},
@@ -211,6 +215,56 @@ func TestLoadRefusals(t *testing.T) {
 			_, err := Load(API, MapSource(env))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+// A zero here would spin a loop, end every pass at once, or take a limit away without a word (LLD §17.7).
+func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
+	zeros := map[string]string{
+		"DB_MAX_CONNS": "0", "LOOP_DB_MAX_CONNS": "0", "SYSTEM_DB_MAX_CONNS": "0", "INBOX_DB_MAX_CONNS": "0",
+		"TX_RETRY_ATTEMPTS": "0", "OUTBOX_MAX_ATTEMPTS": "0", "INBOX_MAX_RECEIVE_COUNT": "0",
+		"STAGE_RETRY_BATCH": "0", "ENCRYPTION_BATCH": "0", "EXTRACTION_BATCH": "0",
+		"REQUEST_DEADLINE": "0s", "SEALING_REQUEST_DEADLINE": "0s",
+		"PG_STATEMENT_TIMEOUT": "0s", "RECONCILER_STATEMENT_TIMEOUT": "0s", "PG_LOCK_TIMEOUT": "0s",
+		"CACHE_TIMEOUT": "0s", "INBOX_VISIBILITY_TIMEOUT": "0s", "OUTBOX_POLL_INTERVAL": "0s",
+		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
+		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s",
+		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
+		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
+		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
+	}
+	for name, zero := range zeros {
+		t.Run(name, func(t *testing.T) {
+			env := apiEnv()
+			env[name] = zero
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "invalid variables: "+name+" (")
+		})
+	}
+}
+
+func TestLoadAcceptsAZeroThatMeansNone(t *testing.T) {
+	env := apiEnv()
+	env["EXTRACTION_COALESCE_WINDOW"], env["RECONCILER_BATCH_LIMIT"], env["ENGINE_RETRY_JITTER"] = "0s", "0", "0"
+	env["OTEL_TRACES_SAMPLER_ARG"] = "0"
+	cfg, err := Load(API, MapSource(env))
+	require.NoError(t, err)
+	assert.Zero(t, cfg.Rules.ExtractionCoalesceWindow)
+	assert.Zero(t, cfg.Database.ReconcilerBatch)
+	assert.Zero(t, cfg.Rules.EngineRetryJitter)
+	assert.Zero(t, cfg.Process.TraceSampleRatio)
+}
+
+func TestLoadListsABlankRequiredVariableAsMissing(t *testing.T) {
+	for name, blank := range map[string]string{"empty": "", "spaces": "  \t"} {
+		t.Run(name, func(t *testing.T) {
+			env := apiEnv()
+			env["DATABASE_URL_FILE"] = blank
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "missing required variables: DATABASE_URL_FILE")
 		})
 	}
 }

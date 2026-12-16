@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,7 @@ import (
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/entitlements"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -310,6 +312,86 @@ func TestRelayStopsBeforeBuildingThePublisherWhenAnEventTypeIsNotRegistered(t *t
 	_, err := relay(t.Context(), cfg, nil, nopLog{})
 
 	assert.ErrorContains(t, err, `"TenderActivated"`)
+}
+
+func TestRelayNamesThePublisherThatCannotBeBuilt(t *testing.T) {
+	newGlueStub(t, nil, nil)
+
+	_, err := relay(t.Context(), publishConfig("tender-events"), nil, nopLog{})
+
+	assert.ErrorContains(t, err, "outbox publisher", "a relay with no topic does not start")
+}
+
+func TestConsumersNameTheQueueThatCannotBeBuilt(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	cfg := &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events: config.Events{
+			Queues: map[string]string{"QUEUE_URL_WF_WORKFLOW": ""}, VisibilityTimeout: time.Minute, MaxReceiveCount: 3,
+		},
+	}
+	build := func() ([]func(context.Context) error, error) {
+		return consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	}
+
+	runs, err := build()
+	require.ErrorContains(t, err, "wf_workflow consumer")
+	assert.Empty(t, runs)
+
+	// The SDK refuses its settings, so the dead-letter publisher, built first, fails.
+	t.Setenv("AWS_MAX_ATTEMPTS", "many")
+	runs, err = build()
+	require.ErrorContains(t, err, "wf_workflow dead-letter publisher")
+	assert.Empty(t, runs)
+}
+
+func TestEventDeliveryRunsNothingWhenOnePartCannotBeBuilt(t *testing.T) {
+	newGlueStub(t, nil, nil)
+	cfg := publishConfig("tender-events")
+	cfg.Events.Queues = map[string]string{"QUEUE_URL_WF_WORKFLOW": ""}
+	cfg.Events.VisibilityTimeout, cfg.Events.MaxReceiveCount, cfg.Events.OutboxPollInterval, cfg.Events.OutboxMaxAttempts = time.Minute, 3, time.Second, 5
+	deliver := func(inbox, relay *pgcommon.Pool) ([]func(context.Context) error, error) {
+		return eventDelivery(t.Context(), cfg, inbox, relay, nil, moduleHandlers{}, port.NopMetrics{}, nopLog{})
+	}
+
+	runs, err := deliver(&pgcommon.Pool{}, &pgcommon.Pool{})
+	require.ErrorContains(t, err, "outbox publisher")
+	assert.Empty(t, runs, "the relay")
+
+	cfg.Events.TopicARN = "arn:aws:sns:ap-south-1:123456789012:tender-events"
+	runs, err = deliver(nil, &pgcommon.Pool{})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "outbox publisher")
+	assert.Empty(t, runs, "the inbox")
+
+	runs, err = deliver(&pgcommon.Pool{}, &pgcommon.Pool{})
+	require.ErrorContains(t, err, "wf_workflow consumer")
+	assert.Empty(t, runs, "a consumer")
+}
+
+func TestModuleHandlersFollowTheBuiltInOfTheSameEvent(t *testing.T) {
+	tenant := uuid.New()
+	named := func(key string) consumer.Handler {
+		return consumer.Handler{Apply: func(context.Context, consumer.Event, any) ([]string, error) { return []string{key}, nil }}
+	}
+	got := handlers(moduleHandlers{
+		"membership":  {"TenantStateChanged": {named("first"), named("second")}, "MembershipRevoked": {named("revoked")}},
+		"wf_workflow": {"WorkflowInstanceCompleted": {named("ended")}},
+	})
+	keys := func(queue, event string) []string {
+		var out []string
+		for _, h := range got[queue][event] {
+			k, err := h.Apply(t.Context(), consumer.Event{Type: event, TenantID: tenant}, nil)
+			require.NoError(t, err)
+			out = append(out, k...)
+		}
+		return out
+	}
+
+	assert.Equal(t, []string{entitlements.Key(tenant), "first", "second"}, keys("membership", "TenantStateChanged"))
+	assert.Equal(t, []string{"revoked"}, keys("membership", "MembershipRevoked"))
+	assert.Equal(t, []string{"ended"}, keys("wf_workflow", "WorkflowInstanceCompleted"), "a queue with no built-in gets its own map")
+	assert.Equal(t, []string{entitlements.Key(tenant)}, keys("entitlements", "TenantEntitlementsChanged"), "the other built-ins stay")
 }
 
 func TestServiceAccountRegisteredDeletesTheCachedPrincipal(t *testing.T) {

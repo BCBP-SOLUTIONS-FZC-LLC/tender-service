@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -630,8 +631,8 @@ func TestServerMetricsListener_HealthzPath_Returns404(t *testing.T) {
 }
 
 // TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503 starts a held worker (its loops tick and
-// claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so a
-// zero threshold marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
+// claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so one
+// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
 // every interval plus a jitter of at most 3 s, far under the hour, so the answer does not depend on timing.
 func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503(t *testing.T) {
 	cases := []struct {
@@ -641,10 +642,10 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 		want     int
 		stale    []string
 	}{
-		{name: "zero threshold marks every loop stale", interval: "0s", budget: "0s", want: http.StatusServiceUnavailable,
+		{name: "a threshold of 5 ns marks every loop stale", interval: "1ns", budget: "1ns", want: http.StatusServiceUnavailable,
 			stale: []string{"stage_retry", "document_encryption", "extraction"}},
-		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "0s", want: http.StatusOK},
-		{name: "pass budget alone keeps the loops fresh", interval: "0s", budget: "1h", want: http.StatusOK},
+		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "1ns", want: http.StatusOK},
+		{name: "pass budget alone keeps the loops fresh", interval: "1ns", budget: "1h", want: http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -671,6 +672,40 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 			assert.ElementsMatch(t, tc.stale, body.Loops)
 		})
 	}
+}
+
+// TestWorkerExitCodeTellsAStopFromAFailure ends one worker with SIGTERM and starts another whose metrics port is taken. The
+// stopped one closes its pools and flushes its telemetry without a fault and exits 0; the other exits 1 (LLD §17.2).
+func TestWorkerExitCodeTellsAStopFromAFailure(t *testing.T) {
+	stopped, _ := infraStartHeldWorker(t, "1h", "1h")
+	stopped.stop()
+	require.NoError(t, stopped.err, "a stop by SIGTERM exits 0")
+	out, err := os.ReadFile(stopped.log)
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)\tstopped(\t|$)`, string(out))
+	for _, fault := range []string{"close failed", "still running at the shutdown deadline", "did not drain in time"} {
+		assert.NotContains(t, string(out), fault)
+	}
+
+	taken, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	defer func() { _ = taken.Close() }()
+	env := maps.Clone(e2eSuite.env)
+	env["METRICS_PORT"], env["RESTORE_HOLD"] = strconv.Itoa(taken.Addr().(*net.TCPAddr).Port), "true"
+	failed, err := e2eSpawn("worker", "worker-port-taken.log", env)
+	require.NoError(t, err)
+	defer failed.stop()
+	select {
+	case <-failed.done:
+	case <-time.After(90 * time.Second):
+		t.Fatal("the worker kept running without its metrics port")
+	}
+	var exit *exec.ExitError
+	require.ErrorAs(t, failed.err, &exit)
+	assert.Equal(t, 1, exit.ExitCode())
+	out, err = os.ReadFile(failed.log)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "a workload component failed; stopping")
 }
 
 // infraStartHeldWorker starts one more worker under RESTORE_HOLD with the given loop timings on its own metrics port

@@ -90,6 +90,16 @@ func TestTenantEntriesAsksForTheTenantsTypesAfterTheTimeAsTheSystemCaller(t *tes
 	assert.NotContains(t, f.seen[0].query, "cursor")
 }
 
+func TestTenantEntriesWithNoTypesAndNoTimeAsksForTheWholeTenant(t *testing.T) {
+	tenant := uuid.New()
+	f := &fake{pages: []func(http.ResponseWriter){page(nil)}}
+	_, err := f.client(t).TenantEntries(context.Background(), tenant, time.Time{}, nil)
+	require.NoError(t, err)
+	require.Len(t, f.seen, 1)
+	assert.Equal(t, map[string][]string{"tenant_id": {tenant.String()}, "from": {"0001-01-01T00:00:00Z"}, "limit": {"200"}}, f.seen[0].query,
+		"no entry_type is sent, so the peer answers every type")
+}
+
 func TestTenantEntriesFollowsTheCursorAndAnswersOldestFirst(t *testing.T) {
 	f := &fake{pages: []func(http.ResponseWriter){
 		page(ptr("c1"), event("e3", "2026-12-03T09:00:00Z", "tender.restricted", `{"tender_id":"a","chain_seq":3}`),

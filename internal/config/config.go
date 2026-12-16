@@ -240,8 +240,8 @@ func loadProcess(r *reader, w Workload) Process {
 		PushgatewayURL:         r.str("PROMETHEUS_PUSHGATEWAY_URL", ""),
 		JobInterval:            time.Duration(r.integer("JOB_INTERVAL_SECONDS", 0)) * time.Second,
 		JobStaleAfter:          time.Duration(r.integer("JOB_STALE_AFTER_SECONDS", 0)) * time.Second,
-		RequestDeadline:        r.duration("REQUEST_DEADLINE", 30*time.Second),
-		SealingRequestDeadline: r.duration("SEALING_REQUEST_DEADLINE", 10*time.Second),
+		RequestDeadline:        r.limit("REQUEST_DEADLINE", 30*time.Second),
+		SealingRequestDeadline: r.limit("SEALING_REQUEST_DEADLINE", 10*time.Second),
 		ShutdownGrace:          r.duration("SHUTDOWN_GRACE", 25*time.Second),
 		RestoreHold:            r.boolean("RESTORE_HOLD", false),
 	}
@@ -288,16 +288,16 @@ func loadDatabase(r *reader, w Workload) Database {
 		RelayURLFile:      SecretFile(r.required("OUTBOX_RELAY_DATABASE_URL_FILE", w == Worker)),
 		MigrationURLFile:  SecretFile(r.required("MIGRATION_DATABASE_URL_FILE", w == Migrate)),
 		PGBouncerMode:     r.boolean("PG_BOUNCER_MODE", true),
-		MaxConns:          int32(r.integer("DB_MAX_CONNS", maxDefault)),
-		LoopMaxConns:      int32(r.integer("LOOP_DB_MAX_CONNS", 6)),
-		SystemMaxConns:    int32(r.integer("SYSTEM_DB_MAX_CONNS", 4)),
-		InboxMaxConns:     int32(r.integer("INBOX_DB_MAX_CONNS", 8)),
-		StatementTimeout:  r.duration("PG_STATEMENT_TIMEOUT", 5*time.Second),
-		ReconcilerTimeout: r.duration("RECONCILER_STATEMENT_TIMEOUT", 300*time.Second),
+		MaxConns:          r.conns("DB_MAX_CONNS", maxDefault),
+		LoopMaxConns:      r.conns("LOOP_DB_MAX_CONNS", 6),
+		SystemMaxConns:    r.conns("SYSTEM_DB_MAX_CONNS", 4),
+		InboxMaxConns:     r.conns("INBOX_DB_MAX_CONNS", 8),
+		StatementTimeout:  r.limit("PG_STATEMENT_TIMEOUT", 5*time.Second),
+		ReconcilerTimeout: r.limit("RECONCILER_STATEMENT_TIMEOUT", 300*time.Second),
 		ReconcilerBatch:   r.integer("RECONCILER_BATCH_LIMIT", 0),
 		ReconcilerShards:  r.integer("RECONCILER_SHARD_COUNT", 24),
-		LockTimeout:       r.duration("PG_LOCK_TIMEOUT", 2*time.Second),
-		TxRetryAttempts:   r.integer("TX_RETRY_ATTEMPTS", 5),
+		LockTimeout:       r.limit("PG_LOCK_TIMEOUT", 2*time.Second),
+		TxRetryAttempts:   r.count("TX_RETRY_ATTEMPTS", 5),
 		TxRetryMin:        r.duration("TX_RETRY_MIN", 10*time.Millisecond),
 		TxRetryMax:        r.duration("TX_RETRY_MAX", 200*time.Millisecond),
 	}
@@ -312,7 +312,7 @@ func loadCache(r *reader, w Workload) Cache {
 	return Cache{
 		Addr:         r.required("VALKEY_ADDR", need),
 		PasswordFile: SecretFile(r.required("VALKEY_PASSWORD_FILE", need)),
-		Timeout:      r.duration("CACHE_TIMEOUT", 50*time.Millisecond),
+		Timeout:      r.limit("CACHE_TIMEOUT", 50*time.Millisecond),
 	}
 }
 
@@ -332,12 +332,12 @@ func loadEvents(r *reader, w Workload) Events {
 		TopicARN:           r.required("TENDER_EVENTS_TOPIC_ARN", w == Worker),
 		SchemaRegistryName: r.str("SCHEMA_REGISTRY_NAME", "tender-events"),
 		Queues:             map[string]string{},
-		MaxReceiveCount:    r.integer("INBOX_MAX_RECEIVE_COUNT", 3),
-		VisibilityTimeout:  r.duration("INBOX_VISIBILITY_TIMEOUT", 60*time.Second),
-		InboxRetention:     r.duration("INBOX_RETENTION", 192*time.Hour),
-		OutboxPollInterval: r.duration("OUTBOX_POLL_INTERVAL", 500*time.Millisecond),
-		OutboxPruneAfter:   r.duration("OUTBOX_PRUNE_AFTER", 168*time.Hour),
-		OutboxMaxAttempts:  r.integer("OUTBOX_MAX_ATTEMPTS", 5),
+		MaxReceiveCount:    r.count("INBOX_MAX_RECEIVE_COUNT", 3),
+		VisibilityTimeout:  r.limit("INBOX_VISIBILITY_TIMEOUT", 60*time.Second),
+		InboxRetention:     r.limit("INBOX_RETENTION", 192*time.Hour),
+		OutboxPollInterval: r.limit("OUTBOX_POLL_INTERVAL", 500*time.Millisecond),
+		OutboxPruneAfter:   r.limit("OUTBOX_PRUNE_AFTER", 168*time.Hour),
+		OutboxMaxAttempts:  r.count("OUTBOX_MAX_ATTEMPTS", 5),
 	}
 	for name, phase := range inboundQueues {
 		if v := r.required(name, w == Worker && phase <= DeployedPhase); v != "" {
@@ -387,7 +387,7 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 			if class != "" {
 				v = name + "_" + class + "_TIMEOUT"
 			}
-			p.Timeouts[class] = r.duration(v, def)
+			p.Timeouts[class] = r.limit(v, def)
 		}
 		out[name] = p
 	}
@@ -402,9 +402,9 @@ func loadStorage(r *reader, w Workload) Storage {
 		ArtifactBucket:        r.required("ARTIFACT_BUCKET", need),
 		IntakeStagingBucket:   r.required("INTAKE_STAGING_BUCKET", need),
 		SignatureHost:         r.required("OBJECT_STORE_SIGNATURE_HOST", need),
-		PresignPutTTL:         r.duration("PRESIGN_PUT_TTL", 15*time.Minute),
-		PresignGetTTL:         r.duration("PRESIGN_GET_TTL", 5*time.Minute),
-		ExportPresignGetTTL:   r.duration("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
+		PresignPutTTL:         r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
+		PresignGetTTL:         r.limit("PRESIGN_GET_TTL", 5*time.Minute),
+		ExportPresignGetTTL:   r.limit("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
 		OpenBaoAddr:           r.required("OPENBAO_ADDR", need),
 		OpenBaoAuthRole:       r.str("OPENBAO_AUTH_ROLE", "tender-service"),
 		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
@@ -467,20 +467,20 @@ func loadRules(r *reader, w Workload) Rules {
 		VendorIssueFlagHours:      r.integer("VENDOR_ISSUE_FLAG_HOURS", 72),
 		ExtractionCoalesceWindow:  r.duration("EXTRACTION_COALESCE_WINDOW", 5*time.Minute),
 		ExtractionRetryBase:       r.duration("EXTRACTION_RETRY_BASE", 30*time.Second),
-		LoopInterval:              r.duration("LOOP_INTERVAL", 15*time.Second),
-		LoopPassBudget:            r.duration("LOOP_PASS_BUDGET", 30*time.Second),
-		EncryptionLease:           r.duration("ENCRYPTION_LEASE", 5*time.Minute),
-		ExtractionLease:           r.duration("EXTRACTION_LEASE", 2*time.Minute),
-		ObjectPartTimeout:         r.duration("OBJECT_PART_TIMEOUT", 30*time.Second),
-		StageRetryLease:           r.duration("STAGE_RETRY_LEASE", 2*time.Minute),
+		LoopInterval:              r.limit("LOOP_INTERVAL", 15*time.Second),
+		LoopPassBudget:            r.limit("LOOP_PASS_BUDGET", 30*time.Second),
+		EncryptionLease:           r.limit("ENCRYPTION_LEASE", 5*time.Minute),
+		ExtractionLease:           r.limit("EXTRACTION_LEASE", 2*time.Minute),
+		ObjectPartTimeout:         r.limit("OBJECT_PART_TIMEOUT", 30*time.Second),
+		StageRetryLease:           r.limit("STAGE_RETRY_LEASE", 2*time.Minute),
 		WorkListHorizon:           r.duration("WORK_LIST_HORIZON", 36*time.Hour),
-		StageRetryBatch:           r.integer("STAGE_RETRY_BATCH", 50),
-		EncryptionBatch:           r.integer("ENCRYPTION_BATCH", 20),
-		ExtractionBatch:           r.integer("EXTRACTION_BATCH", 20),
+		StageRetryBatch:           r.count("STAGE_RETRY_BATCH", 50),
+		EncryptionBatch:           r.count("ENCRYPTION_BATCH", 20),
+		ExtractionBatch:           r.count("EXTRACTION_BATCH", 20),
 		PackageMaxFiles:           r.integer("PACKAGE_MAX_FILES", 2000),
 		PackageMaxBytes:           r.integer("PACKAGE_MAX_BYTES", 4294967296),
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
-		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
+		PackageConversionTimeout:  r.limit("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
 	}
 	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)

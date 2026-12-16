@@ -21,7 +21,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -449,6 +453,110 @@ func TestRestoreReplaysTheAuditLogUnderTheLoopRole(t *testing.T) {
 }
 
 // TestRestoreWithAnUnreadableAuditLogStillRecomputesTheChains fails the tenant and says why, and the recompute runs.
+// restoredState counts what each transaction of the restore job writes for a tenant with one Tender to restrict and one
+// erasure request to file. The columns of one array are written together.
+func restoredState(t *testing.T, tenant, tender uuid.UUID) (applied, restricted, filed []int) {
+	t.Helper()
+	read := func(query string, args ...any) []int {
+		var out []int
+		require.NoError(t, digestConn(t).QueryRow(context.Background(), query, args...).Scan(&out))
+		return out
+	}
+	applied = read(`SELECT ARRAY[
+		(SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestoreApplied'),
+		(SELECT count(*) FROM company_copy_state WHERE tenant_id = $1 AND resync_requested_at IS NOT NULL)]::int[]`, tenant)
+	restricted = read(`SELECT ARRAY[
+		(SELECT count(*) FROM tender WHERE id = $1 AND restricted AND shared_department_ids = '{}'),
+		(SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestrictionApplied'),
+		(SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DepartmentsUnshared'),
+		(SELECT count(*) FROM tender_outcome WHERE tender_id = $1 AND restricted),
+		(SELECT count(*) FROM outbox_events WHERE ordering_key = $1::text AND event_type = 'TenderRestricted'),
+		(SELECT count(*) FROM outbox_events WHERE ordering_key = $1::text AND event_type = 'TenderOutcomeRecorded')]::int[]`, tender)
+	filed = read(`SELECT ARRAY[
+		(SELECT count(*) FROM privacy_request WHERE tenant_id = $1),
+		(SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ErasureRequested'),
+		(SELECT count(*) FROM outbox_events WHERE ordering_key = $1::text AND event_type = 'TenderErasureRequested')]::int[]`, tenant)
+	return applied, restricted, filed
+}
+
+// TestRestoreStepThatFailsIsUndoneWholeAndTheNextRunFinishesIt fails each dependency call of the job in turn, on a tenant
+// of its own. Each of the job's transactions is then either complete or absent, and a run with no failure completes
+// the tenant (§20.6).
+func TestRestoreStepThatFailsIsUndoneWholeAndTheNextRunFinishesIt(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	point := dbNow(t)
+	f := newArmedFaults(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := pglc.NewStore(pool)
+	log := faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(f.ctrl), pgevidence.NewLog())
+	outbox := faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(f.ctrl), postgres.NewOutbox())
+	tx := faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(f.ctrl), port.Transactor(postgres.NewTransactor(pool)))
+	replay := faulty[portlc.RestoreReplayStore](f, "Replay", lifecyclemocks.NewMockRestoreReplayStore(f.ctrl), store)
+	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{
+		Store:    faulty[portcomm.OutcomeStore](f, "Outcomes", commercialmocks.NewMockOutcomeStore(f.ctrl), pgcomm.NewStore(pool)),
+		Evidence: log, Outbox: outbox,
+	})
+
+	var failed []string
+	for call := 1; ; call++ {
+		require.Less(t, call, 200, "the job makes a bounded number of calls")
+		tenant := uuid.New()
+		tender := seedTender(t, db, tenant, "active", nil)
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash, updated_at) VALUES ($1, $2, 1, repeat('0', 64), now())`,
+				[]any{tenant, uuid.New()}},
+			{`INSERT INTO company_copy_state (tenant_id) VALUES ($1)`, []any{tenant}},
+			{`UPDATE tender SET shared_department_ids = ARRAY[$2]::uuid[] WHERE id = $1`, []any{tender, uuid.New()}},
+			{`INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on) VALUES ($1, $2, $3, 1, 'lost', '2026-11-01')`,
+				[]any{uuid.New(), tenant, tender}},
+		} {
+			_, err := db.Exec(ctx, q.sql, q.args...)
+			require.NoError(t, err)
+		}
+		request := lifecycle.PrivacyRequest{ID: uuid.New(), SubjectKind: lifecycle.SubjectUser, SubjectUserID: ptr(uuid.New()),
+			Basis: ptr(lifecycle.BasisDataSubject), Reference: "TICKET-1", RequestedBy: uuid.New(), CreatedAt: point}
+		audit := &auditOf{entries: map[uuid.UUID][]portlc.AuditEntry{tenant: {
+			auditRow(t, "a1", "tender.restricted", map[string]any{"tender_id": tender, "chain_seq": 3}),
+			auditRow(t, "a2", "tender.erasure.requested", lifecycle.ErasureRequestedEvent(request)),
+		}}}
+		scoped := restoreScope{Store: store, tenants: []uuid.UUID{tenant}}
+		job := svclc.NewRestore(tx, faulty[portlc.RestoreStore](f, "Store", lifecyclemocks.NewMockRestoreStore(f.ctrl), scoped), store,
+			&restoreEngine{}, log, nopLog{}, 2).WithAuditLog(audit, replay, outbox, outcomes)
+
+		f.arm(call)
+		_, err := job.RunOnce(ctx, point)
+		name, fired := f.result()
+		f.arm(0)
+		if fired {
+			failed = append(failed, name)
+			require.Error(t, err, "a failed %s leaves the tenant for another run", name)
+			for step, counts := range stepsOf(restoredState(t, tenant, tender)) {
+				assert.Len(t, slices.Compact(slices.Clone(counts)), 1, "a failed %s leaves %s complete or absent: %v", name, step, counts)
+			}
+			_, err = job.RunOnce(ctx, point)
+		}
+		require.NoError(t, err)
+		applied, restricted, filed := restoredState(t, tenant, tender)
+		assert.Equal(t, []int{1, 1}, applied, name)
+		assert.Equal(t, []int{1, 1, 1, 1, 1, 1}, restricted, name)
+		assert.Equal(t, []int{1, 1, 1}, filed, name)
+		if !fired {
+			break
+		}
+	}
+	for _, call := range []string{"Store.RequestCopyResync", "Replay.Restrict", "Replay.InsertPrivacyRequest", "Evidence.Append", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+}
+
+func stepsOf(applied, restricted, filed []int) map[string][]int {
+	return map[string][]int{"the restore record": applied, "the restriction": restricted, "the erasure request": filed}
+}
+
 func TestRestoreWithAnUnreadableAuditLogStillRecomputesTheChains(t *testing.T) {
 	ctx := context.Background()
 	tenant := uuid.New()
