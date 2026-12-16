@@ -339,6 +339,26 @@
     <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
     <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane/envoy@.*$</packageUrl>
     <cve>CVE-2026-111497</cve>
+    <cve>CVE-2026-26308</cve>
+    <cve>CVE-2026-26310</cve>
+    <cve>CVE-2026-26330</cve>
+    <cve>CVE-2026-47204</cve>
+    <cve>CVE-2026-47220</cve>
+    <cve>CVE-2026-47221</cve>
+    <cve>CVE-2026-47774</cve>
+    <cve>CVE-2026-48042</cve>
+    <cve>CVE-2026-48044</cve>
+    <cve>CVE-2026-48497</cve>
+    <cve>CVE-2026-48706</cve>
+    <cve>CVE-2026-48743</cve>
+    <cve>CVE-2026-73512</cve>
+    <cve>CVE-2026-73513</cve>
+    <cve>CVE-2026-73546</cve>
+    <cve>CVE-2026-73547</cve>
+    <cve>CVE-2026-73548</cve>
+    <cve>CVE-2026-73550</cve>
+    <cve>CVE-2026-73552</cve>
+    <cve>CVE-2026-73553</cve>
   </suppress>
   <suppress until="2027-03-16Z">
     <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Compiled in. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
@@ -419,5 +439,48 @@
     <cve>CVE-2026-119374</cve>
     <cve>CVE-2026-119379</cve>
     <cve>CVE-2026-119586</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2011-5254 affects the Connections plugin for WordPress. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/docker/go\-connections@.*$</packageUrl>
+    <cve>CVE-2011-5254</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane@.*$</packageUrl>
+    <cve>CVE-2026-27706</cve>
+    <cve>CVE-2026-30242</cve>
+    <cve>CVE-2026-30244</cve>
+    <cve>CVE-2026-39374</cve>
+    <cve>CVE-2026-46558</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane/ratelimit@.*$</packageUrl>
+    <cve>CVE-2026-27706</cve>
+    <cve>CVE-2026-30242</cve>
+    <cve>CVE-2026-30244</cve>
+    <cve>CVE-2026-39374</cve>
+    <cve>CVE-2026-46558</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v2@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v3@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v4@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Compiled in. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/gopkg\.in/yaml\.v3@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
   </suppress>
 </suppressions>
