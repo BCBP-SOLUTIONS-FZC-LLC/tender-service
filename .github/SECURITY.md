@@ -40,4 +40,4 @@ Include:
 
 ## Dependency vulnerabilities
 
-`govulncheck` runs on every CI run (`make vuln-check`), and Trivy scans the image. Report a vulnerable transitive dependency through the advisory process above.
+`govulncheck` (`make vuln-check`) and OWASP Dependency-Check run on every CI run, and Trivy scans the image. Report a vulnerable transitive dependency through the advisory process above.

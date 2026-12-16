@@ -62,3 +62,6 @@ CLAUDE.local.md
 # macOS
 .DS_Store
 .mockcheck/
+
+# OWASP Dependency-Check report
+/target/
