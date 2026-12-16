@@ -26,6 +26,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/pades"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -277,6 +278,8 @@ func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 	infra.s3 = s3.New(s3.Options{
 		Region: e2eRegion, BaseEndpoint: aws.String(infra.minio), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider("minioadmin", "minioadmin", ""),
+		// MinIO reports ready before its object layer is initialised and answers 503 until it is.
+		Retryer: retry.AddWithErrorCodes(retry.AddWithMaxAttempts(retry.NewStandard(), 10), "XMinioServerNotInitialized"),
 	})
 	if _, err := infra.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(e2eDocuments)}); err != nil {
 		return c, err

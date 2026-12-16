@@ -91,14 +91,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # The e2e stack pulls the private platform-pades-augmenter image from GHCR. An admin adds the GHCR_TOKEN
-      # repository secret (a token with read:packages); until it exists the login fails and so does this job.
+      # The e2e stack pulls the private platform-pades-augmenter image from GHCR with the job's own token
+      # (packages: read); the package grants this repository read access.
       - name: Log in to GHCR
         uses: docker/login-action@v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GHCR_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       # The built server, worker and reconciler against containers and peer fakes.
       - name: Tests — e2e

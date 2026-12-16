@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -57,6 +58,8 @@ func run(m *testing.M) int {
 	s3Client = s3.New(s3.Options{
 		Region: "ap-south-1", BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider("minioadmin", "minioadmin", ""),
+		// MinIO reports ready before its object layer is initialised and answers 503 until it is.
+		Retryer: retry.AddWithErrorCodes(retry.AddWithMaxAttempts(retry.NewStandard(), 10), "XMinioServerNotInitialized"),
 	})
 	for _, b := range []string{documentBucket, intakeBucket} {
 		if _, err := s3Client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(b)}); err != nil {
