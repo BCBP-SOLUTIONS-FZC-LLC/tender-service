@@ -182,11 +182,33 @@ func (s *Settings) PutLimits(ctx context.Context, id identity.Identity, version 
 	if len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.ApprovalLimitInvalid, "").WithFields(bad...)
 	}
-	return s.replace(ctx, id, version, commercial.SettingApprovalLimits, func(cur commercial.Settings) commercial.Settings {
+	return s.replace(ctx, id, version, commercial.SettingApprovalLimits, func(cur commercial.Settings) (commercial.Settings, error) {
 		cur.ApprovalLimits = limits
-		return cur
+		return cur, nil
 	}, func(ctx context.Context) (commercial.Settings, error) {
 		return s.d.Store.ReplaceLimits(ctx, id.TenantID, version, limits)
+	})
+}
+
+// Rates reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.7).
+func (s *Settings) Rates(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
+	return s.Limits(ctx, id)
+}
+
+// PutRates replaces the exchange rates. They are judged against the locked row, because each converts into its base
+// currency (§7.6.14 step 19).
+func (s *Settings) PutRates(ctx context.Context, id identity.Identity, version int64, rates []commercial.ExchangeRate) (commercial.Settings, error) {
+	if !id.IsTenantAdmin() {
+		return commercial.Settings{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	return s.replace(ctx, id, version, commercial.SettingExchangeRates, func(cur commercial.Settings) (commercial.Settings, error) {
+		if bad := commercial.CheckRates(rates, cur.BaseCurrency, s.now()); len(bad) > 0 {
+			return cur, errcode.New(errcode.ExchangeRateInvalid, "").WithFields(bad...)
+		}
+		cur.ExchangeRates = rates
+		return cur, nil
+	}, func(ctx context.Context) (commercial.Settings, error) {
+		return s.d.Store.ReplaceRates(ctx, id.TenantID, version, rates)
 	})
 }
 
@@ -208,9 +230,9 @@ func (s *Settings) PutPositions(ctx context.Context, id identity.Identity, versi
 	if len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.ContractPositionInvalid, "").WithFields(bad...)
 	}
-	return s.replace(ctx, id, version, commercial.SettingContractPositions, func(cur commercial.Settings) commercial.Settings {
+	return s.replace(ctx, id, version, commercial.SettingContractPositions, func(cur commercial.Settings) (commercial.Settings, error) {
 		cur.ContractPositions = positions
-		return cur
+		return cur, nil
 	}, func(ctx context.Context) (commercial.Settings, error) {
 		return s.d.Store.ReplacePositions(ctx, id.TenantID, version, positions)
 	})
@@ -271,8 +293,9 @@ func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID,
 	return bad, nil
 }
 
-// replace changes one list of the row: a list equal to the stored one changes nothing and appends nothing (§7.6.14 step 12).
-func (s *Settings) replace(ctx context.Context, id identity.Identity, version int64, setting string, with func(commercial.Settings) commercial.Settings,
+// replace changes one list of the row: a list equal to the stored one changes nothing and appends nothing (§7.6.14 step
+// 12). with puts the list into the locked row, or refuses it.
+func (s *Settings) replace(ctx context.Context, id identity.Identity, version int64, setting string, with func(commercial.Settings) (commercial.Settings, error),
 	write func(context.Context) (commercial.Settings, error),
 ) (commercial.Settings, error) {
 	return s.change(ctx, id, version, nil, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
@@ -280,7 +303,11 @@ func (s *Settings) replace(ctx context.Context, id identity.Identity, version in
 		if err != nil {
 			return cur, nil, err
 		}
-		next, err := with(cur).ValueHash(setting)
+		changed, err := with(cur)
+		if err != nil {
+			return cur, nil, err
+		}
+		next, err := changed.ValueHash(setting)
 		if err != nil {
 			return cur, nil, err
 		}

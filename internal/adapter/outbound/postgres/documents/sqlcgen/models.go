@@ -2964,6 +2964,7 @@ type TenantSetting struct {
 	CreatedAt                    time.Time       `db:"created_at"`
 	UpdatedAt                    time.Time       `db:"updated_at"`
 	BidCostCategories            json.RawMessage `db:"bid_cost_categories"`
+	ExchangeRates                json.RawMessage `db:"exchange_rates"`
 }
 
 type Tender struct {

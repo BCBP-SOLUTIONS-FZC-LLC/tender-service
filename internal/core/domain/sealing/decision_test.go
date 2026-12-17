@@ -20,6 +20,49 @@ func TestHasRiskLimit_OnlyALimitOfTheKindWithAMinimumScoreCounts(t *testing.T) {
 	assert.False(t, s.HasRiskLimit(KindContractAcceptance), "no limit of the kind")
 }
 
+func TestHasLimit_AnyLimitOfTheKindCounts(t *testing.T) {
+	s := LimitSettings{Limits: []ApprovalLimit{
+		{DecisionKind: KindPrice, MinValue: new("1000")},
+		{DecisionKind: KindContractAcceptance, MinRiskScore: new(50.0)},
+	}}
+	assert.True(t, s.HasLimit(KindPrice), "a value limit")
+	assert.True(t, s.HasLimit(KindContractAcceptance), "a score limit")
+	assert.False(t, s.HasLimit(KindBid), "no limit of the kind")
+}
+
+func TestToBase_AnAmountIsConvertedAtTheCompanysRate(t *testing.T) {
+	inr := ExchangeRate{Currency: "INR", Rate: "0.044", AsOf: "2026-12-01", Source: "Finance"}
+	third := ExchangeRate{Currency: "JPY", Rate: "0.02345678", AsOf: "2026-12-01", Source: "Finance"}
+	broken := ExchangeRate{Currency: "USD", Rate: "0", AsOf: "2026-12-01", Source: "Finance"}
+	s := LimitSettings{BaseCurrency: new("AED"), Rates: []ExchangeRate{inr, third, broken}}
+	tests := []struct {
+		name string
+		s    LimitSettings
+		v    Money
+		want *Converted
+	}{
+		{"the base currency needs no rate", s, Money{"5000000.00", new("AED")}, &Converted{Amount: "5000000.00", Currency: "AED"}},
+		{"another currency at its rate", s, Money{"50000000", new("INR")}, &Converted{Amount: "2200000.00", Currency: "AED", Rate: &inr}},
+		{"the amount is rounded to two decimals", s, Money{"100", new("JPY")}, &Converted{Amount: "2.35", Currency: "AED", Rate: &third}},
+		{"a currency with no rate", s, Money{"5", new("EUR")}, nil},
+		{"a rate that is not above zero", s, Money{"5", new("USD")}, nil},
+		{"an amount that is no number", s, Money{"a lot", new("INR")}, nil},
+		{"an amount with no currency", s, Money{Amount: "5"}, nil},
+		{"no base currency", LimitSettings{Rates: s.Rates}, Money{"5", new("INR")}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := tc.s.ToBase(tc.v)
+			if tc.want == nil {
+				assert.False(t, ok, "§2.12.2: a value that cannot be compared is never passed as one that can")
+				return
+			}
+			assert.True(t, ok)
+			assert.Equal(t, *tc.want, got)
+		})
+	}
+}
+
 func TestLegalOutcomesAreTheSixteenPairs(t *testing.T) {
 	legal := map[DecisionKind][]string{
 		KindReject: {"reject"}, KindBid: {"bid"}, KindNoBid: {"no_bid"}, KindWithdraw: {"withdraw"},

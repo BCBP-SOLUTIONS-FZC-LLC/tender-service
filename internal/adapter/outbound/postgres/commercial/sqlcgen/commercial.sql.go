@@ -2435,7 +2435,7 @@ func (q *Queries) RecordPackageAttemptFailed(ctx context.Context, arg RecordPack
 const replaceApprovalLimits = `-- name: ReplaceApprovalLimits :one
 UPDATE tenant_settings SET approval_limits = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories, exchange_rates
 `
 
 type ReplaceApprovalLimitsParams struct {
@@ -2465,6 +2465,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BidCostCategories,
+		&i.ExchangeRates,
 	)
 	return i, err
 }
@@ -2472,7 +2473,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 const replaceContractPositions = `-- name: ReplaceContractPositions :one
 UPDATE tenant_settings SET contract_positions = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories, exchange_rates
 `
 
 type ReplaceContractPositionsParams struct {
@@ -2502,6 +2503,45 @@ func (q *Queries) ReplaceContractPositions(ctx context.Context, arg ReplaceContr
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BidCostCategories,
+		&i.ExchangeRates,
+	)
+	return i, err
+}
+
+const replaceExchangeRates = `-- name: ReplaceExchangeRates :one
+UPDATE tenant_settings SET exchange_rates = $1::jsonb
+WHERE tenant_id = $2 AND record_version = $3
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories, exchange_rates
+`
+
+type ReplaceExchangeRatesParams struct {
+	ExchangeRates json.RawMessage `db:"exchange_rates"`
+	TenantID      uuid.UUID       `db:"tenant_id"`
+	RecordVersion int64           `db:"record_version"`
+}
+
+func (q *Queries) ReplaceExchangeRates(ctx context.Context, arg ReplaceExchangeRatesParams) (TenantSetting, error) {
+	row := q.db.QueryRow(ctx, replaceExchangeRates, arg.ExchangeRates, arg.TenantID, arg.RecordVersion)
+	var i TenantSetting
+	err := row.Scan(
+		&i.TenantID,
+		&i.TwoPersonRule,
+		&i.TwoPersonRuleWaiverID,
+		&i.ApprovalLimits,
+		&i.ContractPositions,
+		&i.HandoverHoldDays,
+		&i.DeletedDocumentRetentionDays,
+		&i.RecordRetentionYears,
+		&i.WonReviewDays,
+		&i.DeadlineWarningDays,
+		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
+		&i.ReturnablesHardStop,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.BidCostCategories,
+		&i.ExchangeRates,
 	)
 	return i, err
 }
@@ -3130,11 +3170,13 @@ SET two_person_rule = COALESCE($1, two_person_rule),
     won_review_days = COALESCE($7, won_review_days),
     deadline_warning_days = COALESCE($8::text[]::int[], deadline_warning_days),
     base_currency = COALESCE($9::text, base_currency),
+    exchange_rates = CASE WHEN COALESCE($9::text, base_currency) IS DISTINCT FROM base_currency THEN '[]'::jsonb
+                          ELSE exchange_rates END,
     single_senior_approver = COALESCE($10, single_senior_approver),
     returnables_hard_stop = COALESCE($11, returnables_hard_stop),
     bid_cost_categories = COALESCE($12::jsonb, bid_cost_categories)
 WHERE tenant_id = $13 AND record_version = $14
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories, exchange_rates
 `
 
 type UpdateTenantScalarSettingsParams struct {
@@ -3154,6 +3196,7 @@ type UpdateTenantScalarSettingsParams struct {
 	RecordVersion                int64           `db:"record_version"`
 }
 
+// Another base currency empties the exchange rates, which convert into the old one (§2.18.9).
 func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTenantScalarSettingsParams) (TenantSetting, error) {
 	row := q.db.QueryRow(ctx, updateTenantScalarSettings,
 		arg.TwoPersonRule,
@@ -3190,6 +3233,7 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BidCostCategories,
+		&i.ExchangeRates,
 	)
 	return i, err
 }

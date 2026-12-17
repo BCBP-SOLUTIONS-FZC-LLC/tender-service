@@ -1,6 +1,9 @@
 package sealing
 
 import (
+	"math/big"
+	"strconv"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -17,26 +20,47 @@ func decisionValue(t lifecycle.Tender, kind sealing.DecisionKind, terms *PriceTe
 			cur = &c
 		}
 		return &sealing.Money{Amount: terms.FinalPrice, Currency: cur}
-	case kind == sealing.KindContractAcceptance && award != nil:
+	case kind == sealing.KindContractAcceptance:
 		return award
-	case kind != sealing.KindBid && kind != sealing.KindContractAcceptance, t.EstimatedValue == nil:
+	case kind != sealing.KindBid, t.EstimatedValue == nil:
 		return nil
 	}
 	return &sealing.Money{Amount: *t.EstimatedValue, Currency: t.EstimatedValueCurrency}
 }
 
-// uncomparable answers the refusal of a value that the kind's value limits cannot be compared with (§2.12.2). Until
-// the business names an exchange-rate source, only a value in the base currency compares.
-func uncomparable(s sealing.LimitSettings, kind sealing.DecisionKind, v *sealing.Money) error {
+// comparedValue answers the value in the base currency that the kind's value limits compare, nil when the kind has none,
+// and refuses a value that is missing or cannot be converted, so no value limit is skipped (§2.12.2).
+func comparedValue(s sealing.LimitSettings, kind sealing.DecisionKind, v *sealing.Money) (*sealing.Converted, error) {
 	switch {
 	case !s.HasValueLimit(kind):
-		return nil
+		return nil, nil
+	case v == nil && kind == sealing.KindContractAcceptance:
+		return nil, errcode.New(errcode.ContractValueRequired, "")
 	case v == nil:
-		return errcode.New(errcode.EstimateRequired, "")
-	case s.BaseCurrency == nil || v.Currency == nil || *v.Currency != *s.BaseCurrency:
-		return errcode.New(errcode.CurrencyRateUnavailable, "")
+		return nil, errcode.New(errcode.EstimateRequired, "")
 	}
-	return nil
+	got, ok := s.ToBase(*v)
+	if !ok {
+		return nil, errcode.New(errcode.CurrencyRateUnavailable, "")
+	}
+	return &got, nil
+}
+
+// limitApplies holds when the value is above the limit's value or the latest score is above its score (§2.18.9).
+func limitApplies(l sealing.ApprovalLimit, value *sealing.Converted, risk *sealing.RiskRef) bool {
+	if l.MinValue != nil && value != nil {
+		v, okV := new(big.Rat).SetString(value.Amount)
+		m, okM := new(big.Rat).SetString(*l.MinValue)
+		if okV && okM && v.Cmp(m) > 0 {
+			return true
+		}
+	}
+	if l.MinRiskScore != nil && risk != nil {
+		if score, err := strconv.ParseFloat(risk.Score, 64); err == nil && score > *l.MinRiskScore {
+			return true
+		}
+	}
+	return false
 }
 
 // riskProfileRequired answers the refusal of a decision taken with no Risk Profile version while a limit of its kind
@@ -46,31 +70,4 @@ func riskProfileRequired(s sealing.LimitSettings, kind sealing.DecisionKind, ris
 		return errcode.New(errcode.RiskProfileRequired, "")
 	}
 	return nil
-}
-
-// priceLimitApplies reports whether a price limit applies to the Tender at the approval of its compiled offer. A
-// value limit that cannot be compared with the estimate applies, and so does a risk-score limit when the Tender has no
-// Risk Profile version (§2.12.4 step 4).
-func priceLimitApplies(s sealing.LimitSettings, t lifecycle.Tender, risk *sealing.RiskRef) bool {
-	if riskProfileRequired(s, sealing.KindPrice, risk) != nil {
-		return true
-	}
-	estimate := decisionValue(t, sealing.KindBid, nil, nil)
-	comparable := uncomparable(s, sealing.KindPrice, estimate) == nil
-	for _, l := range s.Limits {
-		if l.DecisionKind != sealing.KindPrice {
-			continue
-		}
-		if l.MinValue != nil && !comparable {
-			return true
-		}
-		var amount *string
-		if estimate != nil {
-			amount = &estimate.Amount
-		}
-		if limitApplies(l, amount, risk) {
-			return true
-		}
-	}
-	return false
 }

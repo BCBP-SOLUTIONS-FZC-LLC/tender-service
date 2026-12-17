@@ -328,6 +328,49 @@ func TestSettingsPutLimits_ListAgainstTheStoredList(t *testing.T) {
 	}
 }
 
+func TestSettingsPutRates_AreJudgedAgainstTheLockedRow(t *testing.T) {
+	inr := commercial.ExchangeRate{Currency: "INR", Rate: "0.044", AsOf: "2026-12-01", Source: "Finance"}
+	cases := []struct {
+		name  string
+		row   commercial.Settings
+		put   []commercial.ExchangeRate
+		write bool
+		field string
+	}{
+		{"a new rate", commercial.Settings{BaseCurrency: new("AED")}, []commercial.ExchangeRate{inr}, true, ""},
+		{"a list equal to the stored one", commercial.Settings{BaseCurrency: new("AED"), ExchangeRates: []commercial.ExchangeRate{inr}},
+			[]commercial.ExchangeRate{inr}, false, ""},
+		{"no base currency yet", commercial.Settings{}, []commercial.ExchangeRate{inr}, false, "base_currency"},
+		{"a rate of the base currency", commercial.Settings{BaseCurrency: new("INR")}, []commercial.ExchangeRate{inr}, false, "rates[0].currency"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSettingsRig(t)
+			r.svc.now = func() time.Time { return time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC) }
+			tc.row.RecordVersion = 2
+			r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+			r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(tc.row, nil)
+			if tc.write {
+				r.store.EXPECT().ReplaceRates(gomock.Any(), r.admin.TenantID, int64(2), tc.put).
+					Return(commercial.Settings{RecordVersion: 3, ExchangeRates: tc.put}, nil)
+				r.log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+					assert.Equal(t, commercial.SettingExchangeRates, d.Payload["setting"])
+					return evidence.Entry{}, nil
+				})
+			}
+			_, err := r.svc.PutRates(context.Background(), r.admin, 2, tc.put)
+			if tc.field == "" {
+				require.NoError(t, err)
+				return
+			}
+			assertCode(t, err, errcode.ExchangeRateInvalid)
+			e, _ := errcode.As(err)
+			require.Len(t, e.Fields, 1)
+			assert.Equal(t, tc.field, e.Fields[0].Field)
+		})
+	}
+}
+
 func TestSettingsPutLimits_DepartmentChecks(t *testing.T) {
 	known, unknown := uuid.New(), uuid.New()
 	roleLimit := commercial.ApprovalLimit{DecisionKind: "bid", MinValue: new("1000"), ApproverRole: new("cfo")}

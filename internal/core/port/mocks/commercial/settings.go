@@ -115,6 +115,21 @@ func (mr *MockSettingsStoreMockRecorder) ReplacePositions(ctx, tenantID, recordV
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplacePositions", reflect.TypeOf((*MockSettingsStore)(nil).ReplacePositions), ctx, tenantID, recordVersion, positions)
 }
 
+// ReplaceRates mocks base method.
+func (m *MockSettingsStore) ReplaceRates(ctx context.Context, tenantID uuid.UUID, recordVersion int64, rates []commercial.ExchangeRate) (commercial.Settings, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReplaceRates", ctx, tenantID, recordVersion, rates)
+	ret0, _ := ret[0].(commercial.Settings)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReplaceRates indicates an expected call of ReplaceRates.
+func (mr *MockSettingsStoreMockRecorder) ReplaceRates(ctx, tenantID, recordVersion, rates any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceRates", reflect.TypeOf((*MockSettingsStore)(nil).ReplaceRates), ctx, tenantID, recordVersion, rates)
+}
+
 // Settings mocks base method.
 func (m *MockSettingsStore) Settings(ctx context.Context, tenantID uuid.UUID) (commercial.Settings, error) {
 	m.ctrl.T.Helper()

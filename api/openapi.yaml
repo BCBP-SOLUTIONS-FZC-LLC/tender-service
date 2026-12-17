@@ -825,8 +825,8 @@ components:
             it back with the approval.
         price_decision_required:
           type: boolean
-          description: True when an approval limit makes a sealed price decision required before the compiled
-            offer is approved.
+          description: True when the tenant has a price limit. A sealed price decision is then required
+            before the compiled offer is approved, whatever the estimated value.
         price_decision_id:
           type: string
           format: uuid
@@ -873,10 +873,13 @@ components:
         min_value:
           allOf:
           - $ref: '#/components/schemas/Money'
-          description: Minimum Tender estimated value.
+          description: An amount in the base currency. The limit applies when the decision's value is above
+            it. A bid compares the estimated value, a price decision the final price and a contract acceptance
+            the contract value.
         min_risk_score:
           type: number
-          description: Minimum Risk Profile score, 0 to 100.
+          description: A Risk Profile score, 0 to 100. The limit applies when the latest score is above
+            it.
         approver_role:
           type: string
           maxLength: 64
@@ -3830,6 +3833,77 @@ components:
       - tender_id
       - due_at
       description: Response of `POST /api/v1/tenders/{tender_id}/extractions`.
+    ExchangeRate:
+      type: object
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: INR
+          description: The ISO 4217 currency the rate converts from. Not the base currency, and once in
+            the list.
+        rate:
+          type: string
+          pattern: '^[0-9]{1,10}(\.[0-9]{1,10})?$'
+          example: '0.0441'
+          description: How much of the base currency one unit of `currency` is worth. A decimal above zero,
+            sent as a string.
+        as_of:
+          type: string
+          format: date
+          description: The date of the rate. Not in the future.
+        source:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: Finance, monthly rate table
+          description: Where the rate comes from, in plain text.
+      required:
+      - currency
+      - rate
+      - as_of
+      - source
+      description: One finance-approved exchange rate into the tenant's base currency.
+    ExchangeRates:
+      type: object
+      properties:
+        base_currency:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{3}$'
+          example: AED
+          description: The currency the rates convert into. Null until the Tenant Admin sets it.
+        rates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExchangeRate'
+          description: The tenant's exchange rates, one per currency.
+        record_version:
+          type: integer
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+      required:
+      - base_currency
+      - rates
+      - record_version
+      description: Response of `GET /api/v1/exchange-rates`.
+    ExchangeRatesPut:
+      type: object
+      properties:
+        record_version:
+          type: integer
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+        rates:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ExchangeRate'
+          description: At most 200. Replaces the list.
+      required:
+      - record_version
+      - rates
+      description: Request body of `PUT /api/v1/exchange-rates`.
     FileConfirmRequest:
       type: object
       required:
@@ -17484,6 +17558,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - AUTOMATION_PRINCIPAL_REVOKED
+        - CONTRACT_VALUE_REQUIRED
         - DECISION_ALREADY_TAKEN
         - DECISION_NOT_ALLOWED_IN_STATE
         - ESTIMATE_REQUIRED
@@ -21731,6 +21806,90 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApprovalLimits'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/v1/exchange-rates:
+    get:
+      tags:
+      - Tenant settings
+      summary: Exchange rates
+      description: Read the rates that convert a decision's value into the base currency of the approval
+        limits.
+      operationId: getExchangeRates
+      x-error-codes:
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRates'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags:
+      - Tenant settings
+      summary: Exchange rates replacement
+      description: Replace the list of exchange rates. The base currency is set first. A change of the
+        base currency empties the list. A decision keeps the rate it was taken with.
+      operationId: putExchangeRates
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
+        '409':
+        - OPTIMISTIC_LOCK_CONFLICT
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
+        '422':
+        - EXCHANGE_RATE_INVALID
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRatesPut'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRates'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':

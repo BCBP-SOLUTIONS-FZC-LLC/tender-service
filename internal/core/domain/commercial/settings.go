@@ -26,6 +26,9 @@ import (
 // ApprovalLimit is the tenant setting the Sealing module reads when it makes a decision's approval slots (§2.18.9).
 type ApprovalLimit = sealing.ApprovalLimit
 
+// ExchangeRate is the company's rate of one currency into its base currency, which the limits are compared at (§2.18.9).
+type ExchangeRate = sealing.ExchangeRate
+
 // DecisionKind is the kind of decision a limit names.
 type DecisionKind = sealing.DecisionKind
 
@@ -40,6 +43,7 @@ const (
 	SettingApprovalLimits               = "approval_limits"
 	SettingContractPositions            = "contract_positions"
 	SettingBaseCurrency                 = "base_currency"
+	SettingExchangeRates                = "exchange_rates"
 	SettingSingleSeniorApprover         = "single_senior_approver"
 	SettingReturnablesHardStop          = "returnables_hard_stop"
 	SettingBidCostCategories            = "bid_cost_categories"
@@ -59,6 +63,8 @@ func init() {
 const (
 	MaxApprovalLimits    = 100
 	MaxContractPositions = 200
+	MaxExchangeRates     = 200
+	maxRateSource        = 200
 	// MaxBidCostCategories is the tenant's own categories, beside the 7 standard ones (§2.18.7 item 4).
 	MaxBidCostCategories = 20
 	maxCategoryLabel     = 100
@@ -111,6 +117,8 @@ type Settings struct {
 	DeadlineWarningDays          []int
 	// BaseCurrency is the ISO 4217 currency of the limits' minimum values; nil until the Tenant Admin sets it.
 	BaseCurrency *string
+	// ExchangeRates hold one rate per currency; a change of the base currency empties them.
+	ExchangeRates []ExchangeRate
 	// SingleSeniorApprover lets one person fill several approval slots of a decision (§7.4.6 step 7).
 	SingleSeniorApprover bool
 	// ReturnablesHardStop refuses a main or revised offer while a required returnable is outstanding (§2.13.5).
@@ -299,6 +307,9 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	}
 	if p.BaseCurrency != nil && (cur.BaseCurrency == nil || *p.BaseCurrency != *cur.BaseCurrency) {
 		out = append(out, SettingBaseCurrency)
+		if len(cur.ExchangeRates) > 0 {
+			out = append(out, SettingExchangeRates)
+		}
 	}
 	if p.SingleSeniorApprover != nil && *p.SingleSeniorApprover != cur.SingleSeniorApprover {
 		out = append(out, SettingSingleSeniorApprover)
@@ -334,6 +345,8 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = OrEmpty(s.ContractPositions)
 	case SettingBaseCurrency:
 		v = s.BaseCurrency
+	case SettingExchangeRates:
+		v = OrEmpty(s.ExchangeRates)
 	case SettingSingleSeniorApprover:
 		v = s.SingleSeniorApprover
 	case SettingReturnablesHardStop:
@@ -380,6 +393,7 @@ var (
 	money        = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
 	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 	bidCostKey   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	exchangeRate = regexp.MustCompile(`^[0-9]{1,10}(\.[0-9]{1,10})?$`)
 )
 
 func limitKind(k sealing.DecisionKind) bool {
@@ -437,6 +451,48 @@ func nonNegativeMoney(s string) bool {
 	}
 	r, ok := new(big.Rat).SetString(s)
 	return ok && r.Sign() >= 0
+}
+
+// CheckRates names the fields of an exchange-rate list that §7.6.14 step 19 refuses, given the tenant's base currency.
+func CheckRates(rates []ExchangeRate, base *string, now time.Time) []errcode.FieldError {
+	switch {
+	case len(rates) == 0:
+		return nil
+	case len(rates) > MaxExchangeRates:
+		return []errcode.FieldError{{Field: "rates", Message: fmt.Sprintf("holds more than %d rates", MaxExchangeRates)}}
+	case base == nil:
+		return []errcode.FieldError{{Field: SettingBaseCurrency, Message: "is not set, so a rate has nothing to convert into"}}
+	}
+	// The latest calendar day anywhere, so a company east of the server can enter today's rate.
+	latest := now.UTC().Add(14 * time.Hour).Format(time.DateOnly)
+	var bad []errcode.FieldError
+	seen := map[string]bool{}
+	for i, r := range rates {
+		at := func(field, msg string) {
+			bad = append(bad, errcode.FieldError{Field: FieldAt("rates", i, field), Message: msg})
+		}
+		switch {
+		case !currencyCode.MatchString(r.Currency):
+			at("currency", "is not three upper-case letters")
+		case r.Currency == *base:
+			at("currency", "is the base currency")
+		case seen[r.Currency]:
+			at("currency", "is named by another rate")
+		}
+		seen[r.Currency] = true
+		if v, ok := new(big.Rat).SetString(r.Rate); !exchangeRate.MatchString(r.Rate) || !ok || v.Sign() <= 0 {
+			at("rate", "is not a decimal above zero with at most ten digits on each side of the point")
+		}
+		if d, err := time.Parse(time.DateOnly, r.AsOf); err != nil {
+			at("as_of", "is not a date")
+		} else if d.Format(time.DateOnly) > latest {
+			at("as_of", "is in the future")
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(r.Source)); n < 1 || n > maxRateSource || strings.ContainsFunc(r.Source, unicode.IsControl) {
+			at("source", "is not 1 to 200 characters of plain text")
+		}
+	}
+	return bad
 }
 
 // CheckPositions names the fields of a contract-position list that §7.6.14 step 10 refuses. Whether a field carries

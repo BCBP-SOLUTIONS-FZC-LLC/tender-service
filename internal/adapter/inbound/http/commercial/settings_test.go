@@ -32,6 +32,8 @@ func TestSettingsBodyRefusals(t *testing.T) {
 			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
 		{name: "limits with a body that is not JSON", method: http.MethodPut, path: "/api/v1/approval-limits", body: `x`, status: 415,
 			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "rates with a body that is not JSON", method: http.MethodPut, path: "/api/v1/exchange-rates", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
 		{name: "positions with a body that is not JSON", method: http.MethodPut, path: "/api/v1/company-positions", body: `x`, status: 415,
 			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
 	})
@@ -61,6 +63,10 @@ func TestSettingsRouteRefusals(t *testing.T) {
 		{"a limit without a kind", call(h.putLimits, http.MethodPut, "", `{"record_version":1,"limits":[{"min_value":"1","approver_role":"cfo"}]}`, false), "VALIDATION_FAILED"},
 		{"a limit with a malformed department", call(h.putLimits, http.MethodPut, "", `{"record_version":1,"limits":[{"decision_kind":"bid","approver_department_id":"x"}]}`, false), "VALIDATION_FAILED"},
 		{"limits with an unknown field", call(h.putLimits, http.MethodPut, "", `{"record_version":1,"limits":[],"extra":1}`, false), "VALIDATION_FAILED"},
+		{"rates without a version", call(h.putRates, http.MethodPut, "", `{"rates":[]}`, false), "VALIDATION_FAILED"},
+		{"rates without the list", call(h.putRates, http.MethodPut, "", `{"record_version":1}`, false), "VALIDATION_FAILED"},
+		{"a rate without a source", call(h.putRates, http.MethodPut, "", `{"record_version":1,"rates":[{"currency":"INR","rate":"0.044","as_of":"2026-12-01"}]}`, false), "VALIDATION_FAILED"},
+		{"a rate that is a number, not a text", call(h.putRates, http.MethodPut, "", `{"record_version":1,"rates":[{"currency":"INR","rate":0.044,"as_of":"2026-12-01","source":"Finance"}]}`, false), "VALIDATION_FAILED"},
 		{"positions without a version", call(h.putPositions, http.MethodPut, "", `{"positions":[]}`, false), "VALIDATION_FAILED"},
 		{"positions without the list", call(h.putPositions, http.MethodPut, "", `{"record_version":1}`, false), "VALIDATION_FAILED"},
 		{"a position without a field key", call(h.putPositions, http.MethodPut, "", `{"record_version":1,"positions":[{"direction":"at_most","accepted_bound":1}]}`, false), "VALIDATION_FAILED"},
@@ -298,6 +304,13 @@ func TestSettingsGetLimitsAndPositionsAnswerTheirListAndTheRecordVersion(t *test
 	assert.EqualValues(t, 4, got["record_version"])
 	require.Len(t, got["limits"], 1)
 	assert.Equal(t, "go_no_go", got["limits"].([]any)[0].(map[string]any)["decision_kind"])
+
+	rates := settingsRead(t, "/exchange-rates", domaincomm.Settings{RecordVersion: 4})
+	require.Equal(t, http.StatusOK, rates.Code, rates.Body.String())
+	got = decodeBody(t, rates)
+	assert.EqualValues(t, 4, got["record_version"])
+	assert.Equal(t, []any{}, got["rates"], "no rates answer an empty list, not null")
+	assert.Contains(t, got, "base_currency", "the missing base currency shows as null")
 
 	positions := settingsRead(t, "/company-positions", row)
 	require.Equal(t, http.StatusOK, positions.Code, positions.Body.String())

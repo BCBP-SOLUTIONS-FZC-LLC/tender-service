@@ -22,6 +22,8 @@ func (h *settingsHandlers) routes() []web.Route {
 		{Method: http.MethodPatch, Path: "/tenant-settings", Phase: 1, Handlers: []gin.HandlerFunc{h.update}},
 		{Method: http.MethodGet, Path: "/approval-limits", Phase: 1, Handlers: []gin.HandlerFunc{h.limits}},
 		{Method: http.MethodPut, Path: "/approval-limits", Phase: 1, Handlers: []gin.HandlerFunc{h.putLimits}},
+		{Method: http.MethodGet, Path: "/exchange-rates", Phase: 1, Handlers: []gin.HandlerFunc{h.rates}},
+		{Method: http.MethodPut, Path: "/exchange-rates", Phase: 1, Handlers: []gin.HandlerFunc{h.putRates}},
 		{Method: http.MethodGet, Path: "/company-positions", Phase: 1, Handlers: []gin.HandlerFunc{h.positions}},
 		{Method: http.MethodPut, Path: "/company-positions", Phase: 1, Handlers: []gin.HandlerFunc{h.putPositions}},
 	}
@@ -108,6 +110,48 @@ func (h *settingsHandlers) putLimits(c *gin.Context) {
 	}
 	s, err := h.svc.PutLimits(c.Request.Context(), web.Caller(c), *req.RecordVersion, limits)
 	respond(c, s, err, limitsJSON)
+}
+
+func (h *settingsHandlers) rates(c *gin.Context) {
+	s, err := h.svc.Rates(c.Request.Context(), web.Caller(c))
+	respond(c, s, err, ratesJSON)
+}
+
+func (h *settingsHandlers) putRates(c *gin.Context) {
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var req struct {
+		RecordVersion *int64                     `json:"record_version"`
+		Rates         *[]commercial.ExchangeRate `json:"rates"`
+	}
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var bad []*errcode.FieldError
+	if req.RecordVersion == nil {
+		bad = append(bad, &errcode.FieldError{Field: "record_version", Message: "is required"})
+	}
+	if req.Rates == nil {
+		bad = append(bad, &errcode.FieldError{Field: "rates", Message: "is required"})
+	} else {
+		for i, r := range *req.Rates {
+			for _, f := range [][2]string{{"currency", r.Currency}, {"rate", r.Rate}, {"as_of", r.AsOf}, {"source", r.Source}} {
+				if f[1] == "" {
+					bad = append(bad, &errcode.FieldError{Field: commercial.FieldAt("rates", i, f[0]), Message: "is required"})
+				}
+			}
+		}
+	}
+	if err := web.Fields(bad...); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	s, err := h.svc.PutRates(c.Request.Context(), web.Caller(c), *req.RecordVersion, *req.Rates)
+	respond(c, s, err, ratesJSON)
 }
 
 func (h *settingsHandlers) positions(c *gin.Context) {
@@ -197,6 +241,10 @@ func settingsJSON(s commercial.Settings) gin.H {
 
 func limitsJSON(s commercial.Settings) gin.H {
 	return gin.H{"limits": commercial.OrEmpty(s.ApprovalLimits), "record_version": s.RecordVersion}
+}
+
+func ratesJSON(s commercial.Settings) gin.H {
+	return gin.H{"base_currency": s.BaseCurrency, "rates": commercial.OrEmpty(s.ExchangeRates), "record_version": s.RecordVersion}
 }
 
 func positionsJSON(s commercial.Settings) gin.H {

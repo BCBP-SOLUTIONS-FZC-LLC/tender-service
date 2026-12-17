@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"math/big"
 	"slices"
 	"time"
 
@@ -199,12 +200,55 @@ type ApprovalLimit struct {
 	ApproverRoleLevel    *string      `json:"approver_role_level,omitempty"`
 }
 
-// LimitSettings is the tenant's approval limits with the currency of their minimum values (§2.18.9), and whether one
-// person may fill several approval slots of a decision (§7.4.6 step 7).
+// ExchangeRate is the company's finance-approved rate of one currency: how much of the base currency one unit is worth,
+// from which date and by which source (§2.18.9).
+type ExchangeRate struct {
+	Currency string `json:"currency"`
+	Rate     string `json:"rate"`
+	AsOf     string `json:"as_of"`
+	Source   string `json:"source"`
+}
+
+// LimitSettings is the tenant's approval limits with the currency of their minimum values and its exchange rates
+// (§2.18.9), and whether one person may fill several approval slots of a decision (§7.4.6 step 7).
 type LimitSettings struct {
 	Limits               []ApprovalLimit
 	BaseCurrency         *string
+	Rates                []ExchangeRate
 	SingleSeniorApprover bool
+}
+
+// Converted is a value in the base currency, with the rate that converted it; Rate is nil for a value already in it.
+type Converted struct {
+	Amount   string
+	Currency string
+	Rate     *ExchangeRate
+}
+
+// ToBase answers the value in the base currency, rounded to two decimals, or false when it cannot be converted.
+func (s LimitSettings) ToBase(v Money) (Converted, bool) {
+	if s.BaseCurrency == nil || v.Currency == nil {
+		return Converted{}, false
+	}
+	if *v.Currency == *s.BaseCurrency {
+		return Converted{Amount: v.Amount, Currency: *s.BaseCurrency}, true
+	}
+	i := slices.IndexFunc(s.Rates, func(r ExchangeRate) bool { return r.Currency == *v.Currency })
+	if i < 0 {
+		return Converted{}, false
+	}
+	used := s.Rates[i]
+	amount, okAmount := new(big.Rat).SetString(v.Amount)
+	rate, okRate := new(big.Rat).SetString(used.Rate)
+	if !okAmount || !okRate || rate.Sign() <= 0 {
+		return Converted{}, false
+	}
+	return Converted{Amount: amount.Mul(amount, rate).FloatString(2), Currency: *s.BaseCurrency, Rate: &used}, true
+}
+
+// HasLimit reports whether any limit of the kind exists.
+func (s LimitSettings) HasLimit(kind DecisionKind) bool {
+	return slices.ContainsFunc(s.Limits, func(l ApprovalLimit) bool { return l.DecisionKind == kind })
 }
 
 // HasValueLimit reports whether a limit of the kind names a minimum value.

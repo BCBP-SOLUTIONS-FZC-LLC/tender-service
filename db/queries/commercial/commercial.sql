@@ -639,6 +639,7 @@ RETURNING id, record_version;
 INSERT INTO tenant_settings (tenant_id) VALUES (sqlc.arg(tenant_id)) ON CONFLICT (tenant_id) DO NOTHING;
 
 -- name: UpdateTenantScalarSettings :one
+-- Another base currency empties the exchange rates, which convert into the old one (§2.18.9).
 UPDATE tenant_settings
 SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     two_person_rule_waiver_id = CASE WHEN sqlc.arg(clear_waiver)::boolean THEN NULL
@@ -649,6 +650,8 @@ SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     won_review_days = COALESCE(sqlc.narg(won_review_days), won_review_days),
     deadline_warning_days = COALESCE(sqlc.narg(deadline_warning_days)::text[]::int[], deadline_warning_days),
     base_currency = COALESCE(sqlc.narg(base_currency)::text, base_currency),
+    exchange_rates = CASE WHEN COALESCE(sqlc.narg(base_currency)::text, base_currency) IS DISTINCT FROM base_currency THEN '[]'::jsonb
+                          ELSE exchange_rates END,
     single_senior_approver = COALESCE(sqlc.narg(single_senior_approver), single_senior_approver),
     returnables_hard_stop = COALESCE(sqlc.narg(returnables_hard_stop), returnables_hard_stop),
     bid_cost_categories = COALESCE(sqlc.narg(bid_cost_categories)::jsonb, bid_cost_categories)
@@ -657,6 +660,11 @@ RETURNING *;
 
 -- name: ReplaceApprovalLimits :one
 UPDATE tenant_settings SET approval_limits = sqlc.arg(approval_limits)::jsonb
+WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: ReplaceExchangeRates :one
+UPDATE tenant_settings SET exchange_rates = sqlc.arg(exchange_rates)::jsonb
 WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
 RETURNING *;
 

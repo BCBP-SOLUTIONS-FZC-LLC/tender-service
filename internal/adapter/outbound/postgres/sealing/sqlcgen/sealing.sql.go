@@ -688,21 +688,27 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 }
 
 const getLimitSettings = `-- name: GetLimitSettings :one
-SELECT approval_limits, base_currency, single_senior_approver FROM tenant_settings WHERE tenant_id = $1
+SELECT approval_limits, base_currency, exchange_rates, single_senior_approver FROM tenant_settings WHERE tenant_id = $1
 `
 
 type GetLimitSettingsRow struct {
 	ApprovalLimits       json.RawMessage `db:"approval_limits"`
 	BaseCurrency         pgtype.Text     `db:"base_currency"`
+	ExchangeRates        json.RawMessage `db:"exchange_rates"`
 	SingleSeniorApprover bool            `db:"single_senior_approver"`
 }
 
-// The tenant's approval limits, their base currency and whether one person may fill several slots, read with a
-// decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
+// The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
+// read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
 func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
 	var i GetLimitSettingsRow
-	err := row.Scan(&i.ApprovalLimits, &i.BaseCurrency, &i.SingleSeniorApprover)
+	err := row.Scan(
+		&i.ApprovalLimits,
+		&i.BaseCurrency,
+		&i.ExchangeRates,
+		&i.SingleSeniorApprover,
+	)
 	return i, err
 }
 
