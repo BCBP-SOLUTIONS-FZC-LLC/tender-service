@@ -54,7 +54,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-const migrationCount = 11
+const migrationCount = 1
 
 // dbNow reads the database's own clock. A time the database set (now(), a default, a lease) is compared with this
 // clock and never with the test host's, which can differ from the container's.

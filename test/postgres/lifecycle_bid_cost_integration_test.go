@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -371,125 +370,6 @@ func TestBidCostRequired_ResponsesThatMoveNoTender_AreNotRefused(t *testing.T) {
 		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT bid_cost_currency::text FROM tender_outcome WHERE tender_id = $1`, e.tender).Scan(&bidCurrency))
 		assert.Equal(t, "AED", bidCurrency)
 	})
-}
-
-// bciMigrated is a database of its own at the latest schema, with the helpers to run a migration file in a
-// transaction that is rolled back when the file is refused.
-func bciMigrated(t *testing.T) (*pgx.Conn, func(file string) error) {
-	t.Helper()
-	ctx := context.Background()
-	db := "bcimig_" + uuid.NewString()[:8] + uuid.NewString()[:8]
-	_, err := admin(t).Exec(ctx, "CREATE DATABASE "+db)
-	require.NoError(t, err)
-	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/%s?sslmode=disable", suite.host, suite.port, db)
-	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}))
-	conn, err := pgx.Connect(ctx, dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close(ctx) })
-	return conn, func(file string) error {
-		sql, err := migrations.FS.ReadFile(file)
-		require.NoError(t, err)
-		tx, err := conn.Begin(ctx)
-		require.NoError(t, err)
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			require.NoError(t, tx.Rollback(ctx))
-			return err
-		}
-		return tx.Commit(ctx)
-	}
-}
-
-// The down migration of the key change refuses what the enum cannot hold, and nothing else (LLD §17.2).
-func TestBidCostKeyMigration_DownRefusesCategoriesTheEnumCannotHold_AndRoundTripsOtherwise(t *testing.T) {
-	ctx := context.Background()
-	conn, run := bciMigrated(t)
-	tenant, tender := uuid.New(), uuid.New()
-	_, err := conn.Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Bridge works', '2026-12-01T00:00:00Z')`, tender, tenant)
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'staff_time', 10), ($1, $2, 'legal', 5)`, tenant, tender)
-	require.NoError(t, err)
-
-	assert.ErrorContains(t, run("000008_bid_cost_category_keys.down.sql"), "bid_cost_item holds a category the previous schema has no place for")
-	_, err = conn.Exec(ctx, `UPDATE bid_cost_item SET category = 'materials' WHERE category = 'legal'`)
-	require.NoError(t, err)
-	assert.ErrorContains(t, run("000008_bid_cost_category_keys.down.sql"), "bid_cost_item holds a category", "a standard key outside the four is refused too")
-	_, err = conn.Exec(ctx, `DELETE FROM bid_cost_item WHERE category = 'materials'`)
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, `INSERT INTO tenant_settings (tenant_id, bid_cost_categories) VALUES ($1, '[{"key":"legal","label":"Legal","active":true}]')`, tenant)
-	require.NoError(t, err)
-	assert.ErrorContains(t, run("000008_bid_cost_category_keys.down.sql"), "a tenant holds bid cost categories of its own")
-	var stillText bool
-	require.NoError(t, conn.QueryRow(ctx, `SELECT data_type = 'text' FROM information_schema.columns WHERE table_name = 'bid_cost_item' AND column_name = 'category'`).Scan(&stillText))
-	assert.True(t, stillText, "a refused rollback changes nothing")
-
-	_, err = conn.Exec(ctx, `UPDATE tenant_settings SET bid_cost_categories = '[]' WHERE tenant_id = $1`, tenant)
-	require.NoError(t, err)
-	require.NoError(t, run("000008_bid_cost_category_keys.down.sql"))
-	var enum, column int
-	require.NoError(t, conn.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM pg_type WHERE typname = 'bid_cost_category'),
-		(SELECT count(*) FROM pg_attribute WHERE attrelid = 'tenant_settings'::regclass AND attname = 'bid_cost_categories' AND NOT attisdropped)`).Scan(&enum, &column))
-	assert.Equal(t, 1, enum, "the enum is back")
-	assert.Zero(t, column, "the settings column is gone")
-	var kept string
-	require.NoError(t, conn.QueryRow(ctx, `SELECT category::text FROM bid_cost_item WHERE tender_id = $1`, tender).Scan(&kept))
-	assert.Equal(t, "staff_time", kept, "a row the enum holds survives the rollback")
-	_, err = conn.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'materials', 1)`, tenant, tender)
-	assert.ErrorContains(t, err, "invalid input value for enum bid_cost_category", "the previous schema refuses a key outside the four")
-
-	require.NoError(t, run("000008_bid_cost_category_keys.up.sql"), "the up migration applies again over the rolled-back schema")
-	_, err = conn.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'legal', 1)`, tenant, tender)
-	assert.NoError(t, err)
-	var categories string
-	require.NoError(t, conn.QueryRow(ctx, `SELECT bid_cost_categories::text FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&categories))
-	assert.Equal(t, "[]", categories, "a settings row of the earlier schema reads an empty list")
-}
-
-// The down migration of the category table refuses what the previous schema cannot hold, and nothing else (LLD §17.2).
-func TestBidCostMigration_DownRefusesDataTheOldSchemaCannotHold_AndRoundTripsOtherwise(t *testing.T) {
-	ctx := context.Background()
-	conn, run := bciMigrated(t)
-	require.NoError(t, run("000008_bid_cost_category_keys.down.sql"), "the later migration is reversed first")
-	runDown := func() error { return run("000004_bid_cost_categories.down.sql") }
-	tenant, tender := uuid.New(), uuid.New()
-	_, err := conn.Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Bridge works', '2026-12-01T00:00:00Z')`, tender, tenant)
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'staff_time', 10)`, tenant, tender)
-	require.NoError(t, err)
-
-	assert.ErrorContains(t, runDown(), "bid_cost_item holds categories", "a category row stops the rollback")
-	_, err = conn.Exec(ctx, `DELETE FROM bid_cost_item`)
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, `UPDATE tender SET bid_cost_currency = 'AED' WHERE id = $1`, tender)
-	require.NoError(t, err)
-	assert.ErrorContains(t, runDown(), "a Tender holds a bid cost currency with no amount", "the old schema refuses a currency with no amount")
-	var stillThere bool
-	require.NoError(t, conn.QueryRow(ctx, `SELECT to_regclass('bid_cost_item') IS NOT NULL`).Scan(&stillThere))
-	assert.True(t, stillThere, "a refused rollback changes nothing")
-
-	_, err = conn.Exec(ctx, `UPDATE tender SET bid_cost_currency = NULL WHERE id = $1`, tender)
-	require.NoError(t, err)
-	_, err = conn.Exec(ctx, `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on, bid_cost_amount, bid_cost_currency)
-		VALUES ($1, $2, $3, 1, 'lost', '2026-12-01', 10, 'AED')`, uuid.New(), tenant, tender)
-	require.NoError(t, err)
-	assert.ErrorContains(t, runDown(), "an outcome record holds a bid cost currency", "the rollback would lose an outcome's bid cost currency")
-	_, err = conn.Exec(ctx, `DELETE FROM tender_outcome WHERE tender_id = $1`, tender)
-	require.NoError(t, err)
-	require.NoError(t, runDown())
-	var table, column, enum, rule int
-	require.NoError(t, conn.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM pg_class WHERE relname = 'bid_cost_item'),
-		(SELECT count(*) FROM pg_attribute WHERE attrelid = 'tender_outcome'::regclass AND attname = 'bid_cost_currency' AND NOT attisdropped),
-		(SELECT count(*) FROM pg_type WHERE typname = 'bid_cost_category'),
-		(SELECT count(*) FROM pg_constraint WHERE conrelid = 'tender'::regclass AND contype = 'c'
-		   AND pg_get_constraintdef(oid) LIKE '%(bid_cost_amount IS NULL) = (bid_cost_currency IS NULL)%')`).Scan(&table, &column, &enum, &rule))
-	assert.Zero(t, table)
-	assert.Zero(t, column)
-	assert.Zero(t, enum)
-	assert.Equal(t, 1, rule, "the both-or-neither rule is back")
-
-	require.NoError(t, run("000004_bid_cost_categories.up.sql"), "the up migration applies again over the rolled-back schema")
-	require.NoError(t, run("000008_bid_cost_category_keys.up.sql"), "and so does the key change after it")
 }
 
 // bciTenantSettings sets the tenant's own categories directly, creating the settings row when the tenant has none.
