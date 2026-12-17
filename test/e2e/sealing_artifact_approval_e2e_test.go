@@ -4,9 +4,11 @@ package e2e_test
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/pades"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,8 +16,8 @@ import (
 
 // TestSealingDecisionAndApprovalThroughTheRunningServer takes the bid decision, sealed at creation with the tenant's
 // OpenBao sealing key and a token of the timestamp authority, which activates the Tender; then approves the reviewed
-// Technical offer, which seals its rendered PDF with PAdES, stores it under the artifact bucket's object lock and
-// completes the approval step at the Workflow Engine.
+// Technical offer, which seals its rendered PDF as PAdES-B-LT (checked offline with the library's verifier), stores it
+// under the artifact bucket's object lock and completes the approval step at the Workflow Engine.
 func TestSealingDecisionAndApprovalThroughTheRunningServer(t *testing.T) {
 	t.Parallel()
 	tn := e2eNewTenant(t, e2eProfile)
@@ -36,6 +38,9 @@ func TestSealingDecisionAndApprovalThroughTheRunningServer(t *testing.T) {
 	content := tn.call(tn.admin, http.MethodGet, f.path("artifacts", approved["artifact_id"].(string), "content"), nil).ok(t, http.StatusOK)
 	assert.Equal(t, "application/pdf", content.Header.Get("Content-Type"))
 	assert.True(t, bytes.Contains(content.Body, []byte("/ByteRange")), "the sealed PDF carries its PAdES signature")
+	verified, err := e2eSuite.verifier.VerifyPDF(context.Background(), tn.id, 1, content.Body)
+	require.NoError(t, err, "the library verifies the stored PDF offline against the signing and timestamp trust bundles")
+	assert.Equal(t, pades.LevelBLT, verified.Level, "the augmenter added the revocation evidence")
 	instance, _ := tn.fake.instanceOf(uuid.MustParse(f.stage))
 	status, _ := tn.fake.instanceStatus(instance)
 	assert.Equal(t, "COMPLETED", status, "the approval completed the last step at the engine")

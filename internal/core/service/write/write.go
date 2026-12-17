@@ -24,10 +24,11 @@ type Runner struct {
 	keys    port.IdempotencyStore
 	metrics port.Metrics
 	now     func() time.Time
+	wait    Waiter
 }
 
 func NewRunner(tx port.Transactor, keys port.IdempotencyStore) *Runner {
-	return &Runner{tx: tx, keys: keys, metrics: port.NopMetrics{}, now: time.Now}
+	return &Runner{tx: tx, keys: keys, metrics: port.NopMetrics{}, now: time.Now, wait: Sleep}
 }
 
 func (r *Runner) WithMetrics(m port.Metrics) *Runner {

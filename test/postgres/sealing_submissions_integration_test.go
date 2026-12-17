@@ -163,7 +163,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		packages: &subPackages{}}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
-		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -392,6 +392,11 @@ func TestRecordMainOffer(t *testing.T) {
 	assert.Equal(t, "submitted", tenderState(t, e.tender), "a main offer moves the Tender to Submitted (§7.4.15 step 16)")
 	assert.Equal(t, "submitted", stageStateOf(t, e.tender, "bid_preparation"))
 	assert.Equal(t, 1, e.stamps.signs)
+	version, profile := sealColumns(t, "submission_record", got.ID)
+	assert.Equal(t, 1, version, "the record stores the seal's format version")
+	assert.Equal(t, "platform", profile, "and its timestamp authority profile")
+	assert.Equal(t, 1, got.SealVersion)
+	assert.Equal(t, "platform", got.TSAProfile)
 	require.Len(t, e.sealed.objects, 1)
 	assert.WithinDuration(t, got.SentAt.UTC().AddDate(10, 0, 0), e.sealed.retain[got.SealedObjectKey], time.Second, "locked until ARTIFACT_LOCK_YEARS after sent_at")
 	rec := e.open(t, got)
@@ -816,6 +821,31 @@ func TestCorrectSubmission(t *testing.T) {
 	third, _, err := e.correct("fix-8", got.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
 	require.NoError(t, err, "a correction runs on a closed Tender, with no state check")
 	assert.Equal(t, got.ID, *third.CorrectsID)
+}
+
+func TestRecordAndCorrectSubmission_WriteTheirEvidenceAndEventFacts(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	first, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	fixed, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: e.offer()})
+	require.NoError(t, err)
+
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionRecorded'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"submission_id": first.ID.String(), "kind": "main_offer", "channel": first.Channel,
+		"sent_at": first.SentAt.UTC().Format(time.RFC3339Nano), "sealed_hash": first.SealedHash, "seal_key_version": float64(first.SealKeyVersion)}, "§7.4.15 step 21")
+	corrections := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionCorrected'`, e.tender)
+	require.Len(t, corrections, 1)
+	assert.Subset(t, corrections[0], map[string]any{"corrected_submission_id": first.ID.String(), "submission_id": fixed.ID.String(),
+		"sealed_hash": fixed.SealedHash}, "§7.4.16 step 8")
+
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSubmissionIssued'`,
+		e.tender.String())
+	require.Len(t, events, 1, "a correction enqueues no event")
+	assert.Subset(t, events[0], map[string]any{"tender_id": e.tender.String(), "submission_id": first.ID.String(), "kind": "main_offer",
+		"channel": first.Channel, "source": "person", "issuer_id": e.id.UserID.String(), "sealed_hash": first.SealedHash,
+		"included_artifact_ids": []any{e.artifact.String()}, "invitation_ids": []any{}}, "§6.2.4.3")
 }
 
 func TestListAndGetSubmissions(t *testing.T) {
@@ -1266,7 +1296,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	pool := tenantPool(t, postgres.RoleApp)
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
-		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}),
+		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}),
 		KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
@@ -1378,6 +1408,21 @@ func TestCorrectionRefusalsStoreNothing(t *testing.T) {
 			require.NoError(t, err)
 			return first, svcseal.CorrectionInput{SubmissionBody: e.offer(), SameEnvelope: &commercial}
 		}, "CORRECTION_MISMATCH", 422},
+		{"a group other than the record's", func(t *testing.T, e *subEnv) (sealing.Submission, svcseal.CorrectionInput) {
+			e.activate(t)
+			insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{Fields: []documents.KeyField{{
+				Key: sealing.FieldEnvelopes, Group: "submission", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+				Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": "two"}}}})
+			group := uuid.New()
+			body := e.offer()
+			body.Envelope, body.GroupID = &technical, &group
+			first, _, err := e.record("technical", body)
+			require.NoError(t, err)
+			return first, svcseal.CorrectionInput{SubmissionBody: e.offer(), SameGroup: &missing}
+		}, "CORRECTION_MISMATCH", 422},
+		{"a Package on a record that has none", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
+			in.SamePackage = &missing
+		}), "CORRECTION_MISMATCH", 422},
 		{"an attachment that does not exist", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
 			in.AttachmentVersions = []uuid.UUID{missing}
 		}), "SUBMISSION_REFERENCE_INVALID", 422},
@@ -1616,10 +1661,10 @@ func TestCorrectionReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.
 		status int
 	}{
 		{"the signing service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
+			d.Sealer = newRecordSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
 		}, "SEALING_UNAVAILABLE", 503},
 		{"the timestamp service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
+			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE", 503},
 		{"the object store put fails", func(_ *svcseal.SubmissionDeps, b *sealingBucket) {
 			b.putErr = storeDown
@@ -1895,10 +1940,10 @@ func TestRecordReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.T) {
 		code   string
 	}{
 		{"the signing service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
+			d.Sealer = newRecordSealer(sealingSigner{err: errcode.New(errcode.SealingUnavailable, "")}, decisionStamps{})
 		}, "SEALING_UNAVAILABLE"},
 		{"the timestamp service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.Sealer = svcseal.NewSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
+			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE"},
 		{"the data key is one the cipher refuses", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
 			d.KeyService = sealingShortKey{}
@@ -2723,7 +2768,7 @@ func newOffpkgEnv(t *testing.T) *offpkgEnv {
 	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
-		Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
 		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
 	})

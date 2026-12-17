@@ -157,12 +157,9 @@ func runItems(done int, r *port.ItemResults) map[string]int {
 
 // report records the run and pushes it to the Pushgateway; with no Pushgateway the push is skipped (§15.5).
 func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string, start time.Time, n int, items *port.ItemResults, err error) {
-	outcome := port.JobSuccess
-	if err != nil {
-		outcome = port.JobError
-	}
+	outcome := items.Outcome(err)
 	m.JobRun(name, port.JobRun{
-		Outcome: outcome, Items: runItems(n, items), Duration: time.Since(start), Succeeded: err == nil, At: time.Now(),
+		Outcome: outcome, Items: runItems(n, items), Duration: time.Since(start), Succeeded: outcome == port.JobSuccess, At: time.Now(),
 		Interval: cfg.Process.JobInterval, StaleAfter: cfg.Process.JobStaleAfter,
 	})
 	if cfg.Process.PushgatewayURL == "" {

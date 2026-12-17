@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
@@ -15,7 +16,9 @@ import (
 )
 
 // PrepareOffer checks the Package and vendor a recorded offer names, and plans the evaluation Stage when the offer is the
-// first of a Package that closed without one (§7.5.7). The step it returns runs in the recording transaction.
+// first of a Package that closed without one (§7.5.7). An issued Package is planned for as well, because its close can
+// commit before the recording transaction locks it, and no peer call is made inside that transaction (open item B20).
+// The step it returns runs in the recording transaction.
 func (s *Packages) PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (
 	func(context.Context, time.Time) error, error,
 ) {
@@ -36,24 +39,35 @@ func (s *Packages) PrepareOffer(ctx context.Context, id identity.Identity, tende
 }
 
 func (s *Packages) offerPlan(ctx context.Context, id identity.Identity, p procurement.Package) (*portlc.ServicePlan, error) {
-	if p.State != procurement.PackageOffersReceived {
+	if p.State != procurement.PackageOffersReceived && p.State != procurement.PackageIssued {
 		return nil, nil
 	}
 	live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, p.ID, lifecycle.StageVendorBidEvaluation)
 	if err != nil || live {
 		return nil, err
 	}
+	start := portlc.ServiceStart{StageType: lifecycle.StageVendorBidEvaluation, PackageID: &p.ID, Cause: procurement.CauseOfferArrived}
 	t, err := s.d.Tenders.Load(ctx, id, p.TenderID, access.LevelEdit, false)
-	if err != nil {
-		return nil, err
+	var plan portlc.ServicePlan
+	if err == nil {
+		plan, err = s.d.Stages.PlanService(ctx, id, t, start)
 	}
-	plan, err := s.d.Stages.PlanService(ctx, id, t, portlc.ServiceStart{
-		StageType: lifecycle.StageVendorBidEvaluation, PackageID: &p.ID, Cause: procurement.CauseOfferArrived,
-	})
+	if err != nil && p.State == procurement.PackageIssued {
+		// The offer is recorded whatever the planning answers; if the close beat it, the fault record lets a Tender
+		// Admin start the Stage by replay (§7.5.7).
+		return &portlc.ServicePlan{Start: start, Fault: faultName(err)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &plan, nil
+}
+
+func faultName(err error) string {
+	if e, ok := errcode.As(err); ok {
+		return e.Code.Name()
+	}
+	return errcode.InternalError.Name()
 }
 
 func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID, plan *portlc.ServicePlan,
@@ -71,6 +85,8 @@ func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderI
 	case procurement.PackageDrafting, procurement.PackageSelected, procurement.PackageAbandoned:
 		return nil
 	}
+	// The lock read decides: a close that committed since the checks left the Package offers_received with no Stage, and
+	// this offer, now late, starts the evaluation the close did not (§7.5.7, open item B20).
 	moved, err := s.d.Invitations.OfferArrived(ctx, person(id), id.RequestID, id.TenantID, tenderID, packageID, vendorID, receivedAt)
 	if err != nil || !moved || row.State != procurement.PackageOffersReceived || plan == nil {
 		return err

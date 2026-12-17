@@ -72,11 +72,22 @@ jobs:
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: make schema-verify
 
+  # OWASP Dependency-Check on go.mod, blocking at CVSS 7.
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+    secrets:
+      CI_REPO_READ_TOKEN: ${{ secrets.CI_REPO_READ_TOKEN }}
+      GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+
   docker:
     name: Docker image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality, schema-verify]
-    if: always() && needs.validate-test.result == 'success' && needs.validate-quality.result == 'success' && needs.schema-verify.result != 'failure'
+    needs: [validate-test, validate-quality, schema-verify, validate-dependencies]
+    if: always() && needs.validate-test.result == 'success' && needs.validate-quality.result == 'success' && needs.validate-dependencies.result == 'success' && needs.schema-verify.result != 'failure'
     outputs:
       digest: ${{ steps.pushed.outputs.digest }}
       version: ${{ steps.meta.outputs.version }}

@@ -29,6 +29,8 @@ type Detail struct {
 	LiveStages []lifecycle.LiveStage
 	// BidCostItems is set by the single-Tender reads and writes, not by the list.
 	BidCostItems []lifecycle.BidCostItem
+	// BidCostCategories are the categories the Tender can hold, set with BidCostItems (§5.2.1.1.3).
+	BidCostCategories []lifecycle.BidCostCategoryView
 }
 
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
@@ -335,6 +337,17 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 		if cur.RecordVersion != b.RecordVersion {
 			return idempotency.Result{}, versioned(lifecycle.ErrVersionConflict, cur.RecordVersion)
 		}
+		held, err := s.store.BidCostItems(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		tenant, err := s.store.ShareTenantBidCostCategories(ctx, id.TenantID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := b.CheckKeys(tenant, held); err != nil {
+			return idempotency.Result{}, err
+		}
 		if err := s.store.SetBidCostItems(ctx, id.TenantID, tenderID, b.Categories); err != nil {
 			return idempotency.Result{}, err
 		}
@@ -468,7 +481,11 @@ func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error
 	if items == nil {
 		items = []lifecycle.BidCostItem{}
 	}
-	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items}, nil
+	tenant, err := s.store.TenantBidCostCategories(ctx, t.TenantID)
+	if err != nil {
+		return Detail{}, err
+	}
+	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items, BidCostCategories: lifecycle.BidCostCategoryViews(tenant, items)}, nil
 }
 
 func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) error {

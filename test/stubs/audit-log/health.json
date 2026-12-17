@@ -1,7 +1,7 @@
 {
   "mappings": [
     {
-      "name": "audit-log: the phase 1 service configures the peer but calls none of its routes",
+      "name": "audit-log: health; the only route the service calls is the tenant entry read in events.json",
       "request": { "method": "GET", "urlPath": "/audit-log/health" },
       "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "status": "ok" } }
     }

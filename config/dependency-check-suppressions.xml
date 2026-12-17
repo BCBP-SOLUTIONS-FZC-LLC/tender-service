@@ -1,0 +1,486 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OWASP Dependency-Check suppressions, the only place a finding may be
+  suppressed. Every entry needs a reason and an owner in <notes>, and an expiry
+  in the until attribute; re-check it then. CVEs are listed one by one, so a new
+  CVE on the same module still fails the scan.
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. GHSA-3p65-76g6-3w7r and GHSA-f2g3-hh2r-cwgc affect the registry server, github.com/distribution/distribution. This module only parses image names. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/distribution/reference@.*$</packageUrl>
+    <cve>CVE-2026-33540</cve>
+    <cve>CVE-2026-35172</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. GHSA-6xrf-q977-5vgc affects the npm package json-pointer. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go\-openapi/jsonpointer@.*$</packageUrl>
+    <cve>CVE-2022-4742</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by version. GHSA-xgrm-4fwx-7qm8 affects pgx v5 before 5.9.0; the NVD entry carries no version bound. Compiled in. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgx/v5@.*$</packageUrl>
+    <cve>CVE-2026-33815</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. The CVEs affect the Docker engine and runc. This module only holds the image configuration types. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/moby/docker\-image\-spec@.*$</packageUrl>
+    <cve>CVE-2014-0047</cve>
+    <cve>CVE-2014-0048</cve>
+    <cve>CVE-2014-6407</cve>
+    <cve>CVE-2014-8179</cve>
+    <cve>CVE-2014-9356</cve>
+    <cve>CVE-2015-3627</cve>
+    <cve>CVE-2015-3630</cve>
+    <cve>CVE-2016-3697</cve>
+    <cve>CVE-2019-13139</cve>
+    <cve>CVE-2019-13509</cve>
+    <cve>CVE-2019-15752</cve>
+    <cve>CVE-2019-16884</cve>
+    <cve>CVE-2019-5736</cve>
+    <cve>CVE-2021-3162</cve>
+    <cve>CVE-2022-25365</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/andybalholm/brotli@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/apache/arrow/go/v10@.*$</packageUrl>
+    <cve>CVE-2024-52338</cve>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/azure/azure\-sdk\-for\-go/sdk/storage/azblob@.*$</packageUrl>
+    <cve>CVE-2021-20291</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/cloudflare/golz4@.*$</packageUrl>
+    <cve>CVE-2014-125026</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/coder/websocket@.*$</packageUrl>
+    <cve>CVE-2024-27918</cve>
+    <cve>CVE-2026-44454</cve>
+    <cve>CVE-2026-46354</cve>
+    <cve>CVE-2026-55075</cve>
+    <cve>CVE-2026-55076</cve>
+    <cve>CVE-2026-55077</cve>
+    <cve>CVE-2026-55427</cve>
+    <cve>CVE-2026-55428</cve>
+    <cve>CVE-2026-55429</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/danieljoos/wincred@.*$</packageUrl>
+    <cve>CVE-2021-23399</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/form3tech\-oss/jwt\-go@.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go\-quicktest/qt@.*$</packageUrl>
+    <cve>CVE-2011-3193</cve>
+    <cve>CVE-2015-1290</cve>
+    <cve>CVE-2017-10904</cve>
+    <cve>CVE-2018-19870</cve>
+    <cve>CVE-2018-19873</cve>
+    <cve>CVE-2018-21035</cve>
+    <cve>CVE-2020-0570</cve>
+    <cve>CVE-2022-25634</cve>
+    <cve>CVE-2023-32763</cve>
+    <cve>CVE-2023-37369</cve>
+    <cve>CVE-2023-38197</cve>
+    <cve>CVE-2024-36048</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go\-sql\-driver/mysql@.*$</packageUrl>
+    <cve>CVE-2017-15945</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang\-jwt/jwt/v4@.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang\-jwt/jwt/v5@.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang\-sql/civil@.*$</packageUrl>
+    <cve>CVE-2004-0455</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang\-sql/sqlexp@.*$</packageUrl>
+    <cve>CVE-2004-0455</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/google/go\-github/v39@.*$</packageUrl>
+    <cve>CVE-2012-2055</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc\-gcp\-go/grpcgcp@.*$</packageUrl>
+    <cve>CVE-2020-7768</cve>
+    <cve>CVE-2023-33953</cve>
+    <cve>CVE-2023-44487</cve>
+    <cve>CVE-2026-33186</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry\-operations\-go/detectors/gcp@.*$</packageUrl>
+    <cve>CVE-2026-24051</cve>
+    <cve>CVE-2026-39883</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgproto3/v2@.*$</packageUrl>
+    <cve>CVE-2026-32286</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgx/v4@.*$</packageUrl>
+    <cve>CVE-2026-33815</cve>
+    <cve>CVE-2026-33816</cve>
+    <cve>CVE-2026-41889</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jmespath/go\-jmespath@.*$</packageUrl>
+    <cve>CVE-2022-32511</cve>
+    <cve>CVE-2026-54133</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/matttproud/golang_protobuf_extensions@.*$</packageUrl>
+    <cve>CVE-2021-3121</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/minio/asm2plan9s@.*$</packageUrl>
+    <cve>CVE-2018-1000538</cve>
+    <cve>CVE-2020-11012</cve>
+    <cve>CVE-2021-21287</cve>
+    <cve>CVE-2021-43858</cve>
+    <cve>CVE-2023-28433</cve>
+    <cve>CVE-2023-28434</cve>
+    <cve>CVE-2026-33419</cve>
+    <cve>CVE-2026-34204</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/minio/c2goasm@.*$</packageUrl>
+    <cve>CVE-2018-1000538</cve>
+    <cve>CVE-2020-11012</cve>
+    <cve>CVE-2021-21287</cve>
+    <cve>CVE-2021-43858</cve>
+    <cve>CVE-2023-28433</cve>
+    <cve>CVE-2023-28434</cve>
+    <cve>CVE-2026-33419</cve>
+    <cve>CVE-2026-34204</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/neo4j/neo4j\-go\-driver@.*$</packageUrl>
+    <cve>CVE-2021-34371</cve>
+    <cve>CVE-2026-1497</cve>
+    <cve>CVE-2026-1524</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/sourcegraph/conc@.*$</packageUrl>
+    <cve>CVE-2022-23642</cve>
+    <cve>CVE-2022-29171</cve>
+    <cve>CVE-2022-41942</cve>
+    <cve>CVE-2022-41943</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/xanzy/go\-gitlab@.*$</packageUrl>
+    <cve>CVE-2017-0919</cve>
+    <cve>CVE-2017-0921</cve>
+    <cve>CVE-2017-12426</cve>
+    <cve>CVE-2018-14364</cve>
+    <cve>CVE-2018-14602</cve>
+    <cve>CVE-2018-14603</cve>
+    <cve>CVE-2018-15472</cve>
+    <cve>CVE-2018-17449</cve>
+    <cve>CVE-2018-17451</cve>
+    <cve>CVE-2018-17452</cve>
+    <cve>CVE-2018-17455</cve>
+    <cve>CVE-2018-19856</cve>
+    <cve>CVE-2018-20229</cve>
+    <cve>CVE-2018-8971</cve>
+    <cve>CVE-2019-10112</cve>
+    <cve>CVE-2019-10113</cve>
+    <cve>CVE-2019-10114</cve>
+    <cve>CVE-2019-10640</cve>
+    <cve>CVE-2019-13003</cve>
+    <cve>CVE-2019-15575</cve>
+    <cve>CVE-2019-15576</cve>
+    <cve>CVE-2019-15589</cve>
+    <cve>CVE-2019-15736</cve>
+    <cve>CVE-2019-5486</cve>
+    <cve>CVE-2019-6240</cve>
+    <cve>CVE-2019-6797</cve>
+    <cve>CVE-2019-9174</cve>
+    <cve>CVE-2019-9217</cve>
+    <cve>CVE-2019-9218</cve>
+    <cve>CVE-2019-9220</cve>
+    <cve>CVE-2019-9222</cve>
+    <cve>CVE-2019-9223</cve>
+    <cve>CVE-2019-9485</cve>
+    <cve>CVE-2020-10087</cve>
+    <cve>CVE-2020-10954</cve>
+    <cve>CVE-2020-11505</cve>
+    <cve>CVE-2020-13274</cve>
+    <cve>CVE-2020-13296</cve>
+    <cve>CVE-2020-13302</cve>
+    <cve>CVE-2020-13304</cve>
+    <cve>CVE-2020-13306</cve>
+    <cve>CVE-2020-13309</cve>
+    <cve>CVE-2020-13315</cve>
+    <cve>CVE-2020-13321</cve>
+    <cve>CVE-2020-13340</cve>
+    <cve>CVE-2020-7968</cve>
+    <cve>CVE-2021-22189</cve>
+    <cve>CVE-2021-39908</cve>
+    <cve>CVE-2021-39913</cve>
+    <cve>CVE-2021-39937</cve>
+    <cve>CVE-2022-2326</cve>
+    <cve>CVE-2022-2428</cve>
+    <cve>CVE-2022-2931</cve>
+    <cve>CVE-2022-3031</cve>
+    <cve>CVE-2022-3060</cve>
+    <cve>CVE-2022-3283</cve>
+    <cve>CVE-2022-3613</cve>
+    <cve>CVE-2022-4037</cve>
+    <cve>CVE-2022-4138</cve>
+    <cve>CVE-2023-0756</cve>
+    <cve>CVE-2023-3904</cve>
+    <cve>CVE-2023-3917</cve>
+    <cve>CVE-2023-5226</cve>
+    <cve>CVE-2024-45409</cve>
+    <cve>CVE-2025-10858</cve>
+    <cve>CVE-2025-1677</cve>
+    <cve>CVE-2025-21613</cve>
+    <cve>CVE-2025-21614</cve>
+    <cve>CVE-2025-4979</cve>
+    <cve>CVE-2026-129252</cve>
+    <cve>CVE-2026-14814</cve>
+    <cve>CVE-2026-41506</cve>
+    <cve>CVE-2026-45022</cve>
+    <cve>CVE-2026-45570</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/xen0n/gosmopolitan@.*$</packageUrl>
+    <cve>CVE-2011-1763</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.opentelemetry\.io/contrib/instrumentation/google\.golang\.org/grpc/otelgrpc@.*$</packageUrl>
+    <cve>CVE-2017-7860</cve>
+    <cve>CVE-2017-7861</cve>
+    <cve>CVE-2017-8359</cve>
+    <cve>CVE-2017-9431</cve>
+    <cve>CVE-2020-7768</cve>
+    <cve>CVE-2023-33953</cve>
+    <cve>CVE-2023-44487</cve>
+    <cve>CVE-2026-33186</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/file@.*$</packageUrl>
+    <cve>CVE-2007-1536</cve>
+    <cve>CVE-2014-9653</cve>
+    <cve>CVE-2019-18218</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse\-go@.*$</packageUrl>
+    <cve>CVE-2018-14671</cve>
+    <cve>CVE-2019-16535</cve>
+    <cve>CVE-2019-16536</cve>
+    <cve>CVE-2021-42387</cve>
+    <cve>CVE-2021-42388</cve>
+    <cve>CVE-2021-43304</cve>
+    <cve>CVE-2021-43305</cve>
+    <cve>CVE-2022-44010</cve>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse\-go\-linter@.*$</packageUrl>
+    <cve>CVE-2018-14671</cve>
+    <cve>CVE-2019-16535</cve>
+    <cve>CVE-2019-16536</cve>
+    <cve>CVE-2021-42387</cve>
+    <cve>CVE-2021-42388</cve>
+    <cve>CVE-2021-43304</cve>
+    <cve>CVE-2021-43305</cve>
+    <cve>CVE-2022-44010</cve>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane/envoy@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+    <cve>CVE-2026-26308</cve>
+    <cve>CVE-2026-26310</cve>
+    <cve>CVE-2026-26330</cve>
+    <cve>CVE-2026-47204</cve>
+    <cve>CVE-2026-47220</cve>
+    <cve>CVE-2026-47221</cve>
+    <cve>CVE-2026-47774</cve>
+    <cve>CVE-2026-48042</cve>
+    <cve>CVE-2026-48044</cve>
+    <cve>CVE-2026-48497</cve>
+    <cve>CVE-2026-48706</cve>
+    <cve>CVE-2026-48743</cve>
+    <cve>CVE-2026-73512</cve>
+    <cve>CVE-2026-73513</cve>
+    <cve>CVE-2026-73546</cve>
+    <cve>CVE-2026-73547</cve>
+    <cve>CVE-2026-73548</cve>
+    <cve>CVE-2026-73550</cve>
+    <cve>CVE-2026-73552</cve>
+    <cve>CVE-2026-73553</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Compiled in. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/goccy/go\-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mattn/go\-sqlite3@.*$</packageUrl>
+    <cve>CVE-2015-3414</cve>
+    <cve>CVE-2015-3415</cve>
+    <cve>CVE-2015-3416</cve>
+    <cve>CVE-2015-3717</cve>
+    <cve>CVE-2015-5895</cve>
+    <cve>CVE-2017-10989</cve>
+    <cve>CVE-2018-20346</cve>
+    <cve>CVE-2018-20505</cve>
+    <cve>CVE-2018-20506</cve>
+    <cve>CVE-2018-8740</cve>
+    <cve>CVE-2019-19646</cve>
+    <cve>CVE-2020-11655</cve>
+    <cve>CVE-2020-11656</cve>
+    <cve>CVE-2020-13630</cve>
+    <cve>CVE-2022-35737</cve>
+    <cve>CVE-2023-7104</cve>
+    <cve>CVE-2025-6965</cve>
+    <cve>CVE-2025-70873</cve>
+    <cve>CVE-2026-11824</cve>
+    <cve>CVE-2026-119373</cve>
+    <cve>CVE-2026-119374</cve>
+    <cve>CVE-2026-119379</cve>
+    <cve>CVE-2026-119586</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls\-observatory@.*$</packageUrl>
+    <cve>CVE-2002-0815</cve>
+    <cve>CVE-2002-2061</cve>
+    <cve>CVE-2003-0791</cve>
+    <cve>CVE-2004-0648</cve>
+    <cve>CVE-2004-0757</cve>
+    <cve>CVE-2004-0764</cve>
+    <cve>CVE-2004-0765</cve>
+    <cve>CVE-2005-0233</cve>
+    <cve>CVE-2005-1531</cve>
+    <cve>CVE-2005-3896</cve>
+    <cve>CVE-2007-1794</cve>
+    <cve>CVE-2007-4039</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/pb33f/go\-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
+    <cve>CVE-2015-3414</cve>
+    <cve>CVE-2015-3415</cve>
+    <cve>CVE-2015-3416</cve>
+    <cve>CVE-2015-3717</cve>
+    <cve>CVE-2015-5895</cve>
+    <cve>CVE-2017-10989</cve>
+    <cve>CVE-2018-20346</cve>
+    <cve>CVE-2018-20505</cve>
+    <cve>CVE-2018-20506</cve>
+    <cve>CVE-2018-8740</cve>
+    <cve>CVE-2019-19646</cve>
+    <cve>CVE-2020-11655</cve>
+    <cve>CVE-2020-11656</cve>
+    <cve>CVE-2020-13630</cve>
+    <cve>CVE-2022-35737</cve>
+    <cve>CVE-2023-7104</cve>
+    <cve>CVE-2025-6965</cve>
+    <cve>CVE-2025-70873</cve>
+    <cve>CVE-2026-11824</cve>
+    <cve>CVE-2026-119373</cve>
+    <cve>CVE-2026-119374</cve>
+    <cve>CVE-2026-119379</cve>
+    <cve>CVE-2026-119586</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2011-5254 affects the Connections plugin for WordPress. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/docker/go\-connections@.*$</packageUrl>
+    <cve>CVE-2011-5254</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane@.*$</packageUrl>
+    <cve>CVE-2026-27706</cve>
+    <cve>CVE-2026-30242</cve>
+    <cve>CVE-2026-30244</cve>
+    <cve>CVE-2026-39374</cve>
+    <cve>CVE-2026-46558</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go\-control\-plane/ratelimit@.*$</packageUrl>
+    <cve>CVE-2026-27706</cve>
+    <cve>CVE-2026-30242</cve>
+    <cve>CVE-2026-30244</cve>
+    <cve>CVE-2026-39374</cve>
+    <cve>CVE-2026-46558</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>In the module graph only: neither the code nor any test compiles it (go list -deps -test with every build tag). The analyzer lists go list -m all and matches by name. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v2@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v3@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Reached only by tests and test helpers. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/go\.yaml\.in/yaml/v4@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress until="2027-03-16Z">
+    <notes>False positive by name. CVE-2022-3064 affects gopkg.in/yaml.v2 before 2.2.4 (GHSA-6q6q-88xp-6f2r), a different module. Compiled in. Trivy and govulncheck report nothing for it. Owner: tender-service maintainers.</notes>
+    <packageUrl regex="true">^pkg:golang/gopkg\.in/yaml\.v3@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+</suppressions>

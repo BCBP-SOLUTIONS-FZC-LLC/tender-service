@@ -260,10 +260,12 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 	if verr != nil || terr != nil {
 		return sealing.Submission{}, "the object's metadata holds no key version or seal time"
 	}
+	sealVersion, tsaProfile := sealFacts(meta)
 	out := sealing.Submission{
 		ID: rec.SubmissionID, TenantID: tenantID, TenderID: rec.TenderID, Kind: kind, Channel: rec.Channel, SentAt: rec.SentAt, IssuedBy: rec.IssuerID,
 		Envelope: rec.Envelope, GroupID: rec.GroupID, CorrectsID: rec.Corrects, IncludedArtifactIDs: []uuid.UUID{}, SealedObjectKey: c.key,
-		SealedHash: meta[metaSealedHash], SealKeyVersion: version, SealedAt: sealedAt, Source: sealing.SourceManual,
+		SealedHash: meta[metaSealedHash], SealKeyVersion: version, SealVersion: sealVersion, TSAProfile: tsaProfile, SealedAt: sealedAt,
+		Source: sealing.SourceManual,
 	}
 	for _, a := range rec.Artifacts {
 		out.IncludedArtifactIDs = append(out.IncludedArtifactIDs, a.ID)

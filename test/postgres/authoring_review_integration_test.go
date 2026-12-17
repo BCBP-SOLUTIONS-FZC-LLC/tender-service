@@ -65,15 +65,42 @@ func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UU
 }
 
 func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, task portlc.Task, _ map[string]any, _ string) error {
+	return e.complete(caller.UserID, task)
+}
+
+// CompleteTaskAs is the internal route: it records the person it is given and no assignee is checked.
+func (e *fakeEngine) CompleteTaskAs(_ context.Context, completedBy identity.Identity, task portlc.Task, _ map[string]any, _ string) error {
+	if err := e.complete(completedBy.UserID, task); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.systemCompleted = append(e.systemCompleted, task.ID)
+	return nil
+}
+
+func (e *fakeEngine) complete(caller uuid.UUID, task portlc.Task) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.completeErr != nil {
+		// The engine refuses a completion with INVALID_TASK_STATE when the task has ended, so the task reads as ended by
+		// someone else unless the test says who completed it.
+		var refusal *portlc.EngineError
+		if errors.As(e.completeErr, &refusal) && refusal.Code == "INVALID_TASK_STATE" {
+			if e.completed == nil {
+				e.completed = map[uuid.UUID]uuid.UUID{}
+			}
+			if _, ended := e.completed[task.ID]; !ended {
+				e.completed[task.ID] = uuid.New()
+				e.steps = slices.DeleteFunc(e.steps, func(s portlc.Step) bool { return s.ID == task.ID })
+			}
+		}
 		return e.completeErr
 	}
 	if e.completed == nil {
 		e.completed = map[uuid.UUID]uuid.UUID{}
 	}
-	by := caller.UserID
+	by := caller
 	if e.completeAs != nil {
 		by = *e.completeAs
 	}
@@ -91,25 +118,35 @@ func (e *fakeEngine) DeferTask(_ context.Context, caller identity.Identity, task
 	}
 	e.deferred[task.ID] = caller.UserID
 	e.steps = e.afterDefer
+	e.moves++
 	return nil
 }
 
 func (e *fakeEngine) InstanceView(_ context.Context, _ identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	v := portlc.InstanceView{ID: instanceID, Status: "RUNNING", RecordVersion: 1}
+	v := portlc.InstanceView{ID: instanceID, Status: "RUNNING", RecordVersion: 1 + e.moves}
 	for _, s := range e.steps {
 		if s.InstanceID == instanceID {
 			v.LiveNodes = append(v.LiveNodes, s.NodeKey)
 		}
+	}
+	if e.arrives {
+		e.steps, e.arrives = e.arriving, false
 	}
 	return v, nil
 }
 
 func (e *fakeEngine) ForceBack(context.Context, identity.Identity, portlc.InstanceView, string) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.steps = e.afterForce
+	// The engine applies a force-back in steps: the first read after it shows no live node, the next the target.
+	e.steps, e.arriving, e.arrives = nil, e.afterForce, true
+	e.moves++
+	hook := e.onForceBack
+	e.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 

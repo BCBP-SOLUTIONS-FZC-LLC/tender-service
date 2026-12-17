@@ -231,6 +231,66 @@ func TestTenantSettingsSingleSeniorApprover(t *testing.T) {
 	assert.Equal(t, evidence.HashText("false"), entries[1]["value_sha256"])
 }
 
+func settingsCategories(entries ...[3]any) commercial.SettingsPatch {
+	list := make([]commercial.BidCostCategoryEntry, 0, len(entries))
+	for _, e := range entries {
+		key, label, active := e[0].(string), e[1].(string), e[2].(bool)
+		list = append(list, commercial.BidCostCategoryEntry{Key: &key, Label: &label, Active: &active})
+	}
+	return commercial.SettingsPatch{BidCostCategories: &list}
+}
+
+func TestTenantSettingsBidCostCategories(t *testing.T) {
+	e := newSettingsEnv(t)
+	set := func(version int64, p commercial.SettingsPatch) (commercial.Settings, error) {
+		return e.svc.Update(e.ctx, e.tenantAdmin, version, p)
+	}
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, got.BidCostCategories, "a tenant starts with none of its own")
+
+	got, err = set(1, settingsCategories([3]any{"legal", " Legal ", true}, [3]any{"audit_fees", "Audit fees", true}))
+	require.NoError(t, err)
+	assert.Equal(t, []commercial.BidCostCategory{{Key: "legal", Label: "Legal", Active: true}, {Key: "audit_fees", Label: "Audit fees", Active: true}}, got.BidCostCategories,
+		"the list keeps its order and the labels are trimmed")
+	assert.EqualValues(t, 2, got.RecordVersion)
+
+	same, err := set(2, settingsCategories([3]any{"legal", "Legal", true}, [3]any{"audit_fees", "Audit fees", true}))
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "an equal list changes nothing")
+	kept, err := set(2, commercial.SettingsPatch{})
+	require.NoError(t, err)
+	assert.Equal(t, got.BidCostCategories, kept.BidCostCategories, "an omitted list keeps the stored one")
+	assert.EqualValues(t, 2, kept.RecordVersion)
+
+	_, err = set(2, settingsCategories([3]any{"legal", "Legal", true}))
+	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a stored key may not be left out")
+	_, err = set(2, settingsCategories([3]any{"legal", "Legal", true}, [3]any{"audit_fees", "legal", true}))
+	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a label may not repeat")
+	_, err = set(2, settingsCategories([3]any{"legal", "Legal", true}, [3]any{"audit_fees", "Audit fees", true}, [3]any{"bonds", "Bonds", true}))
+	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a standard key is refused")
+	after, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, got.BidCostCategories, after.BidCostCategories, "the refusals changed nothing")
+
+	renamed, err := set(2, settingsCategories([3]any{"legal", "Law", false}, [3]any{"audit_fees", "Audit fees", true}))
+	require.NoError(t, err)
+	assert.False(t, renamed.BidCostCategories[0].Active, "a category is retired with active false")
+	assert.Equal(t, "Law", renamed.BidCostCategories[0].Label)
+
+	entries := e.changes(t)
+	require.Len(t, entries, 2, "one entry for each change, none for the refusals or the equal list")
+	assert.Equal(t, "bid_cost_categories", entries[0]["setting"])
+	assert.EqualValues(t, 2, entries[0]["record_version"])
+	assert.Equal(t, evidence.HashText(`[{"active":true,"key":"legal","label":"Legal"},{"active":true,"key":"audit_fees","label":"Audit fees"}]`), entries[0]["value_sha256"])
+	assert.EqualValues(t, 3, entries[1]["record_version"])
+
+	other := newSettingsEnv(t)
+	theirs, err := other.svc.Get(other.ctx, other.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, theirs.BidCostCategories, "another tenant's list is its own")
+}
+
 func TestTenantSettingsReturnablesHardStop(t *testing.T) {
 	e := newSettingsEnv(t)
 	set := func(version int64, on bool) (commercial.Settings, error) {

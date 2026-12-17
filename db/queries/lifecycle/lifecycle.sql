@@ -109,6 +109,15 @@ ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amo
 DELETE FROM bid_cost_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND category = sqlc.arg(category);
 
+-- name: GetTenantBidCostCategories :one
+-- The tenant's own bid cost categories for the Tender detail (LLD §5.2.1.1.3). A tenant with no settings row has none.
+SELECT bid_cost_categories FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: ShareTenantBidCostCategories :one
+-- The same list for the bid cost route, read under a share lock on the settings row so that a settings write that
+-- retires a category waits for the Tender's write and the other way round (LLD §7.1.2 step 6).
+SELECT bid_cost_categories FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id) FOR SHARE;
+
 -- name: MoveTender :one
 -- The move trigger checks the move against state_transition and sets held_from_state, state_changed_at and terminal_at.
 UPDATE tender SET state = sqlc.arg(to_state), contract_executed_on = COALESCE(sqlc.narg(contract_executed_on), contract_executed_on)

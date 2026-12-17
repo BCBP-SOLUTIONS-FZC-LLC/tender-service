@@ -257,6 +257,12 @@ groups:
           / sum by (domain, service, environment, dependency) (rate(platform_dependency_request_seconds_count{service="tender-service"}[10m]))
       - record: tender:dependency_calls:increase10m
         expr: sum by (domain, service, environment, dependency) (increase(platform_dependency_request_seconds_count{service="tender-service"}[10m]))
+      - record: tender:sealing_outage_error_ratio:rate10m
+        expr: |
+          sum by (domain, service, environment) (rate(platform_sealing_operations_total{service="tender-service",outcome="error",reason=~"key_service|key_unavailable|no_chain|augmenter_unavailable|revocation_unavailable|revocation_missing|timestamp_unreachable|timestamp_refused|timeout"}[10m]))
+          / sum by (domain, service, environment) (rate(platform_sealing_operations_total{service="tender-service"}[10m]))
+      - record: tender:sealing_calls:increase10m
+        expr: sum by (domain, service, environment) (increase(platform_sealing_operations_total{service="tender-service"}[10m]))
       - record: tender:approval_total_seconds:p99_30m
         expr: |
           histogram_quantile(0.99,
@@ -537,6 +543,24 @@ groups:
         annotations:
           summary: "More than half of the calls to the transit engine fail"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+      - alert: TenderSealingUnavailable
+        expr: |
+          tender:sealing_outage_error_ratio:rate10m > 0.5
+          and tender:sealing_calls:increase10m >= 10
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than half of the sealing calls (keys, timestamps, augmenter) fail with an outage reason"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
+      - alert: TenderSealingRefused
+        expr: |
+          sum by (domain, service, environment, reason) (increase(platform_sealing_operations_total{service="tender-service",outcome="error",reason=~"invalid_input|cert_expired|cert_untrusted|cert_revoked|timestamp_untrusted|augment_invalid|token_untrusted|signature_invalid"}[30m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The sealing library refused a call with {{ $labels.reason }}; a defect or a trust problem, not an outage"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
       - alert: TenderErasureKeyMissing
         expr: |
           sum by (domain, service, environment) (increase(tender_management_tender_service_decrypt_failures_total{service="tender-service",reason="key_missing"}[10m])) > 0

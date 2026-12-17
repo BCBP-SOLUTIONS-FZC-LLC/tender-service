@@ -23,10 +23,14 @@ type Workflow struct {
 
 // Node is a human task of a published workflow version. Tier is prepare, review, approve or
 // participation, or empty for a node that serves no tier (§16.2.2).
+//
+// Successors are the keys of the steps that follow on the forward flow, which can include an automatic step or a
+// receive step the node list does not carry.
 type Node struct {
 	Key          string
 	DepartmentID *uuid.UUID
 	Tier         string
+	Successors   []string
 }
 
 // WorkflowCatalog reads workflows from the Definition Service with the caller's identity (§16.2.2).

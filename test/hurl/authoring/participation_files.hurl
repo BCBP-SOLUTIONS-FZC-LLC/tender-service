@@ -144,6 +144,35 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "PARTICIPATION_QUESTION_NOT_FOUND"
 
+# The engine shows the participation step completed to the system caller once it
+# has taken the completion. The instance and its task carry the Stage id.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "participation {{stage}}",
+  "newScenarioState": "applied",
+  "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/tasks/{{stage}}/complete" },
+  "response": { "status": 202 }
+}
+HTTP 201
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "participation {{stage}}",
+  "requiredScenarioState": "applied",
+  "request": { "method": "GET", "urlPath": "/workflow-execution/api/v1/internal/tasks/{{stage}}" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "{{stage}}", "workflow_instance_id": "{{stage}}", "node_key": "Fin/Ask", "status": "COMPLETED", "record_version": 5, "due_at": null,
+      "assignments": [ { "user_id": "00000000-0000-4000-8000-00000000b103", "is_active": true, "completed_at": "2026-01-01T00:00:00Z" } ]
+    }
+  }
+}
+HTTP 201
+
 POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}/answer
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103

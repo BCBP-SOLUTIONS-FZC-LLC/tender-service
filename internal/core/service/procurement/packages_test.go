@@ -68,6 +68,9 @@ type pkRig struct {
 	findErr    error
 	updateErr  error
 	closeErr   error
+	planErr    error
+	loadErr    error
+	inserted   []portlc.ServicePlan
 }
 
 func newPkRig(t *testing.T) *pkRig {
@@ -215,6 +218,9 @@ func (x *pkTenders) Load(context.Context, identity.Identity, uuid.UUID, access.L
 	if err := x.r.step(); err != nil {
 		return lifecycle.Tender{}, err
 	}
+	if x.r.loadErr != nil {
+		return lifecycle.Tender{}, x.r.loadErr
+	}
 	return x.r.tender, nil
 }
 func (x *pkTenders) Lock(context.Context, uuid.UUID, uuid.UUID) (lifecycle.Tender, error) {
@@ -233,9 +239,13 @@ type pkStages struct {
 }
 
 func (s *pkStages) PlanService(context.Context, identity.Identity, lifecycle.Tender, portlc.ServiceStart) (portlc.ServicePlan, error) {
+	if s.r.planErr != nil {
+		return portlc.ServicePlan{}, s.r.planErr
+	}
 	return s.r.plan, s.r.step()
 }
-func (s *pkStages) InsertService(context.Context, identity.Identity, uuid.UUID, uuid.UUID, portlc.ServicePlan) error {
+func (s *pkStages) InsertService(_ context.Context, _ identity.Identity, _ uuid.UUID, _ uuid.UUID, p portlc.ServicePlan) error {
+	s.r.inserted = append(s.r.inserted, p)
 	s.r.stageStarts++
 	return s.r.step()
 }

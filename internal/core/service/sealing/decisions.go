@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -66,7 +67,7 @@ type DecisionDeps struct {
 	// Pricing is set in release phase 2; without it a price decision records no hand-off.
 	Pricing  portcomm.PricingReads
 	Starts   portlc.ServiceStages
-	Sealer   *Sealer
+	Sealer   portseal.RecordSealer
 	Crypto   port.Encrypter
 	Evidence port.EvidenceLog
 	Outbox   port.Outbox
@@ -236,6 +237,7 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 			if sealed {
 				rec.State, rec.CanonicalHash, rec.Seal, rec.SealKeyVersion = sealing.DecisionSealed, &seal.Hash, seal.Signature, &seal.KeyVersion
 				rec.TimestampToken, rec.SealedAt = seal.Token, &seal.SealedAt
+				rec.SealVersion, rec.TSAProfile = &seal.Version, &seal.TSAProfile
 			}
 			return s.commit(ctx, id, rec, dr)
 		},
@@ -247,7 +249,7 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 	if err == nil && !replayed {
 		s.sealedTrigger(ctx, got.Decision)
 	}
-	if err == nil && !replayed && s.completeStep(ctx, id, got.Decision) {
+	if err == nil && !replayed && s.completeStep(ctx, got.Decision) {
 		got, err = s.Get(ctx, id, tenderID, res.ID)
 	}
 	return got, replayed, err
@@ -649,7 +651,7 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.
 		}
 		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
 		slots = append(slots, slot)
-		c, err := sealing.Canonical(l)
+		c, err := platformseal.Canonical(l)
 		if err != nil {
 			return nil, nil, err
 		}

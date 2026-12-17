@@ -48,6 +48,9 @@ const OpKTIExtraction = "kti_extraction"
 // OpDecisionStep is the operation of a sealed decision whose workflow step could not be completed (§7.4.9 step 6).
 const OpDecisionStep = "decision_step_completion"
 
+// OpResponseReceive is the operation of a counterparty response whose outside answer to the workflow failed (§7.4.18 step 14).
+const OpResponseReceive = "response_receive_completion"
+
 // OpDocumentEncryption is the operation of a document version the encryption job gave up on (§7.2.19 step 9).
 const OpDocumentEncryption = "document_encryption"
 

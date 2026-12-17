@@ -39,6 +39,7 @@ wiremock_url=http://localhost:${BLACKBOX_WIREMOCK_PORT:-28089}
 tenant=$(uuid)
 other_tenant=$(uuid)
 steps_tenant=$(uuid)
+settings_tenant=$(uuid)
 admin_user=$(uuid)
 bd_user=$(uuid)
 eng_preparator=$(uuid)
@@ -71,6 +72,9 @@ xfcc_gateway=By=spiffe://tender/tender-service;URI=spiffe://gateway/envoy-gatewa
 xfcc_notification_router=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-router
 xfcc_notification_dispatcher=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-dispatcher
 EOF
+
+# shellcheck disable=SC2046
+bash scripts/blackbox.sh tenant $(sed -nE 's/^([a-z]+_)?tenant=//p' "$VARS")
 
 status=0
 for f in test/hurl/setup/*.hurl; do

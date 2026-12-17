@@ -218,6 +218,11 @@ func refusedDecisionStep(t *testing.T) (*decisionEnv, svcseal.Decision, portlc.S
 	_, err := decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, []string{"INVALID_TASK_STATE"}, stepFailures(t, e.tender))
+	// The step is open again, as when the cause of the refusal has been put right before the replay.
+	e.engine.mu.Lock()
+	delete(e.engine.completed, step.ID)
+	e.engine.steps = []portlc.Step{step}
+	e.engine.mu.Unlock()
 	return e, d, step
 }
 

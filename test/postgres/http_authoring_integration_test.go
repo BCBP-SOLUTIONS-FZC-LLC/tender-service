@@ -58,7 +58,7 @@ func newAuthHTTP(t *testing.T) *authHTTP {
 	require.NoError(t, err)
 	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
 		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
-	plan := []portlc.Node{{Key: "Eng/Prep"}, {Key: "Eng/Review"}, {Key: "Ops/Next"}}
+	plan := []portlc.Node{{Key: "Eng/Prep", Successors: []string{"Eng/Review"}}, {Key: "Eng/Review", Successors: []string{"Ops/Next"}}, {Key: "Ops/Next"}}
 	e.svc = svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Catalog: planCatalog{nodes: plan}, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"),

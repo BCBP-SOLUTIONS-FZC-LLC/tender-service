@@ -9,6 +9,7 @@
     "kind",
     "received_at",
     "recorded_by_user_id",
+    "recipients",
     "occurred_at"
   ],
   "additionalProperties": true,

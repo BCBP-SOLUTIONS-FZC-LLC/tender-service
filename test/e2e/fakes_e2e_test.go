@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -62,6 +63,9 @@ type e2eTenantFake struct {
 
 // e2eNode is one node of a fake workflow version and the people its task goes to.
 type e2eNode struct {
+	// Wait makes the node a receive node: it opens no task and shows only in the instance's current_node_keys, and the
+	// internal node completion ends it.
+	Wait    bool
 	Key     string
 	Dept    uuid.UUID
 	Level   string
@@ -82,6 +86,8 @@ type e2eInstance struct {
 	next                                   int
 	tasks                                  []*e2eTask
 	signals                                []string
+	// waiting is the receive node the instance holds.
+	waiting string
 }
 
 type e2eTask struct {
@@ -90,6 +96,11 @@ type e2eTask struct {
 	status       string
 	rv           int
 	holders      []uuid.UUID
+	// pending is a completion the engine accepted with 202 and has not applied; it applies at the second read after the
+	// 202, as the engine does some hundred milliseconds later. polled counts the reads since.
+	pending   bool
+	pendingBy uuid.UUID
+	polled    bool
 }
 
 func e2eStartFakes() (*e2eFakes, error) {
@@ -108,7 +119,7 @@ func e2eStartFakes() (*e2eFakes, error) {
 		"WORKFLOW_EXECUTION": f.engineRoutes, "WORKFLOW_DEFINITION": f.definitionRoutes, "TENDER_ACL": f.aclRoutes,
 		"CATALOG": f.catalogRoutes, "ORG_MEMBERSHIP": f.orgRoutes, "USER_PROFILE": f.profileRoutes, "TOKEN_SERVICE": f.tokenRoutes,
 		"ENTITLEMENTS": f.entitlementRoutes, "LLM_GENERATION": f.generationRoutes, "INGESTION": f.ingestionRoutes,
-		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": func(*http.ServeMux) {},
+		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": f.auditLogRoutes,
 		"COMPANY_RECORDS": func(*http.ServeMux) {}, "TENDER_REPORTING": func(*http.ServeMux) {},
 	}
 	for _, name := range e2ePeers {
@@ -311,18 +322,27 @@ func (in *e2eInstance) open(f *e2eFakes) {
 	}
 	n := in.plan[in.next]
 	in.next++
+	if n.Wait {
+		in.waiting = n.Key
+		in.rv++
+		return
+	}
 	task := &e2eTask{id: uuid.New(), instance: in.id, node: n.Key, status: "READY", rv: 1, holders: slices.Clone(n.Holders)}
 	in.tasks = append(in.tasks, task)
 	f.tasks[task.id] = task
 	in.rv++
 }
 
+// live are the nodes of the open tasks and the receive node the instance holds, which has no task.
 func (in *e2eInstance) live() []string {
 	var out []string
 	for _, t := range in.tasks {
 		if t.status == "READY" {
 			out = append(out, t.node)
 		}
+	}
+	if in.waiting != "" {
+		out = append(out, in.waiting)
 	}
 	return out
 }
@@ -349,6 +369,28 @@ func (in *e2eInstance) json() map[string]any {
 		"record_version": in.rv, "current_node_keys": in.live(), "tasks": tasks}
 }
 
+// settle applies the completions the engine accepted: the first read after the 202 shows the old state and the second
+// shows the applied one, so a service that reads back once at once sees the task open.
+func (f *e2eFakes) settle(instance uuid.UUID) {
+	in := f.instances[instance]
+	if in == nil {
+		return
+	}
+	for _, t := range in.tasks {
+		switch {
+		case !t.pending:
+		case !t.polled:
+			t.polled = true
+		default:
+			t.pending, t.polled = false, false
+			if t.pendingBy != uuid.Nil {
+				t.holders = []uuid.UUID{t.pendingBy}
+			}
+			f.complete(t)
+		}
+	}
+}
+
 // complete closes a task and opens the next node, as a sequential workflow does.
 func (f *e2eFakes) complete(task *e2eTask) {
 	task.status = "COMPLETED"
@@ -361,6 +403,10 @@ func (f *e2eFakes) complete(task *e2eTask) {
 func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/instances", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
 		body := e2eDecode(r)
+		if body["subject_type"] != "tender" {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
 		version, _ := uuid.Parse(body["workflow_version_id"].(string))
 		subject, _ := uuid.Parse(body["subject_id"].(string))
 		business, _ := uuid.Parse(body["business_key"].(string))
@@ -392,6 +438,9 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 			if in == nil || in.tenant != tf.id {
 				e2eWrite(w, http.StatusNotFound, map[string]any{"errorCode": "INSTANCE_NOT_FOUND"})
 				return
+			}
+			if r.Method == http.MethodGet {
+				f.settle(in.id)
 			}
 			h(w, r, in)
 		})
@@ -438,10 +487,28 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 				e2eWrite(w, http.StatusNotFound, map[string]any{"errorCode": "TASK_NOT_FOUND"})
 				return
 			}
+			if r.Method == http.MethodGet {
+				f.settle(t.instance)
+			}
 			h(w, r, t)
 		})
 	}
-	mux.HandleFunc("GET /api/v1/tasks/{id}", task(func(w http.ResponseWriter, _ *http.Request, t *e2eTask) {
+	// The public task read admits a caller with a role or an assignment at the task, as the engine does: a person with no
+	// role who is not assigned, and the system caller, are refused.
+	mux.HandleFunc("GET /api/v1/tasks/{id}", task(func(w http.ResponseWriter, r *http.Request, t *e2eTask) {
+		user := r.Header.Get("x-user-id")
+		assigned := slices.ContainsFunc(t.holders, func(h uuid.UUID) bool { return h.String() == user })
+		if user == "iam-system" || (!assigned && strings.TrimSpace(r.Header.Get("x-tenant-roles")) == "") {
+			e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN"})
+			return
+		}
+		e2eWrite(w, http.StatusOK, t.json())
+	}))
+	mux.HandleFunc("GET /api/v1/internal/tasks/{id}", task(func(w http.ResponseWriter, r *http.Request, t *e2eTask) {
+		if r.Header.Get("x-user-id") != "iam-system" || r.URL.Query().Get("tenant_id") == "" {
+			e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN"})
+			return
+		}
 		e2eWrite(w, http.StatusOK, t.json())
 	}))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", task(func(w http.ResponseWriter, _ *http.Request, t *e2eTask) {
@@ -449,10 +516,35 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 			e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "INVALID_TASK_STATE"})
 			return
 		}
-		f.complete(t)
+		t.pending = true
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	mux.HandleFunc("POST /api/v1/instances/{id}/nodes/{node}/complete", instance(func(w http.ResponseWriter, r *http.Request, in *e2eInstance) {
+	// The internal completions admit only the system caller, and name the tenant in the body.
+	mux.HandleFunc("POST /api/v1/internal/tasks/{id}/complete", task(func(w http.ResponseWriter, r *http.Request, t *e2eTask) {
+		body := e2eDecode(r)
+		by, err := uuid.Parse(fmt.Sprint(body["completed_by_user_id"]))
+		if r.Header.Get("x-user-id") != "iam-system" || err != nil || body["tenant_id"] == nil {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
+		if t.status != "READY" {
+			e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "INVALID_TASK_STATE"})
+			return
+		}
+		t.pending, t.pendingBy = true, by
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	mux.HandleFunc("POST /api/v1/internal/instances/{id}/nodes/{node}/complete", instance(func(w http.ResponseWriter, r *http.Request, in *e2eInstance) {
+		if r.Header.Get("x-user-id") != "iam-system" || e2eDecode(r)["tenant_id"] == nil {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
+		if in.waiting != "" && in.waiting == r.PathValue("node") {
+			in.waiting = ""
+			in.open(f)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		for _, t := range in.tasks {
 			if t.node == r.PathValue("node") && t.status == "READY" {
 				f.complete(t)
@@ -460,7 +552,7 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 				return
 			}
 		}
-		e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "NODE_ALREADY_RESOLVED"})
+		e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "NOT_WAITING"})
 	}))
 	// The engine refuses the system caller on the public task list and admits only it on the internal one.
 	mux.HandleFunc("GET /api/v1/tasks", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
@@ -484,6 +576,9 @@ func (f *e2eFakes) listTasks(w http.ResponseWriter, r *http.Request, tf *e2eTena
 	q := r.URL.Query()
 	items := []map[string]any{}
 	for _, in := range f.instances {
+		if in.tenant == tf.id {
+			f.settle(in.id)
+		}
 		if in.tenant != tf.id || (q.Get("instance_id") != "" && in.id.String() != q.Get("instance_id")) {
 			continue
 		}
@@ -522,7 +617,11 @@ func (f *e2eFakes) definitionRoutes(mux *http.ServeMux) {
 			if n.Dept != uuid.Nil {
 				dept["iam_department_id"] = n.Dept
 			}
-			nodes[i] = map[string]any{"node_key": n.Key, "role_level": n.Level, "department": dept, "extras": map[string]any{"tier": n.Tier}}
+			successors := []string{}
+			if i+1 < len(wf.nodes) {
+				successors = append(successors, wf.nodes[i+1].Key)
+			}
+			nodes[i] = map[string]any{"node_key": n.Key, "role_level": n.Level, "department": dept, "extras": map[string]any{"tier": n.Tier}, "successors": successors}
 		}
 		e2eWrite(w, http.StatusOK, map[string]any{"nodes": nodes})
 	}))
@@ -575,6 +674,13 @@ func (f *e2eFakes) orgRoutes(mux *http.ServeMux) {
 				{"department_id": e2eFinDept, "name": "Finance", "is_active": true},
 			}})
 		}))
+}
+
+// auditLogRoutes answers the restore reconciliation's tenant entry read with no entries, for every tenant.
+func (f *e2eFakes) auditLogRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/internal/audit/events", func(w http.ResponseWriter, _ *http.Request) {
+		e2eWrite(w, http.StatusOK, map[string]any{"events": []any{}, "next_cursor": nil})
+	})
 }
 
 func (f *e2eFakes) profileRoutes(mux *http.ServeMux) {

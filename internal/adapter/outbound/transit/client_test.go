@@ -399,3 +399,53 @@ func TestDataKeyFailures(t *testing.T) {
 	_, err = c.UnwrapDataKey(ctx, id, "t", id, "vault:v1:x")
 	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
 }
+
+func TestKubernetesLoginExchangesTheServiceAccountToken(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/auth/kubernetes/login" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		_, _ = w.Write([]byte(`{"auth":{"client_token":"k8s-token","lease_duration":3600}}`))
+	}))
+	defer srv.Close()
+	jwt := filepath.Join(t.TempDir(), "jwt")
+	require.NoError(t, os.WriteFile(jwt, []byte("service-account-jwt\n"), 0o600))
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", AuthRole: "tender-service", Timeout: time.Second})
+	c.saToken = jwt
+
+	token, ttl, err := c.kubernetesLogin(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "k8s-token", token)
+	assert.Equal(t, time.Hour, ttl)
+	assert.Equal(t, map[string]string{"role": "tender-service", "jwt": "service-account-jwt"}, got)
+}
+
+func TestKubernetesLoginFailures(t *testing.T) {
+	refuse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer refuse.Close()
+	jwt := filepath.Join(t.TempDir(), "jwt")
+	require.NoError(t, os.WriteFile(jwt, []byte("jwt"), 0o600))
+
+	c := New(peer.New("transit", refuse.URL, nil), Config{Mount: "transit", Timeout: time.Second})
+	c.saToken = filepath.Join(t.TempDir(), "absent")
+	_, _, err := c.kubernetesLogin(context.Background())
+	assert.ErrorContains(t, err, "read service account token")
+
+	c.saToken = jwt
+	_, _, err = c.kubernetesLogin(context.Background())
+	assert.ErrorContains(t, err, "transit login")
+	_, err = c.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "a refused login is an unavailable key service")
+}
+
+func TestWrapDataKeyFailsWhenTheEncryptFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+	_, _, err := c.WrapDataKey(context.Background(), uuid.New(), "t", uuid.New(), []byte("key"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+}

@@ -11,6 +11,7 @@ const JOB_LABELS = [
   ["validate-quality", "Quality gate (lint, guards, sqlc, alerts, Helm, design sync)"],
   ["build-image", "Dockerfile lint and image build (cache)"],
   ["trivy", "Trivy CVE scan"],
+  ["validate-dependencies", "OWASP Dependency-Check"],
   ["push", "Push, sign and attest (main only)"],
 ];
 

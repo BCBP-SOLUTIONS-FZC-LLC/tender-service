@@ -43,14 +43,17 @@ func (p *Proposals) RunOnce(ctx context.Context) (int, error) {
 	published, failed := 0, 0
 	each := func(key portlc.TenderKey, kind string, do func() (bool, error)) {
 		ok, err := do()
-		if err != nil {
+		switch {
+		case err != nil:
 			failed++
+			port.ItemResult(ctx, port.ItemRetry)
 			p.log.Error("deadline proposal failed", map[string]any{
 				"cronjob": deadlineDailyJob, "kind": kind, "tenant_id": key.TenantID.String(), "tender_id": key.TenderID.String(), "error": err.Error(),
 			})
-		}
-		if ok {
+		case ok:
 			published++
+		default:
+			port.ItemResult(ctx, port.ItemSkipped)
 		}
 	}
 

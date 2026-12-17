@@ -62,6 +62,38 @@ func (a *Authoring) instance(ctx context.Context, id identity.Identity, d author
 	return v, nil
 }
 
+// movedView reads the instance until arrived holds of it: the engine answers a force-back, a deferral or a profile
+// move's force-back 202 and applies it in steps, so a read between the steps shows the old nodes, or none, and the
+// version another branch of a parallel Stage raised (§16.2.1). At the bound an instance that changed in no way answers
+// WORKFLOW_ENGINE_UNAVAILABLE and the retry with the same key repeats the read (§7.3.1 rule 9); one that changed without
+// the arrival goes on with the last read, which the caller answers as misaligned. A repeat after the lease reads until
+// the arrival as well, since the earlier attempt's signal may have been applied meanwhile; before is the instance as read
+// before the signal, and a zero record version in it compares the nodes only.
+func (a *Authoring) movedView(ctx context.Context, id identity.Identity, instanceID uuid.UUID, before portlc.InstanceView, arrived func(portlc.InstanceView) bool, repeat bool) (portlc.InstanceView, error) {
+	var after portlc.InstanceView
+	changed := false
+	got, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+		var err error
+		after, err = a.d.Steps.InstanceView(ctx, id, instanceID)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || before.RecordVersion != 0 && after.RecordVersion != before.RecordVersion || !sameNodes(after.LiveNodes, before.LiveNodes)
+		return arrived(after), nil
+	})
+	if err != nil {
+		return after, stepError(err)
+	}
+	if !got && !changed && !repeat {
+		return after, errcode.New(errcode.WorkflowEngineUnavailable, "the engine has not moved the instance")
+	}
+	return after, nil
+}
+
+func sameNodes(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
 // liveTier is the highest tier of the Deliverable whose node is live, or 0.
 func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.Nodes.HeldTier(live) }
 
@@ -89,6 +121,10 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 	if err != nil {
 		return Forced{}, false, err
 	}
+	seen, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
+	if err != nil {
+		return Forced{}, false, err
+	}
 	entryID := a.newID()
 	text, err := write.EntryText(ctx, a.d.Crypto, id, entryID, map[string]string{"reason": reason})
 	if err != nil {
@@ -111,9 +147,13 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 					return stepError(err)
 				}
 			}
-			after, err := a.d.Steps.InstanceView(ctx, id, view.ID)
+			was := liveTier(d, view.LiveNodes)
+			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
+				now := liveTier(d, v.LiveNodes)
+				return now != 0 && (repeat || now != was)
+			}, repeat)
 			if err != nil {
-				return stepError(err)
+				return err
 			}
 			held = liveTier(d, after.LiveNodes)
 			return nil
@@ -127,7 +167,7 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 				return a.misaligned(ctx, id, d, held)
 			}
 			var err error
-			out, err = a.align(ctx, id, d, recordVersion, held, kind, entryID, text)
+			out, err = a.align(ctx, id, d, recordVersion, held, kind, entryID, text, seen)
 			var m *misalignedError
 			if errors.As(err, &m) {
 				return a.misaligned(ctx, id, m.locked, held)
@@ -190,9 +230,12 @@ func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tend
 }
 
 // align moves the Deliverable to the state of the held step and each Section to the tier below it, voids a rendered
-// artifact and appends ReviewForced with DeliverableMoved (§7.3.12 steps 6 to 8).
+// artifact and appends ReviewForced with DeliverableMoved (§7.3.12 steps 6 to 8). The engine's event for the same move can
+// commit first and has then moved the Deliverable and its Sections; a request whose Deliverable differs from the one it
+// read only by standing in the derived state skips the moves that are done, appends its own ReviewForced and answers the
+// moves computed from the Sections it read before the call, seen (§7.3.12 steps 6 and 9).
 func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, held authoring.Tier,
-	kind string, entryID uuid.UUID, text *evidence.Text,
+	kind string, entryID uuid.UUID, text *evidence.Text, seen []authoring.Section,
 ) (Forced, error) {
 	actor := person(id)
 	if id.UserID == uuid.Nil {
@@ -205,27 +248,38 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	if err != nil {
 		return Forced{}, err
 	}
-	if kind != KindEngineInitiated && locked.RecordVersion != recordVersion {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
-	}
 	to := authoring.LandingState(held)
-	if !authoring.LegalLanding(locked.State, to) {
+	raced := false
+	if kind != KindEngineInitiated && locked.RecordVersion != recordVersion {
+		if seen == nil || locked.State != to || d.State == to {
+			return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
+		}
+		raced = true
+	}
+	if !raced && !authoring.LegalLanding(locked.State, to) {
 		return Forced{}, errcode.Wrap(errcode.DeliverableStepMisaligned, "", &misalignedError{locked: locked})
 	}
-	sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
-	if err != nil {
-		return Forced{}, err
-	}
-	moves := authoring.AlignSections(sections, held)
-	if err := a.applyMoves(ctx, sections, moves); err != nil {
-		return Forced{}, err
+	from := locked.State
+	var moves []authoring.SectionMove
+	if raced {
+		from = d.State
+		moves = authoring.AlignSections(seen, held)
+	} else {
+		sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
+		if err != nil {
+			return Forced{}, err
+		}
+		moves = authoring.AlignSections(sections, held)
+		if err := a.applyMoves(ctx, sections, moves); err != nil {
+			return Forced{}, err
+		}
 	}
 	voidedID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, kind, actor, id.RequestID)
 	if err != nil {
 		return Forced{}, err
 	}
 	payload := map[string]any{
-		"deliverable_id": d.ID, "kind": kind, "from_state": string(locked.State), "to_state": string(to), "moves": moveFacts(moves),
+		"deliverable_id": d.ID, "kind": kind, "from_state": string(from), "to_state": string(to), "moves": moveFacts(moves),
 	}
 	if text != nil {
 		payload["reason_hash"] = text.SHA256
@@ -239,6 +293,9 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	cause := authoring.CauseForcedBack
 	if kind == KindReopen {
 		cause = authoring.CauseReopened
+	}
+	if raced {
+		return Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}, nil
 	}
 	after, err := a.moveDeliverable(ctx, id, locked, to, cause, sectionIDs(moves))
 	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}, err
@@ -305,7 +362,7 @@ func (a *Authoring) AlignFromEngine(ctx context.Context, tenantID, tenderID, sta
 		if held == 0 || !authoring.LegalLanding(d.State, authoring.LandingState(held)) {
 			continue
 		}
-		if _, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil); err != nil && !errors.Is(err, authoring.ErrNotFound) {
+		if _, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil, nil); err != nil && !errors.Is(err, authoring.ErrNotFound) {
 			return err
 		}
 	}
@@ -358,7 +415,7 @@ func (a *Authoring) alignOne(ctx context.Context, ref portauth.Ref) (bool, error
 	}
 	id := identity.Identity{TenantID: ref.TenantID, RequestID: alignmentJob}
 	err = a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
-		_, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil)
+		_, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil, nil)
 		return err
 	})
 	return err == nil, err

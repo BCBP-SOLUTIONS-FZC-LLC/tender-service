@@ -6,18 +6,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/google/uuid"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/entitlements"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -188,6 +192,206 @@ func TestConsumersSampleQueueAndDeadLetterDepth(t *testing.T) {
 	dead, _ := gaugeValue(t, reg, "platform_dlq_depth", "wf-q")
 	assert.InDelta(t, 3, depth, 0)
 	assert.InDelta(t, 2, dead, 0)
+}
+
+// glueStub answers the Glue JSON protocol's GetSchemaByDefinition for the registry. A schema in missing is answered with
+// EntityNotFoundException, and one in pending with a PENDING version; every other schema gets its own AVAILABLE version.
+type glueStub struct {
+	missing, pending map[string]bool
+	mu               sync.Mutex
+	asked            []string
+	ids              map[string]string
+}
+
+func newGlueStub(t *testing.T, missing, pending map[string]bool) *glueStub {
+	t.Helper()
+	s := &glueStub{missing: missing, pending: pending, ids: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_GLUE", srv.URL)
+	return s
+}
+
+func (s *glueStub) serve(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SchemaId struct{ RegistryName, SchemaName string }
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := in.SchemaId.SchemaName
+	s.asked = append(s.asked, in.SchemaId.RegistryName+"/"+name)
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	if s.missing[name] {
+		w.Header().Set("X-Amzn-Errortype", "EntityNotFoundException")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"__type":"EntityNotFoundException","Message":"Schema version is not found"}`))
+		return
+	}
+	if s.ids[name] == "" {
+		s.ids[name] = uuid.NewString()
+	}
+	status := "AVAILABLE"
+	if s.pending[name] {
+		status = "PENDING"
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"SchemaVersionId": s.ids[name], "Status": status, "DataFormat": "JSON"})
+}
+
+func publishConfig(registry string) *config.Config {
+	return &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events:  config.Events{SchemaRegistryName: registry},
+	}
+}
+
+func TestPublishCodecFramesEveryProducedEventWithItsRegistryVersion(t *testing.T) {
+	stub := newGlueStub(t, nil, nil)
+	produced, err := apispec.Produced()
+	require.NoError(t, err)
+
+	codec, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	require.NoError(t, err)
+	assert.Len(t, stub.asked, len(produced), "one lookup per produced event type")
+	for _, asked := range stub.asked {
+		assert.True(t, strings.HasPrefix(asked, "tender-events/"), asked)
+	}
+	framed, schemaID, err := codec.Encode(t.Context(), "TenderActivated", json.RawMessage(`{"a":1}`))
+	require.NoError(t, err)
+	assert.Equal(t, stub.ids["TenderActivated"], schemaID, "dataschema names the version of the schema")
+	assert.Equal(t, byte(0x03), framed[0])
+	assert.JSONEq(t, `{"a":1}`, string(framed[18:]))
+}
+
+func TestPublishCodecStopsTheWorkerNamingTheTypeNotRegistered(t *testing.T) {
+	newGlueStub(t, map[string]bool{"TenderActivated": true}, nil)
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, `"TenderActivated"`)
+}
+
+func TestPublishCodecStopsTheWorkerForAVersionNotYetAvailable(t *testing.T) {
+	newGlueStub(t, nil, map[string]bool{"TenderHeld": true})
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, `"TenderHeld"`)
+	assert.ErrorContains(t, err, "PENDING")
+}
+
+func TestPublishCodecStopsTheWorkerWhenTheRegistryIsUnreachable(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_GLUE", "http://127.0.0.1:1")
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, "tender-events")
+}
+
+func TestPublishCodecRefusesAnEmptyRegistryName(t *testing.T) {
+	stub := newGlueStub(t, nil, nil)
+
+	_, err := publishCodec(t.Context(), publishConfig(""))
+
+	assert.ErrorContains(t, err, "Registry is required")
+	assert.Empty(t, stub.asked, "an empty name never falls back to plain JSON (§17.1.3 rule 6)")
+}
+
+func TestRelayStopsBeforeBuildingThePublisherWhenAnEventTypeIsNotRegistered(t *testing.T) {
+	newGlueStub(t, map[string]bool{"TenderActivated": true}, nil)
+	cfg := publishConfig("tender-events")
+	cfg.Events.TopicARN = "arn:aws:sns:ap-south-1:123456789012:tender-events"
+
+	_, err := relay(t.Context(), cfg, nil, nopLog{})
+
+	assert.ErrorContains(t, err, `"TenderActivated"`)
+}
+
+func TestRelayNamesThePublisherThatCannotBeBuilt(t *testing.T) {
+	newGlueStub(t, nil, nil)
+
+	_, err := relay(t.Context(), publishConfig("tender-events"), nil, nopLog{})
+
+	assert.ErrorContains(t, err, "outbox publisher", "a relay with no topic does not start")
+}
+
+func TestConsumersNameTheQueueThatCannotBeBuilt(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	cfg := &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events: config.Events{
+			Queues: map[string]string{"QUEUE_URL_WF_WORKFLOW": ""}, VisibilityTimeout: time.Minute, MaxReceiveCount: 3,
+		},
+	}
+	build := func() ([]func(context.Context) error, error) {
+		return consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	}
+
+	runs, err := build()
+	require.ErrorContains(t, err, "wf_workflow consumer")
+	assert.Empty(t, runs)
+
+	// The SDK refuses its settings, so the dead-letter publisher, built first, fails.
+	t.Setenv("AWS_MAX_ATTEMPTS", "many")
+	runs, err = build()
+	require.ErrorContains(t, err, "wf_workflow dead-letter publisher")
+	assert.Empty(t, runs)
+}
+
+func TestEventDeliveryRunsNothingWhenOnePartCannotBeBuilt(t *testing.T) {
+	newGlueStub(t, nil, nil)
+	cfg := publishConfig("tender-events")
+	cfg.Events.Queues = map[string]string{"QUEUE_URL_WF_WORKFLOW": ""}
+	cfg.Events.VisibilityTimeout, cfg.Events.MaxReceiveCount, cfg.Events.OutboxPollInterval, cfg.Events.OutboxMaxAttempts = time.Minute, 3, time.Second, 5
+	deliver := func(inbox, relay *pgcommon.Pool) ([]func(context.Context) error, error) {
+		return eventDelivery(t.Context(), cfg, inbox, relay, nil, moduleHandlers{}, port.NopMetrics{}, nopLog{})
+	}
+
+	runs, err := deliver(&pgcommon.Pool{}, &pgcommon.Pool{})
+	require.ErrorContains(t, err, "outbox publisher")
+	assert.Empty(t, runs, "the relay")
+
+	cfg.Events.TopicARN = "arn:aws:sns:ap-south-1:123456789012:tender-events"
+	runs, err = deliver(nil, &pgcommon.Pool{})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "outbox publisher")
+	assert.Empty(t, runs, "the inbox")
+
+	runs, err = deliver(&pgcommon.Pool{}, &pgcommon.Pool{})
+	require.ErrorContains(t, err, "wf_workflow consumer")
+	assert.Empty(t, runs, "a consumer")
+}
+
+func TestModuleHandlersFollowTheBuiltInOfTheSameEvent(t *testing.T) {
+	tenant := uuid.New()
+	named := func(key string) consumer.Handler {
+		return consumer.Handler{Apply: func(context.Context, consumer.Event, any) ([]string, error) { return []string{key}, nil }}
+	}
+	got := handlers(moduleHandlers{
+		"membership":  {"TenantStateChanged": {named("first"), named("second")}, "MembershipRevoked": {named("revoked")}},
+		"wf_workflow": {"WorkflowInstanceCompleted": {named("ended")}},
+	})
+	keys := func(queue, event string) []string {
+		var out []string
+		for _, h := range got[queue][event] {
+			k, err := h.Apply(t.Context(), consumer.Event{Type: event, TenantID: tenant}, nil)
+			require.NoError(t, err)
+			out = append(out, k...)
+		}
+		return out
+	}
+
+	assert.Equal(t, []string{entitlements.Key(tenant), "first", "second"}, keys("membership", "TenantStateChanged"))
+	assert.Equal(t, []string{"revoked"}, keys("membership", "MembershipRevoked"))
+	assert.Equal(t, []string{"ended"}, keys("wf_workflow", "WorkflowInstanceCompleted"), "a queue with no built-in gets its own map")
+	assert.Equal(t, []string{entitlements.Key(tenant)}, keys("entitlements", "TenantEntitlementsChanged"), "the other built-ins stay")
 }
 
 func TestServiceAccountRegisteredDeletesTheCachedPrincipal(t *testing.T) {

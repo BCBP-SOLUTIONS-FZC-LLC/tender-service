@@ -114,6 +114,8 @@ type Submission struct {
 	SealedObjectKey        string
 	SealedHash             string
 	SealKeyVersion         int
+	SealVersion            int
+	TSAProfile             string
 	SealedAt               time.Time
 	Source                 string
 	Corrected              bool

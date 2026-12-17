@@ -1,7 +1,14 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,15 +28,10 @@ func apiEnv() map[string]string {
 		"AWS_REGION":                     "eu-west-1",
 		"DOCUMENT_BUCKET":                "docs",
 		"ARTIFACT_BUCKET":                "artifacts",
-		"INTAKE_STAGING_BUCKET":          "intake",
 		"OBJECT_STORE_SIGNATURE_HOST":    "sig.example",
 		"OPENBAO_ADDR":                   "http://openbao:8200",
 		"TRANSIT_MOUNT":                  "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE":   "tender-erasure-{tenant}",
-		"TRANSIT_SEALING_KEY_TEMPLATE":   "tender-sealing-{tenant}",
-		"TSA_URL":                        "http://tsa",
-		"SEALING_CHAIN_PATH_TEMPLATE":    "secret/data/tender-sealing/{tenant_id}",
-		"TSA_TRUST_BUNDLE_FILE":          "/secrets/tsa",
 		"CALLER_GATEWAY":                 "gateway/gw",
 		"CALLER_DELEGATION":              "iam/delegation",
 		"CALLER_NOTIFICATION_ROUTER":     "notify/router",
@@ -94,7 +96,7 @@ func TestLoadNamesEveryMissingVariable(t *testing.T) {
 	_, err := Load(API, MapSource(map[string]string{}))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalid))
-	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TSA_URL", "SEALING_CHAIN_PATH_TEMPLATE", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
+	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TRANSIT_ERASURE_KEY_TEMPLATE", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
 		assert.Contains(t, err.Error(), name)
 	}
 }
@@ -192,9 +194,13 @@ func TestLoadRefusals(t *testing.T) {
 		"bad duration":        {map[string]string{"REQUEST_DEADLINE": "soon"}, "REQUEST_DEADLINE"},
 		"negative duration":   {map[string]string{"CACHE_TIMEOUT": "-1s"}, "CACHE_TIMEOUT"},
 		"bad integer":         {map[string]string{"DB_MAX_CONNS": "many"}, "DB_MAX_CONNS"},
+		"negative integer":    {map[string]string{"TX_RETRY_ATTEMPTS": "-1"}, "TX_RETRY_ATTEMPTS"},
 		"bad bool":            {map[string]string{"RESTORE_HOLD": "maybe"}, "RESTORE_HOLD"},
 		"bad float":           {map[string]string{"ENGINE_RETRY_JITTER": "x"}, "ENGINE_RETRY_JITTER"},
 		"ratio above one":     {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "2"}, "OTEL_TRACES_SAMPLER_ARG"},
+		"ratio not a number":  {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "NaN"}, "OTEL_TRACES_SAMPLER_ARG"},
+		"endless jitter":      {map[string]string{"ENGINE_RETRY_JITTER": "Inf"}, "ENGINE_RETRY_JITTER"},
+		"pool beyond a pool":  {map[string]string{"DB_MAX_CONNS": "4294967297"}, "DB_MAX_CONNS (from 1 to 2147483647)"},
 		"bad port":            {map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT"},
 		"grace too short":     {map[string]string{"SHUTDOWN_GRACE": "5s"}, "SHUTDOWN_GRACE"},
 		"retry inverted":      {map[string]string{"TX_RETRY_MIN": "1s", "TX_RETRY_MAX": "10ms"}, "TX_RETRY_MIN"},
@@ -208,6 +214,56 @@ func TestLoadRefusals(t *testing.T) {
 			_, err := Load(API, MapSource(env))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+// A zero here would spin a loop, end every pass at once, or take a limit away without a word (LLD §17.7).
+func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
+	zeros := map[string]string{
+		"DB_MAX_CONNS": "0", "LOOP_DB_MAX_CONNS": "0", "SYSTEM_DB_MAX_CONNS": "0", "INBOX_DB_MAX_CONNS": "0",
+		"TX_RETRY_ATTEMPTS": "0", "OUTBOX_MAX_ATTEMPTS": "0", "INBOX_MAX_RECEIVE_COUNT": "0",
+		"STAGE_RETRY_BATCH": "0", "ENCRYPTION_BATCH": "0", "EXTRACTION_BATCH": "0",
+		"REQUEST_DEADLINE": "0s", "SEALING_REQUEST_DEADLINE": "0s",
+		"PG_STATEMENT_TIMEOUT": "0s", "RECONCILER_STATEMENT_TIMEOUT": "0s", "PG_LOCK_TIMEOUT": "0s",
+		"CACHE_TIMEOUT": "0s", "INBOX_VISIBILITY_TIMEOUT": "0s", "OUTBOX_POLL_INTERVAL": "0s",
+		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
+		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s",
+		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
+		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
+		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
+	}
+	for name, zero := range zeros {
+		t.Run(name, func(t *testing.T) {
+			env := apiEnv()
+			env[name] = zero
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "invalid variables: "+name+" (")
+		})
+	}
+}
+
+func TestLoadAcceptsAZeroThatMeansNone(t *testing.T) {
+	env := apiEnv()
+	env["EXTRACTION_COALESCE_WINDOW"], env["RECONCILER_BATCH_LIMIT"], env["ENGINE_RETRY_JITTER"] = "0s", "0", "0"
+	env["OTEL_TRACES_SAMPLER_ARG"] = "0"
+	cfg, err := Load(API, MapSource(env))
+	require.NoError(t, err)
+	assert.Zero(t, cfg.Rules.ExtractionCoalesceWindow)
+	assert.Zero(t, cfg.Database.ReconcilerBatch)
+	assert.Zero(t, cfg.Rules.EngineRetryJitter)
+	assert.Zero(t, cfg.Process.TraceSampleRatio)
+}
+
+func TestLoadListsABlankRequiredVariableAsMissing(t *testing.T) {
+	for name, blank := range map[string]string{"empty": "", "spaces": "  \t"} {
+		t.Run(name, func(t *testing.T) {
+			env := apiEnv()
+			env["DATABASE_URL_FILE"] = blank
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "missing required variables: DATABASE_URL_FILE")
 		})
 	}
 }
@@ -247,6 +303,55 @@ func TestReplicaBucketsAreAllSetOrNone(t *testing.T) {
 			assert.Contains(t, err.Error(), "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET")
 		})
 	}
+}
+
+func selfSignedPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "openbao test ca"},
+		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<32, 0), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func TestOpenBaoCAFile(t *testing.T) {
+	t.Run("unset leaves the system roots", func(t *testing.T) {
+		cfg, err := Load(API, MapSource(apiEnv()))
+		require.NoError(t, err)
+		assert.Nil(t, cfg.Storage.OpenBaoRootCAs)
+	})
+	t.Run("a PEM file becomes the root pool", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ca.pem")
+		require.NoError(t, os.WriteFile(path, selfSignedPEM(t), 0o600))
+		env := apiEnv()
+		env["OPENBAO_CA_FILE"] = path
+		cfg, err := Load(API, MapSource(env))
+		require.NoError(t, err)
+		require.NotNil(t, cfg.Storage.OpenBaoRootCAs)
+	})
+	for name, content := range map[string][]byte{"empty": {}, "not PEM": []byte("plain text")} {
+		t.Run(name+" file is refused", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "ca.pem")
+			require.NoError(t, os.WriteFile(path, content, 0o600))
+			env := apiEnv()
+			env["OPENBAO_CA_FILE"] = path
+			_, err := Load(API, MapSource(env))
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Contains(t, err.Error(), "OPENBAO_CA_FILE")
+		})
+	}
+	t.Run("an unreadable file is refused", func(t *testing.T) {
+		env := apiEnv()
+		env["OPENBAO_CA_FILE"] = filepath.Join(t.TempDir(), "missing.pem")
+		_, err := Load(API, MapSource(env))
+		require.ErrorIs(t, err, ErrInvalid)
+		assert.Contains(t, err.Error(), "OPENBAO_CA_FILE")
+	})
 }
 
 func TestLoadUnknownWorkload(t *testing.T) {

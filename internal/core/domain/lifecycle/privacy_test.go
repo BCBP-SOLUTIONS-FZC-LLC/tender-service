@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -162,4 +163,74 @@ func TestPrivacyFactsAndEvents(t *testing.T) {
 	done := SubjectAccessCompletedFacts(r, time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), "abc")
 	assert.Equal(t, "abc", done["export_sha256"])
 	assert.Equal(t, "tenants/"+r.TenantID.String()+"/privacy/"+r.ID.String()+"/export.json", ExportObjectKeyOf(r.TenantID, r.ID))
+}
+
+func TestParseErasureRequestedRebuildsTheRequestOfEachSubjectKind(t *testing.T) {
+	tenant, admin, subject, owner, tender := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	created := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	base := func(kind string) PrivacyRequest {
+		return PrivacyRequest{ID: uuid.New(), TenantID: tenant, Kind: PrivacyKindErasure, State: PrivacyPending, SubjectKind: kind,
+			Basis: prvPtr(BasisLegalInstruction), Reference: "R-1", RequestedBy: admin, CreatedAt: created}
+	}
+	user := base(SubjectUser)
+	user.SubjectUserID = &subject
+	contact := base(SubjectContact)
+	contact.ContactOwnerKind, contact.ContactOwnerID, contact.ContactEntryID = prvPtr(OwnerTenderPartner), &owner, &subject
+	version := base(SubjectDocumentVersion)
+	version.TenderID, version.DocumentVersionID, version.LegalDeterminationRef = &tender, &subject, prvPtr("LEGAL-9")
+
+	for _, want := range []PrivacyRequest{user, contact, version} {
+		t.Run(want.SubjectKind, func(t *testing.T) {
+			raw, err := json.Marshal(ErasureRequestedEvent(want))
+			require.NoError(t, err)
+			got, err := ParseErasureRequested(tenant, raw)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestParseErasureRequestedToleratesExtraKeysAndAMissingRequestedAt(t *testing.T) {
+	id, admin, subject := uuid.New(), uuid.New(), uuid.New()
+	raw := `{"request_id":"` + id.String() + `","subject_kind":"user","subject_id":"` + subject.String() + `","reference":"R","basis":"data_subject_request",
+		"requested_by_subject_id":"` + admin.String() + `","added_by_the_audit_log":true}`
+	got, err := ParseErasureRequested(uuid.New(), []byte(raw))
+	require.NoError(t, err)
+	assert.Equal(t, id, got.ID)
+	assert.Equal(t, admin, got.RequestedBy)
+	assert.True(t, got.CreatedAt.IsZero())
+}
+
+func TestParseErasureRequestedRefusesAPayloadThatDoesNotDescribeARequest(t *testing.T) {
+	id, admin, subject := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	user := func(edit func(map[string]any)) string {
+		p := map[string]any{"request_id": id, "subject_kind": "user", "subject_id": subject, "reference": "R", "basis": "data_subject_request",
+			"requested_by_subject_id": admin}
+		edit(p)
+		raw, _ := json.Marshal(p)
+		return string(raw)
+	}
+	cases := []struct {
+		name, payload, reason string
+	}{
+		{"not JSON", `{`, ""},
+		{"no request id", user(func(p map[string]any) { delete(p, "request_id") }), "request_id"},
+		{"no requester", user(func(p map[string]any) { delete(p, "requested_by_subject_id") }), "requested_by_subject_id"},
+		{"an unknown basis", user(func(p map[string]any) { p["basis"] = "whim" }), "basis"},
+		{"an unknown subject kind", user(func(p map[string]any) { p["subject_kind"] = "company" }), "subject_kind"},
+		{"a user with no subject", user(func(p map[string]any) { delete(p, "subject_id") }), "user_id"},
+		{"a document version with no tender", user(func(p map[string]any) {
+			p["subject_kind"], p["legal_determination_ref"] = "document_version", "L"
+		}), "tender_id"},
+		{"a contact with no owner", user(func(p map[string]any) { p["subject_kind"] = "contact" }), "owner_id"},
+		{"a reference that is empty", user(func(p map[string]any) { p["reference"] = " " }), "reference"},
+		{"a request id that is no uuid", user(func(p map[string]any) { p["request_id"] = "x" }), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseErasureRequested(uuid.New(), []byte(tc.payload))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.reason)
+		})
+	}
 }

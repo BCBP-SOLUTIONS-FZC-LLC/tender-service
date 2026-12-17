@@ -1,7 +1,8 @@
 # Reusable workflow — quality gate (LLD §17.5).
 # fmt · tidy · vet · lint · platform-library guards · test-rule, go.mod and doc-heading guards · actionlint · sqlc ·
 # vuln-check · Dockerfile pins · alert rules (promtool) · metrics lint · Helm
-# (lint + template + kubeconform) · event schema validation.
+# (lint + template + kubeconform) · event schema validation · the CHANGELOG entry
+# of a pull request.
 # Called by ci.yml and release.yml. Gates push and release.
 name: Validate / Quality
 
@@ -37,6 +38,20 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+          fetch-depth: 0 # the CHANGELOG check compares with the base branch
+
+      # A pull request that changes cmd/, internal/, db/, api/ or deploy/ adds its CHANGELOG entry.
+      - name: CHANGELOG updated
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          if grep -qE '^(cmd|internal|db|api|deploy)/' <<<"$changed" && ! grep -qx 'CHANGELOG.md' <<<"$changed"; then
+            echo "::error file=CHANGELOG.md,title=CHANGELOG not updated::This pull request changes cmd/, internal/, db/, api/ or deploy/ but not CHANGELOG.md. Add an entry under '## Unreleased'."
+            exit 1
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
@@ -204,8 +219,8 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Install schema-gov (platform-schemagov v0.4.0)
-        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+      - name: Install schema-gov (platform-schemagov v0.5.0)
+        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.5.0"
 
       - name: Event schema validation
         run: |
@@ -214,3 +229,7 @@ jobs:
           else
             echo "::warning::internal/adapter/outbound/eventbus/schemas does not exist yet; schema validation skipped."
           fi
+
+      # The staging step of schema-registry.yml, run before the merge.
+      - name: Produced event schemas can be staged
+        run: bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas

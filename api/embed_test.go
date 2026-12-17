@@ -16,7 +16,7 @@ func TestEmbeddedContractsArePresent(t *testing.T) {
 func TestOperations(t *testing.T) {
 	ops, err := Operations()
 	require.NoError(t, err)
-	assert.Len(t, ops, 201, "the OpenAPI file holds 201 operations")
+	assert.Len(t, ops, 203, "the OpenAPI file holds 203 operations")
 	assert.True(t, ops["GET /api/v1/tenders"])
 }
 
@@ -104,6 +104,36 @@ func TestSubmissionRecordingRouteListsReturnablesOutstandingAmongItsConflicts(t 
 	op := spec.Paths["/api/v1/tenders/{tender_id}/submissions"]["post"]
 
 	assert.Contains(t, op.Codes["409"], "RETURNABLES_OUTSTANDING", "§7.4.15 step 5")
+}
+
+func TestProducedListsTheMessagesOfTheTenderEventsChannel(t *testing.T) {
+	got, err := Produced()
+	require.NoError(t, err)
+
+	assert.Equal(t, "TenderReceived", got[0], "file order")
+	assert.Contains(t, got, "TenderActivated")
+	assert.NotContains(t, got, "TenantStateChanged", "a consumed event is no produced event")
+	all, err := Messages()
+	require.NoError(t, err)
+	for _, name := range got {
+		assert.True(t, all[name], "%s is a message of the components", name)
+	}
+	assert.Len(t, got, len(slicesDistinct(got)), "no name is listed twice")
+}
+
+func slicesDistinct(names []string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+func TestProducedRejectsMalformedYAMLAndAFileWithoutTheChannel(t *testing.T) {
+	_, err := produced([]byte("channels: ["))
+	assert.ErrorContains(t, err, "api/asyncapi.yaml")
+	_, err = produced([]byte("channels:\n  other/events: {}\n"))
+	assert.ErrorContains(t, err, "tender/events")
 }
 
 func TestMessages(t *testing.T) {

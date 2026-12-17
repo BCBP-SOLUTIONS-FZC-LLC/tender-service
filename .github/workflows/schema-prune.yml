@@ -69,10 +69,10 @@ jobs:
 
       # Installed from source, as in schema-registry.yml. GO_PRIVATE_TOKEN
       # authorizes the clone.
-      - name: Install schema-gov (platform-schemagov v0.4.0)
+      - name: Install schema-gov (platform-schemagov v0.5.0)
         env:
           GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
-        run: pip install --no-cache-dir "git+https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+        run: pip install --no-cache-dir "git+https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.5.0"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6.2.3

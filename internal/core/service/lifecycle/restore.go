@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -32,7 +33,7 @@ const (
 var notCovered = []string{
 	"state moves, Register issues and events of a recreated Submission record (the row and its evidence entry are recreated)",
 	"LLM subsystem versions and runs (no read of version states or of a tenant's runs)",
-	"Audit Log entries after the restore point: restrictions, erasure requests and applications, departures (no tenant entry read)",
+	"key destructions and erasures applied after the restore point, which the report lists from the Audit Log for the operator to run again",
 }
 
 // RestoreReport is what the reconciliation of one tenant did.
@@ -66,7 +67,29 @@ type RestoreReport struct {
 	SealedRecreated    int
 	SealedNotRecreated int
 	SealedListed       []portlc.UnrecreatedObject
-	NotCovered         []string
+	// AuditLogUnreadable is true when the Audit Log read failed, and AuditLogUnreadableReason is the failure. Nothing was
+	// replayed then, and the tenant is left for another run.
+	AuditLogUnreadable       bool
+	AuditLogUnreadableReason string
+	// RestrictionsReplayed counts the Tenders restricted again. RestrictionsNotReplayed counts the restrictions found with no
+	// Tender or with an unreadable payload, and RestrictionsListed names the first of them.
+	RestrictionsReplayed    int
+	RestrictionsNotReplayed int
+	RestrictionsListed      []ReplayFinding
+	// ErasureRequestsReplayed counts the requests filed again. ErasureRequestsNotReplayed counts those the restored
+	// database cannot hold, and ErasureRequestsListed names the first of them.
+	ErasureRequestsReplayed    int
+	ErasureRequestsNotReplayed int
+	ErasureRequestsListed      []ReplayFinding
+	// ErasuresUnresolved counts the applied erasures whose request the database does not hold, and ErasuresListed names the
+	// first of them.
+	ErasuresUnresolved int
+	ErasuresListed     []ReplayFinding
+	// Departures counts the key destructions the Audit Log holds after the restore point, and DeparturesListed names the
+	// first of them.
+	Departures       int
+	DeparturesListed []LostDeparture
+	NotCovered       []string
 }
 
 // StrayInstance is a live engine instance whose business key names no Stage of the tenant.
@@ -102,6 +125,7 @@ type Restore struct {
 	evidence    port.EvidenceLog
 	chains      ChainVerifier
 	sealed      portlc.SealedRecoverer
+	replay      *auditReplay
 	log         port.Logger
 	batch       int
 	now         func() time.Time
@@ -195,7 +219,10 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		err = r.reconcileObjects(ctx, &rep, point)
 	}
 	if err == nil {
-		err = r.verifyChains(ctx, &rep)
+		// The chains are recomputed whatever the replay did, so the entries it did append are verified (§20.6 row Evidence
+		// chains).
+		replayErr := r.replayAudit(ctx, &rep, point)
+		err = errors.Join(replayErr, r.verifyChains(ctx, &rep))
 	}
 	r.log.Info("restore reconciliation report", map[string]any{
 		"cronjob": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
@@ -205,7 +232,13 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		"engine_instances": rep.EngineInstances, "stray_instances": rep.StrayInstances, "stray_listed": rep.StrayListed,
 		"deliverables_behind": rep.DeliverablesBehind, "behind_listed": rep.BehindListed, "chains_verified": rep.ChainsVerified,
 		"chains_broken": rep.ChainsBroken, "sealed_recreated": rep.SealedRecreated, "sealed_not_recreated": rep.SealedNotRecreated,
-		"sealed_listed": rep.SealedListed, "not_covered": rep.NotCovered,
+		"sealed_listed": rep.SealedListed, "audit_log_unreadable": rep.AuditLogUnreadable,
+		"audit_log_unreadable_reason": rep.AuditLogUnreadableReason, "restrictions_replayed": rep.RestrictionsReplayed,
+		"restrictions_not_replayed": rep.RestrictionsNotReplayed, "restrictions_listed": rep.RestrictionsListed,
+		"erasure_requests_replayed": rep.ErasureRequestsReplayed, "erasure_requests_not_replayed": rep.ErasureRequestsNotReplayed,
+		"erasure_requests_listed": rep.ErasureRequestsListed, "erasures_unresolved": rep.ErasuresUnresolved,
+		"erasures_listed": rep.ErasuresListed, "departures": rep.Departures, "departures_listed": rep.DeparturesListed,
+		"not_covered": rep.NotCovered,
 	})
 	return rep, err
 }

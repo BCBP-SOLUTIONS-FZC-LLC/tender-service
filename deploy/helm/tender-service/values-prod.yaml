@@ -38,8 +38,8 @@ env:
   QUEUE_URL_SERVICEACCOUNT: https://sqs.ap-south-1.amazonaws.com/000000000000/serviceaccount-tender-q
   QUEUE_URL_DOMAINPROFILE: https://sqs.ap-south-1.amazonaws.com/000000000000/domainprofile-tender-q
   QUEUE_URL_COMPANYRECORDS: https://sqs.ap-south-1.amazonaws.com/000000000000/companyrecords-tender-q
-  WORKFLOW_EXECUTION_BASE_URL: http://workflow-execution.workflow-app.svc.cluster.local:8080
-  WORKFLOW_DEFINITION_BASE_URL: http://workflow-definition.workflow-app.svc.cluster.local:8080
+  WORKFLOW_EXECUTION_BASE_URL: http://workflow-execution-service-api.workflow-app.svc.cluster.local:8080
+  WORKFLOW_DEFINITION_BASE_URL: http://workflow-definition-service.workflow-app.svc.cluster.local:8080
   TENDER_ACL_BASE_URL: http://iam-tender-acl.iam.svc.cluster.local:8080
   CATALOG_BASE_URL: http://iam-catalog-admin.iam.svc.cluster.local:8080
   ORG_MEMBERSHIP_BASE_URL: http://iam-org-membership.iam.svc.cluster.local:8080
@@ -54,14 +54,16 @@ env:
   AUDIT_LOG_BASE_URL: http://iam-audit-log.iam.svc.cluster.local:8080
   DOCUMENT_BUCKET: tender-documents-prod
   ARTIFACT_BUCKET: tender-artifacts-prod
-  INTAKE_STAGING_BUCKET: tender-intake-staging-prod
   OBJECT_STORE_SIGNATURE_HOST: user-profile-signatures-prod.s3.ap-south-1.amazonaws.com   # confirm
-  OPENBAO_ADDR: http://openbao.openbao.svc.cluster.local:8200
+  OPENBAO_ADDR: https://openbao.openbao.svc.cluster.local:8200   # confirm: Platform
   TRANSIT_MOUNT: transit
   TRANSIT_ERASURE_KEY_TEMPLATE: tender-erasure-{tenant_id}
   TRANSIT_SEALING_KEY_TEMPLATE: tender-sealing-{tenant_id}
-  SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
+  TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
   TSA_URL: https://tsa.example.invalid/tsr       # confirm: the Platform's timestamp provider
+  TSA_POLICY_OID: ""                              # confirm: the Platform\'s timestamp policy, required at start-up
+  AUGMENTER_URL: http://pades-augmenter.platform.svc.cluster.local:8080/v1/extend   # confirm: Platform
+  AUGMENTER_MESH_MTLS: "true"
   TENANT_EXPORT_LINK_BASE_URL: https://app.tender.example/tenant-export   # confirm: the page of the emailed export link
 
 secrets:
@@ -73,6 +75,8 @@ secrets:
   migrationDatabase: { storePath: tender/prod/db/migration }
   valkeyPassword: { storePath: tender/prod/valkey }
   tsaTrustBundle: { storePath: tender/prod/tsa-trust-bundle }
+  sealingTrustBundle: { storePath: tender/prod/sealing-trust-bundle }
+  openbaoCa: { storePath: tender/prod/openbao-ca }   # confirm: Platform
 
 serviceAccounts:
   api: { roleArn: "arn:aws:iam::000000000000:role/tender-service-prod" }        # confirm account
@@ -94,7 +98,7 @@ network:
   egressCidrs:
     database: ["10.10.0.0/24"]       # confirm: pooler subnet
     cache: ["10.10.1.0/24"]          # confirm: cache subnet
-    awsEndpoints: ["10.10.2.0/24"]   # confirm: VPC endpoints of S3, SNS, SQS, STS
+    awsEndpoints: ["10.10.2.0/24"]   # confirm: VPC endpoints of S3, SNS, SQS, Glue (the worker's schema version lookup), STS
   callerPodLabels:
     gateway: { app.kubernetes.io/name: envoy }
     delegation: { app.kubernetes.io/name: iam-delegation }

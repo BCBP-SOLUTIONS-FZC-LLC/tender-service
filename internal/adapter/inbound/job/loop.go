@@ -122,16 +122,13 @@ func (l *Loop) once(ctx context.Context) {
 	now := time.Now()
 	l.last.Store(now.UnixNano())
 	budgetEnded := pctx.Err() != nil && ctx.Err() == nil
-	outcome, backlog := port.JobSuccess, budgetEnded || more.Load()
-	if err != nil {
-		outcome = port.JobError
-	}
+	outcome, backlog := results.Outcome(err), budgetEnded || more.Load()
 	// A pass returns the items it claimed, so those it reported under another result are not done.
 	items := results.Counts()
 	items["done"] = max(n-results.Total(), 0)
 	l.metrics.JobRun(l.name, port.JobRun{
 		Outcome: outcome, Items: items, Duration: now.Sub(start),
-		Succeeded: err == nil && !budgetEnded, At: now, Backlog: backlog,
+		Succeeded: outcome == port.JobSuccess && !budgetEnded, At: now, Backlog: backlog,
 	})
 	if err != nil && ctx.Err() == nil {
 		l.log.Error("loop pass failed", map[string]any{"workload": l.name, "error": err.Error()})

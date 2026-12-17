@@ -213,14 +213,28 @@ func (a *Authoring) completeParticipation(ctx context.Context, id identity.Ident
 func (a *Authoring) confirmParticipationStep(ctx context.Context, id identity.Identity, q authoring.Question, step portlc.Step) error {
 	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
 	result := map[string]any{"input_required": q.State == authoring.QuestionYes}
-	if err := a.d.Steps.CompleteTask(ctx, id, task, result, "participation-step-"+q.ID.String()); err != nil {
+	k := "participation-step-" + q.ID.String()
+	complete := a.d.Steps.CompleteTask
+	if !slices.Contains(step.Holders, id.UserID) {
+		// A Tender Admin who answered in the department's place holds no assignment, so the person's route would refuse
+		// them (§7.3.29 steps 10 and 12).
+		complete = a.d.Steps.CompleteTaskAs
+	}
+	if err := complete(ctx, id, task, result, k); err != nil {
 		return err
 	}
-	back, err := a.d.Steps.Task(ctx, id, step.ID)
+	// The reader may be a Tender Admin or the job, who hold no assignment at the task, so the read is the system
+	// caller's (§7.3.29 step 12, §16.2.1).
+	var back portlc.Task
+	ended, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+		var err error
+		back, err = a.d.Engine.SystemTask(ctx, id.TenantID, step.ID)
+		return err == nil && !back.Open(), err
+	})
 	if err != nil {
 		return err
 	}
-	if back.Status != "COMPLETED" {
+	if !ended || back.Status != "COMPLETED" {
 		return errTaskNotCompleted
 	}
 	return a.d.Tx.RunInTenantTx(ctx, id.TenantID, func(ctx context.Context) error {
@@ -260,11 +274,12 @@ func (a *Authoring) ParticipationStepsPass(ctx context.Context, batch int, lease
 			continue
 		}
 		who := identity.Identity{TenantID: ref.TenantID, UserID: *q.AnsweredBy, RequestID: participationJob}
-		open, err := a.d.Engine.OpenSteps(ctx, who, q.InstanceID, nil)
+		inst, err := a.d.Engine.Instance(ctx, ref.TenantID, *q.InstanceID)
 		if err != nil {
 			a.participationAttemptFailed(ctx, q, err)
 			continue
 		}
+		open := inst.Tasks
 		state := StepCompleted
 		if step, found := questionStep(open, q); found {
 			if cerr := a.confirmParticipationStep(ctx, who, q, step); cerr != nil {

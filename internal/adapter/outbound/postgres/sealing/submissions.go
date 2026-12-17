@@ -31,6 +31,7 @@ func (s *Store) InsertSubmission(ctx context.Context, r sealing.Submission) erro
 			ProofKind: pg.Text(r.ProofKind), IncludedArtifactIds: pg.UUIDs(r.IncludedArtifactIDs), SubmissionPackageID: pg.UUID(r.SubmissionPackageID),
 			SubmissionPackageHash: pg.Text(r.SubmissionPackageHash), SealedObjectKey: r.SealedObjectKey, SealedHash: r.SealedHash,
 			SealKeyVersion: int32(r.SealKeyVersion), SealedAt: r.SealedAt, Source: r.Source, //nolint:gosec // a key version
+			SealVersion: int32(r.SealVersion), TsaProfile: r.TSAProfile, //nolint:gosec // a format version
 		})
 	})
 	if pgcommon.IsUniqueViolation(err) {
@@ -168,7 +169,7 @@ func submission(r sqlcgen.ListSubmissionsWithSealRow) sealing.Submission {
 		AboutDocumentVersionID: pg.FromUUID(r.AboutDocumentVersionID), ProofDocumentVersionID: pg.FromUUID(r.ProofDocumentVersionID),
 		ProofKind: pg.FromText(r.ProofKind), IncludedArtifactIDs: r.IncludedArtifactIds, SubmissionPackageID: pg.FromUUID(r.SubmissionPackageID),
 		SubmissionPackageHash: pg.FromText(r.SubmissionPackageHash), SealedObjectKey: r.SealedObjectKey, SealedHash: r.SealedHash,
-		SealKeyVersion: int(r.SealKeyVersion), SealedAt: r.SealedAt, Source: r.Source, Corrected: r.Corrected, CreatedAt: r.CreatedAt,
+		SealKeyVersion: int(r.SealKeyVersion), SealVersion: int(r.SealVersion), TSAProfile: r.TsaProfile, SealedAt: r.SealedAt, Source: r.Source, Corrected: r.Corrected, CreatedAt: r.CreatedAt,
 	}
 }
 

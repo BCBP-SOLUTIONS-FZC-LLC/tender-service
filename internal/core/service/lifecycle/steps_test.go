@@ -1,14 +1,97 @@
 package lifecycle
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
+
+func readBackSteps(t *testing.T, waits *[]time.Duration) (*Steps, *lifecyclemocks.MockStepActions) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	actions := lifecyclemocks.NewMockStepActions(ctrl)
+	runner := write.NewRunner(mocks.NewMockTransactor(ctrl), mocks.NewMockIdempotencyStore(ctrl)).WithWaiter(
+		func(_ context.Context, d time.Duration) error { *waits = append(*waits, d); return nil })
+	return &Steps{t: &Tenders{writes: runner}, actions: actions}, actions
+}
+
+func TestReadBackWaitsForTheEngineToApplyTheCompletion(t *testing.T) {
+	var waits []time.Duration
+	s, actions := readBackSteps(t, &waits)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := uuid.New()
+	done := time.Now()
+	gomock.InOrder(
+		actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "READY"}, nil),
+		actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: id.UserID, CompletedAt: &done}}}, nil),
+	)
+
+	task, completed, err := s.readBack(context.Background(), id, step)
+
+	require.NoError(t, err)
+	assert.True(t, completed, "a 202 the engine applies later is a completion (§7.1.24 step 7)")
+	assert.Equal(t, "COMPLETED", task.Status)
+	assert.Equal(t, []time.Duration{50 * time.Millisecond}, waits)
+}
+
+func TestReadBackOfATaskAnotherCompletedIsNotCompleted(t *testing.T) {
+	var waits []time.Duration
+	s, actions := readBackSteps(t, &waits)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := uuid.New()
+	done := time.Now()
+	actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: uuid.New(), CompletedAt: &done}}}, nil)
+
+	_, completed, err := s.readBack(context.Background(), id, step)
+
+	require.NoError(t, err)
+	assert.False(t, completed)
+	assert.Empty(t, waits)
+}
+
+func TestReadBackOfATaskWithOtherHoldersSettlesOnTheCallersOwnAssignment(t *testing.T) {
+	var waits []time.Duration
+	s, actions := readBackSteps(t, &waits)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := uuid.New()
+	done := time.Now()
+	actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "READY", Assignments: []portlc.Assignment{
+		{UserID: id.UserID, CompletedAt: &done}, {UserID: uuid.New(), Active: true}}}, nil)
+
+	task, completed, err := s.readBack(context.Background(), id, step)
+
+	require.NoError(t, err)
+	assert.False(t, completed, "the task stays open until every holder finished")
+	assert.Equal(t, "READY", task.Status)
+	assert.Empty(t, waits, "the caller's assignment is the engine's first write, so the read-back need not wait")
+}
+
+func TestReadBackOfATaskStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
+	var waits []time.Duration
+	s, actions := readBackSteps(t, &waits)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := uuid.New()
+	actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "IN_PROGRESS"}, nil).AnyTimes()
+
+	_, completed, err := s.readBack(context.Background(), id, step)
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.WorkflowEngineUnavailable, e.Code, "the retry with the key replays and reads the task back again")
+	assert.False(t, completed)
+}
 
 func TestStepFailureAnswersTheEngineAnswers(t *testing.T) {
 	unmapped := errcode.Wrap(errcode.InternalError, "", assert.AnError)

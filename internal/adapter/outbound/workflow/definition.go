@@ -83,6 +83,7 @@ func (d *Definition) Nodes(ctx context.Context, caller identity.Identity, workfl
 			Extras struct {
 				Tier string `json:"tier"`
 			} `json:"extras"`
+			Successors []string `json:"successors"`
 		} `json:"nodes"`
 	}
 	err := d.peer.Do(identity.With(ctx, caller), d.read(caller, "/workflows/"+workflowID.String()+"/versions/"+versionID.String()+"/nodes", nil, &out))
@@ -101,7 +102,7 @@ func (d *Definition) Nodes(ctx context.Context, caller identity.Identity, workfl
 		if tier == "" {
 			tier = roleTiers[n.RoleLevel]
 		}
-		nodes = append(nodes, portlc.Node{Key: n.NodeKey, DepartmentID: n.Department.IAMDepartmentID, Tier: tier})
+		nodes = append(nodes, portlc.Node{Key: n.NodeKey, DepartmentID: n.Department.IAMDepartmentID, Tier: tier, Successors: n.Successors})
 	}
 	return nodes, nil
 }

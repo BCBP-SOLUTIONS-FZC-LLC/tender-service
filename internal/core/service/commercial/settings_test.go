@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
@@ -460,6 +461,93 @@ func newWaiverRig(t *testing.T) *waiverRig {
 }
 
 // settingChangedFor matches the evidence entry of a setting change by the tenant's person.
+func categoryList(entries ...[3]any) commercial.SettingsPatch {
+	list := make([]commercial.BidCostCategoryEntry, 0, len(entries))
+	for _, e := range entries {
+		key, label, active := e[0].(string), e[1].(string), e[2].(bool)
+		list = append(list, commercial.BidCostCategoryEntry{Key: &key, Label: &label, Active: &active})
+	}
+	return commercial.SettingsPatch{BidCostCategories: &list}
+}
+
+func TestSettingsUpdateBidCostCategories(t *testing.T) {
+	stored := commercial.Settings{RecordVersion: 3, BidCostCategories: []commercial.BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}}
+	locked := func(r *settingsRig) {
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(stored, nil)
+	}
+
+	t.Run("a list that leaves out a stored key is refused under the lock and writes nothing", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		_, err := r.svc.Update(context.Background(), r.admin, 3, categoryList([3]any{"audit", "Audit", true}))
+		assertCode(t, err, errcode.SettingOutOfRange)
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 1)
+		assert.Equal(t, "bid_cost_categories", e.Fields[0].Field)
+	})
+	t.Run("a standard key is refused", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		_, err := r.svc.Update(context.Background(), r.admin, 3, categoryList([3]any{"legal", "Legal", true}, [3]any{"materials", "Materials", true}))
+		assertCode(t, err, errcode.SettingOutOfRange)
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 1)
+		assert.Equal(t, "bid_cost_categories[1].key", e.Fields[0].Field)
+	})
+	t.Run("a stale version is refused after the list is judged", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		_, err := r.svc.Update(context.Background(), r.admin, 2, categoryList([3]any{"legal", "Legal", true}))
+		assertCode(t, err, errcode.OptimisticLockConflict)
+	})
+	t.Run("a rename is one change, hashed over the new list", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		patch := categoryList([3]any{"legal", "Law", true})
+		after := commercial.Settings{RecordVersion: 4, BidCostCategories: []commercial.BidCostCategory{{Key: "legal", Label: "Law", Active: true}}}
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(after, nil)
+		r.log.EXPECT().Append(gomock.Any(), gomock.Cond(func(d evidence.Draft) bool {
+			hash, _ := after.ValueHash(commercial.SettingBidCostCategories)
+			return d.EntryType == commercial.EntrySettingChanged && d.Payload["setting"] == commercial.SettingBidCostCategories &&
+				d.Payload["record_version"] == int64(4) && d.Payload["value_sha256"] == hash
+		})).Return(evidence.Entry{}, nil)
+
+		got, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		require.NoError(t, err)
+		assert.Equal(t, after.BidCostCategories, got.BidCostCategories)
+	})
+	t.Run("an equal list changes nothing and appends nothing", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		got, err := r.svc.Update(context.Background(), r.admin, 3, categoryList([3]any{"legal", " Legal ", true}))
+		require.NoError(t, err)
+		assert.EqualValues(t, 3, got.RecordVersion)
+	})
+	t.Run("a patch without the list keeps it and is not judged on it", func(t *testing.T) {
+		r := newSettingsRig(t)
+		locked(r)
+		days := 45
+		patch := commercial.SettingsPatch{HandoverHoldDays: &days}
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(
+			commercial.Settings{RecordVersion: 4, HandoverHoldDays: 45, BidCostCategories: stored.BidCostCategories}, nil)
+		r.log.EXPECT().Append(gomock.Any(), settingChangedFor(r.admin.TenantID)).Return(evidence.Entry{}, nil)
+
+		got, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		require.NoError(t, err)
+		assert.Equal(t, stored.BidCostCategories, got.BidCostCategories)
+	})
+	t.Run("the standard keys are the bid cost module's own list", func(t *testing.T) {
+		keys := make([]string, 0, len(lifecycle.StandardBidCostCategories))
+		for _, c := range lifecycle.StandardBidCostCategories {
+			keys = append(keys, string(c))
+		}
+		assert.Equal(t, keys, standardBidCostKeys())
+	})
+}
+
 func settingChangedFor(tenant uuid.UUID) gomock.Matcher {
 	return gomock.Cond(func(d evidence.Draft) bool {
 		return d.TenantID == tenant && d.ChainKey == tenant && d.EntryType == commercial.EntrySettingChanged && d.Actor.Kind == evidence.ActorPerson

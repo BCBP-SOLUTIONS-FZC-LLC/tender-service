@@ -113,10 +113,28 @@ func (a *httpACL) Grant(ctx context.Context, caller identity.Identity, tenderID 
 type stepActions struct {
 	*fakeEngine
 	keepOpen bool
+	// finished are the holders whose assignment the engine completed while it left the task open.
+	finished map[uuid.UUID]bool
+}
+
+func (a *stepActions) Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	task, err := a.fakeEngine.Task(ctx, caller, taskID)
+	if err == nil && a.finished[caller.UserID] {
+		for i := range task.Assignments {
+			if task.Assignments[i].UserID == caller.UserID {
+				task.Assignments[i].CompletedAt = new(time.Now())
+			}
+		}
+	}
+	return task, err
 }
 
 func (a *stepActions) CompleteTask(ctx context.Context, caller identity.Identity, task portlc.Task, result map[string]any, key string) error {
 	if a.keepOpen {
+		if a.finished == nil {
+			a.finished = map[uuid.UUID]bool{}
+		}
+		a.finished[caller.UserID] = true
 		return nil
 	}
 	return a.fakeEngine.CompleteTask(ctx, caller, task, result, key)

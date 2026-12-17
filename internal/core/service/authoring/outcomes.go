@@ -370,9 +370,11 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 					return stepError(err)
 				}
 			}
-			view, err := a.d.Steps.InstanceView(ctx, id, *instance)
+			view, err := a.movedView(ctx, id, *instance, portlc.InstanceView{LiveNodes: []string{step.NodeKey}}, func(v portlc.InstanceView) bool {
+				return slices.Contains(v.LiveNodes, node)
+			}, repeat)
 			if err != nil {
-				return stepError(err)
+				return err
 			}
 			called = true
 			misaligned = !slices.Contains(view.LiveNodes, node)

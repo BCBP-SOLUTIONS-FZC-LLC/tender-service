@@ -85,14 +85,14 @@ WHERE da.tenant_id = sqlc.arg(tenant_id)
 INSERT INTO decision_record (
   id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id,
   invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash,
-  canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, protected
+  canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, protected, seal_version, tsa_profile
 ) VALUES (
   sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.arg(outcome), sqlc.arg(state),
   sqlc.narg(stage_id), sqlc.narg(step_key), sqlc.narg(deliverable_id), sqlc.narg(offer_round), sqlc.narg(package_id),
   sqlc.narg(invitation_id), sqlc.narg(risk_profile_id), sqlc.arg(accountable_subject_id), sqlc.arg(taken_at),
   sqlc.arg(auth_time), sqlc.arg(inputs)::jsonb, sqlc.arg(rationale_hash),
   sqlc.narg(canonical_hash), sqlc.narg(seal), sqlc.narg(seal_key_version), sqlc.narg(timestamp_token),
-  sqlc.narg(sealed_at), sqlc.arg(protected)
+  sqlc.narg(sealed_at), sqlc.arg(protected), COALESCE(sqlc.narg(seal_version)::int, 1), COALESCE(sqlc.narg(tsa_profile)::text, 'platform')
 ) RETURNING id, record_version, created_at;
 
 -- name: InsertDecisionApproval :exec
@@ -112,7 +112,8 @@ RETURNING id, record_version;
 -- The last approval seals the decision. The trigger freezes the row afterwards.
 UPDATE decision_record
 SET state = 'sealed', canonical_hash = sqlc.arg(canonical_hash), seal = sqlc.arg(seal),
-    seal_key_version = sqlc.arg(seal_key_version), timestamp_token = sqlc.arg(timestamp_token), sealed_at = sqlc.arg(sealed_at)
+    seal_key_version = sqlc.arg(seal_key_version), timestamp_token = sqlc.arg(timestamp_token), sealed_at = sqlc.arg(sealed_at),
+    seal_version = sqlc.arg(seal_version), tsa_profile = sqlc.arg(tsa_profile)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'awaiting_approval'
 RETURNING id, record_version;
 
@@ -214,8 +215,8 @@ SELECT * FROM artifact WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(i
 -- name: ListArtifactsByDeliverable :many
 -- History of the renders and seals of one Deliverable, newest first. The id is a UUIDv7, so it sorts by creation time.
 SELECT id, deliverable_id, rendering_template, state, source_versions, rendered_hash, sealed_hash, embedded_file_hash,
-       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at,
-       record_version
+       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, tsa_profile, sealed_at,
+       created_at, record_version
 FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id)
   AND (sqlc.narg(state)::artifact_state IS NULL OR state = sqlc.narg(state)::artifact_state)
@@ -250,8 +251,8 @@ UPDATE artifact
 SET state = 'sealed', sealed_object_key = sqlc.arg(sealed_object_key), sealed_hash = sqlc.arg(sealed_hash),
     embedded_file_hash = sqlc.narg(embedded_file_hash), approver_subject_id = sqlc.arg(approver_subject_id),
     approver_department_id = sqlc.arg(approver_department_id), signature_image_hash = sqlc.arg(signature_image_hash),
-    auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), sealed_at = sqlc.arg(sealed_at),
-    protected = sqlc.arg(protected)
+    auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), tsa_profile = sqlc.arg(tsa_profile),
+    sealed_at = sqlc.arg(sealed_at), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'rendered'
 RETURNING id, record_version;
 
@@ -261,8 +262,8 @@ UPDATE artifact
 SET state = 'unattached', sealed_object_key = sqlc.arg(sealed_object_key), sealed_hash = sqlc.arg(sealed_hash),
     embedded_file_hash = sqlc.narg(embedded_file_hash), approver_subject_id = sqlc.arg(approver_subject_id),
     approver_department_id = sqlc.arg(approver_department_id), signature_image_hash = sqlc.arg(signature_image_hash),
-    auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), sealed_at = sqlc.arg(sealed_at),
-    protected = sqlc.arg(protected)
+    auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), tsa_profile = sqlc.arg(tsa_profile),
+    sealed_at = sqlc.arg(sealed_at), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'rendered'
 RETURNING id, record_version;
 

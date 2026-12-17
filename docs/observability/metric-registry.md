@@ -1,6 +1,6 @@
 # Metric registry
 
-This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.8.0, the version `go.mod` pins.
+This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.10.2, the version `go.mod` pins.
 
 The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked phase 3 belongs to a release phase that is not deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
 
@@ -79,6 +79,9 @@ The platform libraries record these on the shared registry. The service does not
 | `platform_db_pool_connections` | platform-pgcommon | gauge | `pool`, `state` |
 | `platform_db_pool_max_connections` | platform-pgcommon | gauge | `pool` |
 | `platform_db_pool_empty_acquires_total` | platform-pgcommon | counter | `pool` |
+| `platform_sealing_operations_total` | platform-sealing | counter | `operation`, `outcome`, `reason` |
+| `platform_sealing_duration_seconds` | platform-sealing | histogram | `operation` |
+| `platform_sealing_chain_cache_entries` | platform-sealing | gauge | none |
 
 The outbox age gauge read by `TenderOutboxStuck` is `platform_outbox_oldest_pending_age_seconds`.
 
@@ -92,6 +95,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `workflow-definition` | Workflow Engine, Definition |
 | `tender-acl` | Tender ACL Service |
 | `org-membership` | Org & Membership |
+| `audit-log` | IAM Audit Log, tenant entry read of the restore reconciliation |
 | `catalog` | Catalog department list |
 | `user-profile` | User Profile, signature and availability reads |
 | `signature-image` | Signature image fetch from object storage |
@@ -103,8 +107,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
 | `converter` | File converter of Client Packaging |
-| `openbao` | Transit engine |
-| `tsa` | Timestamp service |
+| `openbao` | Transit engine, erasure keys only (sealing keys are counted by platform-sealing) |
 | `s3` | Object storage |
 | `valkey` | Cache |
 

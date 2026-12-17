@@ -3,10 +3,12 @@ package transit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -130,4 +132,63 @@ func TestExistsReadsThePresenceOfTheKey(t *testing.T) {
 	got, err = c.Exists(context.Background(), tenant)
 	require.NoError(t, err)
 	assert.False(t, got)
+}
+
+func TestKeyCallsFailWithoutAToken(t *testing.T) {
+	c := New(peer.New("transit", "http://127.0.0.1:1", nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "", 0, errors.New("no login") }
+	_, err := c.Exists(context.Background(), uuid.New())
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+}
+
+func TestDeleteFailsAtEachStepTheEngineRefuses(t *testing.T) {
+	steps := []struct {
+		name   string
+		method string
+		suffix string
+	}{
+		{"allowing the deletion", http.MethodPost, "/config"},
+		{"deleting the key", http.MethodDelete, ""},
+	}
+	for _, step := range steps {
+		t.Run(step.name, func(t *testing.T) {
+			tenant := uuid.New()
+			key := "/v1/transit/keys/erasure-" + tenant.String()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == step.method && r.URL.Path == key+step.suffix {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{}}`))
+			}))
+			defer srv.Close()
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			require.NoError(t, os.WriteFile(tokenFile, []byte("t"), 0o600))
+			c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: tokenFile, Timeout: time.Second})
+			assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, c.Delete(context.Background(), tenant)))
+		})
+	}
+}
+
+func TestDeleteFailsWhenTheConfirmingReadFails(t *testing.T) {
+	tenant := uuid.New()
+	key := "/v1/transit/keys/erasure-" + tenant.String()
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			reads++
+			if reads > 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		assert.Equal(t, key, strings.TrimSuffix(r.URL.Path, "/config"))
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("t"), 0o600))
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: tokenFile, Timeout: time.Second})
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, c.Delete(context.Background(), tenant)))
+	assert.Equal(t, 3, reads, "the first read, then the confirming read and its one retry")
 }

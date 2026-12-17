@@ -6,20 +6,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -38,6 +31,10 @@ import (
 	"github.com/stretchr/testify/require"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/pades"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/transit"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/trust"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
@@ -58,10 +55,10 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"migration_database_url": infra.adminDSN,
 		"valkey_password":        e2eValkeyPass,
 		"openbao_token":          e2eBaoToken,
-		"tsa-trust-bundle.pem":   string(infra.tsaChain),
 		"signature-ca.pem":       string(fakes.signatureCA),
 	}
 	path := func(name string) string { return filepath.Join(secrets, name) }
+	pki := func(name string) string { return filepath.Join(infra.pkiDir, name) }
 	for name, content := range files {
 		if err := os.WriteFile(path(name), []byte(content), 0o600); err != nil {
 			return nil, err
@@ -78,12 +75,17 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"AWS_REGION":              e2eRegion, "AWS_ACCESS_KEY_ID": "minioadmin", "AWS_SECRET_ACCESS_KEY": "minioadmin",
 		"AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_S3": infra.minio, "AWS_ENDPOINT_URL_SNS": infra.floci,
 		"AWS_ENDPOINT_URL_SQS": infra.floci, "AWS_ENDPOINT_URL_GLUE": infra.floci,
-		"DOCUMENT_BUCKET": e2eDocuments, "ARTIFACT_BUCKET": e2eArtifacts, "INTAKE_STAGING_BUCKET": e2eIntake,
+		"DOCUMENT_BUCKET": e2eDocuments, "ARTIFACT_BUCKET": e2eArtifacts,
 		"OBJECT_STORE_SIGNATURE_HOST": fakes.signatureHost,
 		"OPENBAO_ADDR":                infra.openbao, "OPENBAO_TOKEN_FILE": path("openbao_token"), "TRANSIT_MOUNT": "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant_id}", "TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant_id}",
-		"SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
-		"TSA_URL":                     infra.tsa, "TSA_TRUST_BUNDLE_FILE": path("tsa-trust-bundle.pem"),
+		"TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
+		"TSA_URL":                             infra.tsa, "TSA_POLICY_OID": e2eTSAPolicy,
+		// The test PKI's root and intermediates anchor the timestamp tokens and the sealing certificates; the augmenter
+		// fetches their OCSP answers from the same PKI.
+		"TSA_TRUST_BUNDLE_ROOTS_FILE": pki("root.pem"), "TSA_TRUST_BUNDLE_INTERMEDIATES_FILE": pki("tsa-intermediate.pem"),
+		"SEALING_TRUST_BUNDLE_ROOTS_FILE": pki("root.pem"), "SEALING_TRUST_BUNDLE_INTERMEDIATES_FILE": pki("sealing-intermediate.pem"),
+		"AUGMENTER_URL": infra.augmenter,
 		// The signature image host is a TLS fake; the server trusts its certificate through the default transport.
 		"SSL_CERT_FILE":  path("signature-ca.pem"),
 		"CALLER_GATEWAY": "gateway/envoy-gateway", "CALLER_DELEGATION": "iam/iam-delegation",
@@ -563,8 +565,9 @@ func e2eNewTenant(t *testing.T, profileJSON string) *e2eTenant {
 	return tn
 }
 
-// e2eTenantKeys creates the tenant's erasure and sealing keys and writes a sealing certificate chain over the sealing
-// key's public key, which no local script provisions.
+// e2eTenantKeys creates the tenant's erasure and sealing keys and has the test PKI issue the sealing certificate over
+// the sealing key's public key, which no local script provisions; the chain, leaf first, goes to KV as Platform's
+// provisioning writes it.
 func e2eTenantKeys(t *testing.T, tenant uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
@@ -581,27 +584,40 @@ func e2eTenantKeys(t *testing.T, tenant uuid.UUID) {
 		} `json:"data"`
 	}
 	require.NoError(t, e2eBao(ctx, base, http.MethodGet, sealing, nil, &key))
-	block, _ := pem.Decode([]byte(key.Data.Keys["1"].PublicKey))
-	require.NotNil(t, block, "the sealing key's public key")
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e2eSuite.infra.pki+"/issue/sealing", strings.NewReader(key.Data.Keys["1"].PublicKey))
 	require.NoError(t, err)
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	ca := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "e2e sealing root"}, IsCA: true, BasicConstraintsValid: true,
-		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageCertSign,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	defer func() { _ = resp.Body.Close() }()
+	chain, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "tender sealing " + tenant.String()},
-		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageDigitalSignature,
-	}, ca, pub, caKey)
-	require.NoError(t, err)
-	chain := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})) +
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	require.Equal(t, http.StatusOK, resp.StatusCode, "the test PKI issues the sealing certificate: %s", chain)
 	require.NoError(t, e2eBao(ctx, base, http.MethodPost, "/v1/secret/data/tender-sealing/"+tenant.String(),
-		map[string]any{"data": map[string]string{"1": chain}}, nil))
+		map[string]any{"data": map[string]string{"1": string(chain)}}, nil))
+}
+
+// e2eNewVerifier is the library's offline PDF verifier. It reads the tenants' keys and chains from the suite's OpenBao
+// and trusts the test PKI's roots, the same bundles the server and worker read.
+func e2eNewVerifier(infra *e2eInfra, tokenFile string) (*pades.Verifier, error) {
+	signing, err := trust.LoadBundle(filepath.Join(infra.pkiDir, "root.pem"), filepath.Join(infra.pkiDir, "sealing-intermediate.pem"))
+	if err != nil {
+		return nil, err
+	}
+	stamping, err := trust.LoadBundle(filepath.Join(infra.pkiDir, "root.pem"), filepath.Join(infra.pkiDir, "tsa-intermediate.pem"))
+	if err != nil {
+		return nil, err
+	}
+	keys, err := transit.New(transit.Config{
+		Addr: infra.openbao, Mount: "transit", SealingKeyTemplate: "tender-sealing-{tenant_id}",
+		ChainPathTemplate: "secret/data/tender-sealing/{tenant_id}", TokenFile: tokenFile, Timeout: 10 * time.Second,
+	}, transit.WithSigningBundle(signing))
+	if err != nil {
+		return nil, err
+	}
+	return pades.NewVerifier(keys, pades.VerifyOptions{
+		TSA:           map[seal.TSAProfile]seal.TSATrust{seal.TSAPlatform: {Bundle: stamping, PolicyOIDs: []string{e2eTSAPolicy}}},
+		SigningBundle: signing,
+	})
 }
 
 // e2eTeam is the Engineering department's preparator, reviewer and approver, who hold the workflow's three steps.
@@ -884,6 +900,39 @@ func (tn *e2eTenant) event(queueVar, eventType string, subject uuid.UUID, data a
 	b, _ := io.ReadAll(out)
 	require.Equal(tn.t, 0, code, "send-message: %s", b)
 	return id
+}
+
+// onTheWire reads the subscriber queue of the tender-events topic until a message of the tenant has the given type, and
+// answers its envelope. The queue holds every tenant's events; each poll hides the ones it receives, so the messages of
+// other tenants never stop the wait. It runs the AWS CLI inside the Floci container like event does.
+func (tn *e2eTenant) onTheWire(eventType string) map[string]any {
+	tn.t.Helper()
+	var found map[string]any
+	e2eEventually(tn.t, 60*time.Second, "the "+eventType+" event of the tenant reaches the subscriber queue", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		code, out, err := e2eSuite.infra.flociC.Exec(ctx, []string{"aws", "--region", e2eRegion, "sqs", "receive-message",
+			"--queue-url", "http://localhost:4566/" + e2eAccount + "/tender-gateway-q", "--max-number-of-messages", "10",
+			"--wait-time-seconds", "1"}, tcexec.Multiplexed())
+		require.NoError(tn.t, err)
+		b, _ := io.ReadAll(out)
+		require.Equal(tn.t, 0, code, "receive-message: %s", b)
+		if len(b) == 0 {
+			return false
+		}
+		var received struct{ Messages []struct{ Body string } }
+		require.NoError(tn.t, json.Unmarshal(b, &received), "%s", b)
+		for _, m := range received.Messages {
+			var env map[string]any
+			require.NoError(tn.t, json.Unmarshal([]byte(m.Body), &env))
+			if env["tenant_id"] == tn.id.String() && env["type"] == eventType {
+				found = env
+				return true
+			}
+		}
+		return false
+	})
+	return found
 }
 
 // published waits until the relay has published an outbox event of the tenant of each given type, and answers every

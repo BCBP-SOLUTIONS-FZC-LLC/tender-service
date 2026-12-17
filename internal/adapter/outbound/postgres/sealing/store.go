@@ -112,7 +112,7 @@ func (s *Store) Artifacts(ctx context.Context, tenantID, deliverableID uuid.UUID
 				ID: r.ID, DeliverableID: r.DeliverableID, RenderingTemplate: r.RenderingTemplate, State: r.State, SourceVersions: r.SourceVersions,
 				RenderedHash: r.RenderedHash, SealedHash: r.SealedHash, EmbeddedFileHash: r.EmbeddedFileHash, ApproverSubjectID: r.ApproverSubjectID,
 				ApproverDepartmentID: r.ApproverDepartmentID, SignatureImageHash: r.SignatureImageHash, AuthTime: r.AuthTime,
-				SealingKeyVersion: r.SealingKeyVersion, SealedAt: r.SealedAt, CreatedAt: r.CreatedAt, RecordVersion: r.RecordVersion,
+				SealingKeyVersion: r.SealingKeyVersion, TsaProfile: r.TsaProfile, SealedAt: r.SealedAt, CreatedAt: r.CreatedAt, RecordVersion: r.RecordVersion,
 			}))
 		}
 		return e
@@ -126,7 +126,7 @@ func (s *Store) SealArtifact(ctx context.Context, tenantID, id uuid.UUID, seal s
 			SealedObjectKey: pg.Text(&seal.ObjectKey), SealedHash: pg.Text(&seal.Hash), EmbeddedFileHash: pg.Text(seal.EmbeddedFileHash),
 			ApproverSubjectID: pg.UUID(&seal.ApproverID), ApproverDepartmentID: pg.UUID(&seal.DepartmentID),
 			SignatureImageHash: pg.Text(&seal.SignatureImageHash), AuthTime: pg.Timestamp(&seal.AuthTime), SealingKeyVersion: int4(&seal.KeyVersion),
-			SealedAt: pg.Timestamp(&seal.SealedAt), Protected: pg.Text(&seal.Protected), TenantID: tenantID, ID: id,
+			TsaProfile: seal.TSAProfile, SealedAt: pg.Timestamp(&seal.SealedAt), Protected: pg.Text(&seal.Protected), TenantID: tenantID, ID: id,
 		})
 		return err
 	})
@@ -138,7 +138,7 @@ func (s *Store) MarkUnattached(ctx context.Context, tenantID, id uuid.UUID, seal
 			SealedObjectKey: pg.Text(&seal.ObjectKey), SealedHash: pg.Text(&seal.Hash), EmbeddedFileHash: pg.Text(seal.EmbeddedFileHash),
 			ApproverSubjectID: pg.UUID(&seal.ApproverID), ApproverDepartmentID: pg.UUID(&seal.DepartmentID),
 			SignatureImageHash: pg.Text(&seal.SignatureImageHash), AuthTime: pg.Timestamp(&seal.AuthTime), SealingKeyVersion: int4(&seal.KeyVersion),
-			SealedAt: pg.Timestamp(&seal.SealedAt), Protected: pg.Text(&seal.Protected), TenantID: tenantID, ID: id,
+			TsaProfile: seal.TSAProfile, SealedAt: pg.Timestamp(&seal.SealedAt), Protected: pg.Text(&seal.Protected), TenantID: tenantID, ID: id,
 		})
 		return err
 	})
@@ -180,6 +180,10 @@ func artifact(r sqlcgen.Artifact) sealing.Artifact {
 		ApproverID: pg.FromUUID(r.ApproverSubjectID), ApproverDepartmentID: pg.FromUUID(r.ApproverDepartmentID),
 		SignatureImageHash: pg.FromText(r.SignatureImageHash), AuthTime: pg.FromTimestamp(r.AuthTime), SealingKeyVersion: fromInt4(r.SealingKeyVersion),
 		SealedAt: pg.FromTimestamp(r.SealedAt), Protected: pg.FromText(r.Protected),
+	}
+	if r.SealingKeyVersion.Valid {
+		profile := r.TsaProfile
+		a.TSAProfile = &profile
 	}
 	_ = json.Unmarshal(r.SourceVersions, &a.SourceVersions)
 	return a

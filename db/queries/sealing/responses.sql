@@ -18,6 +18,11 @@ LIMIT sqlc.arg(page_size);
 UPDATE counterparty_response SET workflow_completion = sqlc.arg(workflow_completion)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_completion IS NULL;
 
+-- name: SettleFailedResponseWorkflowCompletion :execrows
+-- A Tender Admin's replay of a failed outside answer settles it once more (§7.4.18 step 14, §7.1.30 step 4).
+UPDATE counterparty_response SET workflow_completion = sqlc.arg(workflow_completion)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_completion = 'failed';
+
 -- name: IsLiveDocumentVersionForSealing :one
 SELECT EXISTS (SELECT 1 FROM document_version
                WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)

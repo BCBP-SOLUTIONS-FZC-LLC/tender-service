@@ -349,12 +349,20 @@ func TestLifecycleStoreReadsReportACanceledContext(t *testing.T) {
 		},
 		"StartRefusal": func(ctx context.Context) error { _, err := store.StartRefusal(ctx, tenant, id); return err },
 		"BidCostItems": func(ctx context.Context) error { _, err := store.BidCostItems(ctx, tenant, id); return err },
+		"TenantBidCostCategories": func(ctx context.Context) error {
+			_, err := store.TenantBidCostCategories(ctx, tenant)
+			return err
+		},
+		"ShareTenantBidCostCategories": func(ctx context.Context) error {
+			_, err := store.ShareTenantBidCostCategories(ctx, tenant)
+			return err
+		},
 		"SetBidCostItems delete": func(ctx context.Context) error {
-			return store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostCategories[0]: nil})
+			return store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostStaffTime: nil})
 		},
 		"SetBidCostItems upsert": func(ctx context.Context) error {
 			amount := "10.00"
-			return store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostCategories[0]: &amount})
+			return store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostStaffTime: &amount})
 		},
 	}
 	for name, call := range calls {

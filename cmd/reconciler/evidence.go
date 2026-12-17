@@ -71,7 +71,7 @@ func verify(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Lo
 
 // tenantCheckpoint anchors the hash of each tenant's chain heads with an RFC 3161 token and records it (§3.9, §15.2).
 func tenantCheckpoint(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	anchors, err := storage.Timestamps(cfg, m)
+	sealing, err := storage.Sealing(config.OSSource(), log)
 	if err != nil {
 		return 0, err
 	}
@@ -80,7 +80,7 @@ func tenantCheckpoint(ctx context.Context, cfg *config.Config, m port.Metrics, l
 		return 0, err
 	}
 	defer closePool()
-	n, err := svcevidence.NewCheckpoints(tx, integrity, integrity, anchors, m, log, evidenceBatchOf(cfg)).Run(ctx)
+	n, err := svcevidence.NewCheckpoints(tx, integrity, integrity, sealing.Stamps, m, log, evidenceBatchOf(cfg)).Run(ctx)
 	log.Info("tenant checkpoint finished", map[string]any{"cronjob": "tenant_checkpoint", "tenants": n})
 	return n, err
 }

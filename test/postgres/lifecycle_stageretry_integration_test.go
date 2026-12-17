@@ -52,8 +52,18 @@ type fakeEngine struct {
 	completeErr error
 	// completeAs, when set, is the user the engine records as the completer of a task instead of the caller.
 	completeAs *uuid.UUID
+	// systemCompleted lists the tasks completed through the internal route, as the system caller.
+	systemCompleted []uuid.UUID
 	// taskErr fails the read of a task.
 	taskErr error
+	// onForceBack, when set, runs after the engine moved the instance and before the call answers, as the event the
+	// engine publishes for the move can reach the service before the request continues (§7.3.12 steps 6 and 9).
+	onForceBack func()
+	// moves counts the moves of the instance, which raise its record version as the engine does.
+	moves int64
+	// arriving are the steps the engine shows after its first read of an instance it moved: arrives marks them pending.
+	arriving []portlc.Step
+	arrives  bool
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }
@@ -103,10 +113,28 @@ func (e *fakeEngine) unavailable() error {
 }
 
 func (e *fakeEngine) Instance(_ context.Context, _ uuid.UUID, id uuid.UUID) (portlc.Instance, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.instanceLive != nil {
 		return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning, LiveNodes: e.instanceLive}, nil
 	}
-	return portlc.Instance{}, e.unavailable()
+	if e.down {
+		return portlc.Instance{}, e.unavailable()
+	}
+	inst := portlc.Instance{ID: id, Status: lifecycle.InstanceRunning}
+	for _, s := range e.steps {
+		if s.InstanceID == id {
+			s.Status = "READY"
+			inst.Tasks = append(inst.Tasks, s)
+			inst.LiveNodes = append(inst.LiveNodes, s.NodeKey)
+		}
+	}
+	return inst, nil
+}
+
+// SystemTask is the internal task read: it answers what Task answers, whoever asks.
+func (e *fakeEngine) SystemTask(ctx context.Context, _ uuid.UUID, taskID uuid.UUID) (portlc.Task, error) {
+	return e.Task(ctx, identity.Identity{}, taskID)
 }
 
 func (e *fakeEngine) FindByBusinessKey(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (portlc.Instance, bool, error) {

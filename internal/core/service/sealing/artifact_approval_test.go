@@ -1,17 +1,23 @@
 package sealing
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 func TestNativeWrapperCarriesTheFileAsAnAttachment(t *testing.T) {
@@ -89,4 +95,47 @@ func TestDepartmentListIsSorted(t *testing.T) {
 	a, b := uuid.MustParse("00000000-0000-0000-0000-00000000000a"), uuid.MustParse("00000000-0000-0000-0000-00000000000b")
 	got := departmentList(identity.Identity{Departments: map[uuid.UUID]identity.Level{b: identity.LevelReviewer, a: identity.LevelApprover}})
 	assert.Equal(t, a.String()+":approver,"+b.String()+":reviewer", got)
+}
+
+func TestAdvanceReadsBackUntilTheEngineAppliesTheApproval(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps := lifecyclemocks.NewMockStepActions(ctrl)
+	var waits []time.Duration
+	runner := write.NewRunner(portmocks.NewMockTransactor(ctrl), portmocks.NewMockIdempotencyStore(ctrl)).WithWaiter(
+		func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil })
+	svc := NewArtifactService(ArtifactDeps{Steps: steps, Writes: runner})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	r := ready{step: portlc.Step{ID: uuid.New()}, artifact: sealing.Artifact{ID: uuid.New()}}
+	done := time.Now()
+	held := []portlc.Assignment{{UserID: id.UserID, Active: true}}
+	steps.EXPECT().CompleteTask(gomock.Any(), id, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	gomock.InOrder(
+		steps.EXPECT().Task(gomock.Any(), id, r.step.ID).Return(portlc.Task{Status: "READY", Assignments: held}, nil),
+		steps.EXPECT().Task(gomock.Any(), id, r.step.ID).Return(portlc.Task{Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: id.UserID, CompletedAt: &done}}}, nil),
+	)
+
+	attached, err := svc.advance(context.Background(), id, r, "")
+
+	require.NoError(t, err)
+	assert.True(t, attached, "the approval attaches once the engine has applied the completion (§7.4.13 step 16)")
+	assert.Equal(t, []time.Duration{50 * time.Millisecond}, waits)
+}
+
+func TestAdvanceOfATaskStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps := lifecyclemocks.NewMockStepActions(ctrl)
+	runner := write.NewRunner(portmocks.NewMockTransactor(ctrl), portmocks.NewMockIdempotencyStore(ctrl)).WithWaiter(
+		func(context.Context, time.Duration) error { return nil })
+	svc := NewArtifactService(ArtifactDeps{Steps: steps, Writes: runner})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	r := ready{step: portlc.Step{ID: uuid.New()}}
+	steps.EXPECT().CompleteTask(gomock.Any(), id, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	steps.EXPECT().Task(gomock.Any(), id, r.step.ID).Return(portlc.Task{Status: "READY", Assignments: []portlc.Assignment{{UserID: id.UserID, Active: true}}}, nil).AnyTimes()
+
+	attached, err := svc.advance(context.Background(), id, r, "")
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.WorkflowEngineUnavailable, e.Code)
+	assert.False(t, attached)
 }

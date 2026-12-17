@@ -519,6 +519,21 @@ func (mr *MockStoreMockRecorder) ShareDepartment(ctx, tenantID, tenderID, depart
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ShareDepartment", reflect.TypeOf((*MockStore)(nil).ShareDepartment), ctx, tenantID, tenderID, departmentID)
 }
 
+// ShareTenantBidCostCategories mocks base method.
+func (m *MockStore) ShareTenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ShareTenantBidCostCategories", ctx, tenantID)
+	ret0, _ := ret[0].([]lifecycle.TenantBidCostCategory)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ShareTenantBidCostCategories indicates an expected call of ShareTenantBidCostCategories.
+func (mr *MockStoreMockRecorder) ShareTenantBidCostCategories(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ShareTenantBidCostCategories", reflect.TypeOf((*MockStore)(nil).ShareTenantBidCostCategories), ctx, tenantID)
+}
+
 // Stage mocks base method.
 func (m *MockStore) Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
 	m.ctrl.T.Helper()
@@ -592,6 +607,21 @@ func (m *MockStore) StartRefusal(ctx context.Context, tenantID, stageID uuid.UUI
 func (mr *MockStoreMockRecorder) StartRefusal(ctx, tenantID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartRefusal", reflect.TypeOf((*MockStore)(nil).StartRefusal), ctx, tenantID, stageID)
+}
+
+// TenantBidCostCategories mocks base method.
+func (m *MockStore) TenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenantBidCostCategories", ctx, tenantID)
+	ret0, _ := ret[0].([]lifecycle.TenantBidCostCategory)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenantBidCostCategories indicates an expected call of TenantBidCostCategories.
+func (mr *MockStoreMockRecorder) TenantBidCostCategories(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenantBidCostCategories", reflect.TypeOf((*MockStore)(nil).TenantBidCostCategories), ctx, tenantID)
 }
 
 // TendersByIDs mocks base method.

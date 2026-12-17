@@ -10,7 +10,9 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -40,6 +42,7 @@ const (
 	SettingBaseCurrency                 = "base_currency"
 	SettingSingleSeniorApprover         = "single_senior_approver"
 	SettingReturnablesHardStop          = "returnables_hard_stop"
+	SettingBidCostCategories            = "bid_cost_categories"
 )
 
 // FieldTwoPersonRuleOffReason names the reason of a switch-off in a failing patch and in the settings answer.
@@ -56,6 +59,9 @@ func init() {
 const (
 	MaxApprovalLimits    = 100
 	MaxContractPositions = 200
+	// MaxBidCostCategories is the tenant's own categories, beside the 7 standard ones (§2.18.7 item 4).
+	MaxBidCostCategories = 20
+	maxCategoryLabel     = 100
 	DirectionAtMost      = "at_most"
 	DirectionAtLeast     = "at_least"
 	maxFieldKey          = 200
@@ -71,6 +77,21 @@ type ContractPosition struct {
 	AcceptedBound float64  `json:"accepted_bound"`
 	FallbackBound *float64 `json:"fallback_bound,omitempty"`
 	Unit          *string  `json:"unit,omitempty"`
+}
+
+// BidCostCategory is one of the tenant's own bid cost categories (§2.18.7 item 4). A retired one stays in the list
+// with Active false, because a Tender stores the key only.
+type BidCostCategory struct {
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Active bool   `json:"active"`
+}
+
+// BidCostCategoryEntry is an entry of the list a patch carries; each field is required (§5.2.6.7.2).
+type BidCostCategoryEntry struct {
+	Key    *string `json:"key"`
+	Label  *string `json:"label"`
+	Active *bool   `json:"active"`
 }
 
 // Settings is the tenant's settings row (§3.8).
@@ -94,8 +115,10 @@ type Settings struct {
 	SingleSeniorApprover bool
 	// ReturnablesHardStop refuses a main or revised offer while a required returnable is outstanding (§2.13.5).
 	ReturnablesHardStop bool
-	RecordVersion       int64
-	UpdatedAt           time.Time
+	// BidCostCategories are the tenant's own bid cost categories in display order (§7.6.14 step 18).
+	BidCostCategories []BidCostCategory
+	RecordVersion     int64
+	UpdatedAt         time.Time
 }
 
 // SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
@@ -110,6 +133,8 @@ type SettingsPatch struct {
 	TwoPersonRuleOffReason       *string `json:"two_person_rule_off_reason"`
 	SingleSeniorApprover         *bool   `json:"single_senior_approver"`
 	ReturnablesHardStop          *bool   `json:"returnables_hard_stop"`
+	// BidCostCategories is the whole list; null or absent keeps the stored one (§7.6.14 step 18).
+	BidCostCategories *[]BidCostCategoryEntry `json:"bid_cost_categories"`
 	// WaiverID and ClearWaiver carry the waiver step of the update to the store; a request body never sets them.
 	WaiverID    *uuid.UUID `json:"-"`
 	ClearWaiver bool       `json:"-"`
@@ -181,6 +206,74 @@ func (p SettingsPatch) Check() []errcode.FieldError {
 	return bad
 }
 
+// CheckBidCostCategories names the entries of a bid cost category list that §7.6.14 step 18 refuses. The standard keys
+// are the bid cost module's to say, so the caller passes them.
+func (p SettingsPatch) CheckBidCostCategories(cur Settings, standard []string) []errcode.FieldError {
+	if p.BidCostCategories == nil {
+		return nil
+	}
+	entries := *p.BidCostCategories
+	var bad []errcode.FieldError
+	at := func(i int, field, msg string) {
+		bad = append(bad, errcode.FieldError{Field: FieldAt(SettingBidCostCategories, i, field), Message: msg})
+	}
+	if len(entries) > MaxBidCostCategories {
+		return []errcode.FieldError{{Field: SettingBidCostCategories, Message: fmt.Sprintf("holds more than %d categories", MaxBidCostCategories)}}
+	}
+	keys, labels := map[string]bool{}, map[string]bool{}
+	for i, e := range entries {
+		switch {
+		case e.Key == nil:
+			at(i, "key", "is required")
+		case !bidCostKey.MatchString(*e.Key):
+			at(i, "key", "is not 1 to 64 lowercase letters, digits and underscores starting with a letter")
+		case slices.Contains(standard, *e.Key):
+			at(i, "key", "is a standard category")
+		case keys[*e.Key]:
+			at(i, "key", "appears more than once")
+		default:
+			keys[*e.Key] = true
+		}
+		switch {
+		case e.Label == nil:
+			at(i, "label", "is required")
+		case !validLabel(strings.TrimSpace(*e.Label)):
+			at(i, "label", "is not 1 to 100 characters")
+		case labels[strings.ToLower(strings.TrimSpace(*e.Label))]:
+			at(i, "label", "appears more than once")
+		default:
+			labels[strings.ToLower(strings.TrimSpace(*e.Label))] = true
+		}
+		if e.Active == nil {
+			at(i, "active", "is required")
+		}
+	}
+	for _, c := range cur.BidCostCategories {
+		if !keys[c.Key] {
+			bad = append(bad, errcode.FieldError{Field: SettingBidCostCategories, Message: fmt.Sprintf("leaves out the category %q, which is retired with active false", c.Key)})
+		}
+	}
+	return bad
+}
+
+func validLabel(s string) bool {
+	n := utf8.RuneCountInString(s)
+	return utf8.ValidString(s) && n >= 1 && n <= maxCategoryLabel && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+// NewBidCostCategories is the list a patch carries with its labels trimmed, nil when the patch carries none. The
+// patch has passed CheckBidCostCategories.
+func (p SettingsPatch) NewBidCostCategories() []BidCostCategory {
+	if p.BidCostCategories == nil {
+		return nil
+	}
+	out := make([]BidCostCategory, 0, len(*p.BidCostCategories))
+	for _, e := range *p.BidCostCategories {
+		out = append(out, BidCostCategory{Key: *e.Key, Label: strings.TrimSpace(*e.Label), Active: *e.Active})
+	}
+	return out
+}
+
 // Changed names, in a fixed order, the settings the patch gives another value than the stored one.
 func (p SettingsPatch) Changed(cur Settings) []string {
 	var out []string
@@ -213,6 +306,9 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	if p.ReturnablesHardStop != nil && *p.ReturnablesHardStop != cur.ReturnablesHardStop {
 		out = append(out, SettingReturnablesHardStop)
 	}
+	if p.BidCostCategories != nil && !slices.Equal(p.NewBidCostCategories(), OrEmpty(cur.BidCostCategories)) {
+		out = append(out, SettingBidCostCategories)
+	}
 	return out
 }
 
@@ -242,6 +338,8 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = s.SingleSeniorApprover
 	case SettingReturnablesHardStop:
 		v = s.ReturnablesHardStop
+	case SettingBidCostCategories:
+		v = OrEmpty(s.BidCostCategories)
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}
@@ -281,6 +379,7 @@ var (
 	roleCode     = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 	money        = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
 	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+	bidCostKey   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
 
 func limitKind(k sealing.DecisionKind) bool {

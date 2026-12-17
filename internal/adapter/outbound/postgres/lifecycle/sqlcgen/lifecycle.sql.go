@@ -452,9 +452,9 @@ WHERE tenant_id = $1 AND tender_id = $2 AND category = $3
 `
 
 type DeleteBidCostItemParams struct {
-	TenantID uuid.UUID       `db:"tenant_id"`
-	TenderID uuid.UUID       `db:"tender_id"`
-	Category BidCostCategory `db:"category"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	Category string    `db:"category"`
 }
 
 func (q *Queries) DeleteBidCostItem(ctx context.Context, arg DeleteBidCostItemParams) error {
@@ -1096,8 +1096,20 @@ func (q *Queries) GetStartRefusal(ctx context.Context, arg GetStartRefusalParams
 	return i, err
 }
 
+const getTenantBidCostCategories = `-- name: GetTenantBidCostCategories :one
+SELECT bid_cost_categories FROM tenant_settings WHERE tenant_id = $1
+`
+
+// The tenant's own bid cost categories for the Tender detail (LLD §5.2.1.1.3). A tenant with no settings row has none.
+func (q *Queries) GetTenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, getTenantBidCostCategories, tenantID)
+	var bid_cost_categories json.RawMessage
+	err := row.Scan(&bid_cost_categories)
+	return bid_cost_categories, err
+}
+
 const getTenantSettings = `-- name: GetTenantSettings :one
-SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
+SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories FROM tenant_settings WHERE tenant_id = $1
 `
 
 func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (TenantSetting, error) {
@@ -1120,6 +1132,7 @@ func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (Te
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BidCostCategories,
 	)
 	return i, err
 }
@@ -1738,8 +1751,8 @@ type ListBidCostItemsParams struct {
 }
 
 type ListBidCostItemsRow struct {
-	Category BidCostCategory `db:"category"`
-	Amount   pgtype.Numeric  `db:"amount"`
+	Category string         `db:"category"`
+	Amount   pgtype.Numeric `db:"amount"`
 }
 
 func (q *Queries) ListBidCostItems(ctx context.Context, arg ListBidCostItemsParams) ([]ListBidCostItemsRow, error) {
@@ -3703,6 +3716,19 @@ func (q *Queries) SetWantedRunning(ctx context.Context, arg SetWantedRunningPara
 	return items, nil
 }
 
+const shareTenantBidCostCategories = `-- name: ShareTenantBidCostCategories :one
+SELECT bid_cost_categories FROM tenant_settings WHERE tenant_id = $1 FOR SHARE
+`
+
+// The same list for the bid cost route, read under a share lock on the settings row so that a settings write that
+// retires a category waits for the Tender's write and the other way round (LLD §7.1.2 step 6).
+func (q *Queries) ShareTenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, shareTenantBidCostCategories, tenantID)
+	var bid_cost_categories json.RawMessage
+	err := row.Scan(&bid_cost_categories)
+	return bid_cost_categories, err
+}
+
 const snapshotTime = `-- name: SnapshotTime :one
 SELECT now()::timestamptz AS snapshot_at
 `
@@ -3929,10 +3955,10 @@ ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amo
 `
 
 type UpsertBidCostItemParams struct {
-	TenantID uuid.UUID       `db:"tenant_id"`
-	TenderID uuid.UUID       `db:"tender_id"`
-	Category BidCostCategory `db:"category"`
-	Amount   pgtype.Numeric  `db:"amount"`
+	TenantID uuid.UUID      `db:"tenant_id"`
+	TenderID uuid.UUID      `db:"tender_id"`
+	Category string         `db:"category"`
+	Amount   pgtype.Numeric `db:"amount"`
 }
 
 func (q *Queries) UpsertBidCostItem(ctx context.Context, arg UpsertBidCostItemParams) error {

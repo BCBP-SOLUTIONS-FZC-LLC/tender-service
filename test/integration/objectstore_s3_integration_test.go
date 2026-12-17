@@ -36,7 +36,7 @@ import (
 
 func store() *objectstore.Store {
 	return objectstore.New(s3Client, objectstore.Config{
-		DocumentBucket: documentBucket, IntakeBucket: intakeBucket, CallTimeout: 30 * time.Second, CopyTimeout: 60 * time.Second,
+		DocumentBucket: documentBucket, CallTimeout: 30 * time.Second, CopyTimeout: 60 * time.Second,
 	})
 }
 
@@ -222,19 +222,6 @@ func TestAbortUploadLeavesNoIncompleteUpload(t *testing.T) {
 	assert.Error(t, err, "an aborted upload cannot be completed")
 }
 
-func TestCopyFromIntake(t *testing.T) {
-	s, ctx := store(), context.Background()
-	intakeKey := "mail/" + uuid.NewString()
-	_, err := s3Client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(intakeBucket), Key: aws.String(intakeKey), Body: bytes.NewReader([]byte("attachment"))})
-	require.NoError(t, err)
-	key := "staging/tenants/" + uuid.NewString() + "/" + uuid.NewString()
-	_, err = s.CopyFromIntake(ctx, intakeKey, key)
-	require.NoError(t, err)
-	info, err := s.Head(ctx, key)
-	require.NoError(t, err)
-	assert.Equal(t, int64(len("attachment")), info.Size)
-}
-
 func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 	const emptyParts = `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
 		`<Bucket>documents</Bucket><Key>k</Key><UploadId>u</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>`
@@ -255,7 +242,6 @@ func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 		{"get", failEverything, func(s *objectstore.Store) error { _, err := s.Get(ctx, "k", ""); return err }},
 		{"range read", failEverything, func(s *objectstore.Store) error { _, err := s.GetRange(ctx, "k", "v1", 0, 4); return err }},
 		{"copy", failEverything, func(s *objectstore.Store) error { _, err := s.Copy(ctx, "k", "v1", "k2"); return err }},
-		{"copy from intake", failEverything, func(s *objectstore.Store) error { _, err := s.CopyFromIntake(ctx, "i", "k2"); return err }},
 		{"delete", failEverything, func(s *objectstore.Store) error { return s.Delete(ctx, "k", "v1") }},
 		{"start upload", failEverything, func(s *objectstore.Store) error { _, err := s.StartUpload(ctx, "k", nil); return err }},
 		{"abort upload", failEverything, func(s *objectstore.Store) error { return s.AbortUpload(ctx, "k", "u") }},
@@ -267,7 +253,7 @@ func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &scriptedStore{answer: func(_ string, r *http.Request) (*http.Response, error) { return tc.answer(r), nil }}
 			s := objectstore.New(scriptedClient(store), objectstore.Config{
-				DocumentBucket: documentBucket, IntakeBucket: intakeBucket, CallTimeout: 30 * time.Second, CopyTimeout: 30 * time.Second,
+				DocumentBucket: documentBucket, CallTimeout: 30 * time.Second, CopyTimeout: 30 * time.Second,
 			})
 			err := tc.run(s)
 			e, ok := errcode.As(err)

@@ -45,10 +45,15 @@ type Store interface {
 	UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error)
 	// UpdateBidCost sets the hours and currency and sets the amount to the sum of the Tender's category rows.
 	UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lifecycle.BidCost) (lifecycle.Tender, error)
-	// BidCostItems lists the Tender's set categories in the order of the category enum.
+	// BidCostItems lists the Tender's set categories by key.
 	BidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.BidCostItem, error)
 	// SetBidCostItems sets or replaces each category with a value and clears each category with nil.
 	SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID, changes map[lifecycle.BidCostCategory]*string) error
+	// TenantBidCostCategories reads the tenant's own bid cost categories in display order, none for a tenant without settings.
+	TenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error)
+	// ShareTenantBidCostCategories is the same read under a share lock on the tenant's settings row, held to the end of the
+	// transaction, so a settings write waits for the bid cost write that read the list (§7.1.2 step 6).
+	ShareTenantBidCostCategories(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.TenantBidCostCategory, error)
 	Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error)
 	Client(ctx context.Context, tenantID, clientID uuid.UUID) (Client, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)

@@ -117,6 +117,8 @@ func (l *pdlLog) Error(_ string, f map[string]any) {
 
 type pdlEnv struct {
 	job            *svcproc.Deadlines
+	packages       *svcproc.Packages
+	tx             *postgres.Transactor
 	log            *pdlLog
 	stages         *pdlStages
 	tenant, tender uuid.UUID
@@ -139,12 +141,13 @@ func newPdlEnv(t *testing.T) *pdlEnv {
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: pgdoc.NewStore(pool),
 		Tenders: svclc.NewGate(tenders), SysDepts: sysDepts, Evidence: log, Writes: writes,
 	})
-	e := &pdlEnv{stages: &pdlStages{}, log: &pdlLog{}, tenant: tenant, tender: tender, now: time.Now().UTC().Truncate(time.Microsecond)}
+	e := &pdlEnv{stages: &pdlStages{}, log: &pdlLog{}, tenant: tenant, tender: tender, tx: tx, now: time.Now().UTC().Truncate(time.Microsecond)}
 	packages := svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: mocks.NewMockDepartmentDirectory(ctrl), Profiles: mocks.NewMockProfileSource(ctrl), Stages: e.stages,
 		Invitations: invitations, Evidence: log, Writes: writes,
 	})
+	e.packages = packages
 	e.job = svcproc.NewDeadlines(packages, postgres.NewOutbox(), e.log, 100, time.Minute).WithClock(func() time.Time { return e.now })
 	return e
 }

@@ -51,13 +51,16 @@ func (p *Purge) RunOnce(ctx context.Context) (int, error) {
 	purged := 0
 	for _, v := range due {
 		done, err := p.purge(ctx, v)
-		if err != nil {
+		switch {
+		case err != nil:
+			port.ItemResult(ctx, port.ItemRetry)
 			p.log.Error("document purge failed", map[string]any{
 				"cronjob": purgeJob, "tenant_id": v.TenantID.String(), "document_version_id": v.ID.String(), "error": err.Error(),
 			})
-		}
-		if done {
+		case done:
 			purged++
+		default:
+			port.ItemResult(ctx, port.ItemSkipped)
 		}
 	}
 	return purged, nil
@@ -90,6 +93,9 @@ func (p *Purge) purge(ctx context.Context, v documents.Version) (bool, error) {
 		}
 		if err != nil {
 			return err
+		}
+		if purged.Encrypted() && !v.Encrypted() {
+			return errEncryptedMeanwhile
 		}
 		done = true
 		chain := purged.TenantID

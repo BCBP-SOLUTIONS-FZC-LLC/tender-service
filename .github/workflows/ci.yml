@@ -45,6 +45,15 @@ jobs:
     uses: ./.github/workflows/validate-quality.yml
     secrets: inherit
 
+  # OWASP Dependency-Check on go.mod, blocking at CVSS 7.
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
+    secrets:
+      CI_REPO_READ_TOKEN: ${{ secrets.CI_REPO_READ_TOKEN }}
+      GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+
   build-image:
     name: Build image (cache)
     runs-on: ubuntu-latest
@@ -143,6 +152,8 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Trivy scan — SARIF upload
+        # On main only: on a pull request the upload adds a check of its own.
+        if: github.event_name != 'pull_request'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: tender-service-ci-test
@@ -154,6 +165,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SARIF to GitHub Security tab
+        if: github.event_name != 'pull_request'
         uses: github/codeql-action/upload-sarif@v4.37.4
         continue-on-error: true
         with:
@@ -219,7 +231,7 @@ jobs:
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-dependencies]
     # main only: the Verify step accepts only a Sigstore certificate issued
     # for refs/heads/main. Pull requests are covered by build and trivy.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -313,7 +325,7 @@ jobs:
     name: PR summary
     runs-on: ubuntu-latest
     if: always() && github.event_name == 'pull_request'
-    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    needs: [validate-test, validate-quality, build-image, trivy, smoke, validate-dependencies]
     timeout-minutes: 5
     permissions:
       contents: read

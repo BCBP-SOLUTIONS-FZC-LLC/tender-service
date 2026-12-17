@@ -108,7 +108,7 @@ services:
 
   minio-init:
     # Buckets of §16.15: documents (versioned), artifacts (versioned, object
-    # lock in compliance mode) and intake staging.
+    # lock in compliance mode).
     image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z@sha256:b532278b7a3747dbab6fe45eebb40a653efa704e6758e24e9d9ec54fc96c1800
     depends_on:
       minio:
@@ -122,7 +122,6 @@ services:
         mc version enable local/tender-documents
         mc mb --ignore-existing --with-lock local/tender-artifacts
         mc retention set --default COMPLIANCE 1d local/tender-artifacts
-        mc mb --ignore-existing local/tender-intake-staging
         echo "minio buckets ready"
     restart: "no"
 
@@ -146,6 +145,8 @@ services:
     depends_on:
       openbao:
         condition: service_healthy
+      pki:
+        condition: service_healthy
     environment:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: dev-root-token
@@ -157,17 +158,89 @@ services:
         tenant=00000000-0000-0000-0000-000000000001
         bao write -f transit/keys/tender-erasure-$$tenant type=aes256-gcm96 derived=true
         bao write -f transit/keys/tender-sealing-$$tenant type=ecdsa-p256
-        echo "openbao transit ready for tenant $$tenant"
+        # The tenant's sealing certificate chain: the test PKI certifies the sealing key's public key, and the chain
+        # goes to KV at TRANSIT_SEALING_CHAIN_PATH_TEMPLATE, so a PDF seal on the local stack finds it.
+        bao read -format=json transit/keys/tender-sealing-$$tenant | sed -n 's/.*"public_key": *"\([^"]*\)".*/\1/p' | sed 's/\\n/@/g' | tr '@' '\n' > /tmp/sealing-public.pem
+        wget -q -O /tmp/sealing-chain.pem --post-file=/tmp/sealing-public.pem http://pki:8081/issue/sealing
+        bao kv put -mount=secret tender-sealing/$$tenant 1=@/tmp/sealing-chain.pem
+        echo "openbao transit and sealing chain ready for tenant $$tenant"
     restart: "no"
 
+  pki:
+    # Test PKI standing in for Platform's (platform-sealing pkg/sealtest): a root, a TSA and a sealing intermediate, an
+    # OCSP responder and CRLs, and the issuer of the timestamp authority's key and chain and of sealing certificates.
+    # pkisrv is a static binary built by `make pkisrv` and mounted into a shell-less image; it writes the trust files
+    # to ${PKI_DIR} (default build/pki) at each start, so a restart makes a new root: restart tsa and augmenter with
+    # it, and run openbao-init again to certify the sealing key under the new root. The service reads the files there (.env-example). PKI_USER makes the
+    # files the host user's on Linux.
+    image: gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+    user: "${PKI_USER:-0:0}"
+    entrypoint: ["/pkisrv"]
+    environment:
+      PKI_DIR: /pki
+      PKI_PUBLIC_URL: http://pki:8081
+      PKI_LISTEN: 0.0.0.0:8081
+    volumes:
+      - ${PKISRV_BIN:-./build/pkisrv}:/pkisrv:ro
+      - ${PKI_DIR:-./build/pki}:/pki
+    ports:
+      - "8091:8081"
+    healthcheck:
+      test: ["CMD", "/pkisrv", "-healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   tsa:
-    # RFC 3161 timestamp authority (sigstore timestamp-authority) with an
-    # in-memory signer. Its certificate chain changes on each start:
-    # scripts/dev-secrets.sh writes it to .secrets/tsa-trust-bundle.pem.
+    # RFC 3161 timestamp authority (sigstore timestamp-authority) with the file signer: the key and chain come from
+    # pki, so the certificates carry the OCSP address the augmenter needs and the chain ends in the test root.
+    # Its policy OID is the server's own, 1.3.6.1.4.1.57264.2 (TSA_POLICY_OID).
     image: ghcr.io/sigstore/timestamp-server:v1.2.8@sha256:0b9658f9f4f6f6310363c32713fdf1738767ceb870c4385b07726281c281b365
-    command: ["serve", "--host", "0.0.0.0", "--port", "3000", "--timestamp-signer", "memory"]
+    depends_on:
+      pki:
+        condition: service_healthy
+    command:
+      - serve
+      - --host=0.0.0.0
+      - --port=3000
+      - --timestamp-signer=file
+      - --file-signer-key-path=/pki/tsa-key.pem
+      - --certificate-chain-path=/pki/tsa-chain.pem
+      - --include-chain-in-response
+    volumes:
+      - ${PKI_DIR:-./build/pki}:/pki:ro
     ports:
       - "3004:3000"
+
+  augmenter:
+    # platform-pades-augmenter (EU DSS): adds the revocation evidence that makes a sealed PDF PAdES-B-LT. Private
+    # image: docker login ghcr.io with a token that has read:packages. It is linux/amd64 only, so on Apple Silicon it
+    # runs under emulation and starts in a minute or more. It reaches the test PKI over plain http, which it accepts
+    # for local stacks only (never in its chart). AUGMENTER_QUEUE_WAIT is raised from the 200ms default: under
+    # emulation a request waits longer for one of its four slots, and the default answers 503 busy by design. It stays
+    # below the 2500ms request deadline. The service's AUGMENTER_URL is http://localhost:3005/v1/extend.
+    image: ghcr.io/bcbp-solutions-fzc-llc/platform-pades-augmenter:v1.0.0@sha256:5fac48ac190bfb74b59eda944a7b1b559703751aaed8af26b78945b09f79ecd4
+    platform: linux/amd64
+    depends_on:
+      pki:
+        condition: service_healthy
+    environment:
+      OBSERVABILITY_DOMAIN: documents
+      APP_ENV: dev
+      OTEL_SERVICE_NAME: platform-pades-augmenter
+      OTEL_TRACES_EXPORTER: none
+      AUGMENTER_TRUST_ROOTS_FILE: /pki/root.pem
+      AUGMENTER_TRUST_INTERMEDIATES_FILE: /pki/intermediates.pem
+      AUGMENTER_PKI_CA_FILE: /pki/root.pem
+      AUGMENTER_PKI_URL_PREFIXES: http://pki:8081/
+      AUGMENTER_PKI_ALLOW_PLAIN_HTTP: "true"
+      AUGMENTER_QUEUE_WAIT: 1500ms
+      AUGMENTER_PKI_TIMEOUT: 800ms
+      AUGMENTER_MAX_PDF_BYTES: "20971520"
+    volumes:
+      - ${PKI_DIR:-./build/pki}:/pki:ro
+    ports:
+      - "3005:8080"
 
   pushgateway:
     # Receives the CronJob run metrics (LLD §15.5).

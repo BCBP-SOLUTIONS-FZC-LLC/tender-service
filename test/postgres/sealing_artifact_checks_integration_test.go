@@ -91,7 +91,7 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	assert.True(t, got.PriceDecisionRequired, "the estimated value reaches the price limit (§7.4.12 step 3)")
 	assert.Nil(t, got.PriceDecisionID)
 	require.Len(t, got.OutstandingReturnables, 1, "only a required returnable still outstanding is listed (§7.4.12 step 6)")
-	assert.Equal(t, "bid_bond", got.OutstandingReturnables[0].Key)
+	assert.Equal(t, svcseal.Returnable{Key: "bid_bond", Name: "bid_bond", Mark: documents.ReturnableOutstanding}, got.OutstandingReturnables[0])
 	assert.Empty(t, got.StalePricing)
 	assert.Empty(t, got.ExpiredCitations)
 

@@ -117,7 +117,7 @@ var markerSealedAt = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 func (m *marker) SealPDF(_ context.Context, _ uuid.UUID, in port.PDFSeal) (port.PDFSealed, error) {
 	m.last = in
-	return port.PDFSealed{PDF: append(bytes.Clone(in.PDF), []byte("\n%SEALED")...), KeyVersion: 3, SealedAt: markerSealedAt}, nil
+	return port.PDFSealed{PDF: append(bytes.Clone(in.PDF), []byte("\n%SEALED")...), KeyVersion: 3, TSAProfile: "test-profile", SealedAt: markerSealedAt}, nil
 }
 
 // rivalSealed lets a competing approval store its object under the artifact's key just before the caller's conditional put,
@@ -191,6 +191,21 @@ func artifactState(t *testing.T, id uuid.UUID) string {
 	var s string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM artifact WHERE id = $1`, id).Scan(&s))
 	return s
+}
+
+// sealColumns reads the seal format version and the timestamp authority profile of a decision or Submission record.
+func sealColumns(t *testing.T, table string, id uuid.UUID) (version int, profile string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT seal_version, tsa_profile FROM `+table+` WHERE id = $1`, id).Scan(&version, &profile))
+	return version, profile
+}
+
+// artifactProfile reads the timestamp authority profile of an artifact's seal.
+func artifactProfile(t *testing.T, id uuid.UUID) string {
+	t.Helper()
+	var profile string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT tsa_profile FROM artifact WHERE id = $1`, id).Scan(&profile))
+	return profile
 }
 
 func insertDocumentVersion(t *testing.T, tenant, tender uuid.UUID) uuid.UUID {
@@ -297,6 +312,8 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	assert.Equal(t, e.signer().UserID, *got.Artifact.ApproverID)
 	assert.Equal(t, engDept, *got.Artifact.ApproverDepartmentID)
 	assert.Equal(t, 3, *got.Artifact.SealingKeyVersion)
+	assert.Equal(t, "test-profile", artifactProfile(t, e.artifact), "the artifact keeps the timestamp authority profile of its seal")
+	assert.Equal(t, "test-profile", *got.Artifact.TSAProfile)
 	assert.Equal(t, e.approver.UserID, e.engine.completed[stepID])
 
 	assert.Equal(t, "sealed", artifactState(t, e.artifact))

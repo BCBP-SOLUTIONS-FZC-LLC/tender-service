@@ -250,6 +250,86 @@ func TestValueHashIsTheHashOfTheCanonicalValue(t *testing.T) {
 	assert.Equal(t, evidence.HashText("[]"), empty, "no limits hash as an empty list, not null")
 }
 
+var standardKeys = []string{"staff_time", "consultants", "printing_courier", "bonds", "materials", "equipment", "other"}
+
+func categoryEntry(key, label string, active bool) BidCostCategoryEntry {
+	return BidCostCategoryEntry{Key: &key, Label: &label, Active: &active}
+}
+
+func categoryPatch(entries ...BidCostCategoryEntry) SettingsPatch {
+	return SettingsPatch{BidCostCategories: &entries}
+}
+
+func TestBidCostCategoriesAreChecked(t *testing.T) {
+	stored := Settings{BidCostCategories: []BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}}
+	twenty := make([]BidCostCategoryEntry, 20)
+	for i := range twenty {
+		twenty[i] = categoryEntry(fmt.Sprintf("k%02d", i), fmt.Sprintf("Label %d", i), true)
+	}
+	missing := BidCostCategoryEntry{Label: new("L"), Active: new(true)}
+	cases := map[string]struct {
+		patch SettingsPatch
+		cur   Settings
+		want  []string
+	}{
+		"an empty list on an empty list":     {categoryPatch(), Settings{}, nil},
+		"a valid list":                       {categoryPatch(categoryEntry("legal", "Legal", true), categoryEntry("audit_fees", "Audit fees", false)), stored, nil},
+		"a key of 64 characters":             {categoryPatch(categoryEntry("a"+strings.Repeat("b", 63), "L", true)), Settings{}, nil},
+		"a key of 65 characters":             {categoryPatch(categoryEntry("a"+strings.Repeat("b", 64), "L", true)), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"a key with an upper-case letter":    {categoryPatch(categoryEntry("Legal", "L", true)), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"a key that starts with a digit":     {categoryPatch(categoryEntry("1legal", "L", true)), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"an empty key":                       {categoryPatch(categoryEntry("", "L", true)), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"a standard key":                     {categoryPatch(categoryEntry("bonds", "Bonds", true)), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"a repeated key":                     {categoryPatch(categoryEntry("a", "A", true), categoryEntry("a", "B", true)), Settings{}, []string{"bid_cost_categories[1].key"}},
+		"an empty label":                     {categoryPatch(categoryEntry("a", "", true)), Settings{}, []string{"bid_cost_categories[0].label"}},
+		"a label of spaces":                  {categoryPatch(categoryEntry("a", "   ", true)), Settings{}, []string{"bid_cost_categories[0].label"}},
+		"a label of 100 characters":          {categoryPatch(categoryEntry("a", strings.Repeat("é", 100), true)), Settings{}, nil},
+		"a label of 101 characters":          {categoryPatch(categoryEntry("a", strings.Repeat("é", 101), true)), Settings{}, []string{"bid_cost_categories[0].label"}},
+		"a label with a control character":   {categoryPatch(categoryEntry("a", "A\x07B", true)), Settings{}, []string{"bid_cost_categories[0].label"}},
+		"a label repeated in another case":   {categoryPatch(categoryEntry("a", "Legal", true), categoryEntry("b", " LEGAL ", true)), Settings{}, []string{"bid_cost_categories[1].label"}},
+		"20 entries":                         {categoryPatch(twenty...), Settings{}, nil},
+		"21 entries":                         {categoryPatch(append(twenty, categoryEntry("extra", "Extra", true))...), Settings{}, []string{"bid_cost_categories"}},
+		"a stored key left out":              {categoryPatch(categoryEntry("audit_fees", "Audit fees", true)), stored, []string{"bid_cost_categories"}},
+		"an empty list over a stored key":    {categoryPatch(), stored, []string{"bid_cost_categories"}},
+		"a retired stored key kept retired":  {categoryPatch(categoryEntry("legal", "Legal", false)), stored, nil},
+		"an entry with no key":               {categoryPatch(missing), Settings{}, []string{"bid_cost_categories[0].key"}},
+		"an entry with no label or active":   {categoryPatch(BidCostCategoryEntry{Key: new("a")}), Settings{}, []string{"bid_cost_categories[0].label", "bid_cost_categories[0].active"}},
+		"several breaches, each named":       {categoryPatch(categoryEntry("bonds", "", true), categoryEntry("a", "A", true), categoryEntry("a", "a", true)), Settings{}, []string{"bid_cost_categories[0].key", "bid_cost_categories[0].label", "bid_cost_categories[2].key", "bid_cost_categories[2].label"}},
+		"a patch that omits the list":        {SettingsPatch{}, stored, nil},
+		"a stored key left out and a breach": {categoryPatch(categoryEntry("Bad", "L", true)), stored, []string{"bid_cost_categories[0].key", "bid_cost_categories"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fields(tc.patch.CheckBidCostCategories(tc.cur, standardKeys)))
+		})
+	}
+}
+
+func TestBidCostCategoriesChange(t *testing.T) {
+	cur := Settings{BidCostCategories: []BidCostCategory{{Key: "legal", Label: "Legal", Active: true}, {Key: "audit", Label: "Audit", Active: true}}}
+	same := categoryPatch(categoryEntry("legal", "Legal", true), categoryEntry("audit", "Audit", true))
+	assert.Empty(t, same.Changed(cur), "an equal list changes nothing")
+	assert.Empty(t, categoryPatch(categoryEntry("legal", " Legal ", true), categoryEntry("audit", "Audit", true)).Changed(cur), "trimming happens before the comparison")
+	assert.Empty(t, SettingsPatch{}.Changed(cur), "an omitted list keeps the stored one")
+	assert.Equal(t, []string{SettingBidCostCategories}, categoryPatch(categoryEntry("legal", "Law", true), categoryEntry("audit", "Audit", true)).Changed(cur), "a label rename")
+	assert.Equal(t, []string{SettingBidCostCategories}, categoryPatch(categoryEntry("legal", "Legal", false), categoryEntry("audit", "Audit", true)).Changed(cur), "a retirement")
+	assert.Equal(t, []string{SettingBidCostCategories}, categoryPatch(categoryEntry("audit", "Audit", true), categoryEntry("legal", "Legal", true)).Changed(cur), "the same entries in another order")
+	assert.Equal(t, []string{SettingBidCostCategories}, categoryPatch(append(*same.BidCostCategories, categoryEntry("tax", "Tax", true))...).Changed(cur), "an added entry")
+
+	assert.Equal(t, []BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}, categoryPatch(categoryEntry("legal", "  Legal ", true)).NewBidCostCategories())
+	assert.Equal(t, []BidCostCategory{}, categoryPatch().NewBidCostCategories(), "an empty list is a list")
+	assert.Nil(t, SettingsPatch{}.NewBidCostCategories())
+}
+
+func TestBidCostCategoriesValueHash(t *testing.T) {
+	h, err := Settings{}.ValueHash(SettingBidCostCategories)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("[]"), h, "no categories hash as an empty list, not null")
+	h, err = Settings{BidCostCategories: []BidCostCategory{{Key: "legal", Label: "Legal", Active: true}}}.ValueHash(SettingBidCostCategories)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText(`[{"active":true,"key":"legal","label":"Legal"}]`), h, "the canonical form sorts the keys")
+}
+
 func waiverReason(s string) *string { return &s }
 
 func waiverBool(b bool) *bool { return &b }

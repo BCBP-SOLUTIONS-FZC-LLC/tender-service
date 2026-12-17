@@ -186,7 +186,8 @@ func settingsJSON(s commercial.Settings) gin.H {
 		"won_review_days": s.WonReviewDays, "deadline_warning_days": s.DeadlineWarningDays, "base_currency": s.BaseCurrency,
 		"single_senior_approver": s.SingleSeniorApprover, "returnables_hard_stop": s.ReturnablesHardStop,
 		"approval_limits": commercial.OrEmpty(s.ApprovalLimits), "contract_positions": commercial.OrEmpty(s.ContractPositions),
-		"record_version": s.RecordVersion, "updated_at": web.Time(&s.UpdatedAt),
+		"bid_cost_categories": commercial.OrEmpty(s.BidCostCategories),
+		"record_version":      s.RecordVersion, "updated_at": web.Time(&s.UpdatedAt),
 	}
 	if s.TwoPersonRuleOffReason != nil {
 		out[commercial.FieldTwoPersonRuleOffReason] = *s.TwoPersonRuleOffReason

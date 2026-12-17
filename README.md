@@ -43,7 +43,7 @@ A bid passes through many hands and several services. The Tender Service is the 
 
 ## Private Module Access
 
-The platform libraries (`platform-gincommon`, `platform-pgcommon`, `platform-events`) are private modules of the `BCBP-SOLUTIONS-FZC-LLC` organisation. The Makefile exports `GOPRIVATE` and `GONOSUMDB` for them. Git needs a token with read access to the organisation's repositories:
+The platform libraries (`platform-gincommon`, `platform-pgcommon`, `platform-events`, `platform-sealing`) are private modules of the `BCBP-SOLUTIONS-FZC-LLC` organisation. The Makefile exports `GOPRIVATE` and `GONOSUMDB` for them. Git needs a token with read access to the organisation's repositories:
 
 ```sh
 git config --global url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/".insteadOf "https://github.com/"
@@ -53,11 +53,11 @@ The Docker build reads the same token as the build secret `go_private_token`. CI
 
 ## Quick start
 
-Needs Go 1.27 or later, Docker, and `sqlc` 1.31.1 (the version that generated the committed query code).
+Needs Go 1.27 or later, Docker logged in to `ghcr.io` (`docker login ghcr.io` with a token that has `read:packages`, for the private PAdES augmenter image), and `sqlc` 1.31.1 (the version that generated the committed query code).
 
 ```sh
 make setup       # copy .env-example to .env and install the git hooks
-make docker-up   # PostgreSQL 19, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the timestamp server, the Pushgateway
+make docker-up   # PostgreSQL 19, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the test PKI, the timestamp server, the PAdES augmenter, the Pushgateway
 make dev-secrets # write the secret files under .secrets/ that .env points at
 make run         # apply the migrations, then start the API on port 8080
 ```
@@ -72,6 +72,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
 | Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the end-to-end, Hurl and Schemathesis suites, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
+| Build the test PKI the local and blackbox stacks mount | `make pkisrv` (`make docker-up` runs it first) |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
@@ -91,7 +92,7 @@ cmd/worker/        loops, consumers, outbox relay, gauges (Deployment tender-wor
 cmd/reconciler/    one CronJob run per invocation, --job <name>
 cmd/migrate/       the migration Job
 cmd/internal/      start-up and shutdown shared by the binaries
-internal/config/   every variable of LLD §17.7
+internal/config/   every variable of LLD §17.7 except the sealing ones, which the platform-sealing library reads at start (cmd/internal/storage)
 internal/core/     domain, ports and services, per module
 internal/adapter/  inbound HTTP per module and worker loops; outbound PostgreSQL per module, cache and peer clients
 api/               openapi.yaml and asyncapi.yaml
@@ -104,7 +105,8 @@ test/postgres/     database tests on PostgreSQL 19
 test/integration/  adapter tests against MinIO and Valkey
 test/e2e/          end-to-end flows over the built binaries
 test/hurl/         Hurl suite against the blackbox stack
-test/stubs/        WireMock mappings of the peers
+test/stubs/        WireMock mappings of the peers that do not run from their image
+test/peers/        Databases and rows of the real peers of the blackbox stack
 test/schemathesis/ Schemathesis run script, hooks and baseline
 ```
 
@@ -117,7 +119,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 ## API overview
 
-`api/openapi.yaml` holds 201 operations on 162 paths.
+`api/openapi.yaml` holds 203 operations on 164 paths.
 
 | Class | Prefix | Caller | Identity |
 | :--- | :--- | :--- | :--- |
@@ -153,7 +155,7 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 
 ## Integrating with other services
 
-- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry.
+- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry. The outbox stores plain JSON; the relay frames each payload with the 18-byte Glue header of its schema version and names that version in `dataschema` ([internal/adapter/outbound/eventbus](internal/adapter/outbound/eventbus)). The worker looks up the version of every produced event type once, by the schema definition it embeds, when it starts, and stops with the type named when the registry does not hold it. The registry must therefore hold the release's schemas before the worker starts (`make schema-verify` checks it), and the worker's IAM role needs `glue:GetSchemaByDefinition` on the registry and its schemas, with the Glue endpoint reachable as SNS is.
 - **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records, and the membership events `TenantStateChanged` and `TenantMembershipsPurged`, which move a departing tenant's record). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
 - **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
 
@@ -163,7 +165,7 @@ Configuration comes from environment variables, read and validated per workload 
 
 ## Environment variables
 
-[.env-example](.env-example) lists every variable a local run needs, grouped and commented. LLD §17.7 is the full reference with defaults.
+[.env-example](.env-example) lists every variable a local run needs, grouped and commented. LLD §17.7 is the full reference with defaults. [internal/config](internal/config) reads every variable of it except the sealing ones (`TRANSIT_SEALING_*`, `TSA_*`, `SEALING_*`, `AUGMENTER_*`), which the platform-sealing library reads at start ([cmd/internal/storage](cmd/internal/storage)).
 
 | Group | Examples |
 | :--- | :--- |
@@ -171,9 +173,9 @@ Configuration comes from environment variables, read and validated per workload 
 | Database | `DATABASE_URL_FILE`, `LOOP_DATABASE_URL_FILE`, `SYSTEM_DATABASE_URL_FILE`, `OUTBOX_RELAY_DATABASE_URL_FILE`, `MIGRATION_DATABASE_URL_FILE`, `PG_BOUNCER_MODE` |
 | Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
-| Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
-| Keys and timestamps | `OPENBAO_ADDR`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
-| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API |
+| Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
+| Keys and timestamps | `OPENBAO_ADDR` (https outside loopback), `OPENBAO_CA_FILE`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, and the platform-sealing library's own `TRANSIT_SEALING_KEY_TEMPLATE`, `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, `TSA_URL`, `TSA_POLICY_OID`, `TSA_TRUST_BUNDLE_ROOTS_FILE`, `SEALING_TRUST_BUNDLE_ROOTS_FILE`, `AUGMENTER_URL` (see the library's ARCHITECTURE.md for the rest) |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
 | Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |
 
 ## Cross-service dependencies
@@ -182,12 +184,14 @@ Configuration comes from environment variables, read and validated per workload 
 | :--- | :--- | :--- |
 | PostgreSQL 19 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
 | Valkey | Caches and rate-limit counters | §11 |
-| SNS, SQS and the Glue schema registry | Events out and in | §6, §17.1.3 |
+| SNS, SQS and the Glue schema registry | Events out and in; the registry gives the worker the schema version of each produced event at its start | §6, §17.1.3 |
 | S3 with object lock | Documents and sealed artifacts | §16.15 |
 | OpenBao transit engine | Erasure and sealing keys | §16.16 |
 | RFC 3161 timestamp service | Timestamps on sealed artifacts | §16.17 |
+| PAdES augmenter (`platform-pades-augmenter`) | Revocation evidence added to a sealed PDF (PAdES-B-LT), called by the API only | §16.17 |
 | Workflow Engine | Stage workflows, tasks and approvals | §16.2 |
 | Tender ACL Service | Grants on restricted Tenders | §16.3 |
+| IAM Audit Log | The tenant entry read of the `restore_reconciliation` job, which replays restrictions and erasure requests after a restore (`AUDIT_LOG_BASE_URL`, required by that job only) | §16.8, §20.6 |
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
 | LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
 | Domain Profile Service | The tenant's domain profile, and the delete of its overrides at departure | §16.12 |
@@ -200,14 +204,14 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every image the repository runs (the Dockerfile bases, the compose services and the testcontainers images) is pinned by exact tag and digest and listed in `.docker-digests`; `check-image-pins.sh` fails otherwise.
 - The build needs the secret `go_private_token`: `docker build --secret id=go_private_token,src=<token-file> .`
-- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the Pushgateway 9092.
+- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the PAdES augmenter 3005, the test PKI 8091, the Pushgateway 9092. `make docker-up` first builds `build/pkisrv`, the test PKI of `test/e2e/pkisrv`, which the `pki` container runs; it writes the trust files the service reads (`.env-example`) to `build/pki` at each start, and the timestamp server signs with a key it issues. `openbao-init` creates the dev tenant's keys and has the PKI certify its sealing key, writing the chain to OpenBao KV (`secret/data/tender-sealing/{tenant_id}`), so a PDF seal on the local stack finds it; after a PKI restart (a new root), restart the timestamp server and the augmenter and run `docker compose up openbao-init` again. The `augmenter` is the private `platform-pades-augmenter` image, so `docker login ghcr.io` with a token that has `read:packages` first. The image is `linux/amd64` only: on Apple Silicon it runs emulated, starts in a minute or more, and the stack raises its queue wait to 1500 ms (`AUGMENTER_QUEUE_WAIT`) so a seal does not answer `503 busy`.
 
 ## Deployment
 
 - The chart is [deploy/helm/tender-service](deploy/helm/tender-service), with values for `dev`, `staging` and `prod`.
 - It deploys the API and worker Deployments, one CronJob per reconciler job, the converter Deployment, Service and NetworkPolicy (a Gotenberg pod only the packaging job reaches, rendered when the `packaging` CronJob is enabled), the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
 - The chart requires a digest-pinned image.
-- `make helm-check` lints the chart and validates the rendered manifests for every environment.
+- `make helm-check` lints the chart, validates the rendered manifests for every environment, and checks the peers and the identity of the jobs that call other services.
 - Workloads, configuration, migrations and pipeline gates are in LLD §17.
 
 ## Observability
@@ -233,7 +237,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker; PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | Docker |
+| End to end | `make test-e2e` | Docker, logged in to `ghcr.io` with a `read:packages` token (private augmenter image) |
 | All tiers with coverage, race on unit packages | `make test-ci` | Docker |
 | Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main`; run once after a large piece of work, not with every `ci-local` |
 | Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |
@@ -241,8 +245,8 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
-- The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci and the timestamp server in containers, and answers for every peer with in-test fakes. It walks one flow per module and one Tender from creation to Won, then purge and restore.
-- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
+- The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci, the test PKI, the timestamp server (signing with a key the PKI issues) and the real augmenter in containers, and answers for every peer with in-test fakes. Each tenant's sealing certificate comes from the test PKI, and the approval flow checks the stored PDF offline with the library's `pades.Verifier` and asserts PAdES-B-LT. The augmenter image is private: log in to `ghcr.io` before the first run, and in CI the job's own `GITHUB_TOKEN` does it. It walks one flow per module and one Tender from creation to Won, then purge and restore.
+- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), the real Catalog Admin and Org & Membership from their published images (private: log in to `ghcr.io` with a token that has `read:packages`; `scripts/blackbox.sh tenant <id>` creates a tenant in them), WireMock answering for the other peers from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter (`make blackbox` builds `build/pkisrv` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
 - `make schemathesis` runs the examples, coverage, fuzzing and stateful phases over the deployed operations of `api/openapi.yaml` against the same stack, with the seed, one worker and the expected statuses of `schemathesis.toml`, and writes a JUnit report to `build/schemathesis/`. `test/schemathesis/baseline.json` holds the failures recorded as findings, each with its reason; any other failure fails the run.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
@@ -253,13 +257,14 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Job | Runs |
 | :--- | :--- |
 | Validate / Test | Every test tier with merged coverage (the unit tier with the race detector), the per-package and total coverage gates, the end-to-end tier, the architecture lint. The five-repeat run of the changed tests, Hurl and Schemathesis run locally in `make ci-local` |
-| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, event schema validation |
+| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, event schema validation, the `CHANGELOG.md` entry a code change needs |
+| Validate / Dependencies | OWASP Dependency-Check on `go.mod`, failing at CVSS 7; suppressions only in `config/dependency-check-suppressions.xml` |
 | Build image | Hadolint, then the image build into the cache |
-| Trivy | The image scan, with SARIF upload |
+| Trivy | The image scan, with SARIF upload on `main` |
 | Push | On `main` only: push, sign, SBOM and provenance |
 | PR summary | One comment with each job's result and the total coverage |
 
-Other workflows: `changelog-check.yml` (a code change needs a `CHANGELOG.md` entry), `schema-registry.yml` (registers the event schemas), `schema-prune.yml` (monthly orphan report), `schema-health-quarterly.yml` (lifecycle and version review), `release.yml` (tagged releases).
+Other workflows: `schema-registry.yml` (registers the event schemas), `schema-prune.yml` (monthly orphan report), `schema-health-quarterly.yml` (lifecycle and version review), `release.yml` (tagged releases).
 
 ## Versioning and releases
 

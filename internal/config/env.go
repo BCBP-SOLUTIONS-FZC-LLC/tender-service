@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -65,6 +66,16 @@ func (r *reader) duration(name string, def time.Duration) time.Duration {
 	return d
 }
 
+// limit reads a duration that bounds or paces work. Zero is refused, because it would lift the bound or spin the work.
+func (r *reader) limit(name string, def time.Duration) time.Duration {
+	d := r.duration(name, def)
+	if d == 0 {
+		r.invalid = append(r.invalid, name+" (a duration above zero)")
+		return def
+	}
+	return d
+}
+
 func (r *reader) integer(name string, def int64) int64 {
 	v, ok := r.raw(name)
 	if !ok {
@@ -78,13 +89,33 @@ func (r *reader) integer(name string, def int64) int64 {
 	return n
 }
 
+// count reads a number of things the service cannot work with none of.
+func (r *reader) count(name string, def int64) int64 {
+	n := r.integer(name, def)
+	if n == 0 {
+		r.invalid = append(r.invalid, name+" (at least 1)")
+		return def
+	}
+	return n
+}
+
+// conns reads a pool size, which the pool holds in 32 bits.
+func (r *reader) conns(name string, def int64) int32 {
+	n := r.integer(name, def)
+	if n < 1 || n > math.MaxInt32 {
+		r.invalid = append(r.invalid, fmt.Sprintf("%s (from 1 to %d)", name, math.MaxInt32))
+		return int32(def)
+	}
+	return int32(n)
+}
+
 func (r *reader) float(name string, def float64) float64 {
 	v, ok := r.raw(name)
 	if !ok {
 		return def
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f < 0 {
+	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
 		r.invalid = append(r.invalid, name+" (a non-negative number)")
 		return def
 	}

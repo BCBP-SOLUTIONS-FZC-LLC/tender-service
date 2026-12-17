@@ -19,8 +19,11 @@ type Instance struct {
 	BusinessKey   string
 	Status        lifecycle.InstanceStatus
 	RecordVersion int64
-	// LiveNodes are the nodes of the instance's open tasks, when the read returns its tasks.
+	// LiveNodes are the nodes of the instance's open tasks and the current nodes that hold no task, such as a receive
+	// node, when the read returns its tasks.
 	LiveNodes []string
+	// Tasks are the tasks the read returns, whatever their status.
+	Tasks []Step
 	// BaseDate is the date the instance's relative due dates count from, when the read returns one.
 	BaseDate *time.Time
 }
@@ -93,6 +96,10 @@ type Assignment struct {
 	CompletedAt *time.Time
 }
 
+// Open is true while the task is READY or IN_PROGRESS. The engine applies an accepted signal after its 202, so a task a
+// signal was sent to can still read as open for some hundred milliseconds (§16.2.1).
+func (t Task) Open() bool { return t.Status == "READY" || t.Status == "IN_PROGRESS" }
+
 // CompletedBy is true when the task is completed and the assignment of user records the completion (§7.3.1 rule 10).
 func (t Task) CompletedBy(user uuid.UUID) bool {
 	return t.Status == "COMPLETED" && t.closedFor(user)
@@ -103,6 +110,10 @@ func (t Task) CompletedBy(user uuid.UUID) bool {
 func (t Task) DeferredBy(user uuid.UUID) bool {
 	return t.Status == "DEFERRED" && t.closedFor(user)
 }
+
+// AssignmentDone is true when the assignment of user is completed, whatever the status of the task: the engine writes
+// it first, and a task with several holders stays open until all have finished (§7.1.24 step 7).
+func (t Task) AssignmentDone(user uuid.UUID) bool { return t.closedFor(user) }
 
 func (t Task) closedFor(user uuid.UUID) bool {
 	for _, a := range t.Assignments {
@@ -125,6 +136,10 @@ type InstanceView struct {
 type StepActions interface {
 	Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (Task, error)
 	CompleteTask(ctx context.Context, caller identity.Identity, task Task, result map[string]any, key string) error
+	// CompleteTaskAs completes the task as the system caller and records completedBy as its completer, for a step that
+	// the Tender Service has already accepted the answer to: a sealed decision, or a participation answer a Tender
+	// Admin gave in the department's place (§16.2.1). The engine checks no assignee.
+	CompleteTaskAs(ctx context.Context, completedBy identity.Identity, task Task, result map[string]any, key string) error
 	DeferTask(ctx context.Context, caller identity.Identity, task Task, reason, key string) error
 	InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (InstanceView, error)
 	ForceBack(ctx context.Context, caller identity.Identity, inst InstanceView, key string) error
@@ -146,6 +161,9 @@ type WorkflowEngine interface {
 	MyOpenSteps(ctx context.Context, caller identity.Identity) (steps []Step, complete bool, err error)
 	Start(ctx context.Context, tenantID uuid.UUID, req StartRequest) (Instance, error)
 	Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (Instance, error)
+	// SystemTask reads one task with every assignment as the system caller, for a read whose caller holds no role at
+	// the task. A task the engine no longer holds answers an EngineError with code TASK_NOT_FOUND.
+	SystemTask(ctx context.Context, tenantID, taskID uuid.UUID) (Task, error)
 	FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (Instance, bool, error)
 	// ListLiveInstances reads every RUNNING, PAUSED or DEGRADED instance of the tenant, with the nodes the instance
 	// holds, page by page until the engine names no next page.

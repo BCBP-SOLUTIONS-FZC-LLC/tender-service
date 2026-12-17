@@ -46,6 +46,13 @@ func (s *Store) UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVer
 		arg.BaseCurrency = pgtype.Text{String: *p.BaseCurrency, Valid: true}
 	}
 	arg.ClearWaiver, arg.WaiverID = p.ClearWaiver, pg.UUID(p.WaiverID)
+	if p.BidCostCategories != nil {
+		raw, err := json.Marshal(p.NewBidCostCategories())
+		if err != nil {
+			return commercial.Settings{}, err
+		}
+		arg.BidCostCategories = raw
+	}
 	if p.DeadlineWarningDays != nil {
 		// The pooler's simple-protocol mode cannot encode []int32, so the offsets travel as text.
 		for _, d := range *p.DeadlineWarningDays {
@@ -137,6 +144,9 @@ func settings(r sqlcgen.TenantSetting) (commercial.Settings, error) {
 		out.DeadlineWarningDays = append(out.DeadlineWarningDays, int(d))
 	}
 	if err := json.Unmarshal(r.ApprovalLimits, &out.ApprovalLimits); err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(r.BidCostCategories, &out.BidCostCategories); err != nil {
 		return out, err
 	}
 	return out, json.Unmarshal(r.ContractPositions, &out.ContractPositions)

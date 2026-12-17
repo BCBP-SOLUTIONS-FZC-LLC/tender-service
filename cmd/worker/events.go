@@ -4,15 +4,20 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/outbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/google/uuid"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/entitlements"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/eventbus"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -22,9 +27,38 @@ import (
 // relayBatch is the number of outbox rows a poll publishes (§8.4).
 const relayBatch = 50
 
+// registryLookupTimeout bounds one schema version lookup at the start (§6.1).
+const registryLookupTimeout = 10 * time.Second
+
+// publishCodec resolves, once, the registry version of every produced event type, so the relay frames each payload with
+// the version of the schema this binary validates against. A type that is not registered, or a registry that does not
+// answer, stops the worker with the type named: publishing under the wrong contract is worse than not starting
+// (§6.1, §17.1.3 rule 6, §17.1.4). The registry must hold the release's schemas before the worker starts (make schema-verify).
+func publishCodec(ctx context.Context, cfg *config.Config) (events.Codec, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.Storage.AWSRegion))
+	if err != nil {
+		return nil, fmt.Errorf("aws config: %w", err)
+	}
+	produced, err := apispec.Produced()
+	if err != nil {
+		return nil, err
+	}
+	registry := eventbus.NewRegistry(glue.NewFromConfig(awsCfg), registryLookupTimeout)
+	codec, err := eventbus.NewCodec(ctx, registry, cfg.Events.SchemaRegistryName, produced)
+	if err != nil {
+		return nil, fmt.Errorf("publish codec: %w", err)
+	}
+	return codec, nil
+}
+
 // relay publishes the outbox to the Tender topic, in commit order per ordering key (§8.4).
-func relay(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) (*outbox.Runner, error) {
-	pub, err := events.NewSNSPublisher(events.SNSConfig{TopicARN: cfg.Events.TopicARN, Region: cfg.Storage.AWSRegion, Logger: log})
+func relay(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, log port.Logger) (*outbox.Runner, error) {
+	codec, err := publishCodec(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := events.NewSNSPublisher(events.SNSConfig{TopicARN: cfg.Events.TopicARN, Region: cfg.Storage.AWSRegion, Logger: log},
+		events.WithCodec(codec))
 	if err != nil {
 		return nil, fmt.Errorf("outbox publisher: %w", err)
 	}
@@ -83,10 +117,10 @@ func consumerKeys(cfg *config.Config) []string {
 }
 
 // eventDelivery builds the outbox relay on the relay pool and the consumers on the inbox pool (§6.3, §8.4).
-func eventDelivery(cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cache port.Cache, modules moduleHandlers, m port.Metrics,
-	log port.Logger,
+func eventDelivery(ctx context.Context, cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cache port.Cache, modules moduleHandlers,
+	m port.Metrics, log port.Logger,
 ) ([]func(context.Context) error, error) {
-	runner, err := relay(cfg, relayPool, log)
+	runner, err := relay(ctx, cfg, relayPool, log)
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,9 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -299,6 +301,20 @@ func TestRecordRefusals(t *testing.T) {
 	assert.Equal(t, "none", *ok.WorkflowCompletion, "a kind the profile maps to no node completes nothing")
 }
 
+func TestRecordResponse_NamingADocumentVersion_KeepsItOnTheRow(t *testing.T) {
+	e := newRespEnv(t)
+	document := insertDocumentVersion(t, e.id.TenantID, e.tender)
+
+	got, _, err := e.record("with-document", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply, DocumentVersionID: &document})
+	require.NoError(t, err)
+	require.NotNil(t, got.DocumentVersionID)
+	assert.Equal(t, document, *got.DocumentVersionID)
+	var stored *uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT document_version_id FROM counterparty_response WHERE id = $1`, got.ID).Scan(&stored))
+	require.NotNil(t, stored, "the row keeps the document version the response names (§7.4.18 step 4)")
+	assert.Equal(t, document, *stored)
+}
+
 func TestRecordFailedOutsideAnswerWritesAFailureRecord(t *testing.T) {
 	e := newRespEnv(t, "active", "submitted")
 	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
@@ -377,6 +393,75 @@ func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersRes
 	fixed, _, err := e.correct("extension-later", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-04-01")})
 	require.NoError(t, err)
 	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
+}
+
+// outcomeFake records the superseding awards handed to the outcome record.
+type outcomeFake struct {
+	awards  []lifecycle.AwardFacts
+	reasons []*string
+	err     error
+}
+
+func (o *outcomeFake) CorrectAward(_ context.Context, _ evidence.Actor, _ string, _, _ uuid.UUID, a lifecycle.AwardFacts, reason *string) error {
+	o.awards, o.reasons = append(o.awards, a), append(o.reasons, reason)
+	return o.err
+}
+
+func TestCorrectResponse_SupersedingAward_HandsItsFactsToTheOutcomeRecord(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	outcomes := &outcomeFake{}
+	e.svc.WithOutcomes(outcomes)
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	assert.Empty(t, outcomes.awards, "a recording hands nothing to the outcome record")
+
+	fixed := respAward(true)
+	fixed.ContractValue, fixed.ReasonCategory = new("2600000.00"), new("best_value")
+	_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: fixed})
+	require.NoError(t, err)
+	require.Len(t, outcomes.awards, 1, "a superseding award updates the outcome record (§7.4.19 step 5)")
+	assert.Equal(t, "2026-12-03", outcomes.awards[0].AwardedOn)
+	assert.Equal(t, "2600000.00", *outcomes.awards[0].Value)
+	assert.Equal(t, "best_value", *outcomes.reasons[0])
+
+	outcomes.err = errors.New("the outcome record is down")
+	page, _, err := e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	_, _, err = e.correct("fix-failing", page[0].ID, svcseal.CorrectInput{ResponseInput: fixed})
+	require.ErrorIs(t, err, outcomes.err, "a failure of the outcome record fails the correction")
+	after, _, err := e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.Equal(t, page[0].ID, after[0].ID, "the failed correction stored nothing")
+}
+
+func TestCorrectResponse_NamingAnotherKind_AnswersSupersedeMismatchAndSupersedesNothing(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	other := sealing.ResponseClientVerdict
+
+	_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: respAward(true), SameKind: &other})
+	assert.Equal(t, "SUPERSEDE_MISMATCH", codeName(t, err), "the kind cannot change (§7.4.19 step 3)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Superseded)
+}
+
+func TestCorrectResponse_CallerOutsideTenderBDAndNotAdmin_AnswersRoleInsufficientAndSupersedesNothing(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	member := e.id
+	member.Roles = []string{"tender_member"}
+
+	_, _, err = e.svc.Correct(e.ctx, member, &write.Key{Value: "role", Fingerprint: "role"}, e.tender, first.ID,
+		svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{ReceivedAt: time.Now().UTC(), AwardKind: new("letter_of_award"), AwardedOn: new("2026-12-03")}})
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a response is corrected by Tender/BD or a Tender Admin (§7.4.19 step 1)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.False(t, got.Superseded)
 }
 
 func TestListAndGetResponses(t *testing.T) {
@@ -518,6 +603,55 @@ func TestResponseEventRecipients(t *testing.T) {
 			assert.ElementsMatch(t, tt.want(e.id.UserID), eventRecipients(t, e.tender, "TenderSubmissionResponseReceived"), "§6.2.4.3")
 		})
 	}
+}
+
+// responseJSONRows reads the JSON documents a query returns, one per row.
+func responseJSONRows(t *testing.T, query string, args ...any) []map[string]any {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+		out = append(out, doc)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestRecordAndCorrectWriteTheirEvidenceAndEventFacts(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	in := respAward(true)
+	in.Text = sealing.ResponseText{CounterpartyReason: new("Best technical score.")}
+	first, _, err := e.record("first", in)
+	require.NoError(t, err)
+	second, _, err := e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: in})
+	require.NoError(t, err)
+	plain, err := json.Marshal(in.Text)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	hash := hex.EncodeToString(sum[:])
+
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'CounterpartyResponseRecorded' ORDER BY seq`, e.tender)
+	require.Len(t, entries, 2)
+	recorded := map[string]any{"response_id": first.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award", "text_hash": hash}
+	assert.Subset(t, entries[0], recorded, "the recording binds the response, its grade and the hash of its text (§7.4.18 step 11)")
+	assert.NotContains(t, entries[0], "supersedes_response_id")
+	corrected := map[string]any{"response_id": second.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award", "text_hash": hash,
+		"supersedes_response_id": first.ID.String()}
+	assert.Subset(t, entries[1], corrected, "the correction names the response it supersedes (§7.4.19 step 7)")
+
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSubmissionResponseReceived'
+		ORDER BY ordering_seq`, e.tender.String())
+	require.Len(t, events, 2)
+	assert.Subset(t, events[0], map[string]any{"response_id": first.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award",
+		"contract_value": "2500000.50", "currency": "AED", "awarded_on": "2026-12-03"})
+	assert.NotContains(t, events[0], "supersedes_response_id")
+	assert.Subset(t, events[1], map[string]any{"response_id": second.ID.String(), "favourable": true, "supersedes_response_id": first.ID.String()})
 }
 
 // answerAbsorbed is why a failure of the outside answer is not returned: the recorded response stands and the answer
@@ -2116,4 +2250,144 @@ func TestRecordConditionalAwardWithoutARegisterFails(t *testing.T) {
 	var n int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&n))
 	assert.Zero(t, n)
+}
+
+// answerFailed records a favourable award whose outside answer the engine refused with the code, and leaves the open
+// terminal-failure record.
+func answerFailed(t *testing.T, code string) (e *respEnv, response sealing.Response, instance uuid.UUID) {
+	t.Helper()
+	e = newRespEnv(t, "active", "submitted")
+	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
+	e.engine.live[instance] = []string{"AwaitAward"}
+	e.engine.err = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: code}
+	got, _, err := e.record("failed-"+code, respAward(true))
+	require.NoError(t, err)
+	require.Equal(t, "failed", *got.WorkflowCompletion)
+	return e, got.Response, instance
+}
+
+func openAnswerFailure(t *testing.T, response uuid.UUID) (id uuid.UUID, code string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, error_code FROM terminal_failure
+		WHERE subject_id = $1 AND operation = 'response_receive_completion' AND resolved_at IS NULL`, response).Scan(&id, &code))
+	return id, code
+}
+
+func answerFailures(t *testing.T, response uuid.UUID) (open, all int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE resolved_at IS NULL), count(*) FROM terminal_failure
+		WHERE subject_id = $1 AND operation = 'response_receive_completion'`, response).Scan(&open, &all))
+	return open, all
+}
+
+func completionOf(t *testing.T, response uuid.UUID) string {
+	t.Helper()
+	var c string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_completion FROM counterparty_response WHERE id = $1`, response).Scan(&c))
+	return c
+}
+
+func replayAnswer(t *testing.T, e *respEnv, failure uuid.UUID, key string) error {
+	t.Helper()
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	svc.WithResponseAnswers(e.svc)
+	_, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, failure, nil)
+	return err
+}
+
+func TestReplayOfAFailedOutsideAnswerPostsItAgainWithTheSameKey(t *testing.T) {
+	e, response, instance := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+	e.engine.err = nil
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-up"))
+
+	assert.Equal(t, "completed", completionOf(t, response.ID), "the replay settles the answer (§7.4.18 step 13)")
+	require.Len(t, e.engine.calls, 2)
+	assert.Equal(t, e.engine.calls[0].key, e.engine.calls[1].key, "the same idempotency key")
+	assert.Equal(t, "response-answer-"+response.ID.String(), e.engine.calls[1].key)
+	assert.Equal(t, instance, e.engine.calls[1].instance)
+	assert.Equal(t, "AwaitAward", e.engine.calls[1].node)
+	assert.Equal(t, e.id.UserID, e.engine.calls[1].caller, "with the recorder's identity")
+	open, all := answerFailures(t, response.ID)
+	assert.Zero(t, open, "the record is resolved")
+	assert.Equal(t, 1, all, "and a post that reaches the node writes no new record")
+}
+
+func TestReplayOfAFailedOutsideAnswerThatFailsAgainWritesANewRecordNotWaitingCanRetry(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-still-down"))
+
+	assert.Equal(t, "failed", completionOf(t, response.ID))
+	open, all := answerFailures(t, response.ID)
+	assert.Equal(t, 1, open, "a replay that fails again leaves a new open record (§7.1.30 step 6)")
+	assert.Equal(t, 2, all)
+	next, code := openAnswerFailure(t, response.ID)
+	assert.Equal(t, "NOT_WAITING", code)
+	assert.NotEqual(t, failure, next)
+
+	e.engine.err = nil
+	require.NoError(t, replayAnswer(t, e, next, "replay-up"))
+	assert.Equal(t, "completed", completionOf(t, response.ID), "the new record replays the same way")
+	open, _ = answerFailures(t, response.ID)
+	assert.Zero(t, open)
+}
+
+func TestReplayOfAFailedOutsideAnswerEndsForGoodWhereTheEngineHoldsNoWait(t *testing.T) {
+	e, response, _ := answerFailed(t, "WAIT_NOT_FOUND")
+	failure, _ := openAnswerFailure(t, response.ID)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-no-wait"))
+
+	assert.Equal(t, "none", completionOf(t, response.ID), "no later replay can reach a wait the engine does not hold")
+	open, all := answerFailures(t, response.ID)
+	assert.Zero(t, open)
+	assert.Equal(t, 1, all, "and no new record is written")
+}
+
+func TestReplayOfAFailedOutsideAnswerFindsNoWaitLeft(t *testing.T) {
+	e, response, instance := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+	e.engine.err, e.engine.live[instance] = nil, nil
+	calls := len(e.engine.calls)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-gone"))
+
+	assert.Equal(t, "none", completionOf(t, response.ID), "no node of a live instance waits for it now (§7.4.18 step 13)")
+	assert.Len(t, e.engine.calls, calls, "nothing is posted")
+}
+
+func TestReplayOfAnOutsideAnswerAlreadySettledPostsNothing(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	first, _ := openAnswerFailure(t, response.ID)
+	e.engine.err = nil
+	require.NoError(t, replayAnswer(t, e, first, "replay-first"))
+	again := insertFailure(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)), pglc.NewStore(tenantPool(t, postgres.RoleApp)), e.id.TenantID, &e.tender,
+		&response.ID, lifecycle.OpResponseReceive)
+	calls := len(e.engine.calls)
+
+	require.NoError(t, replayAnswer(t, e, again, "replay-second"))
+
+	assert.Len(t, e.engine.calls, calls, "an answer that is no longer failed is not posted again")
+	assert.Equal(t, "completed", completionOf(t, response.ID))
+}
+
+func TestWorkflowCompletionChangesFromNullOnceAndFromFailedToSettledOnce(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	set := func(id uuid.UUID, to string) error {
+		_, err := admin(t).Exec(context.Background(), `UPDATE counterparty_response SET workflow_completion = $2 WHERE id = $1`, id, to)
+		return err
+	}
+	require.ErrorContains(t, set(response.ID, "failed"), "immutable table", "a failed answer stays failed in an update that changes nothing")
+	require.NoError(t, set(response.ID, "none"), "a failed answer is settled by a replay")
+	require.ErrorContains(t, set(response.ID, "completed"), "immutable table", "a settled answer never changes again")
+	require.ErrorContains(t, set(response.ID, "failed"), "immutable table")
+
+	other, _, err := e.record("other", svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE counterparty_response SET workflow_completion = NULL WHERE id = $1`, other.ID)
+	require.ErrorContains(t, err, "immutable table", "a recorded answer is never cleared")
 }

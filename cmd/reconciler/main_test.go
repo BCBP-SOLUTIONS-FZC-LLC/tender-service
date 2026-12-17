@@ -22,11 +22,13 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -37,10 +39,10 @@ func env() config.Source { return envWith(nil) }
 func envWith(extra map[string]string) config.Source {
 	m := map[string]string{
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": "/x",
-		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x", "INTAKE_STAGING_BUCKET": "x",
+		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
-		"TRANSIT_ERASURE_KEY_TEMPLATE": "x", "TRANSIT_SEALING_KEY_TEMPLATE": "x", "TSA_URL": "x", "SEALING_CHAIN_PATH_TEMPLATE": "x", "TSA_TRUST_BUNDLE_FILE": "/x",
-		"CONVERTER_BASE_URL": "http://x",
+		"TRANSIT_ERASURE_KEY_TEMPLATE": "x",
+		"CONVERTER_BASE_URL":           "http://x",
 	}
 	for k, v := range extra {
 		m[k] = v
@@ -95,6 +97,46 @@ func TestRunItemsAddsTheReportedResultsToDone(t *testing.T) {
 	port.ItemResult(ctx, port.ItemRetry)
 
 	assert.Equal(t, map[string]int{"done": 4, "skipped": 1, "retry": 2, "terminal": 0}, runItems(4, results))
+}
+
+func TestARunThatLeavesAnItemForTheNextRunRecordsNoSuccess(t *testing.T) {
+	_ = gincommon.ObservabilityMiddlewares(gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"})
+	// recorded gives the outcome of a run that reported one item as result, and whether it set the last-success time.
+	recorded := func(result string) (outcome string, succeeded bool) {
+		reg := prometheus.NewRegistry()
+		m, err := metrics.New(reg, metrics.LabelCronJob)
+		require.NoError(t, err)
+		ctx, items := port.WithItemResults(context.Background())
+		port.ItemResult(ctx, result)
+
+		report(&config.Config{}, m, nopLog{}, "document_purge", time.Now(), 1, items, nil)
+
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			switch f.GetName() {
+			case "tender_management_tender_service_job_last_success_timestamp_seconds":
+				succeeded = true
+			case "tender_management_tender_service_job_last_run_outcome":
+				for _, series := range f.GetMetric() {
+					for _, label := range series.GetLabel() {
+						if label.GetName() == "outcome" && series.GetGauge().GetValue() == 1 {
+							outcome = label.GetValue()
+						}
+					}
+				}
+			}
+		}
+		return outcome, succeeded
+	}
+
+	outcome, succeeded := recorded(port.ItemRetry)
+	assert.Equal(t, port.JobFailure, outcome)
+	assert.False(t, succeeded, "so the staleness alert sees items that keep failing (§15.5 rule 4)")
+
+	outcome, succeeded = recorded(port.ItemSkipped)
+	assert.Equal(t, port.JobSuccess, outcome)
+	assert.True(t, succeeded)
 }
 
 // pushes counts the requests a Pushgateway stand-in receives.
@@ -171,19 +213,29 @@ func unreachableSecrets(t *testing.T) *config.Config {
 	}}
 }
 
-// trustBundle writes a self-signed certificate as the timestamp trust bundle of the configuration.
-func trustBundle(t *testing.T, cfg *config.Config) {
+// sealingEnv sets the library's variables for loopback services, with a self-signed certificate as the timestamp trust
+// roots, so that building the sealing clients succeeds and reaches no service.
+func sealingEnv(t *testing.T) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	root := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test timestamp root"}, IsCA: true, BasicConstraintsValid: true,
 		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageCertSign,
-	}, &x509.Certificate{}, &key.PublicKey, key)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "tsa-roots.pem")
 	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
-	cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
+	refused := "http://127.0.0.1:1"
+	for name, value := range map[string]string{
+		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "OPENBAO_AUTH_ROLE": "tender-service",
+		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}",
+		"TSA_URL": refused, "TSA_POLICY_OID": "1.2.3.4", "TSA_TRUST_BUNDLE_ROOTS_FILE": path,
+		"AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
+	} {
+		t.Setenv(name, value)
+	}
 }
 
 func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOwnPool(t *testing.T) {
@@ -212,7 +264,7 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 			assert.Contains(t, deployedJobs(), tc.job)
 
 			cfg := unreachableSecrets(t)
-			trustBundle(t, cfg) // the timestamp client of tenant_checkpoint is built before its pool
+			sealingEnv(t) // the sealing clients of tenant_checkpoint are built before its pool
 			n, err := job.Run(context.Background(), cfg, nil, nopLog{})
 			require.Error(t, err, "a job whose database secret cannot be read fails and does not run")
 			assert.Zero(t, n)
@@ -226,29 +278,31 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 	}
 }
 
-func TestTenantCheckpointBuildsItsTimestampClientBeforeItOpensAPool(t *testing.T) {
+func TestTenantCheckpointBuildsItsSealingClientsBeforeItOpensAPool(t *testing.T) {
 	cases := []struct {
 		name  string
-		setup func(t *testing.T, cfg *config.Config)
+		setup func(t *testing.T)
 		// err is the error of the run, and pool whether it got as far as opening the pool.
 		err  string
 		pool bool
 	}{
-		{"no trust bundle is configured", func(*testing.T, *config.Config) {}, "timestamp trust bundle", false},
-		{"the trust bundle file is missing", func(t *testing.T, cfg *config.Config) {
-			cfg.Storage.TSATrustBundleFile = config.SecretFile(filepath.Join(t.TempDir(), "absent.pem"))
-		}, "timestamp trust bundle", false},
-		{"the trust bundle holds no certificate", func(t *testing.T, cfg *config.Config) {
+		{"no sealing variable is set", func(*testing.T) {}, "sealing configuration", false},
+		{"the trust roots file is missing", func(t *testing.T) {
+			sealingEnv(t)
+			t.Setenv("TSA_TRUST_BUNDLE_ROOTS_FILE", filepath.Join(t.TempDir(), "absent.pem"))
+		}, "TSA_TRUST_BUNDLE_ROOTS_FILE", false},
+		{"the trust roots file holds no certificate", func(t *testing.T) {
+			sealingEnv(t)
 			path := filepath.Join(t.TempDir(), "empty.pem")
 			require.NoError(t, os.WriteFile(path, []byte("not a certificate"), 0o600))
-			cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
-		}, "holds no certificate", false},
-		{"the trust bundle is good", func(t *testing.T, cfg *config.Config) { trustBundle(t, cfg) }, "loop pool", true},
+			t.Setenv("TSA_TRUST_BUNDLE_ROOTS_FILE", path)
+		}, "TSA_TRUST_BUNDLE_ROOTS_FILE", false},
+		{"the sealing settings are good", sealingEnv, "loop pool", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := unreachableSecrets(t)
-			tc.setup(t, cfg)
+			tc.setup(t)
 			_, err := tenantCheckpoint(context.Background(), cfg, nil, nopLog{})
 			require.ErrorContains(t, err, tc.err)
 			if !tc.pool {
@@ -312,7 +366,8 @@ type bucketRequests struct {
 
 func (b *bucketRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	b.paths = append(b.paths, r.Method+" "+r.URL.Path)
+	// The SDK writes a bucket-level path with or without its trailing slash, depending on its version.
+	b.paths = append(b.paths, r.Method+" "+strings.TrimSuffix(r.URL.Path, "/"))
 	b.regions = append(b.regions, signingRegion(r.Header.Get("Authorization")))
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/xml")
@@ -375,7 +430,7 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		require.NoError(t, retention.DeleteDocumentObject(ctx, "documents/d"))
 		_, err = retention.DeleteSealedObject(ctx, "sealed/s")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"GET /document-bucket/", "GET /artifact-bucket/"}, requests.seen())
+		assert.Equal(t, []string{"GET /document-bucket", "GET /artifact-bucket"}, requests.seen())
 	})
 	t.Run("the replica retention client reaches the replica buckets in the replica region, and is absent when none is configured", func(t *testing.T) {
 		none, err := storage.ReplicaRetention(ctx, cfg)
@@ -393,7 +448,7 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		require.NoError(t, replica.DeleteDocumentObject(ctx, "documents/d"))
 		_, err = replica.DeleteSealedObject(ctx, "sealed/s")
 		require.NoError(t, err)
-		assert.Equal(t, []string{"GET /replica-document-bucket/", "GET /replica-artifact-bucket/"}, requests.seen()[before:])
+		assert.Equal(t, []string{"GET /replica-document-bucket", "GET /replica-artifact-bucket"}, requests.seen()[before:])
 		assert.Equal(t, []string{"eu-central-1", "eu-central-1"}, requests.regionsSeen()[before:])
 	})
 	t.Run("the durability reconciler's client reads the artifact bucket", func(t *testing.T) {
@@ -461,6 +516,67 @@ func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
 		}
 	}
 	t.Fatal("no domain-profile peer")
+}
+
+func TestHelmPeerEgressCoversTheDecisionStepCalls(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	reaches := map[string][]string{}
+	for _, peer := range values.Mesh.Peers {
+		reaches[peer.Name] = peer.Workloads
+	}
+	for _, peer := range []string{"workflow-execution", "token-service"} {
+		assert.Contains(t, reaches[peer], "decision_step", "the decision step job calls %s (§7.4.9 step 8, §7.4.17)", peer)
+	}
+	assert.Contains(t, reaches["openbao"], "cronjobs", "the decision step job signs and encrypts through the key service (§7.4.17)")
+}
+
+func TestHelmAugmenterAddressIsTheExtendRoute(t *testing.T) {
+	for _, overlay := range []string{"values-dev.yaml", "values-staging.yaml", "values-prod.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", overlay))
+		require.NoError(t, err)
+		var values struct {
+			Env map[string]string `yaml:"env"`
+		}
+		require.NoError(t, yaml.Unmarshal(raw, &values))
+		// The sealing library posts the PDF to AUGMENTER_URL as given, so it names the route (LLD §16.17).
+		assert.True(t, strings.HasSuffix(values.Env["AUGMENTER_URL"], "/v1/extend"), "%s: AUGMENTER_URL %q", overlay, values.Env["AUGMENTER_URL"])
+	}
+}
+
+// The sealing library refuses a plain-http OPENBAO_ADDR outside loopback and then needs OPENBAO_CA_FILE (LLD §16.16).
+func TestHelmOpenBaoIsHttpsWithItsCA(t *testing.T) {
+	chart := filepath.Join("..", "..", "deploy", "helm", "tender-service")
+	for _, overlay := range []string{"values-dev.yaml", "values-staging.yaml", "values-prod.yaml"} {
+		raw, err := os.ReadFile(filepath.Join(chart, overlay))
+		require.NoError(t, err)
+		var values struct {
+			Env     map[string]string `yaml:"env"`
+			Secrets map[string]any    `yaml:"secrets"`
+		}
+		require.NoError(t, yaml.Unmarshal(raw, &values))
+		ca, _ := values.Secrets["openbaoCa"].(map[string]any)
+		assert.True(t, strings.HasPrefix(values.Env["OPENBAO_ADDR"], "https://"), "%s: OPENBAO_ADDR %q", overlay, values.Env["OPENBAO_ADDR"])
+		assert.NotEmpty(t, ca["storePath"], "%s: secrets.openbaoCa.storePath", overlay)
+	}
+	raw, err := os.ReadFile(filepath.Join(chart, "values.yaml"))
+	require.NoError(t, err)
+	var base struct {
+		Secrets map[string]any `yaml:"secrets"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &base))
+	baseCA, _ := base.Secrets["openbaoCa"].(map[string]any)
+	assert.Equal(t, "OPENBAO_CA_FILE", baseCA["envVar"])
 }
 
 func TestJobRunStartsARootSpanWithARunId(t *testing.T) {

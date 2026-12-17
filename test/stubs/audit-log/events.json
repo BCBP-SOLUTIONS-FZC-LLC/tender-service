@@ -1,0 +1,17 @@
+{
+  "mappings": [
+    {
+      "name": "audit-log: the tenant entry read of the restore reconciliation (AL-7), no entries",
+      "request": {
+        "method": "GET",
+        "urlPath": "/audit-log/api/v1/internal/audit/events",
+        "queryParameters": { "tenant_id": { "matches": "[0-9a-f-]{36}" } }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "events": [], "next_cursor": null }
+      }
+    }
+  ]
+}

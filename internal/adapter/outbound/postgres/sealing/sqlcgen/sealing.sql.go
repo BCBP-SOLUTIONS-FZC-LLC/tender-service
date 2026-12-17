@@ -243,7 +243,7 @@ func (q *Queries) FillDecisionApproval(ctx context.Context, arg FillDecisionAppr
 
 const getArtifact = `-- name: GetArtifact :one
 
-SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile FROM artifact WHERE tenant_id = $1 AND id = $2
 `
 
 type GetArtifactParams struct {
@@ -277,12 +277,13 @@ func (q *Queries) GetArtifact(ctx context.Context, arg GetArtifactParams) (Artif
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TsaProfile,
 	)
 	return i, err
 }
 
 const getArtifactForUpdate = `-- name: GetArtifactForUpdate :one
-SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile FROM artifact WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetArtifactForUpdateParams struct {
@@ -315,6 +316,7 @@ func (q *Queries) GetArtifactForUpdate(ctx context.Context, arg GetArtifactForUp
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TsaProfile,
 	)
 	return i, err
 }
@@ -427,7 +429,7 @@ func (q *Queries) GetCurrentResponseOfKind(ctx context.Context, arg GetCurrentRe
 }
 
 const getDecision = `-- name: GetDecision :one
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at, seal_version, tsa_profile FROM decision_record
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -473,12 +475,14 @@ func (q *Queries) GetDecision(ctx context.Context, arg GetDecisionParams) (Decis
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SealVersion,
+		&i.TsaProfile,
 	)
 	return i, err
 }
 
 const getDecisionForUpdate = `-- name: GetDecisionForUpdate :one
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at, seal_version, tsa_profile FROM decision_record
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE
 `
@@ -526,6 +530,8 @@ func (q *Queries) GetDecisionForUpdate(ctx context.Context, arg GetDecisionForUp
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SealVersion,
+		&i.TsaProfile,
 	)
 	return i, err
 }
@@ -701,7 +707,7 @@ func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (Get
 }
 
 const getRenderedArtifactForDeliverable = `-- name: GetRenderedArtifactForDeliverable :one
-SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact
+SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile FROM artifact
 WHERE tenant_id = $1 AND deliverable_id = $2 AND state = 'rendered'
 `
 
@@ -735,6 +741,7 @@ func (q *Queries) GetRenderedArtifactForDeliverable(ctx context.Context, arg Get
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TsaProfile,
 	)
 	return i, err
 }
@@ -868,7 +875,7 @@ func (q *Queries) GetRiskProfileRef(ctx context.Context, arg GetRiskProfileRefPa
 
 const getSubmission = `-- name: GetSubmission :one
 
-SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
+SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, s.seal_version, s.tsa_profile, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.id = $2
 `
@@ -903,6 +910,8 @@ type GetSubmissionRow struct {
 	SealedAt               time.Time         `db:"sealed_at"`
 	Source                 string            `db:"source"`
 	CreatedAt              time.Time         `db:"created_at"`
+	SealVersion            int32             `db:"seal_version"`
+	TsaProfile             string            `db:"tsa_profile"`
 	Corrected              bool              `db:"corrected"`
 }
 
@@ -935,6 +944,8 @@ func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (G
 		&i.SealedAt,
 		&i.Source,
 		&i.CreatedAt,
+		&i.SealVersion,
+		&i.TsaProfile,
 		&i.Corrected,
 	)
 	return i, err
@@ -1036,14 +1047,14 @@ const insertDecisionRecord = `-- name: InsertDecisionRecord :one
 INSERT INTO decision_record (
   id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id,
   invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash,
-  canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, protected
+  canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, protected, seal_version, tsa_profile
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10, $11,
   $12, $13, $14, $15,
   $16, $17::jsonb, $18,
   $19, $20, $21, $22,
-  $23, $24
+  $23, $24, COALESCE($25::int, 1), COALESCE($26::text, 'platform')
 ) RETURNING id, record_version, created_at
 `
 
@@ -1072,6 +1083,8 @@ type InsertDecisionRecordParams struct {
 	TimestampToken       []byte             `db:"timestamp_token"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	Protected            string             `db:"protected"`
+	SealVersion          pgtype.Int4        `db:"seal_version"`
+	TsaProfile           pgtype.Text        `db:"tsa_profile"`
 }
 
 type InsertDecisionRecordRow struct {
@@ -1107,6 +1120,8 @@ func (q *Queries) InsertDecisionRecord(ctx context.Context, arg InsertDecisionRe
 		arg.TimestampToken,
 		arg.SealedAt,
 		arg.Protected,
+		arg.SealVersion,
+		arg.TsaProfile,
 	)
 	var i InsertDecisionRecordRow
 	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
@@ -1117,7 +1132,7 @@ const insertRenderedArtifact = `-- name: InsertRenderedArtifact :one
 INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash)
 VALUES ($1, $2, $3, $4, 'rendered',
         $5::jsonb, $6, $7)
-RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile
 `
 
 type InsertRenderedArtifactParams struct {
@@ -1163,6 +1178,7 @@ func (q *Queries) InsertRenderedArtifact(ctx context.Context, arg InsertRendered
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TsaProfile,
 	)
 	return i, err
 }
@@ -1288,8 +1304,8 @@ func (q *Queries) ListActiveDeviationsForRisk(ctx context.Context, arg ListActiv
 
 const listArtifactsByDeliverable = `-- name: ListArtifactsByDeliverable :many
 SELECT id, deliverable_id, rendering_template, state, source_versions, rendered_hash, sealed_hash, embedded_file_hash,
-       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at,
-       record_version
+       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, tsa_profile, sealed_at,
+       created_at, record_version
 FROM artifact
 WHERE tenant_id = $1 AND deliverable_id = $2
   AND ($3::artifact_state IS NULL OR state = $3::artifact_state)
@@ -1320,6 +1336,7 @@ type ListArtifactsByDeliverableRow struct {
 	SignatureImageHash   pgtype.Text        `db:"signature_image_hash"`
 	AuthTime             pgtype.Timestamptz `db:"auth_time"`
 	SealingKeyVersion    pgtype.Int4        `db:"sealing_key_version"`
+	TsaProfile           string             `db:"tsa_profile"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	CreatedAt            time.Time          `db:"created_at"`
 	RecordVersion        int64              `db:"record_version"`
@@ -1355,6 +1372,7 @@ func (q *Queries) ListArtifactsByDeliverable(ctx context.Context, arg ListArtifa
 			&i.SignatureImageHash,
 			&i.AuthTime,
 			&i.SealingKeyVersion,
+			&i.TsaProfile,
 			&i.SealedAt,
 			&i.CreatedAt,
 			&i.RecordVersion,
@@ -1564,7 +1582,7 @@ func (q *Queries) ListDecisionApprovalsForDecisions(ctx context.Context, arg Lis
 const listDecisionsByTender = `-- name: ListDecisionsByTender :many
 
 
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at, seal_version, tsa_profile FROM decision_record
 WHERE tenant_id = $1
   AND tender_id = $2
   AND ($3::decision_kind IS NULL OR kind = $3::decision_kind)
@@ -1640,6 +1658,8 @@ func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsBy
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SealVersion,
+			&i.TsaProfile,
 		); err != nil {
 			return nil, err
 		}
@@ -1950,7 +1970,7 @@ func (q *Queries) ListPurgedTenders(ctx context.Context, arg ListPurgedTendersPa
 }
 
 const listRenderedArtifactsForDeliverables = `-- name: ListRenderedArtifactsForDeliverables :many
-SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact
+SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile FROM artifact
 WHERE tenant_id = $1 AND deliverable_id = ANY($2::text[]::uuid[]) AND state = 'rendered'
 `
 
@@ -1991,6 +2011,7 @@ func (q *Queries) ListRenderedArtifactsForDeliverables(ctx context.Context, arg 
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.TsaProfile,
 		); err != nil {
 			return nil, err
 		}
@@ -2281,9 +2302,9 @@ UPDATE artifact
 SET state = 'unattached', sealed_object_key = $1, sealed_hash = $2,
     embedded_file_hash = $3, approver_subject_id = $4,
     approver_department_id = $5, signature_image_hash = $6,
-    auth_time = $7, sealing_key_version = $8, sealed_at = $9,
-    protected = $10
-WHERE tenant_id = $11 AND id = $12 AND state = 'rendered'
+    auth_time = $7, sealing_key_version = $8, tsa_profile = $9,
+    sealed_at = $10, protected = $11
+WHERE tenant_id = $12 AND id = $13 AND state = 'rendered'
 RETURNING id, record_version
 `
 
@@ -2296,6 +2317,7 @@ type MarkArtifactUnattachedParams struct {
 	SignatureImageHash   pgtype.Text        `db:"signature_image_hash"`
 	AuthTime             pgtype.Timestamptz `db:"auth_time"`
 	SealingKeyVersion    pgtype.Int4        `db:"sealing_key_version"`
+	TsaProfile           string             `db:"tsa_profile"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	Protected            pgtype.Text        `db:"protected"`
 	TenantID             uuid.UUID          `db:"tenant_id"`
@@ -2318,6 +2340,7 @@ func (q *Queries) MarkArtifactUnattached(ctx context.Context, arg MarkArtifactUn
 		arg.SignatureImageHash,
 		arg.AuthTime,
 		arg.SealingKeyVersion,
+		arg.TsaProfile,
 		arg.SealedAt,
 		arg.Protected,
 		arg.TenantID,
@@ -2350,9 +2373,9 @@ UPDATE artifact
 SET state = 'sealed', sealed_object_key = $1, sealed_hash = $2,
     embedded_file_hash = $3, approver_subject_id = $4,
     approver_department_id = $5, signature_image_hash = $6,
-    auth_time = $7, sealing_key_version = $8, sealed_at = $9,
-    protected = $10
-WHERE tenant_id = $11 AND id = $12 AND state = 'rendered'
+    auth_time = $7, sealing_key_version = $8, tsa_profile = $9,
+    sealed_at = $10, protected = $11
+WHERE tenant_id = $12 AND id = $13 AND state = 'rendered'
 RETURNING id, record_version
 `
 
@@ -2365,6 +2388,7 @@ type SealArtifactParams struct {
 	SignatureImageHash   pgtype.Text        `db:"signature_image_hash"`
 	AuthTime             pgtype.Timestamptz `db:"auth_time"`
 	SealingKeyVersion    pgtype.Int4        `db:"sealing_key_version"`
+	TsaProfile           string             `db:"tsa_profile"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	Protected            pgtype.Text        `db:"protected"`
 	TenantID             uuid.UUID          `db:"tenant_id"`
@@ -2387,6 +2411,7 @@ func (q *Queries) SealArtifact(ctx context.Context, arg SealArtifactParams) (Sea
 		arg.SignatureImageHash,
 		arg.AuthTime,
 		arg.SealingKeyVersion,
+		arg.TsaProfile,
 		arg.SealedAt,
 		arg.Protected,
 		arg.TenantID,
@@ -2400,8 +2425,9 @@ func (q *Queries) SealArtifact(ctx context.Context, arg SealArtifactParams) (Sea
 const sealAwaitingDecision = `-- name: SealAwaitingDecision :one
 UPDATE decision_record
 SET state = 'sealed', canonical_hash = $1, seal = $2,
-    seal_key_version = $3, timestamp_token = $4, sealed_at = $5
-WHERE tenant_id = $6 AND id = $7 AND state = 'awaiting_approval'
+    seal_key_version = $3, timestamp_token = $4, sealed_at = $5,
+    seal_version = $6, tsa_profile = $7
+WHERE tenant_id = $8 AND id = $9 AND state = 'awaiting_approval'
 RETURNING id, record_version
 `
 
@@ -2411,6 +2437,8 @@ type SealAwaitingDecisionParams struct {
 	SealKeyVersion pgtype.Int4        `db:"seal_key_version"`
 	TimestampToken []byte             `db:"timestamp_token"`
 	SealedAt       pgtype.Timestamptz `db:"sealed_at"`
+	SealVersion    int32              `db:"seal_version"`
+	TsaProfile     string             `db:"tsa_profile"`
 	TenantID       uuid.UUID          `db:"tenant_id"`
 	ID             uuid.UUID          `db:"id"`
 }
@@ -2428,6 +2456,8 @@ func (q *Queries) SealAwaitingDecision(ctx context.Context, arg SealAwaitingDeci
 		arg.SealKeyVersion,
 		arg.TimestampToken,
 		arg.SealedAt,
+		arg.SealVersion,
+		arg.TsaProfile,
 		arg.TenantID,
 		arg.ID,
 	)
@@ -2505,7 +2535,7 @@ func (q *Queries) StageStepHasDecision(ctx context.Context, arg StageStepHasDeci
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one
 UPDATE artifact SET state = 'voided'
 WHERE tenant_id = $1 AND deliverable_id = $2 AND state = 'rendered'
-RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at, tsa_profile
 `
 
 type VoidRenderedArtifactParams struct {
@@ -2539,6 +2569,7 @@ func (q *Queries) VoidRenderedArtifact(ctx context.Context, arg VoidRenderedArti
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TsaProfile,
 	)
 	return i, err
 }

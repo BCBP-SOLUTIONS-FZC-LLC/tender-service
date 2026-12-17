@@ -51,6 +51,7 @@ func newTenderAPI(t *testing.T) *tenderAPI {
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	a.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	a.store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	a.store.EXPECT().TenantBidCostCategories(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	tenders := svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), a.store), a.store, a.log, a.out, write.NewRunner(tx, a.keys), a.crypto)
 	r, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
@@ -542,6 +543,7 @@ func TestEditTenderRoute_LiveStageOfAnOrdinaryStage_ListsItWithPackageCountZero(
 	store.EXPECT().BidCostItems(gomock.Any(), tenant, tid).Return([]lifecycle.BidCostItem{
 		{Category: lifecycle.BidCostStaffTime, Amount: "100.00"}, {Category: lifecycle.BidCostBonds, Amount: "0.00"},
 	}, nil)
+	store.EXPECT().TenantBidCostCategories(gomock.Any(), tenant).Return([]lifecycle.TenantBidCostCategory{{Key: "legal", Label: "Legal", Active: true}}, nil)
 	a := &tenderAPI{router: router}
 
 	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"title":"New"}`, nil)
@@ -549,9 +551,14 @@ func TestEditTenderRoute_LiveStageOfAnOrdinaryStage_ListsItWithPackageCountZero(
 	var body struct {
 		LiveStages []map[string]any  `json:"live_stages"`
 		Categories map[string]string `json:"categories"`
+		Offered    []map[string]any  `json:"bid_cost_categories"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, map[string]string{"staff_time": "100.00", "bonds": "0.00"}, body.Categories, "the detail carries the set categories")
+	require.Len(t, body.Offered, 8, "the seven standard categories and the tenant's active one")
+	assert.Equal(t, map[string]any{"key": "staff_time", "label": nil, "standard": true, "required": true, "active": true}, body.Offered[0])
+	assert.Equal(t, map[string]any{"key": "other", "label": nil, "standard": true, "required": false, "active": true}, body.Offered[6])
+	assert.Equal(t, map[string]any{"key": "legal", "label": "Legal", "standard": false, "required": false, "active": true}, body.Offered[7])
 	require.Len(t, body.LiveStages, 1)
 	assert.Equal(t, map[string]any{
 		"stage_id": stageID.String(), "stage_type": "bid_preparation", "state": "in_progress", "package_count": float64(0), "workflow_ended": true,
@@ -582,6 +589,7 @@ func TestEditTenderRoute_LiveStageOfAPackage_ListsItWithPackageCountOne(t *testi
 		tid: {{ID: stageID, TenderID: tid, Type: "subcontractor_procurement", State: "in_progress", PackageID: &packageID}},
 	}, nil)
 	store.EXPECT().BidCostItems(gomock.Any(), tenant, tid).Return(nil, nil)
+	store.EXPECT().TenantBidCostCategories(gomock.Any(), tenant).Return(nil, nil)
 	a := &tenderAPI{router: router}
 
 	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"title":"New"}`, nil)
@@ -639,7 +647,8 @@ func TestBidCostRoute_FieldOutsideThePattern_Returns400NamingTheField(t *testing
 		{name: "category with three decimals", body: `{"record_version":1,"categories":{"bonds":"1.234"},"currency":"AED"}`, field: "categories.bonds"},
 		{name: "category that is below zero", body: `{"record_version":1,"categories":{"consultants":"-1"},"currency":"AED"}`, field: "categories.consultants"},
 		{name: "category that is not a number", body: `{"record_version":1,"categories":{"printing_courier":"abc"},"currency":"AED"}`, field: "categories.printing_courier"},
-		{name: "category outside the four", body: `{"record_version":1,"categories":{"travel":"10"},"currency":"AED"}`, field: "categories.travel"},
+		{name: "category key outside the key form", body: `{"record_version":1,"categories":{"Travel":"10"},"currency":"AED"}`, field: "categories.Travel"},
+		{name: "category amount of fifteen integer digits", body: `{"record_version":1,"categories":{"bonds":"100000000000000"},"currency":"AED"}`, field: "categories.bonds"},
 		{name: "category with no currency", body: `{"record_version":1,"categories":{"staff_time":"10"}}`, field: "currency"},
 		{name: "the removed amount field", body: `{"record_version":1,"amount":"10","currency":"AED"}`, field: "amount"},
 		{name: "currency in lower case", body: `{"record_version":1,"currency":"usd"}`, field: "currency"},
@@ -662,6 +671,22 @@ func TestBidCostRoute_FieldOutsideThePattern_Returns400NamingTheField(t *testing
 			assert.Equal(t, tc.field, problem.Errors[0].Field)
 		})
 	}
+}
+
+func TestBidCostRoute_UnknownKey_Returns400NamingTheKeyAndWritesNothing(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant, tid := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New()
+	open := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateActive, RecordVersion: 1}
+	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(open, nil)
+	a.store.EXPECT().GetForUpdate(gomock.Any(), tenant, tid).Return(open, nil)
+	a.store.EXPECT().ShareTenantBidCostCategories(gomock.Any(), tenant).Return(nil, nil)
+	// No SetBidCostItems or UpdateBidCost expectation: a write before the refusal fails the test.
+
+	w := a.do(http.MethodPut, "/api/v1/tenders/"+tid.String()+"/bid-cost", `{"record_version":1,"categories":{"travel":"10"},"currency":"AED"}`, nil)
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Equal(t, "VALIDATION_FAILED", errorCode(w))
+	assert.Contains(t, w.Body.String(), "categories.travel")
 }
 
 func TestTenderPathAndBodyRefusals(t *testing.T) {

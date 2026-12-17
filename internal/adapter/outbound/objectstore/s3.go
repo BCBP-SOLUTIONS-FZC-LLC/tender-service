@@ -22,7 +22,6 @@ import (
 
 type Config struct {
 	DocumentBucket string
-	IntakeBucket   string
 	CallTimeout    time.Duration // HEAD, DELETE and each part (§16.15)
 	CopyTimeout    time.Duration
 }
@@ -103,10 +102,6 @@ func (s *Store) GetRange(ctx context.Context, key, versionID string, offset, len
 	}
 	defer func() { _ = out.Body.Close() }()
 	return io.ReadAll(out.Body)
-}
-
-func (s *Store) CopyFromIntake(ctx context.Context, intakeKey, key string) (port.ObjectInfo, error) {
-	return s.copy(ctx, s.cfg.IntakeBucket+"/"+intakeKey, key)
 }
 
 func (s *Store) Copy(ctx context.Context, srcKey, srcVersionID, key string) (port.ObjectInfo, error) {

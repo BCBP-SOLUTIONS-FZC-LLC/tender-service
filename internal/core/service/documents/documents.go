@@ -189,37 +189,9 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	if len(items) > documents.MaxBatch {
 		return nil, false, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
-	prof, err := s.profiles.Latest(ctx, id.TenantID)
+	drafts, err := s.draft(ctx, id.TenantID, tenderID, items)
 	if err != nil {
 		return nil, false, err
-	}
-	drafts := make([]documents.Version, len(items))
-	for i, it := range items {
-		if err := s.checkSize(it.Upload.SizeBytes, it.Archive); err != nil {
-			return nil, false, err
-		}
-		if err := s.checkStaged(ctx, id.TenantID, it); err != nil {
-			return nil, false, err
-		}
-		role, conf := claimRole(prof, it.Upload.Name, it.Upload.MediaType)
-		source := documents.RoleClaim
-		if it.Role != nil {
-			if !prof.HasRole(*it.Role) {
-				return nil, false, errcode.New(errcode.RoleNotInTaxonomy, "")
-			}
-			role, source, conf = *it.Role, documents.RolePerson, 1
-		}
-		name := it.Upload.Name
-		drafts[i] = documents.Version{
-			ID: it.UploadID, TenantID: id.TenantID, TenderID: &tenderID, ObjectKey: documents.ObjectKey(id.TenantID, tenderID, it.UploadID),
-			ContentHash: it.Upload.SHA256, SizeBytes: it.Upload.SizeBytes, MediaType: it.Upload.MediaType, Role: role, RoleSource: source,
-			RoleConfidence: conf, Name: &name, DocumentID: s.newID(), VersionNo: 1,
-		}
-		if it.Archive {
-			pending := "pending"
-			drafts[i].ArchiveExpansion = &pending
-		}
-		drafts[i].PackageID, drafts[i].VendorID, drafts[i].PartnerID = it.PackageID, it.VendorID, it.PartnerID
 	}
 	if err := s.checkPartners(ctx, id.TenantID, tenderID, items); err != nil {
 		return nil, false, err
@@ -244,15 +216,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		if t.State.Closed() {
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
-		for i, v := range drafts {
-			out, dup, err := s.insert(ctx, person(id), id.RequestID, t, v, items[i].ReplacesDocumentID, holders)
-			if err != nil {
-				return idempotency.Result{}, err
-			}
-			recorded = append(recorded, out)
-			if dup {
-				dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
-			}
+		recorded, dupObjects, err = s.insertAll(ctx, person(id), id.RequestID, t, drafts, items, holders)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		for i, out := range recorded {
 			if apply, ok := offers[i]; ok {
 				if err := apply(ctx, out.ReceivedAt); err != nil {
 					return idempotency.Result{}, err
@@ -269,21 +237,85 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	if err != nil {
 		return nil, false, err
 	}
+	if replayed {
+		recorded, err = s.stored(ctx, id.TenantID, items)
+		return recorded, true, err
+	}
+	s.settle(ctx, id.TenantID, tenderID, recorded, dupObjects)
+	return recorded, false, nil
+}
+
+// draft checks each staged file and builds the version the recording inserts. Every source of a file runs it (§7.2.2
+// steps 3 to 5).
+func (s *Documents) draft(ctx context.Context, tenantID, tenderID uuid.UUID, items []documents.Recording) ([]documents.Version, error) {
+	prof, err := s.profiles.Latest(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	drafts := make([]documents.Version, len(items))
+	for i, it := range items {
+		if err := s.checkSize(it.Upload.SizeBytes, it.Archive); err != nil {
+			return nil, err
+		}
+		if err := s.checkStaged(ctx, tenantID, it); err != nil {
+			return nil, err
+		}
+		role, conf := claimRole(prof, it.Upload.Name, it.Upload.MediaType)
+		source := documents.RoleClaim
+		if it.Role != nil {
+			if !prof.HasRole(*it.Role) {
+				return nil, errcode.New(errcode.RoleNotInTaxonomy, "")
+			}
+			role, source, conf = *it.Role, documents.RolePerson, 1
+		}
+		name := it.Upload.Name
+		drafts[i] = documents.Version{
+			ID: it.UploadID, TenantID: tenantID, TenderID: &tenderID, ObjectKey: documents.ObjectKey(tenantID, tenderID, it.UploadID),
+			ContentHash: it.Upload.SHA256, SizeBytes: it.Upload.SizeBytes, MediaType: it.Upload.MediaType, Role: role, RoleSource: source,
+			RoleConfidence: conf, Name: &name, DocumentID: s.newID(), VersionNo: 1,
+		}
+		if it.Archive {
+			pending := "pending"
+			drafts[i].ArchiveExpansion = &pending
+		}
+		drafts[i].PackageID, drafts[i].VendorID, drafts[i].PartnerID = it.PackageID, it.VendorID, it.PartnerID
+	}
+	return drafts, nil
+}
+
+// insertAll writes the drafts in the caller's transaction, after its Tender row lock, with evidence and events under the
+// actor. It answers the recorded versions and the staging keys of those that duplicate a live original (§7.2.2 steps 6, 7
+// and 10).
+func (s *Documents) insertAll(ctx context.Context, actor evidence.Actor, traceID string, t lifecycle.Tender, drafts []documents.Version,
+	items []documents.Recording, holders []uuid.UUID,
+) ([]documents.Version, []string, error) {
+	var recorded []documents.Version
+	var dupObjects []string
+	for i, v := range drafts {
+		out, dup, err := s.insert(ctx, actor, traceID, t, v, items[i].ReplacesDocumentID, holders)
+		if err != nil {
+			return nil, nil, err
+		}
+		recorded = append(recorded, out)
+		if dup {
+			dupObjects = append(dupObjects, documents.StagingKey(t.TenantID, v.ID))
+		}
+	}
+	return recorded, dupObjects, nil
+}
+
+// settle runs after the recording commits: it deletes the staging objects of the duplicates and runs the Stage trigger
+// check of each role (§7.2.2 step 6, §7.1.34).
+func (s *Documents) settle(ctx context.Context, tenantID, tenderID uuid.UUID, recorded []documents.Version, dupObjects []string) {
 	for _, k := range dupObjects {
 		_ = s.objects.Delete(ctx, k, "")
 	}
-	if !replayed && s.triggers != nil {
-		for _, v := range recorded {
-			s.triggers.DocumentRole(ctx, id.TenantID, tenderID, v.ID, v.Role)
-		}
+	if s.triggers == nil {
+		return
 	}
-	if replayed {
-		recorded, err = s.stored(ctx, id.TenantID, items)
-		if err != nil {
-			return nil, true, err
-		}
+	for _, v := range recorded {
+		s.triggers.DocumentRole(ctx, tenantID, tenderID, v.ID, v.Role)
 	}
-	return recorded, replayed, nil
 }
 
 func (s *Documents) prepareOffers(ctx context.Context, id identity.Identity, tenderID uuid.UUID, items []documents.Recording) (
@@ -582,15 +614,22 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	return v, body, err
 }
 
-// openVersion opens a version's bytes, decrypting them with the data key its row wraps.
+// openVersion opens a version's bytes, decrypting them with the data key its row wraps. The encryption job deletes the
+// staging object once the final one is recorded, so a staging object that is gone has the row read once more (§7.2.19).
 func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
 	if !v.Encrypted() {
-		staged := v.ID
-		if v.DuplicateOfID != nil {
-			staged = *v.DuplicateOfID
+		body, err := s.objects.Get(ctx, stagedKey(tenantID, v), "")
+		if !errors.Is(err, port.ErrObjectMissing) {
+			return body, err
 		}
-		body, err := s.objects.Get(ctx, documents.StagingKey(tenantID, staged), "")
-		return body, objectGone(s.log, v, err)
+		now, rerr := s.store.Get(ctx, tenantID, v.ID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !now.Encrypted() {
+			return nil, objectGone(s.log, v, err)
+		}
+		v = now
 	}
 	key, err := s.keys.UnwrapDataKey(ctx, tenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
@@ -604,6 +643,14 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 		return nil, objectGone(s.log, v, err)
 	}
 	return decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+// stagedKey is the staging object that holds the bytes of a version not yet encrypted: a duplicate's are its original's.
+func stagedKey(tenantID uuid.UUID, v documents.Version) string {
+	if v.DuplicateOfID != nil {
+		return documents.StagingKey(tenantID, *v.DuplicateOfID)
+	}
+	return documents.StagingKey(tenantID, v.ID)
 }
 
 // Source reads document versions for the pricing package of another module: the version's row, and its bytes opened

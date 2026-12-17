@@ -549,6 +549,34 @@ func TestArtifactRender_ClosedTender_Answers409TenderClosedAndRendersNothing(t *
 	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
 }
 
+func TestArtifactRender_ClosedTender_DoesNotCallTheRenderer(t *testing.T) {
+	open := make(chan struct{})
+	close(open)
+	counted := &sealingRenderArtifacts{started: make(chan struct{}), release: open}
+	e := sealingRenderHTTP(t, func(e *approvalEnv) {
+		counted.Artifacts = e.deps.Artifacts
+		e.deps.Artifacts = counted
+	})
+	closeTender(t, e.tender)
+
+	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusConflict, "TENDER_CLOSED")
+	assert.Zero(t, counted.renders.Load(), "a closed Tender is refused before the renderer is called (§7.4.10)")
+}
+
+func TestArtifactRender_TenderClosesBeforeTheLock_Answers409AndStoresNothing(t *testing.T) {
+	e := sealingRenderHTTP(t, func(e *approvalEnv) {
+		e.deps.Handoff = &sealingRenderHandoff{ApprovalHandoff: e.deps.Handoff, beforeSource: func() error {
+			closeTender(t, e.tender)
+			return nil
+		}}
+	})
+
+	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusConflict, "TENDER_CLOSED")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact), "the refused render voided nothing")
+	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
+	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
+}
+
 func TestArtifactRender_TenderOnHold_Renders(t *testing.T) {
 	e := sealingRenderHTTP(t, nil)
 	asReplica(t, "UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = '"+e.tender.String()+"'")

@@ -3,7 +3,11 @@
     {
       "name": "workflow-execution: start; the instance id is the Stage id",
       "priority": 5,
-      "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/instances" },
+      "request": {
+        "method": "POST",
+        "urlPath": "/workflow-execution/api/v1/instances",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.subject_type == 'tender')]" } ]
+      },
       "response": {
         "status": 201,
         "headers": { "Content-Type": "application/json" },
@@ -16,7 +20,10 @@
       "request": {
         "method": "POST",
         "urlPath": "/workflow-execution/api/v1/instances",
-        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.workflow_version_id == '0198c0a2-0000-7000-8000-00000000f103')]" } ]
+        "bodyPatterns": [
+          { "matchesJsonPath": "$[?(@.workflow_version_id == '0198c0a2-0000-7000-8000-00000000f103')]" },
+          { "matchesJsonPath": "$[?(@.subject_type == 'tender')]" }
+        ]
       },
       "response": {
         "status": 201,
@@ -58,8 +65,13 @@
       "response": { "status": 202 }
     },
     {
-      "name": "workflow-execution: a receive node takes its answer",
-      "request": { "method": "POST", "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}/nodes/[^/]+/complete" },
+      "name": "workflow-execution: a receive node takes its answer from the system caller, with the tenant in the body",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/workflow-execution/api/v1/internal/instances/[0-9a-f-]{36}/nodes/[^/]+/complete",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } },
+        "bodyPatterns": [ { "matchesJsonPath": "$.tenant_id" } ]
+      },
       "response": { "status": 202 }
     },
     {

@@ -426,6 +426,7 @@ deps:
       - service_documents
       - service_authoring
       - service_commercial
+      - service_sealing
 
   peer:
     anyVendorDeps: true
@@ -442,6 +443,8 @@ deps:
       - domain_authoring
       - port_commercial
       - domain_commercial
+      - port_sealing
+      - domain_sealing
       - config
 
   pg:

@@ -400,7 +400,6 @@ env:
   REPLICA_REGION: ""
   REPLICA_DOCUMENT_BUCKET: ""
   REPLICA_ARTIFACT_BUCKET: ""
-  INTAKE_STAGING_BUCKET: ""
   OBJECT_STORE_SIGNATURE_HOST: ""
   PRESIGN_PUT_TTL: 15m
   PRESIGN_GET_TTL: 5m
@@ -409,9 +408,14 @@ env:
   OPENBAO_AUTH_ROLE: tender-service
   TRANSIT_MOUNT: ""
   TRANSIT_ERASURE_KEY_TEMPLATE: ""
+  # Read by the platform-sealing library, not by the service's own settings
   TRANSIT_SEALING_KEY_TEMPLATE: ""
-  SEALING_CHAIN_PATH_TEMPLATE: ""
+  TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: ""
   TSA_URL: ""
+  TSA_MESH_MTLS: "false"
+  TSA_POLICY_OID: ""
+  AUGMENTER_URL: ""
+  AUGMENTER_MESH_MTLS: "false"
   # Domain rules and bounds
   FRESH_AUTH_MAX_AGE_SECONDS: "900"
   DOCUMENT_MAX_BYTES: "1073741824"
@@ -425,8 +429,6 @@ env:
   ENGINE_RETRY_CAP: 15m
   ENGINE_RETRY_JITTER: "0.2"
   ENGINE_RETRY_MAX_ATTEMPTS: "24"
-  DECISION_STEP_GRACE: 30s
-  DECISION_STEP_WINDOW: 24h
   AUTOMATION_START_WINDOW: 10m
   AUTOMATION_QUIET_BOUND: 30m
   VENDOR_ISSUE_FLAG_HOURS: "72"
@@ -465,7 +467,7 @@ env:
 # mountPath/<credential>/<key>; envVar names that path. Each workload mounts
 # only its own: API database; worker loopDatabase, systemDatabase,
 # relayDatabase; each CronJob its item role's credential; the migration Job
-# migrationDatabase. valkeyPassword and tsaTrustBundle go to API, worker and jobs.
+# migrationDatabase. valkeyPassword and openbaoCa go to API, worker and jobs; tsaTrustBundle and sealingTrustBundle go to API and jobs.
 secrets:
   mountPath: /var/run/secrets/tender
   database:
@@ -504,9 +506,21 @@ secrets:
     key: password
     storePath: ""
   tsaTrustBundle:
-    envVar: TSA_TRUST_BUNDLE_FILE
+    envVar: TSA_TRUST_BUNDLE_ROOTS_FILE
     secretName: tender-tsa-trust-bundle
     key: bundle.pem
+    storePath: ""
+  # The roots every sealing certificate must chain to (platform-sealing, SEALING_TRUST_BUNDLE_ROOTS_FILE)
+  sealingTrustBundle:
+    envVar: SEALING_TRUST_BUNDLE_ROOTS_FILE
+    secretName: tender-sealing-trust-bundle
+    key: bundle.pem
+    storePath: ""
+  # The root OpenBao's https certificate chains to (OPENBAO_CA_FILE, read by platform-sealing and the erasure key client)
+  openbaoCa:
+    envVar: OPENBAO_CA_FILE
+    secretName: tender-openbao-ca
+    key: ca.pem
     storePath: ""
 
 # ServiceAccounts and their AWS role ARNs (§17.8 rule 3). An empty roleArn
@@ -546,23 +560,23 @@ mesh:
   # names; an environment that differs replaces the whole list.
   peers:
     - name: workflow-execution
-      host: workflow-execution.workflow-app.svc.cluster.local
+      host: workflow-execution-service-api.workflow-app.svc.cluster.local
       port: 8080
       namespace: workflow-app
-      podLabel: workflow-execution
+      podLabel: workflow-execution-service
       workloads: [api, worker, decision_step, approval_reconciler, authoring_alignment, authoring_runs, restore_reconciliation]
     - name: workflow-definition
-      host: workflow-definition.workflow-app.svc.cluster.local
+      host: workflow-definition-service.workflow-app.svc.cluster.local
       port: 8080
       namespace: workflow-app
-      podLabel: workflow-definition
-      workloads: [api]
+      podLabel: workflow-definition-service
+      workloads: [api, deadline, approval_reconciler]
     - name: tender-acl
       host: iam-tender-acl.iam.svc.cluster.local
       port: 8080
       namespace: iam
       podLabel: iam-tender-acl
-      workloads: [api, worker, subject_access, approval_reconciler, archive_expansion]
+      workloads: [api, worker, deadline, subject_access, approval_reconciler, archive_expansion]
     - name: catalog
       host: iam-catalog-admin.iam.svc.cluster.local
       port: 8080
@@ -592,7 +606,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-token-service
-      workloads: [api, worker]
+      workloads: [api, worker, deadline, approval_reconciler, decision_step]
     - name: entitlements
       host: commercial-entitlements.commercial.svc.cluster.local
       port: 8080
@@ -616,13 +630,20 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200
       namespace: openbao
       podLabel: openbao
       workloads: [api, worker, cronjobs]
+    # The PAdES augmenter adds revocation evidence to a sealed PDF; only the API seals PDFs.
+    - name: pades-augmenter
+      host: pades-augmenter.platform.svc.cluster.local   # confirm: Platform
+      port: 8080
+      namespace: platform
+      podLabel: pades-augmenter
+      workloads: [api]
     - name: company-records
       host: company-records.tender-app.svc.cluster.local
       port: 8080

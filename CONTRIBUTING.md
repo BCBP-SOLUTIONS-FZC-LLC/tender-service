@@ -4,8 +4,8 @@
 
 | Tool | Version | Used by |
 | :--- | :--- | :--- |
-| Go | 1.27.4 (the `go.mod` toolchain) | Every build and test |
-| Docker | Recent, with Compose | `make docker-up`, the database and integration tests |
+| Go | 1.27.5 (the `go` directive of `go.mod`) | Every build and test |
+| Docker | Recent, with Compose; logged in to `ghcr.io` with a token that has `read:packages` | `make docker-up`, the database, integration and end-to-end tests (the PAdES augmenter image is private, linux/amd64 only and runs emulated on Apple Silicon) |
 | sqlc | 1.31.1 | `make sqlc`, `make sqlc-check` |
 | promtool | Prometheus 3.x | `make alerts-check` |
 | helm, kubeconform | Installed by `make helm-check` when missing | `make helm-check` |
@@ -17,7 +17,7 @@
 
 ```sh
 make setup       # .env from .env-example, and the git hooks
-make docker-up   # local dependencies
+make docker-up   # local dependencies, with the test PKI and the PAdES augmenter
 make dev-secrets # secret files under .secrets/
 make run         # migrate, then start the API
 ```
@@ -50,7 +50,7 @@ Error codes come from LLD Appendix A. A new code is added to the LLD first, then
 1. The event is a message of `api/asyncapi.yaml`: the `tender/events` channel for a produced event, or its queue's channel for a consumed one.
 2. A produced event is enqueued through `port.Outbox` inside the transaction of its state change, ordered by the Tender id.
 3. A consumed event's handler claims the envelope id in the inbox in the same transaction as its writes.
-4. The payload schema is registered by `schema-registry.yml` when the change reaches `main`.
+4. The worker embeds the payload schema (`make extract-schemas`). `schema-registry.yml` registers it when the change reaches `main`, and the worker stops at start while the registry lacks it (`make schema-verify`).
 
 ### A migration or a query
 
@@ -73,7 +73,7 @@ A metric is built in `internal/adapter/outbound/metrics` with a gincommon constr
 
 ### A CronJob or a loop
 
-A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase, and a CronJob entry in the chart's values. A loop runs in the worker and exports its heartbeat (LLD §15.4, §13.5).
+A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase, and a CronJob entry in the chart's values. A loop runs in the worker and exports its heartbeat (LLD §15.4, §13.5). Work left for a later run is reported with `port.ItemResult`, so the run counts as a failure and the staleness alert sees it. A job that calls a peer is named in that peer's `workloads` in `mesh.peers`.
 
 ## Testing requirements
 
@@ -83,7 +83,7 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - A database test file is named after the source file it exercises: `test/postgres/<module>_<source>_integration_test.go`.
 - Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 19 (`make test-postgres`).
 - An end-to-end test file is named `test/e2e/<module>_<source>_e2e_test.go` after a source file, with the `e2e` tag (`make test-e2e`). It drives the built binaries through their HTTP API, the queues and the reconciler jobs; peers are fakes in the test.
-- A new route gets its main path and main refusals in the Hurl suite (`test/hurl/<module>/`, `make hurl`), and any peer call it makes a WireMock mapping in `test/stubs/<peer>/`. A route goes in the folder of its module (`test/hurl/<module>/`), and a phase 2 route in `test/hurl/phase2/`; `make hurl` runs both. A route of a phase later than the deployed one is not served and has no Hurl case. `make hurl-coverage` shows the deployed operations the suite does not call.
+- A new route gets its main path and main refusals in the Hurl suite (`test/hurl/<module>/`, `make hurl`), and any peer call it makes a WireMock mapping in `test/stubs/<peer>/`, unless the blackbox stack runs that peer from its image (Catalog Admin, Org & Membership). A route goes in the folder of its module (`test/hurl/<module>/`), and a phase 2 route in `test/hurl/phase2/`; `make hurl` runs both. A route of a phase later than the deployed one is not served and has no Hurl case. `make hurl-coverage` shows the deployed operations the suite does not call.
 - `make schemathesis` fuzzes the deployed operations of `api/openapi.yaml`. A server error or a schema violation it finds is fixed in the code, test first; a difference between the code and the spec or the LLD is raised with the design owners and recorded, with its reason, in `test/schemathesis/baseline.json`. A create route that returns an id gets an OpenAPI link to the routes that read it.
 - Every package under `internal/` holds 95% coverage, generated code and mocks excepted. `make test-ci` then `make cover-check-pkg` checks it. The threshold is not lowered.
 - `make test-ci` splits the database tier into `POSTGRES_SHARDS` processes (default 4). A failing line carries its shard, `[postgres 2/4]`; `.github/scripts/test-postgres-shard.sh --list 2 4` lists that shard's tests, and `.github/scripts/test-postgres-shard.sh 2 4 out.cov` re-runs it.
@@ -160,7 +160,7 @@ The [pull request template](.github/pull_request_template.md) holds the checklis
 - `make check` passes, and `make test-postgres` when the database is involved;
 - the platform guards pass;
 - the event schemas validate (`make schema-validate`);
-- `CHANGELOG.md` has an entry under `Unreleased` for a change under `cmd/`, `internal/`, `db/`, `api/` or `deploy/` (`changelog-check.yml` enforces it).
+- `CHANGELOG.md` has an entry under `Unreleased` for a change under `cmd/`, `internal/`, `db/`, `api/` or `deploy/` (the quality job enforces it).
 
 ## Commit style
 

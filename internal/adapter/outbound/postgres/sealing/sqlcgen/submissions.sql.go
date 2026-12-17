@@ -53,14 +53,14 @@ INSERT INTO submission_record (
   id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
   revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
   proof_kind, included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash,
-  seal_key_version, sealed_at, source
+  seal_key_version, sealed_at, source, seal_version, tsa_profile
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10,
   $11, $12, $13,
   $14, $15, $16::text[]::uuid[],
   $17, $18, $19, $20,
-  $21, $22, $23
+  $21, $22, $23, $24, $25
 )
 `
 
@@ -88,6 +88,8 @@ type InsertSubmissionSealedParams struct {
 	SealKeyVersion         int32             `db:"seal_key_version"`
 	SealedAt               time.Time         `db:"sealed_at"`
 	Source                 string            `db:"source"`
+	SealVersion            int32             `db:"seal_version"`
+	TsaProfile             string            `db:"tsa_profile"`
 }
 
 // Submission records and what they name (LLD §7.4.15, §7.4.16, §7.4.23).
@@ -117,6 +119,8 @@ func (q *Queries) InsertSubmissionSealed(ctx context.Context, arg InsertSubmissi
 		arg.SealKeyVersion,
 		arg.SealedAt,
 		arg.Source,
+		arg.SealVersion,
+		arg.TsaProfile,
 	)
 	return err
 }
@@ -247,7 +251,7 @@ func (q *Queries) ListSealedArtifactsOfTender(ctx context.Context, arg ListSeale
 }
 
 const listSubmissionsWithSeal = `-- name: ListSubmissionsWithSeal :many
-SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
+SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, s.seal_version, s.tsa_profile, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.tender_id = $2
   AND ($3::submission_kind IS NULL OR s.kind = $3::submission_kind)
@@ -295,6 +299,8 @@ type ListSubmissionsWithSealRow struct {
 	SealedAt               time.Time         `db:"sealed_at"`
 	Source                 string            `db:"source"`
 	CreatedAt              time.Time         `db:"created_at"`
+	SealVersion            int32             `db:"seal_version"`
+	TsaProfile             string            `db:"tsa_profile"`
 	Corrected              bool              `db:"corrected"`
 }
 
@@ -342,6 +348,8 @@ func (q *Queries) ListSubmissionsWithSeal(ctx context.Context, arg ListSubmissio
 			&i.SealedAt,
 			&i.Source,
 			&i.CreatedAt,
+			&i.SealVersion,
+			&i.TsaProfile,
 			&i.Corrected,
 		); err != nil {
 			return nil, err

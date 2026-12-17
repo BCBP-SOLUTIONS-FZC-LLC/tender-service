@@ -19,6 +19,9 @@ type ResponseStore interface {
 	Responses(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing.ResponseFilter) ([]sealing.Response, error)
 	// SetWorkflowCompletion records the outside answer once, and reports false when it was already recorded.
 	SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error)
+	// SettleFailedCompletion changes a failed outside answer to completed or none after a replay, and reports false when
+	// the answer is not failed (§7.4.18 step 14).
+	SettleFailedCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error)
 	// LetterOfAwardRecorded reports whether the Tender holds a favourable letter of award other than the named response,
 	// superseded or not.
 	LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error)

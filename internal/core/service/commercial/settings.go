@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -37,6 +38,15 @@ type Settings struct {
 
 func NewSettings(d SettingsDeps) *Settings {
 	return &Settings{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// standardBidCostKeys are the keys a tenant's own category may not take (§7.6.14 step 18).
+func standardBidCostKeys() []string {
+	keys := make([]string, 0, len(lifecycle.StandardBidCostCategories))
+	for _, c := range lifecycle.StandardBidCostCategories {
+		keys = append(keys, string(c))
+	}
+	return keys
 }
 
 // Get reads the row for a Tenant Admin, a Tender Admin or a Contracts member (§5.2.6.7.1). The approval limits are
@@ -100,8 +110,15 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 		return commercial.Settings{}, errcode.New(errcode.RoleInsufficient, "")
 	}
 	var refuse func(commercial.Settings) []errcode.FieldError
-	if p.SetsRuleOff() {
-		refuse = func(cur commercial.Settings) []errcode.FieldError { return append(p.Check(), p.CheckReason(cur)...) }
+	if p.SetsRuleOff() || p.BidCostCategories != nil {
+		// The reason and the bid cost list are judged against the locked row, so they are checked inside the transaction.
+		refuse = func(cur commercial.Settings) []errcode.FieldError {
+			bad := p.Check()
+			if p.SetsRuleOff() {
+				bad = append(bad, p.CheckReason(cur)...)
+			}
+			return append(bad, p.CheckBidCostCategories(cur, standardBidCostKeys())...)
+		}
 	} else if bad := p.Check(); len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.SettingOutOfRange, "").WithFields(bad...)
 	}

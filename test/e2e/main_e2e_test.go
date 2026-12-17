@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,8 +25,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/pades"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/glue"
+	gluetypes "github.com/aws/aws-sdk-go-v2/service/glue/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +38,11 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/eventbus"
 )
 
 // e2eSuite is what TestMain starts once for every test of the package.
@@ -47,6 +56,8 @@ var e2eSuite struct {
 	server *e2eProcess
 	worker *e2eProcess
 	db     *e2eDB
+	// verifier is the library's offline PDF verifier, over the suite's OpenBao and the test PKI's trust bundles.
+	verifier *pades.Verifier
 }
 
 func TestMain(m *testing.M) {
@@ -102,6 +113,10 @@ func e2eMain(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "e2e: environment:", err)
 		return 1
 	}
+	if e2eSuite.verifier, err = e2eNewVerifier(e2eSuite.infra, e2eSuite.env["OPENBAO_TOKEN_FILE"]); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: verifier:", err)
+		return 1
+	}
 	e2eSuite.db, err = e2eOpenDB(ctx, dir, e2eSuite.infra.adminDSN)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: admin pool:", err)
@@ -135,7 +150,6 @@ const (
 	e2eBaoToken     = "e2e-root"
 	e2eDocuments    = "tender-documents"
 	e2eArtifacts    = "tender-artifacts"
-	e2eIntake       = "tender-intake-staging"
 )
 
 // e2eQueues are the inbound queues of LLD §6.3.1 the worker consumes, by variable, as scripts/init-floci.sh names them.
@@ -162,13 +176,24 @@ type e2eInfra struct {
 	openbao    string
 	floci      string
 	flociC     testcontainers.Container
-	tsa        string
-	tsaChain   []byte
+	// schemaVersions is the registry version of each produced event type, as the Glue registry holds it.
+	schemaVersions map[string]string
+	tsa            string
+	pki            string
+	pkiDir         string
+	augmenter      string
+	network        *testcontainers.DockerNetwork
 }
 
 func (i *e2eInfra) terminate() {
 	for _, c := range i.containers {
 		_ = testcontainers.TerminateContainer(c)
+	}
+	if i.network != nil {
+		_ = i.network.Remove(context.Background())
+	}
+	if i.pkiDir != "" {
+		_ = os.RemoveAll(i.pkiDir)
 	}
 }
 
@@ -189,7 +214,7 @@ func e2eStartInfra(ctx context.Context, repo string) (*e2eInfra, error) {
 		func() error { c, err := e2eMinIO(ctx, infra); keep(c); return err },
 		func() error { c, err := e2eOpenBao(ctx, infra); keep(c); return err },
 		func() error { c, err := e2eFloci(ctx, infra); keep(c); return err },
-		func() error { c, err := e2eTSA(ctx, infra); keep(c); return err },
+		func() error { return e2eSealingStack(ctx, repo, infra, keep) },
 	}
 	errs := make([]error, len(steps))
 	var wg sync.WaitGroup
@@ -260,6 +285,8 @@ func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 	infra.s3 = s3.New(s3.Options{
 		Region: e2eRegion, BaseEndpoint: aws.String(infra.minio), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider("minioadmin", "minioadmin", ""),
+		// MinIO reports ready before its object layer is initialised and answers 503 until it is.
+		Retryer: retry.AddWithErrorCodes(retry.AddWithMaxAttempts(retry.NewStandard(), 10), "XMinioServerNotInitialized"),
 	})
 	if _, err := infra.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(e2eDocuments)}); err != nil {
 		return c, err
@@ -280,8 +307,7 @@ func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 	}); err != nil {
 		return c, err
 	}
-	_, err = infra.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(e2eIntake)})
-	return c, err
+	return c, nil
 }
 
 // e2eOpenBao starts the dev server and mounts transit, as docker-compose's openbao-init does. The per-tenant keys and
@@ -350,41 +376,183 @@ func e2eFloci(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 		b, _ := io.ReadAll(out)
 		return c, fmt.Errorf("floci setup: exit %d: %s", code, b)
 	}
-	return c, nil
+	infra.schemaVersions, err = e2eRegistry(ctx, infra.floci)
+	return c, err
 }
 
-// e2eTSA starts the timestamp authority and reads its chain, which changes on every start, as scripts/dev-secrets.sh does.
-func e2eTSA(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
+// e2eRegistry registers the produced events' schemas in the tender-events Glue registry, as the schema-registry workflow
+// does for a release (LLD §17.1.4), and answers each type's schema version. The worker looks these up when it starts
+// and stops without them (§6.1).
+func e2eRegistry(ctx context.Context, endpoint string) (map[string]string, error) {
+	produced, err := apispec.Produced()
+	if err != nil {
+		return nil, err
+	}
+	definitions, err := eventbus.Definitions(produced)
+	if err != nil {
+		return nil, err
+	}
+	client := glue.New(glue.Options{
+		Region: e2eRegion, BaseEndpoint: aws.String(endpoint), Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+	if _, err := client.CreateRegistry(ctx, &glue.CreateRegistryInput{RegistryName: aws.String("tender-events")}); err != nil {
+		return nil, fmt.Errorf("create registry: %w", err)
+	}
+	versions := make(map[string]string, len(produced))
+	for _, name := range produced {
+		out, err := client.CreateSchema(ctx, &glue.CreateSchemaInput{
+			RegistryId: &gluetypes.RegistryId{RegistryName: aws.String("tender-events")}, SchemaName: aws.String(name),
+			DataFormat: gluetypes.DataFormatJson, Compatibility: gluetypes.CompatibilityBackward, SchemaDefinition: aws.String(definitions[name]),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create schema %s: %w", name, err)
+		}
+		versions[name] = aws.ToString(out.SchemaVersionId)
+	}
+	return versions, nil
+}
+
+// e2eAugmenterImage is the real PAdES augmenter (LLD §16.17). The image is private to the organisation and linux/amd64
+// only, so an arm64 host runs it under emulation.
+const e2eAugmenterImage = "ghcr.io/bcbp-solutions-fzc-llc/platform-pades-augmenter:v1.0.0@sha256:5fac48ac190bfb74b59eda944a7b1b559703751aaed8af26b78945b09f79ecd4"
+
+// e2eTSAPolicy is the policy OID of the Sigstore timestamp server, which answers every request under it.
+const e2eTSAPolicy = "1.3.6.1.4.1.57264.2"
+
+// e2eSealingStack starts what a PAdES-B-LT seal needs besides OpenBao: the test PKI with its OCSP responder and
+// CRLs, the timestamp authority signing with a key the PKI issued, and the augmenter that fetches the revocation
+// evidence from the PKI over a network of their own. The service reads the PKI's trust files from infra.pkiDir.
+func e2eSealingStack(ctx context.Context, repo string, infra *e2eInfra, keep func(testcontainers.Container)) error {
+	var err error
+	if infra.pkiDir, err = os.MkdirTemp("", "tender-e2e-pki-"); err != nil {
+		return err
+	}
+	if infra.network, err = network.New(ctx); err != nil {
+		return fmt.Errorf("network: %w", err)
+	}
+	bin := filepath.Join(infra.pkiDir, "pkisrv")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./test/e2e/pkisrv")
+	build.Dir = repo
+	build.Env = append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("go build pkisrv: %w: %s", err, out)
+	}
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "ghcr.io/sigstore/timestamp-server:v1.2.8@sha256:0b9658f9f4f6f6310363c32713fdf1738767ceb870c4385b07726281c281b365",
-			Cmd:   []string{"serve", "--host", "0.0.0.0", "--port", "3000", "--timestamp-signer", "memory"}, ExposedPorts: []string{"3000/tcp"},
-			WaitingFor: wait.ForHTTP("/api/v1/timestamp/certchain").WithPort("3000/tcp").WithStartupTimeout(3 * time.Minute),
+			Image:          "gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5",
+			Entrypoint:     []string{"/pkisrv"},
+			Files:          []testcontainers.ContainerFile{{HostFilePath: bin, ContainerFilePath: "/pkisrv", FileMode: 0o755}},
+			Env:            map[string]string{"PKI_DIR": "/tmp/pki", "PKI_PUBLIC_URL": "http://pki:8081", "PKI_LISTEN": "0.0.0.0:8081"},
+			ExposedPorts:   []string{"8081/tcp"},
+			Networks:       []string{infra.network.Name},
+			NetworkAliases: map[string][]string{infra.network.Name: {"pki"}},
+			WaitingFor:     wait.ForHTTP("/healthz").WithPort("8081/tcp").WithStartupTimeout(3 * time.Minute),
 		},
 		Started: true,
 	})
+	keep(c)
 	if err != nil {
-		return c, fmt.Errorf("timestamp server: %w", err)
+		return fmt.Errorf("pki: %w", err)
 	}
-	base, err := c.PortEndpoint(ctx, "3000/tcp", "http")
-	if err != nil {
-		return c, err
+	if infra.pki, err = c.PortEndpoint(ctx, "8081/tcp", "http"); err != nil {
+		return err
 	}
-	infra.tsa = base + "/api/v1/timestamp"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, infra.tsa+"/certchain", nil)
+	files := map[string][]byte{}
+	for _, name := range []string{"root.pem", "tsa-intermediate.pem", "sealing-intermediate.pem", "intermediates.pem", "tsa-key.pem", "tsa-chain.pem"} {
+		if files[name], err = e2eGet(ctx, infra.pki+"/files/"+name); err != nil {
+			return fmt.Errorf("pki file %s: %w", name, err)
+		}
+	}
+	for _, name := range []string{"root.pem", "tsa-intermediate.pem", "sealing-intermediate.pem"} {
+		if err := os.WriteFile(filepath.Join(infra.pkiDir, name), files[name], 0o600); err != nil {
+			return err
+		}
+	}
+	pki := func(names ...string) []testcontainers.ContainerFile {
+		out := make([]testcontainers.ContainerFile, len(names))
+		for i, name := range names {
+			out[i] = testcontainers.ContainerFile{Reader: bytes.NewReader(files[name]), ContainerFilePath: "/pki/" + name, FileMode: 0o644}
+		}
+		return out
+	}
+	steps := []func() error{
+		func() error {
+			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+				ContainerRequest: testcontainers.ContainerRequest{
+					Image: "ghcr.io/sigstore/timestamp-server:v1.2.8@sha256:0b9658f9f4f6f6310363c32713fdf1738767ceb870c4385b07726281c281b365",
+					Cmd: []string{"serve", "--host=0.0.0.0", "--port=3000", "--timestamp-signer=file", "--file-signer-key-path=/pki/tsa-key.pem",
+						"--certificate-chain-path=/pki/tsa-chain.pem", "--include-chain-in-response"},
+					Files: pki("tsa-key.pem", "tsa-chain.pem"), ExposedPorts: []string{"3000/tcp"},
+					WaitingFor: wait.ForHTTP("/api/v1/timestamp/certchain").WithPort("3000/tcp").WithStartupTimeout(3 * time.Minute),
+				},
+				Started: true,
+			})
+			keep(c)
+			if err != nil {
+				return fmt.Errorf("timestamp server: %w", err)
+			}
+			base, err := c.PortEndpoint(ctx, "3000/tcp", "http")
+			infra.tsa = base + "/api/v1/timestamp"
+			return err
+		},
+		func() error {
+			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+				ContainerRequest: testcontainers.ContainerRequest{
+					Image: e2eAugmenterImage, ImagePlatform: "linux/amd64",
+					Env: map[string]string{
+						"OBSERVABILITY_DOMAIN": "documents", "APP_ENV": "dev", "OTEL_SERVICE_NAME": "platform-pades-augmenter", "OTEL_TRACES_EXPORTER": "none",
+						"AUGMENTER_TRUST_ROOTS_FILE": "/pki/root.pem", "AUGMENTER_TRUST_INTERMEDIATES_FILE": "/pki/intermediates.pem",
+						"AUGMENTER_PKI_CA_FILE": "/pki/root.pem", "AUGMENTER_PKI_URL_PREFIXES": "http://pki:8081/",
+						// The test PKI is plain http inside the network; the augmenter accepts that for local stacks only.
+						"AUGMENTER_PKI_ALLOW_PLAIN_HTTP": "true", "AUGMENTER_PKI_TIMEOUT": "800ms",
+						// The default 200ms wait for one of four slots is too short when the amd64 image runs emulated on an
+						// arm64 host and the answer is 503 busy by design; it stays below the 2500ms request deadline.
+						"AUGMENTER_QUEUE_WAIT": "1500ms",
+					},
+					Files: pki("root.pem", "intermediates.pem"), ExposedPorts: []string{"8080/tcp", "9090/tcp"},
+					Networks:   []string{infra.network.Name},
+					WaitingFor: wait.ForHTTP("/readyz").WithPort("9090/tcp").WithStartupTimeout(5 * time.Minute),
+				},
+				Started: true,
+			})
+			keep(c)
+			if err != nil {
+				return fmt.Errorf("augmenter: %w", err)
+			}
+			base, err := c.PortEndpoint(ctx, "8080/tcp", "http")
+			infra.augmenter = base + "/v1/extend"
+			return err
+		},
+	}
+	errs := make([]error, len(steps))
+	var wg sync.WaitGroup
+	for i, step := range steps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = step()
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// e2eGet reads a URL of a container the suite started.
+func e2eGet(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return c, err
+		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return c, err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	infra.tsaChain, err = io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
 	if err == nil && resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("timestamp chain: status %d", resp.StatusCode)
+		err = fmt.Errorf("%s: status %d", url, resp.StatusCode)
 	}
-	return c, err
+	return b, err
 }
 
 // e2eBao calls OpenBao with the root token and decodes the answer into out when out is set.
@@ -461,8 +629,8 @@ func TestServerMetricsListener_HealthzPath_Returns404(t *testing.T) {
 }
 
 // TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503 starts a held worker (its loops tick and
-// claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so a
-// zero threshold marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
+// claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so one
+// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
 // every interval plus a jitter of at most 3 s, far under the hour, so the answer does not depend on timing.
 func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503(t *testing.T) {
 	cases := []struct {
@@ -472,10 +640,10 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 		want     int
 		stale    []string
 	}{
-		{name: "zero threshold marks every loop stale", interval: "0s", budget: "0s", want: http.StatusServiceUnavailable,
+		{name: "a threshold of 5 ns marks every loop stale", interval: "1ns", budget: "1ns", want: http.StatusServiceUnavailable,
 			stale: []string{"stage_retry", "document_encryption", "extraction"}},
-		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "0s", want: http.StatusOK},
-		{name: "pass budget alone keeps the loops fresh", interval: "0s", budget: "1h", want: http.StatusOK},
+		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "1ns", want: http.StatusOK},
+		{name: "pass budget alone keeps the loops fresh", interval: "1ns", budget: "1h", want: http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -502,6 +670,40 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 			assert.ElementsMatch(t, tc.stale, body.Loops)
 		})
 	}
+}
+
+// TestWorkerExitCodeTellsAStopFromAFailure ends one worker with SIGTERM and starts another whose metrics port is taken. The
+// stopped one closes its pools and flushes its telemetry without a fault and exits 0; the other exits 1 (LLD §17.2).
+func TestWorkerExitCodeTellsAStopFromAFailure(t *testing.T) {
+	stopped, _ := infraStartHeldWorker(t, "1h", "1h")
+	stopped.stop()
+	require.NoError(t, stopped.err, "a stop by SIGTERM exits 0")
+	out, err := os.ReadFile(stopped.log)
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)\tstopped(\t|$)`, string(out))
+	for _, fault := range []string{"close failed", "still running at the shutdown deadline", "did not drain in time"} {
+		assert.NotContains(t, string(out), fault)
+	}
+
+	taken, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	defer func() { _ = taken.Close() }()
+	env := maps.Clone(e2eSuite.env)
+	env["METRICS_PORT"], env["RESTORE_HOLD"] = strconv.Itoa(taken.Addr().(*net.TCPAddr).Port), "true"
+	failed, err := e2eSpawn("worker", "worker-port-taken.log", env)
+	require.NoError(t, err)
+	defer failed.stop()
+	select {
+	case <-failed.done:
+	case <-time.After(90 * time.Second):
+		t.Fatal("the worker kept running without its metrics port")
+	}
+	var exit *exec.ExitError
+	require.ErrorAs(t, failed.err, &exit)
+	assert.Equal(t, 1, exit.ExitCode())
+	out, err = os.ReadFile(failed.log)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "a workload component failed; stopping")
 }
 
 // infraStartHeldWorker starts one more worker under RESTORE_HOLD with the given loop timings on its own metrics port

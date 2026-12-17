@@ -96,7 +96,8 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 }
 
 // decisionStep repeats the participation task completions whose answer committed but whose completion was not
-// confirmed (§7.3.29 step 13) and the step completions of sealed decisions (§7.4.9 step 8).
+// confirmed (§7.3.29 step 13), the step completions of sealed decisions (§7.4.9 step 8) and the Submission records of
+// connector send steps (§7.4.17).
 func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
@@ -118,10 +119,15 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	if batch <= 0 {
 		batch = alignmentBatch
 	}
+	connectors, cerr := connectorRecords(ctx, cfg, pool, m, log)
 	questions, qerr := svc.ParticipationStepsPass(ctx, batch, stepsLease)
 	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
-	log.Info("decision step finished", map[string]any{"cronjob": "decision_step", "completed": questions, "decisions": completed})
-	return questions + completed, errors.Join(qerr, derr)
+	recorded := 0
+	if cerr == nil {
+		recorded, cerr = connectors.Pass(ctx, batch, stepsLease)
+	}
+	log.Info("decision step finished", map[string]any{"cronjob": "decision_step", "completed": questions, "decisions": completed, "connector_records": recorded})
+	return questions + completed + recorded, errors.Join(qerr, derr, cerr)
 }
 
 // projectionWindow is one hourly run of authoring_projection with its one-hour overlap (§7.3.26 item 1).

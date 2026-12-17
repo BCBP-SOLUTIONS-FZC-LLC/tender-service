@@ -248,12 +248,17 @@ func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *writ
 	if err != nil {
 		return false, err
 	}
-	return true, g.outbox.Enqueue(ctx, append([]port.Event{
-		{Type: lifecycle.EventRestricted, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
-			Payload: map[string]any{"tender_id": tenderID, "chain_seq": e.Seq}},
-		{Type: lifecycle.EventDepartmentsChanged, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
-			Payload: lifecycle.DepartmentsEvent(after, working, e.Seq)},
-	}, required...)...)
+	return true, g.outbox.Enqueue(ctx, append(restrictionEvents(id.TenantID, tenderID, after, working, e.Seq), required...)...)
+}
+
+// restrictionEvents are TenderRestricted and TenderDepartmentsChanged, which every restriction announces (§6.2.1.10).
+func restrictionEvents(tenantID, tenderID uuid.UUID, after lifecycle.Tender, working []uuid.UUID, chainSeq int64) []port.Event {
+	return []port.Event{
+		{Type: lifecycle.EventRestricted, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+			Payload: map[string]any{"tender_id": tenderID, "chain_seq": chainSeq}},
+		{Type: lifecycle.EventDepartmentsChanged, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+			Payload: lifecycle.DepartmentsEvent(after, working, chainSeq)},
+	}
 }
 
 // mintAll mints the retained grants after the commit, at most five at a time.

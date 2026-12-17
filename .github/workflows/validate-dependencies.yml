@@ -1,0 +1,117 @@
+# Reusable workflow: OWASP Dependency-Check on go.mod, blocking at CVSS 7, with
+# the scanner and rules of platform-gincommon and platform-fastapicommon.
+# Suppressions only in config/dependency-check-suppressions.xml (reason, owner,
+# expiry). Trivy and govulncheck stay the primary gates: this scanner matches by
+# name. Called by ci.yml and release.yml. Needs the organization secret
+# NVD_API_KEY: without it the scan fails by design.
+name: Validate / Dependencies
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (leave empty to use the caller ref)'
+        type: string
+        required: false
+        default: ''
+      skip:
+        description: 'Skip the job here, not at the caller, so a required check still reports'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      CI_REPO_READ_TOKEN:
+        required: false
+      GO_PRIVATE_TOKEN:
+        required: false
+      NVD_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+  GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+
+jobs:
+  dependency-scan:
+    name: dependency-scan
+    if: ${{ !inputs.skip }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # A Dependabot or fork pull request gets no secrets, so it is skipped with
+      # a notice. Pushes to main and releases always scan.
+      SCAN_POSSIBLE: ${{ secrets.NVD_API_KEY != '' || github.event_name != 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Skipped (no NVD_API_KEY on this pull request)
+        if: ${{ env.SCAN_POSSIBLE != 'true' }}
+        run: echo "::notice title=Dependency-Check skipped::this pull request has no access to NVD_API_KEY; main and release runs scan"
+
+      - name: Set up Go
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Java
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure private module access
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: |
+          git config --global credential.helper store
+          echo "https://x-access-token:${GO_PRIVATE_TOKEN}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+
+      - name: Download modules (the analyzer runs go list)
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        run: go mod download
+
+      # Restored here and saved below even when the scan fails, so the next run
+      # does not download the NVD data again. A pull request only restores.
+      - name: Restore the NVD data
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        uses: actions/cache/restore@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
+        with:
+          path: ${{ runner.temp }}/dependency-check/data
+          key: nvd-${{ github.run_id }}
+          restore-keys: nvd-
+
+      - name: OWASP Dependency-Check
+        if: ${{ env.SCAN_POSSIBLE == 'true' }}
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: bash .github/scripts/dependency-check.sh
+
+      - name: Save the NVD data
+        uses: actions/cache/save@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
+        if: ${{ always() && github.event_name != 'pull_request' && env.SCAN_POSSIBLE == 'true' }}
+        with:
+          path: ${{ runner.temp }}/dependency-check/data
+          key: nvd-${{ github.run_id }}
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dependency-check-report-${{ github.sha }}
+          path: target/dependency-check-report.*
+          if-no-files-found: ignore
+          retention-days: 30

@@ -17,7 +17,7 @@ Each section below names what its procedure covers.
 | [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch`, `TenderEvidenceIntegrityFailed` |
 | [`cross-tenant-violation`](#cross-tenant-violation) | `TenderCrossTenantViolation` |
 | [`key-store-restore-and-custody`](#key-store-restore-and-custody) | `TenderKeyStoreUnavailable`, `TenderErasureKeyMissing`, `TenderErasureKeyFoundAfterDestruction` |
-| [`signing-failure`](#signing-failure) | `TenderApprovalOrphanSealedObjects` |
+| [`signing-failure`](#signing-failure) | `TenderSealingUnavailable`, `TenderSealingRefused`, `TenderApprovalOrphanSealedObjects` |
 | [`pod-restarting`](#pod-restarting) | `TenderPodRestarting` |
 | [`job-stale`](#job-stale) | `TenderJobStale`, `TenderCronJobRunFailed`, `TenderLoopStalled`, `TenderJobNeverSucceeded`, `TenderShardStale` |
 | [`loop-lagging`](#loop-lagging) | `TenderLoopLagging` |
@@ -172,9 +172,11 @@ Anchor `signing-failure`.
 
 | Alert | Severity |
 | :--- | :--- |
+| `TenderSealingUnavailable` | page |
+| `TenderSealingRefused` | ticket |
 | `TenderApprovalOrphanSealedObjects` | ticket |
 
-Procedure covers: Sealing key, certificate and timestamp failures; orphan sealed objects.
+Procedure covers: Sealing key, certificate and timestamp failures; orphan sealed objects. `TenderSealingUnavailable` fires when more than half of the platform-sealing calls fail with an outage reason (key service, missing chain, augmenter, revocation evidence, timestamp, timeout): check OpenBao, the timestamp authority and the augmenter. `TenderSealingRefused` fires on a refusal that is a defect or a trust problem (invalid input, expired, untrusted or revoked certificate, untrusted timestamp or token, bad signature); its `reason` label names the case, and the trust bundles and the tenant's sealing certificate chain are the first things to check.
 
 ## Pod restarts
 
@@ -186,7 +188,7 @@ Anchor `pod-restarting`.
 | :--- | :--- |
 | `TenderPodRestarting` | ticket |
 
-Procedure covers: Read the restarted container's last log and exit reason, the liveness failures of its loops and its memory against the limit.
+Procedure covers: Read the restarted container's last log and exit reason, the liveness failures of its loops and its memory against the limit. A worker that stops at start naming an event type: register that schema version in the `tender-events` registry (`make schema-verify` checks), or give its role `glue:GetSchemaByDefinition`.
 
 ## Stale jobs and loops
 
@@ -202,7 +204,7 @@ Anchor `job-stale`.
 | `TenderJobNeverSucceeded` | ticket |
 | `TenderShardStale` | ticket |
 
-Procedure covers: Inspect the CronJob, its last pod, its Pushgateway group and the Kubernetes Job status; re-run by hand. A CronJob that never succeeded: read its run outcome and item counts in its group.
+Procedure covers: Inspect the CronJob, its last pod, its Pushgateway group and the Kubernetes Job status; re-run by hand. A CronJob that never succeeded: read its run outcome and item counts in its group. An outcome of `failure` with no error in the log means items were left for a later run, counted under `retry`.
 
 ## Lagging loops
 
@@ -241,7 +243,7 @@ Anchor `outbox-stuck`.
 | `TenderEventPropagationSlowBurn` | ticket |
 | `TenderOutboxStuck` | ticket |
 
-Procedure covers: Relay health, SNS permissions, ordering blocks.
+Procedure covers: Relay health, SNS and KMS permissions, ordering blocks. A record that SNS refuses for access or KMS reasons stays pending until the permission is fixed. A worker that does not start for a missing schema version publishes nothing (`pod-restarting`).
 
 ## Dead-letter drain
 
@@ -325,7 +327,7 @@ Anchor `restore-and-reconciliation`.
 | :--- | :--- |
 | `TenderRestoreHoldOn` | ticket |
 
-Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3).
+Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3). The `restore_reconciliation` Job needs `AUDIT_LOG_BASE_URL` and runs under the ServiceAccount `tender-worker`. Before the hold clears, the operator runs again the key destructions and the unresolved erasures its report lists (LLD §20.4, §20.6).
 
 ## Projection rebuild
 

@@ -32,7 +32,7 @@ COVERAGE_THRESHOLD ?= 95
 # The alert rules of LLD §13.3 and their promtool tests, shipped by the chart.
 ALERTS_DIR := deploy/helm/tender-service/files
 
-SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.5
 SCHEMA_GOV_PLATFORM ?= linux/amd64
 
 .PHONY: help
@@ -58,7 +58,7 @@ help:
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
 	@echo "make alerts-check      promtool check and test of the alert rules"
 	@echo "make metrics-lint      the HTTP library's metrics lint over a real scrape"
-	@echo "make helm-check        helm lint, render and kubeconform"
+	@echo "make helm-check        helm lint, render, kubeconform, job egress and identity"
 	@echo "make extract-schemas   write the event schemas from the AsyncAPI file"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
 	@echo "make schema-pull       pull the schema governance image"
@@ -66,11 +66,12 @@ help:
 	@echo "make vuln-check        govulncheck"
 	@echo "make build             build server, worker, reconciler and migrate"
 	@echo "make clean             remove bin and coverage output"
-	@echo "make docker-up | down  start | stop the local stack"
+	@echo "make docker-up | down  start | stop the local stack (builds pkisrv, the test PKI, first)"
+	@echo "make pkisrv            build the test PKI binary the local and blackbox stacks mount (build/pkisrv)"
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
 	@echo "make run               migrate, then start the server (reads .env)"
-	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, WireMock peers, server and worker) at BLACKBOX_URL"
+	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, real and WireMock peers, server and worker) at BLACKBOX_URL"
 	@echo "make hurl              run the Hurl suite of test/hurl against the blackbox stack (JUnit in build/hurl)"
 	@echo "make hurl-coverage     count the deployed operations the Hurl suite calls"
 	@echo "make schemathesis      Schemathesis over api/openapi.yaml against the blackbox stack (JUnit in build/schemathesis)"
@@ -303,9 +304,20 @@ build:
 	$(GO) build -ldflags "-X github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot.BuildVersion=$(BUILD_VERSION)" -o bin/reconciler ./cmd/reconciler
 	$(GO) build -o bin/migrate ./cmd/migrate
 
+# The test PKI of the local and blackbox stacks (test/e2e/pkisrv): a static linux binary the pki container mounts.
+# It is built for the host's architecture, which is the Docker VM's. build/pki is where it writes the trust files.
+PKISRV_BIN ?= build/pkisrv
+
+.PHONY: pkisrv
+pkisrv:
+	@mkdir -p build/pki
+	@chmod 755 build/pki
+	CGO_ENABLED=0 GOOS=linux $(GO) build -o $(PKISRV_BIN) ./test/e2e/pkisrv
+
+# PKI_USER makes the files the PKI writes the host user's.
 .PHONY: docker-up
-docker-up:
-	docker compose up -d
+docker-up: pkisrv
+	PKI_USER=$$(id -u):$$(id -g) PKISRV_BIN=$(abspath $(PKISRV_BIN)) docker compose up -d
 
 .PHONY: docker-down
 docker-down:
@@ -324,7 +336,8 @@ run: migrate
 	bash -c 'set -a && source .env && set +a && $(GO) run ./cmd/server'
 
 # Blackbox stack (scripts/blackbox.sh): the compose dependencies under their own
-# project and host ports, WireMock for the peers (test/stubs) and the server and
+# project and host ports, the real Catalog Admin and Org & Membership, WireMock for
+# the other peers (test/stubs) and the server and
 # worker binaries on the host. It stays up between `make hurl` runs and other
 # suites that reuse BLACKBOX_URL, until `make blackbox-down`.
 BLACKBOX_PROJECT             ?= tender-blackbox
@@ -339,16 +352,20 @@ BLACKBOX_FLOCI_PORT          ?= 24568
 BLACKBOX_MINIO_PORT          ?= 29002
 BLACKBOX_OPENBAO_PORT        ?= 28202
 BLACKBOX_TSA_PORT            ?= 23004
+BLACKBOX_AUGMENTER_PORT      ?= 23005
 BLACKBOX_PUSHGATEWAY_PORT    ?= 29092
 BLACKBOX_WIREMOCK_PORT       ?= 28089
+BLACKBOX_ORG_MEMBERSHIP_PORT ?= 28091
+BLACKBOX_CATALOG_PORT        ?= 28092
 BLACKBOX_URL                 ?= http://localhost:$(BLACKBOX_HTTP_PORT)
 HURL_REPORT_DIR              ?= build/hurl
 export BLACKBOX_PROJECT BLACKBOX_DIR BLACKBOX_HTTP_PORT BLACKBOX_METRICS_PORT BLACKBOX_WORKER_METRICS_PORT \
 	BLACKBOX_POSTGRES_PORT BLACKBOX_PGBOUNCER_PORT BLACKBOX_VALKEY_PORT BLACKBOX_FLOCI_PORT BLACKBOX_MINIO_PORT \
-	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT BLACKBOX_URL HURL_REPORT_DIR
+	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_AUGMENTER_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT \
+	BLACKBOX_ORG_MEMBERSHIP_PORT BLACKBOX_CATALOG_PORT BLACKBOX_URL HURL_REPORT_DIR
 
 .PHONY: blackbox
-blackbox: build
+blackbox: build pkisrv
 	bash scripts/blackbox.sh up
 
 .PHONY: blackbox-down

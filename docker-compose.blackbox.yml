@@ -1,4 +1,5 @@
-# Blackbox stack: docker-compose.yml plus WireMock for the peers, under its
+# Blackbox stack: docker-compose.yml, Catalog Admin and Org & Membership from
+# their published images, and WireMock for the other peers, under its
 # own project name and host ports, so it runs beside `make docker-up`.
 # `make blackbox` passes both files; scripts/blackbox.sh sets the ports.
 
@@ -31,12 +32,21 @@ services:
     ports: !override
       - "${BLACKBOX_TSA_PORT:-23004}:3000"
 
+  pki:
+    # Reached by the other containers on the compose network only; its files go to
+    # ${PKI_DIR}, which scripts/blackbox.sh sets under the blackbox directory.
+    ports: !reset []
+
+  augmenter:
+    ports: !override
+      - "${BLACKBOX_AUGMENTER_PORT:-23005}:8080"
+
   pushgateway:
     ports: !override
       - "${BLACKBOX_PUSHGATEWAY_PORT:-29092}:9091"
 
   wiremock:
-    # One WireMock serves every peer; each peer's base URL carries its own
+    # One WireMock serves every other peer; each peer's base URL carries its own
     # path prefix, which the peer client keeps (test/stubs/<peer>/).
     image: wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3
     command: ["--port", "8080", "--global-response-templating", "--disable-banner", "--max-request-journal-entries", "2000"]
@@ -49,3 +59,70 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # Catalog Admin and Org & Membership, with a database and a cache of their own. The images are
+  # private: docker login ghcr.io with a token that has read:packages. They are linux/amd64 only.
+  iam-postgres:
+    image: postgres:19.0-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+    environment:
+      POSTGRES_PASSWORD: postgres
+    tmpfs:
+      - /var/lib/postgresql
+    volumes:
+      - ./test/peers/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # Over TCP, which the temporary server of the init scripts does not listen on.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  iam-valkey:
+    image: valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  catalog-admin:
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-catalog-admin:sha-6d8a202@sha256:b78ede33e727a25cd858842685499eab35152eed57b079c7f7e0e5bf4c5acf54
+    platform: linux/amd64
+    ports:
+      - "${BLACKBOX_CATALOG_PORT:-28092}:8080"
+    environment:
+      APP_ENV: dev
+      APP_NAME: iam-catalog-admin
+      OBSERVABILITY_DOMAIN: iam
+      APP_PORT: "8080"
+      DATABASE_URL: postgres://catalog_admin_app:devpassword@iam-postgres:5432/catalog_admin?sslmode=disable
+      VALKEY_URL: iam-valkey:6379
+      OTEL_TRACES_EXPORTER: none
+    depends_on:
+      iam-postgres: {condition: service_healthy}
+      iam-valkey: {condition: service_healthy}
+
+  org-membership:
+    image: ghcr.io/bcbp-solutions-fzc-llc/iam-org-membership:sha-d29eb10@sha256:762024ec593372dbc5a570f7cc9937375d7737ee3a9461f41d3888605cd6dae1
+    platform: linux/amd64
+    ports:
+      - "${BLACKBOX_ORG_MEMBERSHIP_PORT:-28091}:8080"
+    environment:
+      APP_ENV: dev
+      APP_NAME: iam-org-membership
+      OBSERVABILITY_DOMAIN: iam
+      APP_PORT: "8080"
+      DATABASE_URL: postgres://org_membership_app:devpassword@iam-postgres:5432/org_membership?sslmode=disable
+      MIGRATION_DATABASE_URL: postgres://org_membership_migrator:devpassword@iam-postgres:5432/org_membership?sslmode=disable
+      SYSTEM_DATABASE_URL: postgres://org_membership_migrator:devpassword@iam-postgres:5432/org_membership?sslmode=disable
+      CATALOG_ADMIN_BASE_URL: http://catalog-admin:8080
+      VALKEY_URL: iam-valkey:6379
+      OTEL_TRACES_EXPORTER: none
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test # pragma: allowlist secret
+      AWS_EC2_METADATA_DISABLED: "true"
+    depends_on:
+      iam-postgres: {condition: service_healthy}
+      iam-valkey: {condition: service_healthy}
+      catalog-admin: {condition: service_started}

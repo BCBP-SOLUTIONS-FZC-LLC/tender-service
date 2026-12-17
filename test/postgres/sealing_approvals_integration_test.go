@@ -84,6 +84,9 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, got.State, "the last slot seals (§7.4.6 step 12)")
 	require.NotNil(t, got.CanonicalHash)
 	assert.Equal(t, 1, e.keys.signs)
+	version, profile := sealColumns(t, "decision_record", d.ID)
+	assert.Equal(t, 1, version, "the approval that seals stores the seal's format version")
+	assert.Equal(t, "platform", profile, "and its timestamp authority profile")
 	assert.Equal(t, "active", tenderState(t, e.tender), "the seal applies the bid's effects")
 	assert.Equal(t, []string{"DecisionRecorded", "DecisionApprovalFilled", "DecisionApprovalFilled", "TenderMoved"},
 		entryTypes(t, e.tender)[len(entryTypes(t, e.tender))-4:])
@@ -567,7 +570,7 @@ func TestApprovingReturnsEveryStoreAndPeerFailure(t *testing.T) {
 				return err
 			}}
 		}, map[string]string{
-			"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+			"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 			"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 			"TenderStore.Stage": completeStepAbsorbs,
 		}, nil)
@@ -605,7 +608,7 @@ func TestApprovingAnAcceptedValidityExtensionMovesTheOfferValidity(t *testing.T)
 			return err
 		}}
 	}, map[string]string{
-		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 		"TenderStore.Stage": completeStepAbsorbs,
 	}, nil)

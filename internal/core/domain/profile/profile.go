@@ -31,6 +31,8 @@ type body struct {
 	IntakeFlow        struct {
 		StageTypes    map[string]StageType `json:"stage_types"`
 		ResponseNodes map[string]string    `json:"response_nodes"`
+		// SubmissionNodes maps the key of a connector send step to the Submission kind it records (§7.4.17).
+		SubmissionNodes map[string]string `json:"submission_nodes"`
 	} `json:"intake_flow"`
 	Compliance struct {
 		RiskRules *RiskRules `json:"risk_rules"`

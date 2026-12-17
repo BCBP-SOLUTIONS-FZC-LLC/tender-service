@@ -12,6 +12,7 @@
     "sent_at",
     "sealed_hash",
     "included_artifact_ids",
+    "recipients",
     "occurred_at"
   ],
   "additionalProperties": true,

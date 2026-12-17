@@ -2,10 +2,12 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 // workflowEvent is the part of a Workflow Engine event the handlers read. business_key is the Stage id and
@@ -17,6 +19,54 @@ type workflowEvent struct {
 	AssigneeUserIDs []uuid.UUID `json:"assignee_user_ids"`
 	OldUserID       *uuid.UUID  `json:"old_user_id"`
 	NewUserID       *uuid.UUID  `json:"new_user_id"`
+}
+
+// connectorEvent is the part of a WorkflowTaskCompleted event of a connector step that the Submission record reads
+// (§6.2.4.7). The engine leaves mapped_outputs out of an event above 200 KB.
+type connectorEvent struct {
+	workflowEvent
+	TaskID        uuid.UUID       `json:"task_id"`
+	NodeKey       string          `json:"node_key"`
+	ConnectorType string          `json:"connector_type"`
+	MappedOutputs json.RawMessage `json:"mapped_outputs"`
+	CompletedBy   *uuid.UUID      `json:"completed_by_user_id"`
+}
+
+// connectorPrepared is what a connector step's handler carries from its read before the transaction to the transaction.
+type connectorPrepared struct {
+	step     svcseal.ConnectorStep
+	prepared *svcseal.PreparedConnector
+}
+
+// ConnectorHandlers record what a connector send step sent (§6.2.4.7, §7.4.17). An event with no connector type, or an
+// unmapped node, is left alone.
+func ConnectorHandlers(c *svcseal.ConnectorIntake) map[string][]Handler {
+	return map[string][]Handler{"WorkflowTaskCompleted": {{
+		Prepare: func(ctx context.Context, ev Event) (any, error) {
+			in, err := Decode[connectorEvent](ev)
+			if err != nil || ev.TenantID == uuid.Nil {
+				return nil, ErrPoison
+			}
+			stageID, tenderID, ok := in.stage()
+			if in.ConnectorType == "" || !ok || in.TaskID == uuid.Nil {
+				return nil, nil
+			}
+			step := svcseal.ConnectorStep{TenantID: ev.TenantID, TenderID: tenderID, StageID: stageID, TaskID: in.TaskID, NodeKey: in.NodeKey,
+				ConnectorType: in.ConnectorType, Outputs: in.MappedOutputs, CompletedBy: in.CompletedBy, At: ev.Time}
+			p, err := c.Prepare(ctx, step)
+			if err != nil || p == nil {
+				return nil, err
+			}
+			return &connectorPrepared{step: step, prepared: p}, nil
+		},
+		Apply: func(ctx context.Context, _ Event, prepared any) ([]string, error) {
+			p, ok := prepared.(*connectorPrepared)
+			if !ok || p == nil {
+				return nil, nil
+			}
+			return nil, c.Apply(ctx, p.step, p.prepared)
+		},
+	}}}
 }
 
 // taskTypes are the task events whose named users get their dashboard rebuilt.

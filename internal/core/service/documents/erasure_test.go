@@ -107,6 +107,56 @@ func TestEraseVersionPurgesAndRecordsIt(t *testing.T) {
 	}
 }
 
+func TestEraseVersionAnnouncesATenantLevelPurgeOnlyForAVersionHandedToIngestion(t *testing.T) {
+	library, prequal := documents.PurposeLibraryItem, documents.PurposeVendorPrequalification
+	announced := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		purpose   *string
+		announced *time.Time
+		wantEvent bool
+	}{
+		{name: "a library item handed to ingestion announces its purge", purpose: &library, announced: &announced, wantEvent: true},
+		{name: "a library item not yet handed to ingestion announces nothing", purpose: &library},
+		{name: "a vendor prequalification version announces nothing", purpose: &prequal},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newErsDocRig(t)
+			v := documents.Version{
+				ID: uuid.New(), TenantID: r.tenant, TenantLevel: true, TenantPurpose: c.purpose, AnnouncedAt: c.announced,
+				DocumentID: uuid.New(), VersionNo: 1,
+			}
+			now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+			erased := v
+			reason := documents.ReasonErasure
+			erased.DeletedAt, erased.DeletedReason, erased.PurgeDueAt = &now, &reason, &now
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil)
+			r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, v.ID, gomock.Any()).Return(0, nil)
+			r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, v.ID).Return(erased, nil)
+			r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).Return(erased, nil)
+
+			purged, err := r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
+
+			require.NoError(t, err)
+			assert.True(t, purged)
+			var types []string
+			for _, e := range r.entries {
+				types = append(types, e.EntryType)
+				assert.Equal(t, r.tenant, e.ChainKey, "a tenant-level version's entries are in the tenant's chain")
+			}
+			assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, types)
+			if c.wantEvent {
+				require.Len(t, r.events, 1)
+				assert.Equal(t, documents.EventDocumentPurged, r.events[0].Type)
+				assert.Equal(t, r.tenant, r.events[0].OrderingKey)
+			} else {
+				assert.Empty(t, r.events)
+			}
+		})
+	}
+}
+
 func TestEraseVersionDeletesBeforeItRemovesTheObjectAndPurgesAfter(t *testing.T) {
 	r := newErsDocRig(t)
 	tender := uuid.New()

@@ -17,6 +17,36 @@ import (
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 )
 
+func TestPurgeReportsItsItemResults(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, tx, log := docmocks.NewMockPurgeStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
+	evidenceLog := mocks.NewMockEvidenceLog(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	log.EXPECT().Error("document purge failed", gomock.Any())
+	version := func() documents.Version {
+		return documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenantLevel: true}
+	}
+	failing, gone, due := version(), version(), version()
+	store.EXPECT().DeleteUnnamed(gomock.Any(), 10).Return(nil, nil)
+	store.EXPECT().DuePurges(gomock.Any(), 10).Return([]documents.Version{failing, gone, due}, nil)
+	store.EXPECT().ObjectSharers(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(1, nil).Times(3)
+	store.EXPECT().Purge(gomock.Any(), failing.TenantID, failing.ID).Return(documents.Version{}, assert.AnError)
+	store.EXPECT().Purge(gomock.Any(), gone.TenantID, gone.ID).Return(documents.Version{}, documents.ErrNotFound)
+	store.EXPECT().Purge(gomock.Any(), due.TenantID, due.ID).Return(due, nil)
+	evidenceLog.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	ctx, items := port.WithItemResults(context.Background())
+
+	n, err := NewPurge(tx, store, mocks.NewMockObjectStore(ctrl), evidenceLog, mocks.NewMockOutbox(ctrl), log, 10).RunOnce(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, map[string]int{port.ItemSkipped: 1, port.ItemRetry: 1, port.ItemTerminal: 0}, items.Counts(),
+		"a version already purged is skipped, and the failed one waits for the next run")
+}
+
 func TestPurgeAnnouncesWhatIngestionSaw(t *testing.T) {
 	tenant, tender := uuid.New(), uuid.New()
 	announced := time.Now()
@@ -73,4 +103,23 @@ func TestPurgeAnnouncesWhatIngestionSaw(t *testing.T) {
 			assert.True(t, done)
 		})
 	}
+}
+
+func TestPurgeOfAVersionEncryptedAfterItWasClaimedWaitsForTheNextRun(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, tx, objects := docmocks.NewMockPurgeStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockObjectStore(ctrl)
+	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenantLevel: true}
+	wrapped := "vault:v1:k"
+	encrypted := v
+	encrypted.WrappedDataKey = &wrapped
+	store.EXPECT().ObjectSharers(gomock.Any(), v.TenantID, v.ID, gomock.Any()).Return(0, nil)
+	objects.EXPECT().Delete(gomock.Any(), documents.StagingKey(v.TenantID, v.ID), "").Return(nil)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+	store.EXPECT().Purge(gomock.Any(), v.TenantID, v.ID).Return(encrypted, nil)
+
+	done, err := NewPurge(tx, store, objects, mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), nil, 10).purge(context.Background(), v)
+
+	require.ErrorIs(t, err, errEncryptedMeanwhile, "the transaction rolls back, so the next run reads the final object's key")
+	assert.False(t, done)
 }

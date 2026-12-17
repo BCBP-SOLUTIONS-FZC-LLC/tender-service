@@ -1133,7 +1133,7 @@ components:
     TenderErasureRequested:
       name: TenderErasureRequested
       title: Tender erasure requested
-      summary: When a Tenant Admin files an erasure request (§19.4).
+      summary: When a Tenant Admin or a Tenant Owner files an erasure request (§19.4).
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -5621,6 +5621,7 @@ components:
       - sent_at
       - sealed_hash
       - included_artifact_ids
+      - recipients
       - occurred_at
       description: Payload of `TenderSubmissionIssued`.
     TenderSubmissionResponseReceivedPayload:
@@ -5717,6 +5718,7 @@ components:
       - kind
       - received_at
       - recorded_by_user_id
+      - recipients
       - occurred_at
       description: Payload of `TenderSubmissionResponseReceived`.
     TenderSubmittedPayload:

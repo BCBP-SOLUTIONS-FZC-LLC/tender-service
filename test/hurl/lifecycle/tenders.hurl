@@ -3,7 +3,7 @@
 # GET /api/v1/tenders
 # GET /api/v1/tenders/{tender_id}
 # PATCH /api/v1/tenders/{tender_id}
-# PUT /api/v1/tenders/{tender_id}/bid-cost
+# PUT /api/v1/tenders/{tender_id}/bid-cost (standard categories; the tenant's own are in commercial/settings.hurl)
 # PUT /api/v1/tenders/{tender_id}/classification
 # POST /api/v1/tenders/{tender_id}/acceptance
 # GET /api/v1/tenders:batch
@@ -156,12 +156,47 @@ HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
 
+# A key that is neither a standard category nor one of the tenant's, a key outside the key form, an amount of
+# fifteen integer digits and a retired category held nowhere are refused, and nothing is written.
 PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
-{"record_version": {{rv2}}, "hours": "120.5", "categories": {"staff_time": "7000.00", "consultants": "2000.00"}, "currency": "AED"}
+{"record_version": {{rv2}}, "categories": {"travel": "1.00"}, "currency": "AED"}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+jsonpath "$.validationErrors[0].field" == "categories.travel"
+
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{rv2}}, "categories": {"Travel": "1.00"}, "currency": "AED"}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+jsonpath "$.validationErrors[0].field" == "categories.Travel"
+
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{rv2}}, "categories": {"bonds": "100000000000000"}, "currency": "AED"}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+jsonpath "$.validationErrors[0].field" == "categories.bonds"
+
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{rv2}}, "hours": "120.5", "categories": {"staff_time": "7000.00", "consultants": "2000.00", "other": "0"}, "currency": "AED"}
 HTTP 200
 [Asserts]
 jsonpath "$.bid_cost_hours" == "120.50"
@@ -169,6 +204,18 @@ jsonpath "$.bid_cost_amount" == "9000.00"
 jsonpath "$.bid_cost_currency" == "AED"
 jsonpath "$.categories.staff_time" == "7000.00"
 jsonpath "$.categories.consultants" == "2000.00"
+jsonpath "$.categories.other" == "0.00"
+jsonpath "$.bid_cost_categories" count == 7
+jsonpath "$.bid_cost_categories[0].key" == "staff_time"
+jsonpath "$.bid_cost_categories[0].label" == null
+jsonpath "$.bid_cost_categories[0].standard" == true
+jsonpath "$.bid_cost_categories[0].required" == true
+jsonpath "$.bid_cost_categories[3].key" == "bonds"
+jsonpath "$.bid_cost_categories[3].required" == true
+jsonpath "$.bid_cost_categories[4].key" == "materials"
+jsonpath "$.bid_cost_categories[4].required" == false
+jsonpath "$.bid_cost_categories[6].key" == "other"
+jsonpath "$.bid_cost_categories[6].active" == true
 
 PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}

@@ -200,6 +200,33 @@ func TestProfileMoveOfAReviewedDeliverableReturnsItToPreparation(t *testing.T) {
 	assert.Empty(t, got.Tiers, "the Section takes the new skeleton's tiers")
 }
 
+func TestProfileMoveWhoseForceBackEventAlignedTheDeliverableFirstAnswersTheMoves(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _ := e.prepared(t)
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `[]`, 1), 1)
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	ran := e.engineEventAligns(t, "Eng/Prep")
+	rv := e.recordVersion(t)
+
+	got, _, err := e.svc.MoveProfile(e.ctx, e.id, &write.Key{Value: "pm-race", Fingerprint: "move"}, e.tender, e.deliverable, "v8", "Scope dropped.", rv)
+
+	require.NoError(t, err, "the handler's alignment is part of the move, not a conflict (§7.3.14 step 8)")
+	require.True(t, *ran)
+	assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+	assert.Equal(t, "v8", got.ProfileVersion)
+	moves := map[uuid.UUID]string{}
+	for _, m := range got.Moves {
+		moves[m.SectionID] = m.Action
+	}
+	assert.Equal(t, "returned_to_drafting", moves[scope], "the moves are those planned from the Sections read before the call")
+	sec, err := e.store.Section(e.ctx, e.id.TenantID, e.tender, scope)
+	require.NoError(t, err)
+	assert.Empty(t, sec.Tiers, "the Section takes the new skeleton's tiers")
+	assert.Contains(t, entryTypes(t, e.tender), "DeliverableProfileMoved")
+}
+
 func TestProfileMoveToAnUnalignedStepIsRefusedAndReplayed(t *testing.T) {
 	e := newReviewEnv(t)
 	e.prepared(t)

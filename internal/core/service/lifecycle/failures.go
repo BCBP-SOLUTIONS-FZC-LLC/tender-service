@@ -43,6 +43,7 @@ type Failures struct {
 	crypto     port.Encrypter
 	extraction portlc.ExtractionTrigger
 	steps      portlc.DecisionStepReplay
+	answers    portlc.ResponseAnswerReplay
 	replays    map[string]portlc.OperationReplay
 	starts     *ServiceStages
 	packages   portlc.PackageStates
@@ -153,6 +154,9 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 		if err := s.replayDecisionStep(ctx, visible); err != nil {
 			return FailureDetail{}, false, err
 		}
+		if err := s.replayResponseAnswer(ctx, visible); err != nil {
+			return FailureDetail{}, false, err
+		}
 		if start, err = s.planStageStart(ctx, id, visible); err != nil {
 			return FailureDetail{}, false, err
 		}
@@ -235,6 +239,21 @@ func (s *Failures) replayDecisionStep(ctx context.Context, f lifecycle.Failure) 
 	return s.steps.ReplayStep(ctx, f.TenantID, *f.SubjectID)
 }
 
+// WithResponseAnswers sets the attempt at a counterparty response's outside answer that a replay makes.
+func (s *Failures) WithResponseAnswers(r portlc.ResponseAnswerReplay) *Failures {
+	s.answers = r
+	return s
+}
+
+// replayResponseAnswer posts the outside answer of a response again before the replay's transaction, because it calls
+// the engine (§7.4.18 step 14). A record already resolved is left to the transaction, which refuses it.
+func (s *Failures) replayResponseAnswer(ctx context.Context, f lifecycle.Failure) error {
+	if f.Operation != lifecycle.OpResponseReceive || f.SubjectID == nil || f.ResolvedAt != nil || s.answers == nil {
+		return nil
+	}
+	return s.answers.ReplayAnswer(ctx, f.TenantID, *f.SubjectID)
+}
+
 // WithReplay sets the replay of the operation a module owns.
 func (s *Failures) WithReplay(operation string, r portlc.OperationReplay) *Failures {
 	if s.replays == nil {
@@ -266,7 +285,7 @@ func (s *Failures) replay(ctx context.Context, id identity.Identity, f lifecycle
 		return s.replayStageStart(ctx, id, *f.TenderID, *start)
 	case f.Operation == lifecycle.OpKTIExtraction && f.TenderID != nil && s.extraction != nil:
 		return s.extraction.Ask(ctx, f.TenantID, *f.TenderID)
-	case f.Operation == lifecycle.OpDecisionStep && s.steps != nil:
+	case f.Operation == lifecycle.OpDecisionStep && s.steps != nil, f.Operation == lifecycle.OpResponseReceive && s.answers != nil:
 		return nil
 	case !lifecycle.StageOperation(f.Operation) || f.SubjectID == nil:
 		return errcode.New(errcode.ReplayNotSupported, "")

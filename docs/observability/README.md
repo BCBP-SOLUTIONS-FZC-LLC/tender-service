@@ -20,6 +20,7 @@ Every log, metric and trace goes through `platform-gincommon` (LLD §17.1 rule 1
 - The router mounts the library's observability chain on every route: panic recovery, request id, tracing, correlation headers, metrics, logging and the request timeout ([router.go](../../internal/adapter/inbound/http/router.go)).
 - The library's configuration takes the service name and the domain from `SERVICE_NAME` (`tender-service`) and `OBSERVABILITY_DOMAIN` (`tender_management`) ([boot.go](../../cmd/internal/boot/boot.go)).
 - `platform-pgcommon` records the pool and query metrics and adds a span per statement.
+- `platform-sealing` records `platform_sealing_*` for every key, timestamp, augmenter and seal call, through gincommon.
 - `platform-events` records the outbox, publisher and consumer metrics once the relay and the consumers run.
 
 ## Metric tiers

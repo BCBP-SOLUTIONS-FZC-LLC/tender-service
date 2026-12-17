@@ -54,6 +54,9 @@ func (e *reviewEnv) withCatalog(t *testing.T, nodes ...string) {
 	plan := make([]portlc.Node, len(nodes))
 	for i, n := range nodes {
 		plan[i] = portlc.Node{Key: n}
+		if i+1 < len(nodes) {
+			plan[i].Successors = []string{nodes[i+1]}
+		}
 	}
 	pool := tenantPool(t, postgres.RoleApp)
 	e.deps = svcauth.Deps{
@@ -92,6 +95,80 @@ func TestForceBackAlignsTheDeliverable(t *testing.T) {
 	assert.Equal(t, "DELIVERABLE_STATE_CONFLICT", codeName(t, err), "In preparation cannot be forced back")
 	_, _, err = e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "ro", Fingerprint: "ro"}, e.tender, e.deliverable, "reopen", e.recordVersion(t), true)
 	assert.Equal(t, "DELIVERABLE_STATE_CONFLICT", codeName(t, err), "only an Approved Deliverable reopens")
+}
+
+// engineEventAligns makes the engine's ForceRouted event reach the inbox handler before the request continues: the
+// handler aligns the Deliverable from the live nodes in its own transaction (§7.3.12 step 9). It reports whether it ran.
+func (e *reviewEnv) engineEventAligns(t *testing.T, live ...string) *bool {
+	t.Helper()
+	ran := new(bool)
+	pool := tenantPool(t, postgres.RoleApp)
+	e.engine.onForceBack = func() {
+		err := postgres.NewTransactor(pool).RunInTx(e.ctx, func(ctx context.Context) error {
+			return e.svc.AlignFromEngine(ctx, e.id.TenantID, e.tender, e.stage, live, uuid.Nil)
+		})
+		require.NoError(t, err)
+		*ran = true
+	}
+	return ran
+}
+
+func TestForceBackWhoseEventAlignedTheDeliverableFirstAnswersTheMoves(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _ := e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	ran := e.engineEventAligns(t, "Eng/Prep")
+	rv := e.recordVersion(t)
+
+	got, _, err := e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "fb-race", Fingerprint: "f"}, e.tender, e.deliverable, "Scope was wrong.", rv, false)
+
+	require.NoError(t, err, "the handler's alignment is the request's own move, not a conflict (§7.3.12 step 6)")
+	require.True(t, *ran, "the event reached the handler before the request's transaction")
+	assert.Greater(t, e.recordVersion(t), rv)
+	assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+	require.Len(t, got.Moves, 2, "the moves are those computed from the Sections read before the call")
+	assert.Equal(t, scope, got.Moves[0].SectionID)
+	assert.Equal(t, authoring.SectionDrafting, got.Moves[0].To)
+	var forced []string
+	rows, err := admin(t).Query(context.Background(), `SELECT payload->>'kind' FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ReviewForced' ORDER BY seq`, e.tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var kind string
+		require.NoError(t, rows.Scan(&kind))
+		forced = append(forced, kind)
+	}
+	assert.Equal(t, []string{svcauth.KindEngineInitiated, svcauth.KindForceBack}, forced, "the request still appends its own ReviewForced with its kind")
+}
+
+func TestReopenWhoseEventAlignedTheDeliverableFirstAnswersTheMoves(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	_, _, err := e.outcome(e.reviewer, "approve", scope, version, authoring.TierReview, true)
+	require.NoError(t, err)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	ran := e.engineEventAligns(t, "Eng/Prep")
+
+	got, _, err := e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "ro-race", Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", e.recordVersion(t), true)
+
+	require.NoError(t, err)
+	require.True(t, *ran)
+	assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+	assert.NotEmpty(t, got.Moves)
+}
+
+func TestForceBackWithAnotherChangeUnderTheLockStaysAConflict(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	e.engine.onForceBack = func() {
+		_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET record_version = record_version + 1 WHERE id = $1`, e.deliverable)
+		require.NoError(t, err)
+	}
+
+	_, _, err := e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "fb-other", Fingerprint: "f"}, e.tender, e.deliverable, "Scope was wrong.", e.recordVersion(t), false)
+
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a version that differs while the Deliverable is not where the move puts it stays a conflict")
 }
 
 func TestForceBackToAnUnalignedStepIsRefused(t *testing.T) {
@@ -1268,7 +1345,7 @@ func TestReopenRoute_EffectFailsAfterTheEngineMoved_RetryWithTheKeySkipsTheForce
 	assert.Equal(t, "in_preparation", got["state"])
 	forces, views := steps.counts()
 	assert.Equal(t, 1, forces, "the retry takes the key over and does not force the step again (§10.3 rule 7)")
-	assert.Equal(t, 4, views, "each attempt reads the instance before and after")
+	assert.Equal(t, 5, views, "each attempt reads the instance before; the first reads again until the target arrives, through the empty state, and the retry reads once")
 }
 
 func TestReopenRoute_InstanceReadFailsAfterTheMove_Answers503AndLeavesTheLeaseToExpire(t *testing.T) {

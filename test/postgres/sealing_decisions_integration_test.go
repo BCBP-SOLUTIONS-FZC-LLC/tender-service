@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -193,7 +194,7 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 		Cited:        wrapped[portdoc.CitedMarker](t, f, "cited", documentsmocks.NewMockCitedMarker, portdoc.CitedMarker(pgdoc.NewStore(pool))),
 		Entitlements: wrapped[port.EntitlementSource](t, f, "ents", mocks.NewMockEntitlementSource, port.EntitlementSource(ents)),
 		Profiles:     wrapped[port.ProfileSource](t, f, "profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)),
-		Sealer:       svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: wrapped[port.Encrypter](t, f, "crypto", mocks.NewMockEncrypter, port.Encrypter(openCrypto{})),
+		Sealer:       newRecordSealer(e.keys, decisionStamps{}), Crypto: wrapped[port.Encrypter](t, f, "crypto", mocks.NewMockEncrypter, port.Encrypter(openCrypto{})),
 		Evidence: wrapped[port.EvidenceLog](t, f, "evidence", mocks.NewMockEvidenceLog, port.EvidenceLog(pgevidence.NewLog())),
 		Outbox:   wrapped[port.Outbox](t, f, "outbox", mocks.NewMockOutbox, port.Outbox(postgres.NewOutbox())),
 		Writes:   writes, Lease: 10 * time.Second,
@@ -234,6 +235,9 @@ func TestBidDecisionSealsAndActivatesTheTender(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, got.State, "a decision with no slot is sealed at creation (§7.4.2 step 14)")
 	require.NotNil(t, got.CanonicalHash)
 	assert.Equal(t, 3, *got.SealKeyVersion)
+	version, profile := sealColumns(t, "decision_record", got.ID)
+	assert.Equal(t, 1, version, "the seal's format version is stored")
+	assert.Equal(t, "platform", profile, "the seal's timestamp authority profile is stored")
 	assert.Equal(t, "Strong fit with our pipeline.", *got.Rationale)
 	assert.Equal(t, "active", tenderState(t, e.tender), "a sealed bid moves the Tender to Active (§7.4.5)")
 	var stageState string
@@ -288,7 +292,7 @@ var subMicrosecond = time.Date(2026, 6, 1, 12, 0, 0, 123456789, time.UTC)
 func requireSealRebuilds(t *testing.T, e *decisionEnv, got svcseal.Decision, risk *sealing.RiskRef) {
 	t.Helper()
 	require.NotNil(t, got.CanonicalHash)
-	rebuilt, err := sealing.Canonical(svcseal.CanonicalRecord(got.Decision, risk))
+	rebuilt, err := platformseal.Canonical(svcseal.CanonicalRecord(got.Decision, risk))
 	require.NoError(t, err)
 	sum := sha256.Sum256(rebuilt)
 	assert.Equal(t, hex.EncodeToString(sum[:]), *got.CanonicalHash, "the stored decision reproduces the sealed bytes (§7.4.3 step 1)")
@@ -997,7 +1001,7 @@ func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
 		Store:    wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, portseal.DecisionStore(pgseal.NewStore(pool))),
 		Moves:    wrapped[portlc.DecisionMoves](t, f, "moves", lifecyclemocks.NewMockDecisionMoves, portlc.DecisionMoves(tenders)),
 		Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"), Cited: pgdoc.NewStore(pool), Entitlements: ents, Profiles: profiles,
-		Sealer: svcseal.NewSealer(o.keys, o.stamps), Crypto: openCrypto{},
+		Sealer: newRecordSealer(o.keys, o.stamps), Crypto: openCrypto{},
 		Evidence: wrapped[port.EvidenceLog](t, f, "evidence", mocks.NewMockEvidenceLog, port.EvidenceLog(pgevidence.NewLog())),
 		Outbox:   wrapped[port.Outbox](t, f, "outbox", mocks.NewMockOutbox, port.Outbox(postgres.NewOutbox())),
 		Writes:   writes, Lease: 10 * time.Minute,
@@ -2281,9 +2285,10 @@ func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			return err
 		}}
 	}, map[string]string{
-		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "engine.OpenSteps#2": completeStepAbsorbs,
 		"TenderStore.Stage#3": completeStepAbsorbs,
+		"engine.Instance":     completeStepAbsorbs, "engine.SystemTask": completeStepAbsorbs,
 	}, nil)
 }
 

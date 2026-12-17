@@ -58,6 +58,31 @@ func Messages() (map[string]bool, error) {
 	return maps.Clone(msgs), err
 }
 
+// Produced lists, in file order, the messages of the tender/events channel: the event types the service publishes.
+func Produced() ([]string, error) {
+	return produced(AsyncAPI)
+}
+
+func produced(doc []byte) ([]string, error) {
+	var spec struct {
+		Channels map[string]struct {
+			Messages yaml.Node `yaml:"messages"`
+		} `yaml:"channels"`
+	}
+	if err := yaml.Unmarshal(doc, &spec); err != nil {
+		return nil, fmt.Errorf("api/asyncapi.yaml: %w", err)
+	}
+	channel, ok := spec.Channels["tender/events"]
+	if !ok || len(channel.Messages.Content) == 0 {
+		return nil, fmt.Errorf("api/asyncapi.yaml: no messages in the tender/events channel")
+	}
+	var out []string
+	for i := 0; i < len(channel.Messages.Content); i += 2 {
+		out = append(out, channel.Messages.Content[i].Value)
+	}
+	return out, nil
+}
+
 func messages(doc []byte) (map[string]bool, error) {
 	var spec struct {
 		Components struct {

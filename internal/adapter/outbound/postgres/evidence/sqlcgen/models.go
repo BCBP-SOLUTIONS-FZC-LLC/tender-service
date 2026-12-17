@@ -238,50 +238,6 @@ func (ns NullAwardKind) Value() (driver.Value, error) {
 	return string(ns.AwardKind), nil
 }
 
-type BidCostCategory string
-
-const (
-	BidCostCategoryStaffTime       BidCostCategory = "staff_time"
-	BidCostCategoryConsultants     BidCostCategory = "consultants"
-	BidCostCategoryPrintingCourier BidCostCategory = "printing_courier"
-	BidCostCategoryBonds           BidCostCategory = "bonds"
-)
-
-func (e *BidCostCategory) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = BidCostCategory(s)
-	case string:
-		*e = BidCostCategory(s)
-	default:
-		return fmt.Errorf("unsupported scan type for BidCostCategory: %T", src)
-	}
-	return nil
-}
-
-type NullBidCostCategory struct {
-	BidCostCategory BidCostCategory
-	Valid           bool // Valid is true if BidCostCategory is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullBidCostCategory) Scan(value interface{}) error {
-	if value == nil {
-		ns.BidCostCategory, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.BidCostCategory.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullBidCostCategory) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.BidCostCategory), nil
-}
-
 type ClarificationImpact string
 
 const (
@@ -2151,6 +2107,7 @@ type Artifact struct {
 	RecordVersion        int64              `db:"record_version"`
 	CreatedAt            time.Time          `db:"created_at"`
 	UpdatedAt            time.Time          `db:"updated_at"`
+	TsaProfile           string             `db:"tsa_profile"`
 }
 
 type AutomationRun struct {
@@ -2181,13 +2138,13 @@ type AutomationRun struct {
 }
 
 type BidCostItem struct {
-	TenantID      uuid.UUID       `db:"tenant_id"`
-	TenderID      uuid.UUID       `db:"tender_id"`
-	Category      BidCostCategory `db:"category"`
-	Amount        pgtype.Numeric  `db:"amount"`
-	RecordVersion int64           `db:"record_version"`
-	CreatedAt     time.Time       `db:"created_at"`
-	UpdatedAt     time.Time       `db:"updated_at"`
+	TenantID      uuid.UUID      `db:"tenant_id"`
+	TenderID      uuid.UUID      `db:"tender_id"`
+	Category      string         `db:"category"`
+	Amount        pgtype.Numeric `db:"amount"`
+	RecordVersion int64          `db:"record_version"`
+	CreatedAt     time.Time      `db:"created_at"`
+	UpdatedAt     time.Time      `db:"updated_at"`
 }
 
 type ChainHead struct {
@@ -2384,6 +2341,8 @@ type DecisionRecord struct {
 	RecordVersion        int64              `db:"record_version"`
 	CreatedAt            time.Time          `db:"created_at"`
 	UpdatedAt            time.Time          `db:"updated_at"`
+	SealVersion          int32              `db:"seal_version"`
+	TsaProfile           string             `db:"tsa_profile"`
 }
 
 type Deliverable struct {
@@ -2963,6 +2922,8 @@ type SubmissionRecord struct {
 	SealedAt               time.Time         `db:"sealed_at"`
 	Source                 string            `db:"source"`
 	CreatedAt              time.Time         `db:"created_at"`
+	SealVersion            int32             `db:"seal_version"`
+	TsaProfile             string            `db:"tsa_profile"`
 }
 
 type TenantDeparture struct {
@@ -3003,6 +2964,7 @@ type TenantSetting struct {
 	RecordVersion                int64           `db:"record_version"`
 	CreatedAt                    time.Time       `db:"created_at"`
 	UpdatedAt                    time.Time       `db:"updated_at"`
+	BidCostCategories            json.RawMessage `db:"bid_cost_categories"`
 }
 
 type Tender struct {

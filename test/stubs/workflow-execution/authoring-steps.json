@@ -22,7 +22,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Prep\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Prep\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b101\",\"is_active\":true,\"completed_at\":null}]}],\"next_cursor\":\"\"}"
       }
     },
     {
@@ -47,7 +47,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Review\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Review\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b102\",\"is_active\":true,\"completed_at\":null}]}],\"next_cursor\":\"\"}"
       }
     },
     {
@@ -112,7 +112,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Fin/Ask\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Fin/Ask\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b103\",\"is_active\":true,\"completed_at\":null}]}],\"next_cursor\":\"\"}"
       }
     },
     {

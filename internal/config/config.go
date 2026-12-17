@@ -4,8 +4,10 @@
 package config
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -113,10 +115,9 @@ func (p Peer) Timeout(class string) time.Duration {
 }
 
 type Storage struct {
-	AWSRegion           string
-	DocumentBucket      string
-	ArtifactBucket      string
-	IntakeStagingBucket string
+	AWSRegion      string
+	DocumentBucket string
+	ArtifactBucket string
 	// ReplicaRegion, ReplicaDocumentBucket and ReplicaArtifactBucket name the replica buckets the retention purge
 	// deletes from as well. All three are set or none.
 	ReplicaRegion         string
@@ -129,14 +130,10 @@ type Storage struct {
 	OpenBaoAddr           string
 	OpenBaoAuthRole       string
 	OpenBaoTokenFile      SecretFile
-	TransitMount          string
-	ErasureKeyTemplate    string
-	SealingKeyTemplate    string
-	TSAURL                string
-	TSATrustBundleFile    SecretFile
-	// SealingChainPathTemplate is the OpenBao KV path of a tenant's sealing certificate chains, one PEM chain per key
-	// version.
-	SealingChainPathTemplate string
+	// OpenBaoRootCAs holds the roots read from OPENBAO_CA_FILE for the erasure key client; nil leaves the system roots.
+	OpenBaoRootCAs     *x509.CertPool
+	TransitMount       string
+	ErasureKeyTemplate string
 }
 
 type Rules struct {
@@ -152,8 +149,6 @@ type Rules struct {
 	EngineRetryCap           time.Duration
 	EngineRetryJitter        float64
 	EngineRetryMaxAttempts   int64
-	DecisionStepGrace        time.Duration
-	DecisionStepWindow       time.Duration
 	AutomationStartWindow    time.Duration
 	AutomationQuietBound     time.Duration
 	VendorIssueFlagHours     int64
@@ -242,8 +237,8 @@ func loadProcess(r *reader, w Workload) Process {
 		PushgatewayURL:         r.str("PROMETHEUS_PUSHGATEWAY_URL", ""),
 		JobInterval:            time.Duration(r.integer("JOB_INTERVAL_SECONDS", 0)) * time.Second,
 		JobStaleAfter:          time.Duration(r.integer("JOB_STALE_AFTER_SECONDS", 0)) * time.Second,
-		RequestDeadline:        r.duration("REQUEST_DEADLINE", 30*time.Second),
-		SealingRequestDeadline: r.duration("SEALING_REQUEST_DEADLINE", 10*time.Second),
+		RequestDeadline:        r.limit("REQUEST_DEADLINE", 30*time.Second),
+		SealingRequestDeadline: r.limit("SEALING_REQUEST_DEADLINE", 10*time.Second),
 		ShutdownGrace:          r.duration("SHUTDOWN_GRACE", 25*time.Second),
 		RestoreHold:            r.boolean("RESTORE_HOLD", false),
 	}
@@ -290,16 +285,16 @@ func loadDatabase(r *reader, w Workload) Database {
 		RelayURLFile:      SecretFile(r.required("OUTBOX_RELAY_DATABASE_URL_FILE", w == Worker)),
 		MigrationURLFile:  SecretFile(r.required("MIGRATION_DATABASE_URL_FILE", w == Migrate)),
 		PGBouncerMode:     r.boolean("PG_BOUNCER_MODE", true),
-		MaxConns:          int32(r.integer("DB_MAX_CONNS", maxDefault)),
-		LoopMaxConns:      int32(r.integer("LOOP_DB_MAX_CONNS", 6)),
-		SystemMaxConns:    int32(r.integer("SYSTEM_DB_MAX_CONNS", 4)),
-		InboxMaxConns:     int32(r.integer("INBOX_DB_MAX_CONNS", 8)),
-		StatementTimeout:  r.duration("PG_STATEMENT_TIMEOUT", 5*time.Second),
-		ReconcilerTimeout: r.duration("RECONCILER_STATEMENT_TIMEOUT", 300*time.Second),
+		MaxConns:          r.conns("DB_MAX_CONNS", maxDefault),
+		LoopMaxConns:      r.conns("LOOP_DB_MAX_CONNS", 6),
+		SystemMaxConns:    r.conns("SYSTEM_DB_MAX_CONNS", 4),
+		InboxMaxConns:     r.conns("INBOX_DB_MAX_CONNS", 8),
+		StatementTimeout:  r.limit("PG_STATEMENT_TIMEOUT", 5*time.Second),
+		ReconcilerTimeout: r.limit("RECONCILER_STATEMENT_TIMEOUT", 300*time.Second),
 		ReconcilerBatch:   r.integer("RECONCILER_BATCH_LIMIT", 0),
 		ReconcilerShards:  r.integer("RECONCILER_SHARD_COUNT", 24),
-		LockTimeout:       r.duration("PG_LOCK_TIMEOUT", 2*time.Second),
-		TxRetryAttempts:   r.integer("TX_RETRY_ATTEMPTS", 5),
+		LockTimeout:       r.limit("PG_LOCK_TIMEOUT", 2*time.Second),
+		TxRetryAttempts:   r.count("TX_RETRY_ATTEMPTS", 5),
 		TxRetryMin:        r.duration("TX_RETRY_MIN", 10*time.Millisecond),
 		TxRetryMax:        r.duration("TX_RETRY_MAX", 200*time.Millisecond),
 	}
@@ -314,7 +309,7 @@ func loadCache(r *reader, w Workload) Cache {
 	return Cache{
 		Addr:         r.required("VALKEY_ADDR", need),
 		PasswordFile: SecretFile(r.required("VALKEY_PASSWORD_FILE", need)),
-		Timeout:      r.duration("CACHE_TIMEOUT", 50*time.Millisecond),
+		Timeout:      r.limit("CACHE_TIMEOUT", 50*time.Millisecond),
 	}
 }
 
@@ -334,12 +329,12 @@ func loadEvents(r *reader, w Workload) Events {
 		TopicARN:           r.required("TENDER_EVENTS_TOPIC_ARN", w == Worker),
 		SchemaRegistryName: r.str("SCHEMA_REGISTRY_NAME", "tender-events"),
 		Queues:             map[string]string{},
-		MaxReceiveCount:    r.integer("INBOX_MAX_RECEIVE_COUNT", 3),
-		VisibilityTimeout:  r.duration("INBOX_VISIBILITY_TIMEOUT", 60*time.Second),
-		InboxRetention:     r.duration("INBOX_RETENTION", 192*time.Hour),
-		OutboxPollInterval: r.duration("OUTBOX_POLL_INTERVAL", 500*time.Millisecond),
-		OutboxPruneAfter:   r.duration("OUTBOX_PRUNE_AFTER", 168*time.Hour),
-		OutboxMaxAttempts:  r.integer("OUTBOX_MAX_ATTEMPTS", 5),
+		MaxReceiveCount:    r.count("INBOX_MAX_RECEIVE_COUNT", 3),
+		VisibilityTimeout:  r.limit("INBOX_VISIBILITY_TIMEOUT", 60*time.Second),
+		InboxRetention:     r.limit("INBOX_RETENTION", 192*time.Hour),
+		OutboxPollInterval: r.limit("OUTBOX_POLL_INTERVAL", 500*time.Millisecond),
+		OutboxPruneAfter:   r.limit("OUTBOX_PRUNE_AFTER", 168*time.Hour),
+		OutboxMaxAttempts:  r.count("OUTBOX_MAX_ATTEMPTS", 5),
 	}
 	for name, phase := range inboundQueues {
 		if v := r.required(name, w == Worker && phase <= DeployedPhase); v != "" {
@@ -368,8 +363,8 @@ var peerTimeouts = map[string]map[string]time.Duration{
 
 var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
 
-// optionalPeers are read when set and never required: the Audit Log's reconciliation route is not settled, so no
-// phase 1 call reads it.
+// optionalPeers are read when set and never required by the API or the worker. Only the restore_reconciliation job reads
+// the Audit Log (§20.6), and it stops at start when the address is empty.
 var optionalPeers = map[string]bool{"AUDIT_LOG": true}
 
 func loadPeers(r *reader, w Workload) map[string]Peer {
@@ -389,7 +384,7 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 			if class != "" {
 				v = name + "_" + class + "_TIMEOUT"
 			}
-			p.Timeouts[class] = r.duration(v, def)
+			p.Timeouts[class] = r.limit(v, def)
 		}
 		out[name] = p
 	}
@@ -399,27 +394,23 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 func loadStorage(r *reader, w Workload) Storage {
 	need := w == API || w == Worker || w == Reconciler
 	st := Storage{
-		AWSRegion:                r.required("AWS_REGION", need),
-		DocumentBucket:           r.required("DOCUMENT_BUCKET", need),
-		ArtifactBucket:           r.required("ARTIFACT_BUCKET", need),
-		IntakeStagingBucket:      r.required("INTAKE_STAGING_BUCKET", need),
-		SignatureHost:            r.required("OBJECT_STORE_SIGNATURE_HOST", need),
-		PresignPutTTL:            r.duration("PRESIGN_PUT_TTL", 15*time.Minute),
-		PresignGetTTL:            r.duration("PRESIGN_GET_TTL", 5*time.Minute),
-		ExportPresignGetTTL:      r.duration("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
-		OpenBaoAddr:              r.required("OPENBAO_ADDR", need),
-		OpenBaoAuthRole:          r.str("OPENBAO_AUTH_ROLE", "tender-service"),
-		OpenBaoTokenFile:         SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
-		TransitMount:             r.required("TRANSIT_MOUNT", need),
-		ErasureKeyTemplate:       r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
-		SealingKeyTemplate:       r.required("TRANSIT_SEALING_KEY_TEMPLATE", need),
-		TSAURL:                   r.required("TSA_URL", need),
-		TSATrustBundleFile:       SecretFile(r.required("TSA_TRUST_BUNDLE_FILE", need)),
-		SealingChainPathTemplate: r.required("SEALING_CHAIN_PATH_TEMPLATE", need),
-		ReplicaRegion:            r.str("REPLICA_REGION", ""),
-		ReplicaDocumentBucket:    r.str("REPLICA_DOCUMENT_BUCKET", ""),
-		ReplicaArtifactBucket:    r.str("REPLICA_ARTIFACT_BUCKET", ""),
+		AWSRegion:             r.required("AWS_REGION", need),
+		DocumentBucket:        r.required("DOCUMENT_BUCKET", need),
+		ArtifactBucket:        r.required("ARTIFACT_BUCKET", need),
+		SignatureHost:         r.required("OBJECT_STORE_SIGNATURE_HOST", need),
+		PresignPutTTL:         r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
+		PresignGetTTL:         r.limit("PRESIGN_GET_TTL", 5*time.Minute),
+		ExportPresignGetTTL:   r.limit("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
+		OpenBaoAddr:           r.required("OPENBAO_ADDR", need),
+		OpenBaoAuthRole:       r.str("OPENBAO_AUTH_ROLE", "tender-service"),
+		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
+		TransitMount:          r.required("TRANSIT_MOUNT", need),
+		ErasureKeyTemplate:    r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
+		ReplicaRegion:         r.str("REPLICA_REGION", ""),
+		ReplicaDocumentBucket: r.str("REPLICA_DOCUMENT_BUCKET", ""),
+		ReplicaArtifactBucket: r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
+	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
 	set := 0
 	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
 		if v != "" {
@@ -430,6 +421,25 @@ func loadStorage(r *reader, w Workload) Storage {
 		r.invalid = append(r.invalid, "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET (all three or none)")
 	}
 	return st
+}
+
+// loadRootCAs reads the PEM roots a variable names. An unreadable file or one with no certificate fails start-up.
+func loadRootCAs(r *reader, name string) *x509.CertPool {
+	path, ok := r.raw(name)
+	if !ok {
+		return nil
+	}
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		r.invalid = append(r.invalid, name+" (unreadable file)")
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		r.invalid = append(r.invalid, name+" (no PEM certificate)")
+		return nil
+	}
+	return pool
 }
 
 func loadRules(r *reader, w Workload) Rules {
@@ -446,27 +456,25 @@ func loadRules(r *reader, w Workload) Rules {
 		EngineRetryCap:            r.duration("ENGINE_RETRY_CAP", 15*time.Minute),
 		EngineRetryJitter:         r.float("ENGINE_RETRY_JITTER", 0.2),
 		EngineRetryMaxAttempts:    r.integer("ENGINE_RETRY_MAX_ATTEMPTS", 24),
-		DecisionStepGrace:         r.duration("DECISION_STEP_GRACE", 30*time.Second),
-		DecisionStepWindow:        r.duration("DECISION_STEP_WINDOW", 24*time.Hour),
 		AutomationStartWindow:     r.duration("AUTOMATION_START_WINDOW", 10*time.Minute),
 		AutomationQuietBound:      r.duration("AUTOMATION_QUIET_BOUND", 30*time.Minute),
 		VendorIssueFlagHours:      r.integer("VENDOR_ISSUE_FLAG_HOURS", 72),
 		ExtractionCoalesceWindow:  r.duration("EXTRACTION_COALESCE_WINDOW", 5*time.Minute),
 		ExtractionRetryBase:       r.duration("EXTRACTION_RETRY_BASE", 30*time.Second),
-		LoopInterval:              r.duration("LOOP_INTERVAL", 15*time.Second),
-		LoopPassBudget:            r.duration("LOOP_PASS_BUDGET", 30*time.Second),
-		EncryptionLease:           r.duration("ENCRYPTION_LEASE", 5*time.Minute),
-		ExtractionLease:           r.duration("EXTRACTION_LEASE", 2*time.Minute),
-		ObjectPartTimeout:         r.duration("OBJECT_PART_TIMEOUT", 30*time.Second),
-		StageRetryLease:           r.duration("STAGE_RETRY_LEASE", 2*time.Minute),
+		LoopInterval:              r.limit("LOOP_INTERVAL", 15*time.Second),
+		LoopPassBudget:            r.limit("LOOP_PASS_BUDGET", 30*time.Second),
+		EncryptionLease:           r.limit("ENCRYPTION_LEASE", 5*time.Minute),
+		ExtractionLease:           r.limit("EXTRACTION_LEASE", 2*time.Minute),
+		ObjectPartTimeout:         r.limit("OBJECT_PART_TIMEOUT", 30*time.Second),
+		StageRetryLease:           r.limit("STAGE_RETRY_LEASE", 2*time.Minute),
 		WorkListHorizon:           r.duration("WORK_LIST_HORIZON", 36*time.Hour),
-		StageRetryBatch:           r.integer("STAGE_RETRY_BATCH", 50),
-		EncryptionBatch:           r.integer("ENCRYPTION_BATCH", 20),
-		ExtractionBatch:           r.integer("EXTRACTION_BATCH", 20),
+		StageRetryBatch:           r.count("STAGE_RETRY_BATCH", 50),
+		EncryptionBatch:           r.count("ENCRYPTION_BATCH", 20),
+		ExtractionBatch:           r.count("EXTRACTION_BATCH", 20),
 		PackageMaxFiles:           r.integer("PACKAGE_MAX_FILES", 2000),
 		PackageMaxBytes:           r.integer("PACKAGE_MAX_BYTES", 4294967296),
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
-		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
+		PackageConversionTimeout:  r.limit("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
 	}
 	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)

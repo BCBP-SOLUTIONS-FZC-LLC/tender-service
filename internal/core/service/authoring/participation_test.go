@@ -429,3 +429,25 @@ func TestAddendumQueue_OnlyHiddenItemsToTheEnd_AnswersNoItemsAndNoNextCursor(t *
 	assert.Empty(t, items)
 	assert.Nil(t, next, "the cursor is null only when the rows end")
 }
+
+func TestConfirmParticipationStepReadsBackUntilTheEngineAppliesTheCompletion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps, engine := lifecyclemocks.NewMockStepActions(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+	store, tx := authoringmocks.NewMockStore(ctrl), mocks.NewMockTransactor(ctrl)
+	var waits []time.Duration
+	a := New(Deps{Steps: steps, Engine: engine, Store: store, Tx: tx, Writes: noWait(t, &waits)})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	q := authoring.Question{ID: uuid.New(), State: authoring.QuestionYes}
+	step := portlc.Step{ID: uuid.New(), Holders: []uuid.UUID{id.UserID}}
+	steps.EXPECT().CompleteTask(gomock.Any(), id, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	gomock.InOrder(
+		engine.EXPECT().SystemTask(gomock.Any(), id.TenantID, step.ID).Return(portlc.Task{ID: step.ID, Status: "READY"}, nil),
+		engine.EXPECT().SystemTask(gomock.Any(), id.TenantID, step.ID).Return(portlc.Task{ID: step.ID, Status: "COMPLETED"}, nil),
+	)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), id.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+	store.EXPECT().SetQuestionStepCompleted(gomock.Any(), id.TenantID, q.ID).Return(nil)
+
+	require.NoError(t, a.confirmParticipationStep(context.Background(), id, q, step), "the completion the engine applies later is confirmed (§7.3.29 step 12)")
+	assert.Equal(t, []time.Duration{50 * time.Millisecond}, waits)
+}

@@ -59,6 +59,20 @@ func (mr *MockStepActionsMockRecorder) CompleteTask(ctx, caller, task, result, k
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteTask", reflect.TypeOf((*MockStepActions)(nil).CompleteTask), ctx, caller, task, result, key)
 }
 
+// CompleteTaskAs mocks base method.
+func (m *MockStepActions) CompleteTaskAs(ctx context.Context, completedBy identity.Identity, task lifecycle0.Task, result map[string]any, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CompleteTaskAs", ctx, completedBy, task, result, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CompleteTaskAs indicates an expected call of CompleteTaskAs.
+func (mr *MockStepActionsMockRecorder) CompleteTaskAs(ctx, completedBy, task, result, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteTaskAs", reflect.TypeOf((*MockStepActions)(nil).CompleteTaskAs), ctx, completedBy, task, result, key)
+}
+
 // DeferTask mocks base method.
 func (m *MockStepActions) DeferTask(ctx context.Context, caller identity.Identity, task lifecycle0.Task, reason, key string) error {
 	m.ctrl.T.Helper()
@@ -331,6 +345,21 @@ func (m *MockWorkflowEngine) Start(ctx context.Context, tenantID uuid.UUID, req 
 func (mr *MockWorkflowEngineMockRecorder) Start(ctx, tenantID, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockWorkflowEngine)(nil).Start), ctx, tenantID, req)
+}
+
+// SystemTask mocks base method.
+func (m *MockWorkflowEngine) SystemTask(ctx context.Context, tenantID, taskID uuid.UUID) (lifecycle0.Task, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SystemTask", ctx, tenantID, taskID)
+	ret0, _ := ret[0].(lifecycle0.Task)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SystemTask indicates an expected call of SystemTask.
+func (mr *MockWorkflowEngineMockRecorder) SystemTask(ctx, tenantID, taskID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SystemTask", reflect.TypeOf((*MockWorkflowEngine)(nil).SystemTask), ctx, tenantID, taskID)
 }
 
 // MockEngineStore is a mock of EngineStore interface.

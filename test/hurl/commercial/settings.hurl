@@ -1,7 +1,6 @@
 # Tenant settings, approval limits and the company's contract positions. The
-# settings are tenant-wide, so this file works in a tenant of its own (the id
-# of an upload slot it asks for, unique per run and never an evidence chain
-# key) and changes nothing other files read.
+# settings are tenant-wide, so this file works in a tenant of its own
+# (settings_tenant of run.sh) and changes nothing other files read.
 #
 # GET   /api/v1/tenant-settings
 # PATCH /api/v1/tenant-settings
@@ -9,27 +8,8 @@
 # PUT   /api/v1/approval-limits
 # GET   /api/v1/company-positions
 # PUT   /api/v1/company-positions
-
-POST {{base_url}}/api/v1/tenders
-x-tenant-id: {{tenant}}
-x-user-id: {{admin_user}}
-x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{newDate}}
-Idempotency-Key: {{newUuid}}
-{"title": "Settings tenant id"}
-HTTP 201
-[Captures]
-tender_id: jsonpath "$.id"
-
-POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
-x-tenant-id: {{tenant}}
-x-user-id: {{admin_user}}
-x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{newDate}}
-{"files": [{"client_file_id": "id.pdf", "name": "id.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
-HTTP 200
-[Captures]
-settings_tenant: jsonpath "$.slots[0].upload_id"
+#
+# The tenant's own bid cost categories come last, on a Tender of this tenant, so the versions above stay as they are.
 
 # The defaults, read by a Tenant Admin.
 GET {{base_url}}/api/v1/tenant-settings
@@ -318,3 +298,157 @@ HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
 body contains "positions[0].field_key"
+
+# The tenant's own bid cost categories: the whole ordered list, a stored key never left out, an equal list a no-op.
+GET {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.bid_cost_categories" count == 0
+jsonpath "$.record_version" == 5
+jsonpath "$.two_person_rule" == false
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 5, "bid_cost_categories": [{"key": "bonds", "label": "Bonds", "active": true}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "SETTING_OUT_OF_RANGE"
+jsonpath "$.validationErrors[0].field" == "bid_cost_categories[0].key"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 5, "bid_cost_categories": [{"key": "legal", "label": "Legal"}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "SETTING_OUT_OF_RANGE"
+jsonpath "$.validationErrors[0].field" == "bid_cost_categories[0].active"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 5, "bid_cost_categories": [{"key": "legal", "label": " Legal "  , "active": true}, {"key": "audit_fees", "label": "Audit fees", "active": true}]}
+HTTP 200
+[Asserts]
+jsonpath "$.bid_cost_categories" count == 2
+jsonpath "$.bid_cost_categories[0].key" == "legal"
+jsonpath "$.bid_cost_categories[0].label" == "Legal"
+jsonpath "$.bid_cost_categories[1].key" == "audit_fees"
+jsonpath "$.record_version" == 6
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 6, "bid_cost_categories": [{"key": "legal", "label": "Legal", "active": true}, {"key": "audit_fees", "label": "Audit fees", "active": true}]}
+HTTP 200
+[Asserts]
+jsonpath "$.record_version" == 6
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 6, "bid_cost_categories": [{"key": "legal", "label": "Legal", "active": true}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "SETTING_OUT_OF_RANGE"
+jsonpath "$.validationErrors[0].field" == "bid_cost_categories"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{plain_user}}
+x-auth-time: {{newDate}}
+{"record_version": 6, "bid_cost_categories": []}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+# A Tender of this tenant holds the tenant's category; a retired one it holds can still change, one it does not hold cannot.
+POST {{base_url}}/api/v1/tenders
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"title": "Bid cost categories"}
+HTTP 201
+[Captures]
+cost_tender: jsonpath "$.id"
+cost_rv: jsonpath "$.record_version"
+
+PUT {{base_url}}/api/v1/tenders/{{cost_tender}}/bid-cost
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{cost_rv}}, "currency": "AED", "categories": {"legal": "12.50", "other": "1"}}
+HTTP 200
+[Asserts]
+jsonpath "$.categories.legal" == "12.50"
+jsonpath "$.bid_cost_amount" == "13.50"
+jsonpath "$.bid_cost_categories" count == 9
+jsonpath "$.bid_cost_categories[7].key" == "legal"
+jsonpath "$.bid_cost_categories[7].label" == "Legal"
+jsonpath "$.bid_cost_categories[7].standard" == false
+jsonpath "$.bid_cost_categories[7].active" == true
+[Captures]
+cost_rv: jsonpath "$.record_version"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 6, "bid_cost_categories": [{"key": "legal", "label": "Law", "active": false}, {"key": "audit_fees", "label": "Audit fees", "active": false}]}
+HTTP 200
+[Asserts]
+jsonpath "$.bid_cost_categories[0].active" == false
+jsonpath "$.record_version" == 7
+
+GET {{base_url}}/api/v1/tenders/{{cost_tender}}
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.bid_cost_categories" count == 8
+jsonpath "$.bid_cost_categories[7].key" == "legal"
+jsonpath "$.bid_cost_categories[7].label" == "Law"
+jsonpath "$.bid_cost_categories[7].active" == false
+
+PUT {{base_url}}/api/v1/tenders/{{cost_tender}}/bid-cost
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{cost_rv}}, "currency": "AED", "categories": {"audit_fees": "1"}}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+jsonpath "$.validationErrors[0].field" == "categories.audit_fees"
+
+PUT {{base_url}}/api/v1/tenders/{{cost_tender}}/bid-cost
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{cost_rv}}, "currency": "AED", "categories": {"legal": "20.00"}}
+HTTP 200
+[Asserts]
+jsonpath "$.categories.legal" == "20.00"
+jsonpath "$.bid_cost_amount" == "21.00"
