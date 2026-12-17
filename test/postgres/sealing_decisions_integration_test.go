@@ -2288,7 +2288,7 @@ func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 		"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "engine.OpenSteps#2": completeStepAbsorbs,
 		"TenderStore.Stage#3": completeStepAbsorbs,
-		"engine.Instance": completeStepAbsorbs, "engine.SystemTask": completeStepAbsorbs,
+		"engine.Instance":     completeStepAbsorbs, "engine.SystemTask": completeStepAbsorbs,
 	}, nil)
 }
 
