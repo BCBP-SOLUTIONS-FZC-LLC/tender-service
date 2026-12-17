@@ -52,10 +52,9 @@ func (j instanceJSON) instance() portlc.Instance {
 }
 
 // liveNodes are the nodes of the open tasks and the current nodes no task names. A receive or wait node has no task and
-// shows only in current_node_keys. The engine writes current_node_keys as the one node it entered last, after it created
-// the node's task, and leaves it unchanged when that node ends, so it covers neither the parallel branches nor the moment
-// after a task completes; the tasks cover those, and a current node that has a task is live only while the task is open
-// (§6.2.3.11).
+// shows only in current_node_keys. The engine holds every live node in current_node_keys and drops the ended ones, but
+// writes it in a step of its own after a move supersedes a task and before it creates the next task, so the open tasks
+// are read too; a current node that has a task row is live only while the task is open (§6.2.3.11).
 func (j instanceJSON) liveNodes() []string {
 	var out []string
 	named := map[string]bool{}

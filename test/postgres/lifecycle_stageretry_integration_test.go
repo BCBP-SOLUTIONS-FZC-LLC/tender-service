@@ -61,6 +61,9 @@ type fakeEngine struct {
 	onForceBack func()
 	// moves counts the moves of the instance, which raise its record version as the engine does.
 	moves int64
+	// arriving are the steps the engine shows after its first read of an instance it moved: arrives marks them pending.
+	arriving []portlc.Step
+	arrives  bool
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }

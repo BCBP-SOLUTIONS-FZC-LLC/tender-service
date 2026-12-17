@@ -131,12 +131,16 @@ func (e *fakeEngine) InstanceView(_ context.Context, _ identity.Identity, instan
 			v.LiveNodes = append(v.LiveNodes, s.NodeKey)
 		}
 	}
+	if e.arrives {
+		e.steps, e.arrives = e.arriving, false
+	}
 	return v, nil
 }
 
 func (e *fakeEngine) ForceBack(context.Context, identity.Identity, portlc.InstanceView, string) error {
 	e.mu.Lock()
-	e.steps = e.afterForce
+	// The engine applies a force-back in steps: the first read after it shows no live node, the next the target.
+	e.steps, e.arriving, e.arrives = nil, e.afterForce, true
 	e.moves++
 	hook := e.onForceBack
 	e.mu.Unlock()

@@ -62,24 +62,29 @@ func (a *Authoring) instance(ctx context.Context, id identity.Identity, d author
 	return v, nil
 }
 
-// movedView reads the instance until it differs from before, the instance as read before the engine was signalled: its
-// record version, which the engine raises when it applies a move, or its live nodes. A zero version in before compares
-// the nodes only. The
-// engine answers a force-back, a deferral or a profile move's force-back 202 and moves the instance some hundred
-// milliseconds later (§16.2.1). A repeat after the lease reads once, since the earlier attempt's signal was accepted a
-// lease ago. Nodes unchanged at the bound answer WORKFLOW_ENGINE_UNAVAILABLE, and the retry with the same key repeats
-// the read (§7.3.1 rule 9).
-func (a *Authoring) movedView(ctx context.Context, id identity.Identity, instanceID uuid.UUID, before portlc.InstanceView, repeat bool) (portlc.InstanceView, error) {
+// movedView reads the instance until arrived holds of it: the engine answers a force-back, a deferral or a profile
+// move's force-back 202 and applies it in steps, so a read between the steps shows the old nodes, or none, and the
+// version another branch of a parallel Stage raised (§16.2.1). At the bound an instance that changed in no way answers
+// WORKFLOW_ENGINE_UNAVAILABLE and the retry with the same key repeats the read (§7.3.1 rule 9); one that changed without
+// the arrival goes on with the last read, which the caller answers as misaligned. A repeat after the lease reads until
+// the arrival as well, since the earlier attempt's signal may have been applied meanwhile; before is the instance as read
+// before the signal, and a zero record version in it compares the nodes only.
+func (a *Authoring) movedView(ctx context.Context, id identity.Identity, instanceID uuid.UUID, before portlc.InstanceView, arrived func(portlc.InstanceView) bool, repeat bool) (portlc.InstanceView, error) {
 	var after portlc.InstanceView
-	moved, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+	changed := false
+	got, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
 		var err error
 		after, err = a.d.Steps.InstanceView(ctx, id, instanceID)
-		return err == nil && (repeat || after.RecordVersion != before.RecordVersion && before.RecordVersion != 0 || !sameNodes(after.LiveNodes, before.LiveNodes)), err
+		if err != nil {
+			return false, err
+		}
+		changed = changed || before.RecordVersion != 0 && after.RecordVersion != before.RecordVersion || !sameNodes(after.LiveNodes, before.LiveNodes)
+		return arrived(after), nil
 	})
 	if err != nil {
 		return after, stepError(err)
 	}
-	if !moved {
+	if !got && !changed && !repeat {
 		return after, errcode.New(errcode.WorkflowEngineUnavailable, "the engine has not moved the instance")
 	}
 	return after, nil
@@ -142,7 +147,11 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 					return stepError(err)
 				}
 			}
-			after, err := a.movedView(ctx, id, view.ID, view, repeat)
+			was := liveTier(d, view.LiveNodes)
+			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
+				now := liveTier(d, v.LiveNodes)
+				return now != 0 && (repeat || now != was)
+			}, repeat)
 			if err != nil {
 				return err
 			}

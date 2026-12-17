@@ -370,7 +370,9 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 					return stepError(err)
 				}
 			}
-			view, err := a.movedView(ctx, id, *instance, portlc.InstanceView{LiveNodes: []string{step.NodeKey}}, repeat)
+			view, err := a.movedView(ctx, id, *instance, portlc.InstanceView{LiveNodes: []string{step.NodeKey}}, func(v portlc.InstanceView) bool {
+				return slices.Contains(v.LiveNodes, node)
+			}, repeat)
 			if err != nil {
 				return err
 			}

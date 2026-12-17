@@ -105,7 +105,9 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 					return stepError(err)
 				}
 			}
-			after, err := a.movedView(ctx, id, view.ID, view, repeat)
+			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
+				return slices.Contains(v.LiveNodes, *d.Nodes.Prepare)
+			}, repeat)
 			if err != nil {
 				return err
 			}

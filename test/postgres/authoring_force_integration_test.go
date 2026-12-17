@@ -1345,7 +1345,7 @@ func TestReopenRoute_EffectFailsAfterTheEngineMoved_RetryWithTheKeySkipsTheForce
 	assert.Equal(t, "in_preparation", got["state"])
 	forces, views := steps.counts()
 	assert.Equal(t, 1, forces, "the retry takes the key over and does not force the step again (§10.3 rule 7)")
-	assert.Equal(t, 4, views, "each attempt reads the instance before and after")
+	assert.Equal(t, 5, views, "each attempt reads the instance before; the first reads again until the target arrives, through the empty state, and the retry reads once")
 }
 
 func TestReopenRoute_InstanceReadFailsAfterTheMove_Answers503AndLeavesTheLeaseToExpire(t *testing.T) {
