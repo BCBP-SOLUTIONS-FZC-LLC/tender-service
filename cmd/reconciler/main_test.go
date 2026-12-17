@@ -39,7 +39,7 @@ func env() config.Source { return envWith(nil) }
 func envWith(extra map[string]string) config.Source {
 	m := map[string]string{
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": "/x",
-		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x", "INTAKE_STAGING_BUCKET": "x",
+		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "x",
 		"CONVERTER_BASE_URL":           "http://x",

@@ -173,7 +173,7 @@ Configuration comes from environment variables, read and validated per workload 
 | Database | `DATABASE_URL_FILE`, `LOOP_DATABASE_URL_FILE`, `SYSTEM_DATABASE_URL_FILE`, `OUTBOX_RELAY_DATABASE_URL_FILE`, `MIGRATION_DATABASE_URL_FILE`, `PG_BOUNCER_MODE` |
 | Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
-| Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
+| Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
 | Keys and timestamps | `OPENBAO_ADDR` (https outside loopback), `OPENBAO_CA_FILE`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, and the platform-sealing library's own `TRANSIT_SEALING_KEY_TEMPLATE`, `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, `TSA_URL`, `TSA_POLICY_OID`, `TSA_TRUST_BUNDLE_ROOTS_FILE`, `SEALING_TRUST_BUNDLE_ROOTS_FILE`, `AUGMENTER_URL` (see the library's ARCHITECTURE.md for the rest) |
 | Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
 | Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |

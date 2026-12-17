@@ -22,7 +22,6 @@ import (
 
 const (
 	documentBucket = "documents"
-	intakeBucket   = "intake"
 	artifactBucket = "artifacts"
 )
 
@@ -61,7 +60,7 @@ func run(m *testing.M) int {
 		// MinIO reports ready before its object layer is initialised and answers 503 until it is.
 		Retryer: retry.AddWithErrorCodes(retry.AddWithMaxAttempts(retry.NewStandard(), 10), "XMinioServerNotInitialized"),
 	})
-	for _, b := range []string{documentBucket, intakeBucket} {
+	for _, b := range []string{documentBucket} {
 		if _, err := s3Client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(b)}); err != nil {
 			fmt.Fprintln(os.Stderr, "bucket:", err)
 			return 1

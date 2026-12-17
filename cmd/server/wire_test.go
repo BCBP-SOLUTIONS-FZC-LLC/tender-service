@@ -158,7 +158,7 @@ func wireConfig(t *testing.T, appDSN, engineURL string) (*config.Config, config.
 	env := map[string]string{
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "DATABASE_URL_FILE": write("db", appDSN),
 		"VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": write("valkey", "x"), "AWS_REGION": "us-east-1", "DOCUMENT_BUCKET": "documents",
-		"ARTIFACT_BUCKET": "artifacts", "INTAKE_STAGING_BUCKET": "intake", "OBJECT_STORE_SIGNATURE_HOST": "signatures.invalid",
+		"ARTIFACT_BUCKET": "artifacts", "OBJECT_STORE_SIGNATURE_HOST": "signatures.invalid",
 		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-%s",
 		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}", "TSA_URL": refused,
 		"TSA_POLICY_OID": "1.2.3.4", "AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",

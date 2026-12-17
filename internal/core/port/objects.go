@@ -27,7 +27,6 @@ type ObjectStore interface {
 	Head(ctx context.Context, key string) (ObjectInfo, error)
 	Get(ctx context.Context, key, versionID string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)
-	CopyFromIntake(ctx context.Context, intakeKey, key string) (ObjectInfo, error)
 	Copy(ctx context.Context, srcKey, srcVersionID, key string) (ObjectInfo, error)
 	Delete(ctx context.Context, key, versionID string) error
 	StartUpload(ctx context.Context, key string, metadata map[string]string) (uploadID string, err error)

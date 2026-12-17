@@ -115,9 +115,6 @@ func (m *memObjects) Delete(_ context.Context, key, _ string) error {
 	return nil
 }
 
-func (m *memObjects) CopyFromIntake(context.Context, string, string) (port.ObjectInfo, error) {
-	return port.ObjectInfo{}, nil
-}
 func (m *memObjects) Copy(context.Context, string, string, string) (port.ObjectInfo, error) {
 	return port.ObjectInfo{}, nil
 }

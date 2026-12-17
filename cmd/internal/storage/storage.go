@@ -30,8 +30,8 @@ func Objects(ctx context.Context, cfg *config.Config) (*objectstore.Store, error
 	}
 	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.AppEnv == config.EnvDev })
 	return objectstore.New(client, objectstore.Config{
-		DocumentBucket: cfg.Storage.DocumentBucket, IntakeBucket: cfg.Storage.IntakeStagingBucket,
-		CallTimeout: cfg.Rules.ObjectPartTimeout, CopyTimeout: 30 * time.Second,
+		DocumentBucket: cfg.Storage.DocumentBucket,
+		CallTimeout:    cfg.Rules.ObjectPartTimeout, CopyTimeout: 30 * time.Second,
 	}), nil
 }
 

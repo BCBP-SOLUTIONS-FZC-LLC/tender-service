@@ -115,10 +115,9 @@ func (p Peer) Timeout(class string) time.Duration {
 }
 
 type Storage struct {
-	AWSRegion           string
-	DocumentBucket      string
-	ArtifactBucket      string
-	IntakeStagingBucket string
+	AWSRegion      string
+	DocumentBucket string
+	ArtifactBucket string
 	// ReplicaRegion, ReplicaDocumentBucket and ReplicaArtifactBucket name the replica buckets the retention purge
 	// deletes from as well. All three are set or none.
 	ReplicaRegion         string
@@ -400,7 +399,6 @@ func loadStorage(r *reader, w Workload) Storage {
 		AWSRegion:             r.required("AWS_REGION", need),
 		DocumentBucket:        r.required("DOCUMENT_BUCKET", need),
 		ArtifactBucket:        r.required("ARTIFACT_BUCKET", need),
-		IntakeStagingBucket:   r.required("INTAKE_STAGING_BUCKET", need),
 		SignatureHost:         r.required("OBJECT_STORE_SIGNATURE_HOST", need),
 		PresignPutTTL:         r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
 		PresignGetTTL:         r.limit("PRESIGN_GET_TTL", 5*time.Minute),

@@ -51,7 +51,6 @@ env:
   AUDIT_LOG_BASE_URL: http://iam-audit-log.iam.svc.cluster.local:8080
   DOCUMENT_BUCKET: tender-documents-staging
   ARTIFACT_BUCKET: tender-artifacts-staging
-  INTAKE_STAGING_BUCKET: tender-intake-staging-staging
   OBJECT_STORE_SIGNATURE_HOST: user-profile-signatures-staging.s3.ap-south-1.amazonaws.com   # confirm
   OPENBAO_ADDR: https://openbao.openbao.svc.cluster.local:8200   # confirm: Platform
   TRANSIT_MOUNT: transit

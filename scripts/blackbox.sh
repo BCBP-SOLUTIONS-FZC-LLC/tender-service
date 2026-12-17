@@ -113,7 +113,6 @@ AWS_ENDPOINT_URL_SQS=$floci
 AWS_ENDPOINT_URL_GLUE=$floci
 DOCUMENT_BUCKET=tender-documents
 ARTIFACT_BUCKET=tender-artifacts
-INTAKE_STAGING_BUCKET=tender-intake-staging
 OBJECT_STORE_SIGNATURE_HOST=localhost
 OPENBAO_ADDR=http://localhost:$OPENBAO_PORT
 OPENBAO_AUTH_ROLE=tender-service

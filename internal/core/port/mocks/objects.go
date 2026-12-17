@@ -87,21 +87,6 @@ func (mr *MockObjectStoreMockRecorder) Copy(ctx, srcKey, srcVersionID, key any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Copy", reflect.TypeOf((*MockObjectStore)(nil).Copy), ctx, srcKey, srcVersionID, key)
 }
 
-// CopyFromIntake mocks base method.
-func (m *MockObjectStore) CopyFromIntake(ctx context.Context, intakeKey, key string) (port.ObjectInfo, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CopyFromIntake", ctx, intakeKey, key)
-	ret0, _ := ret[0].(port.ObjectInfo)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// CopyFromIntake indicates an expected call of CopyFromIntake.
-func (mr *MockObjectStoreMockRecorder) CopyFromIntake(ctx, intakeKey, key any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CopyFromIntake", reflect.TypeOf((*MockObjectStore)(nil).CopyFromIntake), ctx, intakeKey, key)
-}
-
 // Delete mocks base method.
 func (m *MockObjectStore) Delete(ctx context.Context, key, versionID string) error {
 	m.ctrl.T.Helper()

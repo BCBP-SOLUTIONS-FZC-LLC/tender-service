@@ -150,7 +150,6 @@ const (
 	e2eBaoToken     = "e2e-root"
 	e2eDocuments    = "tender-documents"
 	e2eArtifacts    = "tender-artifacts"
-	e2eIntake       = "tender-intake-staging"
 )
 
 // e2eQueues are the inbound queues of LLD §6.3.1 the worker consumes, by variable, as scripts/init-floci.sh names them.
@@ -308,8 +307,7 @@ func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 	}); err != nil {
 		return c, err
 	}
-	_, err = infra.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(e2eIntake)})
-	return c, err
+	return c, nil
 }
 
 // e2eOpenBao starts the dev server and mounts transit, as docker-compose's openbao-init does. The per-tenant keys and

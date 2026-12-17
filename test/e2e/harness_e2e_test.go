@@ -75,7 +75,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"AWS_REGION":              e2eRegion, "AWS_ACCESS_KEY_ID": "minioadmin", "AWS_SECRET_ACCESS_KEY": "minioadmin",
 		"AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL_S3": infra.minio, "AWS_ENDPOINT_URL_SNS": infra.floci,
 		"AWS_ENDPOINT_URL_SQS": infra.floci, "AWS_ENDPOINT_URL_GLUE": infra.floci,
-		"DOCUMENT_BUCKET": e2eDocuments, "ARTIFACT_BUCKET": e2eArtifacts, "INTAKE_STAGING_BUCKET": e2eIntake,
+		"DOCUMENT_BUCKET": e2eDocuments, "ARTIFACT_BUCKET": e2eArtifacts,
 		"OBJECT_STORE_SIGNATURE_HOST": fakes.signatureHost,
 		"OPENBAO_ADDR":                infra.openbao, "OPENBAO_TOKEN_FILE": path("openbao_token"), "TRANSIT_MOUNT": "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant_id}", "TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant_id}",

@@ -28,7 +28,6 @@ func apiEnv() map[string]string {
 		"AWS_REGION":                     "eu-west-1",
 		"DOCUMENT_BUCKET":                "docs",
 		"ARTIFACT_BUCKET":                "artifacts",
-		"INTAKE_STAGING_BUCKET":          "intake",
 		"OBJECT_STORE_SIGNATURE_HOST":    "sig.example",
 		"OPENBAO_ADDR":                   "http://openbao:8200",
 		"TRANSIT_MOUNT":                  "transit",
