@@ -50,6 +50,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **A pod stays ready while a peer hangs.** `/readyz` asked the peers first, so one that did not answer used up the second the database check had, and every pod left the load balancer. The peers are now asked beside the database (LLD §17.2).
 - **A statement timeout answers `503 TENDER_UNAVAILABLE`.** It answered `500 INTERNAL_ERROR` (LLD §9.4).
 - A request body with a stray closing brace or bracket after its JSON value answers `400 VALIDATION_FAILED`. It was accepted.
+- A bid decision refused at the Tender limit gives its idempotency key back even when the caller has disconnected, so a repeat runs at once.
 - `TX_RETRY_ATTEMPTS`, `TX_RETRY_MIN` and `TX_RETRY_MAX` are gone. Nothing read them; the retry bounds are fixed (LLD §8.3).
 - **A document purged while it is being encrypted leaves no object behind.** A purge that read the row just before the encryption job finished deleted the staging object only, and the encrypted copy stayed in the bucket. The purge now starts again from the encrypted row, and the job deletes the object it wrote for a version purged meanwhile (LLD §7.2.19 step 7).
 - **A document read while it is being encrypted is found.** The encryption job deletes a version's staging object once the final one is recorded. A download, a pricing package or a version move that had read the row just before answered `404 DOCUMENT_VERSION_NOT_FOUND`; it now reads the row once more and opens the final object (LLD §7.2.19 step 7).

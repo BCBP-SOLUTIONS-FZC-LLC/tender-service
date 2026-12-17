@@ -14,6 +14,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
+const releaseTimeout = 2 * time.Second
+
 type Key struct {
 	Value       string
 	Fingerprint string
@@ -321,6 +323,9 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return r.keys.Complete(ctx, tenantID, key.Value, out)
 	})
 	if err != nil && op.Release != nil && op.Release(err) {
+		// The caller may have gone, and a repeat should not wait out the lease.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		defer cancel()
 		if relErr := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key.Value) }); relErr != nil {
 			return res, false, errors.Join(err, relErr)
 		}
