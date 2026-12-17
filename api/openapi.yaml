@@ -17053,6 +17053,84 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/tenders/{tender_id}/clarifications/export:
+    get:
+      tags:
+      - Clarifications
+      summary: Download one counterparty's copy of the Clarification Register
+      description: 'Download one counterparty''s copy of the Clarification Register as a spreadsheet. Who:
+        Any member with standing on the Tender (a department of the Tender, or a grant on a restricted
+        Tender). Restricted Tender: grant at view level or above. Without package_id the copy is the client''s.
+        With package_id it holds the items addressed to every vendor of the Package, and with vendor_id
+        also that vendor''s own items. Drafted items, confidential items, acceptance notes and the impact
+        are left out for every caller. An item keeps its number in a copy of one round.'
+      operationId: exportClarifications
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - VENDOR_NOT_FOUND
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
+        - ENCRYPTION_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - name: package_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: The Package whose vendors the copy is for.
+      - name: vendor_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: The vendor the copy is for. It needs package_id.
+      - name: round
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        description: One round of the Register.
+      responses:
+        '200':
+          description: The spreadsheet.
+          headers:
+            Content-Disposition:
+              description: An attachment named clarification-register.xlsx, or clarification-register-round-N.xlsx
+                for one round.
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/clarifications/{clarification_id}:
     get:
       tags:

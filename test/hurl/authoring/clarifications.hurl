@@ -4,6 +4,7 @@
 #
 # GET    /api/v1/tenders/{tender_id}/clarifications
 # POST   /api/v1/tenders/{tender_id}/clarifications
+# GET    /api/v1/tenders/{tender_id}/clarifications/export
 # GET    /api/v1/tenders/{tender_id}/clarifications/{clarification_id}
 # PATCH  /api/v1/tenders/{tender_id}/clarifications/{clarification_id}
 # DELETE /api/v1/tenders/{tender_id}/clarifications/{clarification_id}
@@ -430,6 +431,42 @@ HTTP 200
 jsonpath "$.state" == "accepted"
 jsonpath "$.acceptance_note" == "Programme updated."
 jsonpath "$.accepted_at" isString
+
+# The client's copy of the Register, whole and for one round.
+GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/export
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+Content-Disposition: attachment; filename="clarification-register.xlsx"
+[Asserts]
+bytes startsWith hex,504b0304;
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/export?round=1
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+Content-Disposition: attachment; filename="clarification-register-round-1.xlsx"
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/export?vendor_id={{newUuid}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 400
+[Asserts]
+jsonpath "$.validationErrors[0].field" == "package_id"
+
+GET {{base_url}}/api/v1/tenders/{{newUuid}}/clarifications/export
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 404
 
 # A drafted item is discarded under its record version.
 DELETE {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}?record_version=99

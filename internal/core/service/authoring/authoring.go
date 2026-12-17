@@ -49,6 +49,8 @@ type Deps struct {
 	Grants port.Grants
 	// Memberships checks a Deliverable's owner (§7.3.32).
 	Memberships port.Memberships
+	// Directory names the raising departments in a Register export (§7.3.33).
+	Directory port.DepartmentDirectory
 	// Artifacts is the sealing module's render and void (§7.4.10).
 	Artifacts portauth.Artifacts
 	// Keys records a supplied key information field (§7.3.20 step 6).
