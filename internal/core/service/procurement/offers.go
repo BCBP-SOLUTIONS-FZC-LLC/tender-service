@@ -15,7 +15,9 @@ import (
 )
 
 // PrepareOffer checks the Package and vendor a recorded offer names, and plans the evaluation Stage when the offer is the
-// first of a Package that closed without one (§7.5.7). The step it returns runs in the recording transaction.
+// first of a Package that closed without one (§7.5.7). An issued Package is planned for as well, because its close can
+// commit before the recording transaction locks it, and no peer call is made inside that transaction (open item B20).
+// The step it returns runs in the recording transaction.
 func (s *Packages) PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (
 	func(context.Context, time.Time) error, error,
 ) {
@@ -36,7 +38,7 @@ func (s *Packages) PrepareOffer(ctx context.Context, id identity.Identity, tende
 }
 
 func (s *Packages) offerPlan(ctx context.Context, id identity.Identity, p procurement.Package) (*portlc.ServicePlan, error) {
-	if p.State != procurement.PackageOffersReceived {
+	if p.State != procurement.PackageOffersReceived && p.State != procurement.PackageIssued {
 		return nil, nil
 	}
 	live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, p.ID, lifecycle.StageVendorBidEvaluation)
@@ -71,6 +73,8 @@ func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderI
 	case procurement.PackageDrafting, procurement.PackageSelected, procurement.PackageAbandoned:
 		return nil
 	}
+	// The lock read decides: a close that committed since the checks left the Package offers_received with no Stage, and
+	// this offer, now late, starts the evaluation the close did not (§7.5.7, open item B20).
 	moved, err := s.d.Invitations.OfferArrived(ctx, person(id), id.RequestID, id.TenantID, tenderID, packageID, vendorID, receivedAt)
 	if err != nil || !moved || row.State != procurement.PackageOffersReceived || plan == nil {
 		return err
