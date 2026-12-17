@@ -2402,7 +2402,6 @@ type DocumentVersion struct {
 	EncryptionNextPart          pgtype.Int4               `db:"encryption_next_part"`
 	EncryptionWrappedKeyPending pgtype.Text               `db:"encryption_wrapped_key_pending"`
 	ContentHash                 string                    `db:"content_hash"`
-	MalwareScanVerdict          pgtype.Text               `db:"malware_scan_verdict"`
 	SizeBytes                   int64                     `db:"size_bytes"`
 	MediaType                   string                    `db:"media_type"`
 	ReceivedAt                  time.Time                 `db:"received_at"`
