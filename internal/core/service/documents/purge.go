@@ -94,6 +94,9 @@ func (p *Purge) purge(ctx context.Context, v documents.Version) (bool, error) {
 		if err != nil {
 			return err
 		}
+		if purged.Encrypted() && !v.Encrypted() {
+			return errEncryptedMeanwhile
+		}
 		done = true
 		chain := purged.TenantID
 		if purged.TenderID != nil {

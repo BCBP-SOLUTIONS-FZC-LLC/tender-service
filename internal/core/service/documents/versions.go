@@ -629,16 +629,39 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 	if err != nil {
 		return v, false, err
 	}
-	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
-		return v, false, err
+	res, replayed, err := s.purge(ctx, id, key, v, entryID, text)
+	if errors.Is(err, errEncryptedMeanwhile) {
+		if v, err = s.store.Get(ctx, id.TenantID, versionID); err == nil {
+			res, replayed, err = s.purge(ctx, id, key, v, entryID, text)
+		}
 	}
-	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	if err != nil {
+		return documents.Version{}, false, err
+	}
+	out, err := s.read(ctx, id.TenantID, res.ID)
+	return out, replayed, err
+}
+
+// errEncryptedMeanwhile rolls a purge back when the encryption job recorded the final object after the purge read the row
+// and deleted the staging object, so the purge starts again and deletes the final one (§7.2.19 step 7).
+var errEncryptedMeanwhile = errors.New("the version was encrypted while it was purged")
+
+// purge deletes the stored object of v and marks its row purged.
+func (s *Versions) purge(ctx context.Context, id identity.Identity, key *write.Key, v documents.Version, entryID uuid.UUID, text *evidence.Text) (idempotency.Result, bool, error) {
+	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
+		return idempotency.Result{}, false, err
+	}
+	versionID := v.ID
+	return s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		locked, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
 		if err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := purgeable(locked); err != nil {
 			return idempotency.Result{}, err
+		}
+		if locked.Encrypted() && !v.Encrypted() {
+			return idempotency.Result{}, errEncryptedMeanwhile
 		}
 		// A version a job deleted already keeps that deletion and its entry.
 		deleted := locked.DeletedAt != nil
@@ -670,11 +693,6 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		}
 		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
 	})
-	if err != nil {
-		return documents.Version{}, false, err
-	}
-	out, err := s.read(ctx, id.TenantID, res.ID)
-	return out, replayed, err
 }
 
 func purgeable(v documents.Version) error {

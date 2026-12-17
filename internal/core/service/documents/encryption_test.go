@@ -1,7 +1,11 @@
 package documents
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"testing"
 	"time"
 
@@ -155,7 +159,58 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 			}
 			e := NewEncryption(EncryptionConfig{}, tx, store, tenders, nil, nil, out, nil, nil)
 
-			require.NoError(t, e.finish(context.Background(), tt.done, "up", "ov", 1))
+			unused, err := e.finish(context.Background(), tt.done, "up", "ov", 1)
+			require.NoError(t, err)
+			assert.False(t, unused)
+		})
+	}
+}
+
+func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) {
+	tenant, at, wrapped := uuid.New(), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), "vault:v1:k"
+	plain := []byte("library item")
+	sum := sha256.Sum256(plain)
+	version := documents.Version{ID: uuid.New(), TenantID: tenant, TenantLevel: true, ObjectKey: "final/key", ContentHash: hex.EncodeToString(sum[:])}
+	purged := version
+	purged.WrappedDataKey, purged.DeletedAt, purged.PurgedAt = &wrapped, &at, &at
+	live, gone := documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at}, documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at, PurgedAt: &at}
+
+	tests := []struct {
+		name       string
+		dups       []documents.Version
+		wantDelete bool
+		deleteErr  error
+	}{
+		{"with no duplicate", nil, true, nil},
+		{"with a purged duplicate", []documents.Version{gone}, true, nil},
+		{"with a duplicate that still needs it", []documents.Version{gone, live}, false, nil},
+		{"and logs a failed delete", nil, true, assert.AnError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store, tx, keys := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockKeyService(ctrl)
+			objects, log := mocks.NewMockObjectStore(ctrl), mocks.NewMockLogger(ctrl)
+			tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+			keys.EXPECT().DataKey(gomock.Any(), tenant, versionTable, version.ID).Return(bytes.Repeat([]byte{7}, 32), wrapped, 1, nil)
+			objects.EXPECT().StartUpload(gomock.Any(), "final/key", gomock.Any()).Return("up", nil)
+			store.EXPECT().StartEncryption(gomock.Any(), tenant, version.ID, "up", wrapped).Return(nil)
+			staging := documents.StagingKey(tenant, version.ID)
+			objects.EXPECT().Get(gomock.Any(), staging, "").Return(io.NopCloser(bytes.NewReader(plain)), nil)
+			objects.EXPECT().UploadPart(gomock.Any(), "final/key", "up", int32(1), gomock.Any()).Return(nil)
+			store.EXPECT().AdvanceEncryption(gomock.Any(), tenant, version.ID, "up", 2).Return(nil)
+			objects.EXPECT().CompleteUpload(gomock.Any(), "final/key", "up").Return("ov", nil)
+			store.EXPECT().CompleteEncryption(gomock.Any(), tenant, version.ID, "up", "ov", 1).Return(purged, tt.dups, nil)
+			objects.EXPECT().Delete(gomock.Any(), staging, "").Return(nil)
+			if tt.wantDelete {
+				objects.EXPECT().Delete(gomock.Any(), "final/key", "ov").Return(tt.deleteErr)
+			}
+			if tt.deleteErr != nil {
+				log.EXPECT().Error("the final object of a version purged while it was encrypted was not deleted", gomock.Any())
+			}
+
+			require.NoError(t, NewEncryption(EncryptionConfig{}, tx, store, nil, objects, keys, nil, nil, log).encrypt(context.Background(), version))
 		})
 	}
 }

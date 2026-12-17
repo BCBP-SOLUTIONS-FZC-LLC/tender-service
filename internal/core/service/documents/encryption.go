@@ -154,10 +154,18 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 	if err != nil {
 		return err
 	}
-	if err := e.finish(ctx, v, uploadID, objectVersion, keyVersionOf(wrapped)); err != nil {
+	unused, err := e.finish(ctx, v, uploadID, objectVersion, keyVersionOf(wrapped))
+	if err != nil {
 		return err
 	}
 	_ = e.objects.Delete(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	if unused {
+		if err := e.objects.Delete(ctx, v.ObjectKey, objectVersion); err != nil && !errors.Is(err, port.ErrObjectMissing) {
+			e.log.Error("the final object of a version purged while it was encrypted was not deleted", map[string]any{
+				"tenant_id": v.TenantID.String(), "document_version_id": v.ID.String(), "object_key": v.ObjectKey, "error": err.Error(),
+			})
+		}
+	}
 	return nil
 }
 
@@ -185,10 +193,11 @@ func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key []by
 }
 
 // finish records the final object and announces it, with the duplicates that
-// share it, after locking the Tender (§7.2.19 steps 5 and 6).
-func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) error {
+// share it, after locking the Tender (§7.2.19 steps 5 and 6). It answers unused when the version and every duplicate
+// were purged while the object was written, so no row needs the object.
+func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) (unused bool, err error) {
 	var recorded []time.Time
-	err := e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+	err = e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		recorded = recorded[:0]
 		var t lifecycle.Tender
 		if v.TenderID != nil {
@@ -202,7 +211,9 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 			return err
 		}
 		var events []port.Event
+		unused = true
 		for _, d := range append([]documents.Version{done}, dups...) {
+			unused = unused && d.PurgedAt != nil
 			switch {
 			case !d.Announceable():
 			case d.TenderID == nil:
@@ -222,12 +233,12 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		return e.outbox.Enqueue(ctx, events...)
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, at := range recorded {
 		e.metrics.DocumentRecorded(e.now().Sub(at))
 	}
-	return nil
+	return unused, nil
 }
 
 func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error {

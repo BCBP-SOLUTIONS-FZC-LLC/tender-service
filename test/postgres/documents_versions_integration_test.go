@@ -3137,6 +3137,33 @@ func TestDocumentPurge_AnotherPurgeCommitsBeforeTheLock_AnswersPurgedAndStoresNo
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "only the rival's purge wrote entries")
 }
 
+func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	objects := &documentsPurgeObjects{ObjectStore: e.objects}
+	var locks int
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects, writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
+		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
+			if locks++; locks > 1 {
+				return
+			}
+			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
+				data_key_version = 1, encrypted_at = now() WHERE id = $1`, version)
+			require.NoError(t, err)
+		}}
+	}}))
+
+	got := documentsPurgeCall(api, e.caller, document, version, uuid.NewString()).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, true, got["purged"])
+	assert.Equal(t, 2, locks, "the purge starts again from the encrypted row")
+	assert.Equal(t, []documentsPurgeDelete{
+		{key: documents.StagingKey(e.id.TenantID, version)}, {key: "obj-" + version.String(), versionID: "ov-1"},
+	}, objects.calls())
+	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "the purge is recorded once")
+}
+
 // documentsReplayCrypto encrypts like openCrypto until fail is set.
 type documentsReplayCrypto struct {
 	openCrypto

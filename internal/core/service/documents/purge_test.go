@@ -104,3 +104,22 @@ func TestPurgeAnnouncesWhatIngestionSaw(t *testing.T) {
 		})
 	}
 }
+
+func TestPurgeOfAVersionEncryptedAfterItWasClaimedWaitsForTheNextRun(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, tx, objects := docmocks.NewMockPurgeStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockObjectStore(ctrl)
+	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenantLevel: true}
+	wrapped := "vault:v1:k"
+	encrypted := v
+	encrypted.WrappedDataKey = &wrapped
+	store.EXPECT().ObjectSharers(gomock.Any(), v.TenantID, v.ID, gomock.Any()).Return(0, nil)
+	objects.EXPECT().Delete(gomock.Any(), documents.StagingKey(v.TenantID, v.ID), "").Return(nil)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+	store.EXPECT().Purge(gomock.Any(), v.TenantID, v.ID).Return(encrypted, nil)
+
+	done, err := NewPurge(tx, store, objects, mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), nil, 10).purge(context.Background(), v)
+
+	require.ErrorIs(t, err, errEncryptedMeanwhile, "the transaction rolls back, so the next run reads the final object's key")
+	assert.False(t, done)
+}
