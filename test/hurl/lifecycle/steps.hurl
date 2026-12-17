@@ -126,19 +126,39 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "STEP_NOT_FOUND"
 
-# The engine still shows the task open after the stubbed completion, so the
-# answer says completed is false; a replay of the key answers the same.
-POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{step_id}}/completion
-x-tenant-id: {{steps_tenant}}
-x-user-id: {{step_holder}}
-x-tenant-roles: tender_admin
-x-auth-time: {{newDate}}
-Idempotency-Key: {{complete_key}}
-{"outcome": "done", "result": {"note": "checked"}, "record_version": 4}
-HTTP 200
-[Asserts]
-jsonpath "$.step.step_id" == "{{step_id}}"
-jsonpath "$.completed" == false
+# The engine shows the task completed once it has taken the completion, through
+# two mappings this file adds to WireMock for its own task and removes after the
+# replay. A replay of the key answers the same.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "complete {{step_id}}",
+  "newScenarioState": "applied",
+  "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/tasks/{{step_id}}/complete" },
+  "response": { "status": 202 }
+}
+HTTP 201
+[Captures]
+complete_mapping: jsonpath "$.id"
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "complete {{step_id}}",
+  "requiredScenarioState": "applied",
+  "request": { "method": "GET", "urlPath": "/workflow-execution/api/v1/tasks/{{step_id}}" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "{{step_id}}", "workflow_instance_id": "{{step_id}}", "node_key": "Ops/Check", "status": "COMPLETED", "record_version": 5, "due_at": null,
+      "assignments": [ { "user_id": "{{step_holder}}", "is_active": true, "completed_at": "2026-01-01T00:00:00Z" } ]
+    }
+  }
+}
+HTTP 201
+[Captures]
+completed_mapping: jsonpath "$.id"
 
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{step_id}}/completion
 x-tenant-id: {{steps_tenant}}
@@ -150,8 +170,27 @@ Idempotency-Key: {{complete_key}}
 HTTP 200
 [Asserts]
 jsonpath "$.step.step_id" == "{{step_id}}"
+jsonpath "$.completed" == true
 
-# Override hands the step to another user.
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{step_id}}/completion
+x-tenant-id: {{steps_tenant}}
+x-user-id: {{step_holder}}
+x-tenant-roles: tender_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{complete_key}}
+{"outcome": "done", "result": {"note": "checked"}, "record_version": 4}
+HTTP 200
+[Asserts]
+jsonpath "$.step.step_id" == "{{step_id}}"
+jsonpath "$.completed" == true
+
+DELETE {{wiremock_url}}/__admin/mappings/{{complete_mapping}}
+HTTP 200
+
+DELETE {{wiremock_url}}/__admin/mappings/{{completed_mapping}}
+HTTP 200
+
+# Override hands the step, open again without the mappings, to another user.
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{step_id}}/assignee-override
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}

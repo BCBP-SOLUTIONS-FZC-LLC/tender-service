@@ -49,6 +49,8 @@ x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
+[Captures]
+stage: jsonpath "$.stage.id"
 
 GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables
 x-tenant-id: {{tenant}}
@@ -274,6 +276,39 @@ HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
 
+# The review step is live until the engine takes the force-back; after it the
+# instance shows the prepare step.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "force-back {{stage}}",
+  "requiredScenarioState": "Started",
+  "request": {
+    "method": "GET",
+    "urlPath": "/workflow-execution/api/v1/instances/{{stage}}",
+    "headers": { "x-user-id": { "equalTo": "00000000-0000-4000-8000-00000000b100" } }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "{{stage}}", "status": "RUNNING", "record_version": 1,
+      "tasks": [ { "id": "{{stage}}", "workflow_instance_id": "{{stage}}", "node_key": "Eng/Review", "status": "READY", "record_version": 1 } ]
+    }
+  }
+}
+HTTP 201
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "force-back {{stage}}",
+  "newScenarioState": "applied",
+  "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/instances/{{stage}}/force-back" },
+  "response": { "status": 202 }
+}
+HTTP 201
+
 POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/force-back
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b100
@@ -429,6 +464,8 @@ x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
+[Captures]
+stage_b: jsonpath "$.stage.id"
 
 GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables
 x-tenant-id: {{tenant}}
@@ -637,6 +674,39 @@ Idempotency-Key: {{newUuid}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+# The approved Deliverable's steps are behind the workflow until the engine takes
+# the reopen; after it the instance shows the prepare step.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "reopen {{stage_b}}",
+  "requiredScenarioState": "Started",
+  "request": {
+    "method": "GET",
+    "urlPath": "/workflow-execution/api/v1/instances/{{stage_b}}",
+    "headers": { "x-user-id": { "equalTo": "00000000-0000-4000-8000-00000000b100" } }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "id": "{{stage_b}}", "status": "RUNNING", "record_version": 1,
+      "tasks": [ { "id": "{{stage_b}}", "workflow_instance_id": "{{stage_b}}", "node_key": "Ops/Check", "status": "READY", "record_version": 1 } ]
+    }
+  }
+}
+HTTP 201
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "scenarioName": "reopen {{stage_b}}",
+  "newScenarioState": "applied",
+  "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/instances/{{stage_b}}/force-back" },
+  "response": { "status": 202 }
+}
+HTTP 201
 
 POST {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/reopen
 x-tenant-id: {{tenant}}
