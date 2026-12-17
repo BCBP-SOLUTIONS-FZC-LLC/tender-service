@@ -452,24 +452,31 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 	case !errors.Is(err, documents.ErrNotFound):
 		return nv, false, err
 	}
-	if v.Encrypted() {
-		wrapped, keyVersion, err := s.wrapForCopy(ctx, v, newID)
-		if err != nil {
-			return nv, false, err
+	if !v.Encrypted() {
+		_, err = s.objects.Copy(ctx, stagedKey(tenantID, v), "", documents.StagingKey(tenantID, newID))
+		if !errors.Is(err, port.ErrObjectMissing) {
+			return nv, err == nil, err
 		}
-		info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
-		if err != nil {
+		// The encryption job may have recorded the final object and deleted the staging one since the row was read.
+		now, rerr := s.store.Get(ctx, tenantID, versionID)
+		if rerr != nil {
+			return nv, false, rerr
+		}
+		if !now.Encrypted() {
 			return nv, false, objectGone(s.log, v, err)
 		}
-		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
-		return nv, true, nil
+		v = now
 	}
-	staged := v.ID
-	if v.DuplicateOfID != nil {
-		staged = *v.DuplicateOfID
+	wrapped, keyVersion, err := s.wrapForCopy(ctx, v, newID)
+	if err != nil {
+		return nv, false, err
 	}
-	_, err = s.objects.Copy(ctx, documents.StagingKey(tenantID, staged), "", documents.StagingKey(tenantID, newID))
-	return nv, err == nil, objectGone(s.log, v, err)
+	info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
+	if err != nil {
+		return nv, false, objectGone(s.log, v, err)
+	}
+	nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
+	return nv, true, nil
 }
 
 // dropCopy deletes the object a move copied into the target Tender when the move did not commit, after its transaction

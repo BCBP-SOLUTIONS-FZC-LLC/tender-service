@@ -85,11 +85,39 @@ func TestSourceOpen(t *testing.T) {
 	})
 	t.Run("a staged object that is gone is a version that is not found", func(t *testing.T) {
 		d, objects, _ := newDocs(t)
+		store := documentsmocks.NewMockStore(gomock.NewController(t))
+		d.store = store
 		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(nil, port.ErrObjectMissing)
+		store.EXPECT().Get(gomock.Any(), tenant, staged.ID).Return(staged, nil)
 		_, err := d.Source().Open(context.Background(), tenant, staged)
 		e, ok := errcode.As(err)
 		require.True(t, ok)
 		assert.Equal(t, errcode.DocumentVersionNotFound, e.Code)
+	})
+	t.Run("a version encrypted after its row was read is opened from its final object", func(t *testing.T) {
+		d, objects, keys := newDocs(t)
+		store := documentsmocks.NewMockStore(gomock.NewController(t))
+		d.store = store
+		before := encrypted
+		before.WrappedDataKey, before.ObjectVersionID = nil, nil
+		gomock.InOrder(
+			objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, encrypted.ID), "").Return(nil, port.ErrObjectMissing),
+			store.EXPECT().Get(gomock.Any(), tenant, encrypted.ID).Return(encrypted, nil),
+			keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return(key, nil),
+			objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil),
+		)
+		body, err := d.Source().Open(context.Background(), tenant, before)
+		assert.Equal(t, string(plain), read(t, body, err))
+	})
+	t.Run("a failed second read of the row is the answer", func(t *testing.T) {
+		d, objects, _ := newDocs(t)
+		store := documentsmocks.NewMockStore(gomock.NewController(t))
+		d.store = store
+		down := errors.New("database down")
+		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(nil, port.ErrObjectMissing)
+		store.EXPECT().Get(gomock.Any(), tenant, staged.ID).Return(documents.Version{}, down)
+		_, err := d.Source().Open(context.Background(), tenant, staged)
+		assert.ErrorIs(t, err, down)
 	})
 	t.Run("a data key that cannot be unwrapped fails", func(t *testing.T) {
 		d, _, keys := newDocs(t)

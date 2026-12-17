@@ -614,15 +614,22 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	return v, body, err
 }
 
-// openVersion opens a version's bytes, decrypting them with the data key its row wraps.
+// openVersion opens a version's bytes, decrypting them with the data key its row wraps. The encryption job deletes the
+// staging object once the final one is recorded, so a staging object that is gone has the row read once more (§7.2.19).
 func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
 	if !v.Encrypted() {
-		staged := v.ID
-		if v.DuplicateOfID != nil {
-			staged = *v.DuplicateOfID
+		body, err := s.objects.Get(ctx, stagedKey(tenantID, v), "")
+		if !errors.Is(err, port.ErrObjectMissing) {
+			return body, err
 		}
-		body, err := s.objects.Get(ctx, documents.StagingKey(tenantID, staged), "")
-		return body, objectGone(s.log, v, err)
+		now, rerr := s.store.Get(ctx, tenantID, v.ID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !now.Encrypted() {
+			return nil, objectGone(s.log, v, err)
+		}
+		v = now
 	}
 	key, err := s.keys.UnwrapDataKey(ctx, tenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
@@ -636,6 +643,14 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 		return nil, objectGone(s.log, v, err)
 	}
 	return decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+// stagedKey is the staging object that holds the bytes of a version not yet encrypted: a duplicate's are its original's.
+func stagedKey(tenantID uuid.UUID, v documents.Version) string {
+	if v.DuplicateOfID != nil {
+		return documents.StagingKey(tenantID, *v.DuplicateOfID)
+	}
+	return documents.StagingKey(tenantID, v.ID)
 }
 
 // Source reads document versions for the pricing package of another module: the version's row, and its bytes opened
