@@ -68,14 +68,14 @@ func TestBindingUniqueIndexesAndVersion(t *testing.T) {
 	assert.ErrorIs(t, err, lifecycle.ErrNotFound)
 }
 
-func TestStageBindingsRoute_DatabaseFailsReadingTheBindings_Answers500WithoutDetail(t *testing.T) {
+func TestStageBindingsRoute_DatabaseDown_Answers503WithoutDetail(t *testing.T) {
 	closed := tenantPool(t, postgres.RoleApp)
 	closed.Close()
 	api := newHTTPAPI(t, lifecyclehttp.Routes(lifecyclehttp.Services{Bindings: svclc.NewBindings(nil, pglc.NewStore(closed), nil, nil)}))
 
 	got := api.do(tenderAdmin(), http.MethodGet, "/api/v1/stage-bindings", nil)
 
-	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	got.refused(t, http.StatusServiceUnavailable, "TENDER_UNAVAILABLE")
 	assert.Empty(t, got.JSON(t)["detail"], "the driver's message is not shown")
 }
 

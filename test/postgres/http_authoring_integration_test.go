@@ -1529,7 +1529,7 @@ func TestAuthoringRoutesAnswerAStoreFailure(t *testing.T) {
 		{http.MethodPut, "/api/v1/drafting-preferences/offer_db", map[string]any{"automation": true}},
 	} {
 		got := api.do(e.preparator, c.method, c.path, c.body)
-		require.Equal(t, http.StatusInternalServerError, got.Status, "%s %s: %s", c.method, c.path, got.Body)
+		require.Equal(t, http.StatusServiceUnavailable, got.Status, "%s %s: %s", c.method, c.path, got.Body)
 		assert.NotContains(t, string(got.Body), "closed pool", "a database failure leaks no detail")
 	}
 }

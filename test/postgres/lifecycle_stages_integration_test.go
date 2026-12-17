@@ -817,7 +817,7 @@ func (s *lifecycleStageReadFails) Stage(ctx context.Context, tenantID, tenderID,
 	return s.broken.Stage(ctx, tenantID, tenderID, stageID)
 }
 
-func TestStageReadRoute_DatabaseFailsReadingTheStage_Answers500WithoutDetail(t *testing.T) {
+func TestStageReadRoute_DatabaseDown_Answers503WithoutDetail(t *testing.T) {
 	e := newLifecycleCancelEnv(t, nil)
 	stage := insertStage(t, e.admin.TenantID, e.tender, "bid_preparation", true)
 	closed := tenantPool(t, postgres.RoleApp)
@@ -826,7 +826,7 @@ func TestStageReadRoute_DatabaseFailsReadingTheStage_Answers500WithoutDetail(t *
 
 	got := e.api.do(e.admin, http.MethodGet, lifecycleStageReadPath(e.tender, stage), nil)
 
-	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	got.refused(t, http.StatusServiceUnavailable, "TENDER_UNAVAILABLE")
 	assert.Empty(t, got.JSON(t)["detail"], "the driver's message is not shown")
 }
 
