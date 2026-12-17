@@ -19,7 +19,7 @@ var Vocabulary = setOf(
 	"KeyInformationExtracted", "KeyInformationVerified", "ReturnableMarked", "AddendumFlagged",
 	"AddendumDecided",
 	// Authoring.
-	"DeliverableMoved", "DeliverableProfileMoved", "ContentSubmitted", "ReviewRecorded", "ReviewForced",
+	"DeliverableMoved", "DeliverableAssigned", "DeliverableProfileMoved", "ContentSubmitted", "ReviewRecorded", "ReviewForced",
 	"CommentAdded", "CommentResolved", "CommentReopened", "GapOpened", "GapMoved", "GapClosed",
 	"ClarificationMoved", "AutomationRunStarted", "OutlineReleased", "AutomationRunEnded",
 	"DepartmentDeclined",
@@ -93,6 +93,7 @@ func setOf(items ...string) map[string]bool {
 
 func init() {
 	RegisterShape("DeliverableMoved", "deliverable_id", "from_state", "to_state", "cause", "section_ids", "reason_hash")
+	RegisterShape("DeliverableAssigned", "deliverable_id", "from_owner_user_id", "to_owner_user_id", "due_at", "cause")
 	RegisterShape("DeliverableProfileMoved", "deliverable_id", "from_profile_version", "to_profile_version", "moves", "reason_hash")
 	RegisterShape("ReviewForced", "deliverable_id", "kind", "from_state", "to_state", "moves", "reason_hash")
 	RegisterShape("CommentAdded", "comment_id", "section_id", "content_version_id", "parent_comment_id", "review_outcome_id", "author_id", "system_authored")

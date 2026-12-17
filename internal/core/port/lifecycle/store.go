@@ -13,6 +13,8 @@ import (
 type Client struct {
 	ID       uuid.UUID
 	Name     string
+	Sector   *string
+	Region   *string
 	Archived bool
 }
 

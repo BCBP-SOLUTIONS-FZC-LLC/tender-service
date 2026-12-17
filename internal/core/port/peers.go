@@ -28,6 +28,11 @@ type DepartmentDirectory interface {
 	Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UUID]string
 }
 
+// Memberships answers whether a person is an active member of one of the departments, from Org & Membership (§16.4).
+type Memberships interface {
+	InAny(ctx context.Context, tenantID, userID uuid.UUID, departments []uuid.UUID) (bool, error)
+}
+
 // Entitlements is a tenant's answer from the Entitlements service (§16.9).
 type Entitlements struct {
 	Version               string

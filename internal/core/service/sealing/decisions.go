@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
-	"strconv"
 	"time"
 
 	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
@@ -195,8 +194,9 @@ type draft struct {
 	risk       *sealing.RiskRef
 	validUntil *time.Time
 	limit      *int
-	// value is what the approval limits compare (§2.12.2), recorded in the inputs.
-	value *sealing.Money
+	// value is the decision's own value (§2.12.2) and compared the same in the base currency, both recorded in the inputs.
+	value    *sealing.Money
+	compared *sealing.Converted
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
 	// deadline and round are a revised offer's new submission deadline and the service start of its new round.
@@ -342,7 +342,7 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		}
 	}
 	dr.value = decisionValue(t, in.Kind, in.PriceTerms, award)
-	slots, provenance, err := s.slots(ctx, id.TenantID, in.Kind, stageType, dr.value, dr.risk)
+	slots, provenance, err := s.slots(ctx, &dr, stageType)
 	if err != nil {
 		return draft{}, err
 	}
@@ -602,11 +602,10 @@ func (s *Decisions) stepHeld(ctx context.Context, id identity.Identity, tenderID
 }
 
 // slots makes the approval slots: the profile's approvers for the kind, narrowed by the Stage type, then one per
-// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs. A value the
-// kind's value limits cannot compare is refused, so no value limit is skipped (§2.12.2).
-func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.DecisionKind, stageType string,
-	value *sealing.Money, risk *sealing.RiskRef,
-) ([]sealing.Slot, []map[string]any, error) {
+// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft
+// takes the value the limits compared.
+func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]sealing.Slot, []map[string]any, error) {
+	tenantID, kind := dr.rec.TenantID, dr.rec.Kind
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -635,18 +634,16 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := uncomparable(settings, kind, value); err != nil {
+	compared, err := comparedValue(settings, kind, dr.value)
+	if err != nil {
 		return nil, nil, err
 	}
-	if err := riskProfileRequired(settings, kind, risk); err != nil {
+	dr.compared = compared
+	if err := riskProfileRequired(settings, kind, dr.risk); err != nil {
 		return nil, nil, err
-	}
-	var amount *string
-	if value != nil {
-		amount = &value.Amount
 	}
 	for i, l := range settings.Limits {
-		if l.DecisionKind != kind || !limitApplies(l, amount, risk) {
+		if l.DecisionKind != kind || !limitApplies(l, compared, dr.risk) {
 			continue
 		}
 		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
@@ -667,24 +664,6 @@ func approvalProvenance(prof profile.Profile, kind sealing.DecisionKind, a profi
 		p["stage_type"] = a.StageType
 	}
 	return p
-}
-
-// limitApplies holds when the decision's value reaches the minimum value or the latest score reaches the minimum risk
-// score. The caller has refused a value the limit cannot compare.
-func limitApplies(l sealing.ApprovalLimit, value *string, risk *sealing.RiskRef) bool {
-	if l.MinValue != nil && value != nil {
-		v, okV := new(big.Rat).SetString(*value)
-		m, okM := new(big.Rat).SetString(*l.MinValue)
-		if okV && okM && v.Cmp(m) >= 0 {
-			return true
-		}
-	}
-	if l.MinRiskScore != nil && risk != nil {
-		if score, err := strconv.ParseFloat(risk.Score, 64); err == nil && score >= *l.MinRiskScore {
-			return true
-		}
-	}
-	return false
 }
 
 func positive(amount string) bool {
@@ -713,6 +692,10 @@ func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr dra
 		if dr.value.Currency != nil {
 			inputs["compared_value_currency"] = *dr.value.Currency
 		}
+	}
+	if dr.compared != nil && dr.compared.Rate != nil {
+		inputs["converted_value"], inputs["converted_value_currency"] = dr.compared.Amount, dr.compared.Currency
+		inputs["exchange_rate"] = *dr.compared.Rate
 	}
 	if dr.risk != nil {
 		inputs["risk_profile_id"], inputs["risk_score"], inputs["rule_version"] = dr.risk.ID, dr.risk.Score, dr.risk.RuleVersion

@@ -140,6 +140,7 @@ ENTITLEMENTS_BASE_URL=$wm/entitlements
 LLM_GENERATION_BASE_URL=$wm/llm-generation
 INGESTION_BASE_URL=$wm/ingestion
 DOMAIN_PROFILE_BASE_URL=$wm/domain-profile
+RENDERER_BASE_URL=$wm/renderer
 AUDIT_LOG_BASE_URL=$wm/audit-log
 COMPANY_RECORDS_BASE_URL=$wm/company-records
 TENDER_REPORTING_BASE_URL=$wm/tender-reporting

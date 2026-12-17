@@ -28,6 +28,14 @@ func TestNativeWrapperCarriesTheFileAsAnAttachment(t *testing.T) {
 	assert.Contains(t, string(pdf), "native file bytes", "the bytes of the file are inside")
 }
 
+func TestNativeWrapperTakesAnyFileName(t *testing.T) {
+	for _, name := range []string{"جدول الكميات.xlsx", "合同 \U0001F600.docx", "line\x0bbreak.pdf"} {
+		pdf, err := NativeWrapper(name, "ab12", []byte("native file bytes"))
+		require.NoError(t, err, name)
+		assert.Contains(t, string(pdf), "native file bytes")
+	}
+}
+
 func TestCitedByListsEachDocumentVersionOnce(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	got := citedBy(map[uuid.UUID]authoring.ContentVersion{

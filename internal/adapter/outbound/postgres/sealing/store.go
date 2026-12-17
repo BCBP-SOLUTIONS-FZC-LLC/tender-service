@@ -179,7 +179,7 @@ func artifact(r sqlcgen.Artifact) sealing.Artifact {
 		SealedObjectKey: pg.FromText(r.SealedObjectKey), SealedHash: pg.FromText(r.SealedHash), EmbeddedFileHash: pg.FromText(r.EmbeddedFileHash),
 		ApproverID: pg.FromUUID(r.ApproverSubjectID), ApproverDepartmentID: pg.FromUUID(r.ApproverDepartmentID),
 		SignatureImageHash: pg.FromText(r.SignatureImageHash), AuthTime: pg.FromTimestamp(r.AuthTime), SealingKeyVersion: fromInt4(r.SealingKeyVersion),
-		SealedAt: pg.FromTimestamp(r.SealedAt), Protected: pg.FromText(r.Protected),
+		SealedAt: pg.FromTimestamp(r.SealedAt), Protected: pg.FromText(r.Protected), TwoPersonRuleWaiverID: pg.FromUUID(r.TwoPersonRuleWaiverID),
 	}
 	if r.SealingKeyVersion.Valid {
 		profile := r.TsaProfile

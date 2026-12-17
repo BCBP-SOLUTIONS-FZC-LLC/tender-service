@@ -40,6 +40,7 @@ func apiEnv() map[string]string {
 		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
 		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
 		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
+		"RENDERER_BASE_URL":              "http://tender-renderer:3000",
 		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
 	}
 	for name, classes := range peerTimeouts {
@@ -194,7 +195,7 @@ func TestLoadRefusals(t *testing.T) {
 		"bad duration":        {map[string]string{"REQUEST_DEADLINE": "soon"}, "REQUEST_DEADLINE"},
 		"negative duration":   {map[string]string{"CACHE_TIMEOUT": "-1s"}, "CACHE_TIMEOUT"},
 		"bad integer":         {map[string]string{"DB_MAX_CONNS": "many"}, "DB_MAX_CONNS"},
-		"negative integer":    {map[string]string{"TX_RETRY_ATTEMPTS": "-1"}, "TX_RETRY_ATTEMPTS"},
+		"negative integer":    {map[string]string{"OUTBOX_MAX_ATTEMPTS": "-1"}, "OUTBOX_MAX_ATTEMPTS"},
 		"bad bool":            {map[string]string{"RESTORE_HOLD": "maybe"}, "RESTORE_HOLD"},
 		"bad float":           {map[string]string{"ENGINE_RETRY_JITTER": "x"}, "ENGINE_RETRY_JITTER"},
 		"ratio above one":     {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "2"}, "OTEL_TRACES_SAMPLER_ARG"},
@@ -203,7 +204,6 @@ func TestLoadRefusals(t *testing.T) {
 		"pool beyond a pool":  {map[string]string{"DB_MAX_CONNS": "4294967297"}, "DB_MAX_CONNS (from 1 to 2147483647)"},
 		"bad port":            {map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT"},
 		"grace too short":     {map[string]string{"SHUTDOWN_GRACE": "5s"}, "SHUTDOWN_GRACE"},
-		"retry inverted":      {map[string]string{"TX_RETRY_MIN": "1s", "TX_RETRY_MAX": "10ms"}, "TX_RETRY_MIN"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -222,13 +222,13 @@ func TestLoadRefusals(t *testing.T) {
 func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
 	zeros := map[string]string{
 		"DB_MAX_CONNS": "0", "LOOP_DB_MAX_CONNS": "0", "SYSTEM_DB_MAX_CONNS": "0", "INBOX_DB_MAX_CONNS": "0",
-		"TX_RETRY_ATTEMPTS": "0", "OUTBOX_MAX_ATTEMPTS": "0", "INBOX_MAX_RECEIVE_COUNT": "0",
+		"OUTBOX_MAX_ATTEMPTS": "0", "INBOX_MAX_RECEIVE_COUNT": "0",
 		"STAGE_RETRY_BATCH": "0", "ENCRYPTION_BATCH": "0", "EXTRACTION_BATCH": "0",
 		"REQUEST_DEADLINE": "0s", "SEALING_REQUEST_DEADLINE": "0s",
 		"PG_STATEMENT_TIMEOUT": "0s", "RECONCILER_STATEMENT_TIMEOUT": "0s", "PG_LOCK_TIMEOUT": "0s",
 		"CACHE_TIMEOUT": "0s", "INBOX_VISIBILITY_TIMEOUT": "0s", "OUTBOX_POLL_INTERVAL": "0s",
 		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
-		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s",
+		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s", "RENDER_CONVERSION_TIMEOUT": "0s",
 		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
 		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
 		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
@@ -386,6 +386,21 @@ func TestConverterBaseURLIsRequiredByTheReconcilerFromPhase2(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "http://tender-converter:3000", cfg.Rules.ConverterBaseURL)
+}
+
+func TestRendererBaseURLIsRequiredByTheProgramsThatRender(t *testing.T) {
+	for _, w := range []Workload{API, Reconciler} {
+		env := apiEnv()
+		delete(env, "RENDERER_BASE_URL")
+		_, err := Load(w, MapSource(env))
+		require.ErrorContains(t, err, "RENDERER_BASE_URL")
+	}
+
+	cfg, err := Load(API, MapSource(apiEnv()))
+
+	require.NoError(t, err)
+	assert.Equal(t, "http://tender-renderer:3000", cfg.Rules.RendererBaseURL)
+	assert.Equal(t, 6*time.Second, cfg.Rules.RenderConversionTimeout)
 }
 
 func TestReconcilerWarnsWithoutPushgateway(t *testing.T) {

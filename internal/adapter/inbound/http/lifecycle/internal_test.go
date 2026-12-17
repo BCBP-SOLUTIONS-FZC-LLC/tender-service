@@ -325,12 +325,13 @@ func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
 		{"deliverable", func(st exportStores) {
 			st.authoring.EXPECT().ExportDeliverables(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportDeliverable{{
 				ID: id, TenderID: tender, StageID: dept, Key: "offer", OwningDepartmentID: dept, State: "in_review",
-				RecordVersion: 4, OccurredAt: at, ChainSeq: 7,
+				OwnerUserID: &client, DueAt: &at, RecordVersion: 4, OccurredAt: at, ChainSeq: 7,
 			}}, nil)
 		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","deliverable_id":"01000000-0000-0000-0000-000000000000",
 			"stage_id":"03000000-0000-0000-0000-000000000000","package_id":null,"deliverable_key":"offer",
 			"owning_department_id":"03000000-0000-0000-0000-000000000000","contributing_department_ids":[],"state":"in_review",
-			"prepare_node_key":null,"review_node_key":null,"approve_node_key":null,"record_version":4,
+			"prepare_node_key":null,"review_node_key":null,"approve_node_key":null,
+			"owner_user_id":"04000000-0000-0000-0000-000000000000","due_at":"2026-12-01T09:30:00Z","record_version":4,
 			"chain_seq":7,"occurred_at":"2026-12-01T09:30:00Z"}`},
 		{"section", func(st exportStores) {
 			st.authoring.EXPECT().ExportSections(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportSection{{
@@ -351,12 +352,13 @@ func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
 			amount, cur, awarded := "5000.25", "AED", "90000.00"
 			st.commercial.EXPECT().ExportOutcomes(gomock.Any(), gomock.Any(), nil, 501).Return([]commercial.Outcome{{
 				ID: id, TenderID: tender, ChainSeq: 8, FinalState: "won", ClosedOn: "2026-12-01", AwardedValue: &awarded, Currency: &cur,
-				BidCostAmount: &amount, BidCostCurrency: &cur, RecordVersion: 2, OccurredAt: at,
+				BidCostAmount: &amount, BidCostCurrency: &cur, BidCostByCategory: json.RawMessage(`{"travel":"5000.25"}`), RecordVersion: 2, OccurredAt: at,
 			}}, nil)
 		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","outcome_id":"01000000-0000-0000-0000-000000000000",
 			"client_id":null,"sector":null,"region":null,"final_state":"won","submitted_at":null,"closed_on":"2026-12-01",
 			"reason_category":null,"estimated_value":null,"awarded_value":"90000.00","currency":"AED","bid_cost_hours":null,
-			"bid_cost_amount":"5000.25","bid_cost_currency":"AED","competitors":[],"restricted":false,"record_version":2,
+			"bid_cost_amount":"5000.25","bid_cost_currency":"AED","bid_cost_by_category":{"travel":"5000.25"},"withdrawn_by":null,
+			"competitors":[],"restricted":false,"record_version":2,
 			"chain_seq":8,"occurred_at":"2026-12-01T09:30:00Z"}`},
 	}
 	for _, tt := range tests {

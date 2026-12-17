@@ -5,6 +5,7 @@ package peer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,8 @@ type Call struct {
 	// KeepErrorBody keeps the body of a refusal in StatusError.Body, for a classifier that reads the engine's own
 	// error text, as the transit engine's has no error code.
 	KeepErrorBody bool
+	// MaxBytes bounds a []byte answer in place of maxBody.
+	MaxBytes int64
 }
 
 // Raw is a request body sent as is, with its media type. A Response of type *[]byte reads the answer as is.
@@ -216,7 +219,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		return nil
 	}
 	if out, ok := call.Response.(*[]byte); ok {
-		b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		b, err := io.ReadAll(io.LimitReader(resp.Body, cmp.Or(call.MaxBytes, maxBody)))
 		if err != nil {
 			return fmt.Errorf("%w: %s: read answer: %w", ErrUnavailable, c.name, err)
 		}

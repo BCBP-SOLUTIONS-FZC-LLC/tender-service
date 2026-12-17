@@ -82,6 +82,16 @@ func (s *Store) ReplacePositions(ctx context.Context, tenantID uuid.UUID, record
 	})
 }
 
+func (s *Store) ReplaceRates(ctx context.Context, tenantID uuid.UUID, recordVersion int64, rates []commercial.ExchangeRate) (commercial.Settings, error) {
+	raw, err := json.Marshal(commercial.OrEmpty(rates))
+	if err != nil {
+		return commercial.Settings{}, err
+	}
+	return s.read(ctx, func(q *sqlcgen.Queries) (sqlcgen.TenantSetting, error) {
+		return q.ReplaceExchangeRates(ctx, sqlcgen.ReplaceExchangeRatesParams{TenantID: tenantID, RecordVersion: recordVersion, ExchangeRates: raw})
+	})
+}
+
 func (s *Store) OpenWaiver(ctx context.Context, w commercial.Waiver) error {
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
 		return q.InsertTwoPersonRuleWaiver(ctx, sqlcgen.InsertTwoPersonRuleWaiverParams{
@@ -144,6 +154,9 @@ func settings(r sqlcgen.TenantSetting) (commercial.Settings, error) {
 		out.DeadlineWarningDays = append(out.DeadlineWarningDays, int(d))
 	}
 	if err := json.Unmarshal(r.ApprovalLimits, &out.ApprovalLimits); err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(r.ExchangeRates, &out.ExchangeRates); err != nil {
 		return out, err
 	}
 	if err := json.Unmarshal(r.BidCostCategories, &out.BidCostCategories); err != nil {

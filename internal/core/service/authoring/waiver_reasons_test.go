@@ -53,6 +53,19 @@ func TestWithWaiverReasonsDecryptsAPageInOneBatch(t *testing.T) {
 	assert.Nil(t, outcomes[0].TwoPersonRuleOffReason, "the page that was read is not changed")
 }
 
+func TestWaiverReasonsAnswersEachReasonByItsWaiver(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, crypto := authoringmocks.NewMockReadStore(ctrl), mocks.NewMockEncrypter(ctrl)
+	tenant, waiver := uuid.New(), uuid.New()
+	store.EXPECT().Waivers(gomock.Any(), tenant, []uuid.UUID{waiver}).Return([]portauth.Waiver{{ID: waiver, Protected: waiverReasonTokenA}}, nil)
+	crypto.EXPECT().Decrypt(gomock.Any(), tenant, gomock.Len(1)).Return([][]byte{[]byte(`{"reason":"one estimator on site"}`)}, nil)
+
+	got, err := New(Deps{Reads: store, Crypto: crypto}).WaiverReasons(context.Background(), tenant, []uuid.UUID{waiver})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]*string{waiver: new("one estimator on site")}, got)
+}
+
 func TestWithWaiverReasonsLeavesAnErasedReasonOut(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	store, crypto := authoringmocks.NewMockReadStore(ctrl), mocks.NewMockEncrypter(ctrl)

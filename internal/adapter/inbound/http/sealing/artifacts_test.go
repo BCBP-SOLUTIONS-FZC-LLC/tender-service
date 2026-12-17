@@ -167,6 +167,7 @@ func TestArtifactJSON_SealedArtifact_CarriesEverySealField(t *testing.T) {
 		ID: uuid.New(), DeliverableID: uuid.New(), State: sealing.ArtifactSealed, RenderingTemplate: sealing.TemplatePlain,
 		SealedHash: &sealedHash, EmbeddedFileHash: &embedded, ApproverID: &approver, ApproverDepartmentID: &department,
 		SignatureImageHash: &signature, AuthTime: &authTime, SealingKeyVersion: &keyVersion, SealedAt: &sealedAt,
+		TwoPersonRuleOffReason: new("one estimator on site"),
 	}
 	raw, err := json.Marshal(artifactJSON(tender, a))
 	require.NoError(t, err)
@@ -182,6 +183,15 @@ func TestArtifactJSON_SealedArtifact_CarriesEverySealField(t *testing.T) {
 	assert.Equal(t, "2026-03-01T09:30:00Z", got["auth_time"])
 	assert.EqualValues(t, keyVersion, got["sealing_key_version"])
 	assert.Equal(t, "2026-03-01T09:31:00Z", got["sealed_at"])
+	assert.Equal(t, "one estimator on site", got["two_person_rule_off_reason"])
+	assert.NotContains(t, artifactJSON(tender, sealing.Artifact{State: sealing.ArtifactSealed}), "two_person_rule_off_reason")
+}
+
+func TestApprovalJSON_TwoPersonRuleOff_ShowsTheReason(t *testing.T) {
+	a := sealing.Artifact{ID: uuid.New(), State: sealing.ArtifactSealed}
+	assert.NotContains(t, approvalJSON(svcseal.Approved{Artifact: a}), "two_person_rule_off_reason")
+	a.TwoPersonRuleOffReason = new("one estimator on site")
+	assert.Equal(t, "one estimator on site", approvalJSON(svcseal.Approved{Artifact: a})["two_person_rule_off_reason"])
 }
 
 func TestArtifactJSON_ArtifactByState_SetsTheDownloadUrlOnlyWhenLive(t *testing.T) {

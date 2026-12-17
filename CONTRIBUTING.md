@@ -54,7 +54,7 @@ Error codes come from LLD Appendix A. A new code is added to the LLD first, then
 
 ### A migration or a query
 
-1. Add the next numbered pair `NNNNNN_<name>.up.sql` and `.down.sql` to `db/migrations/`. A migration already on `main` is never edited.
+1. Until the first deployment, change `000001_initial.up.sql` and its `.down.sql` in `db/migrations/`, and recreate the local database (`docker compose down -v`). From the first deployment on, add the next numbered pair `NNNNNN_<name>.up.sql` and `.down.sql`; a migration already on `main` is then never edited.
 2. A tenant-scoped table enables and forces row-level security on `app.tenant_id` (LLD §3.2).
 3. Put queries in `db/queries/<module>/` and run `make sqlc`. Commit the regenerated `sqlcgen` package.
 4. Add a test in `test/postgres` for the policy, trigger or query.

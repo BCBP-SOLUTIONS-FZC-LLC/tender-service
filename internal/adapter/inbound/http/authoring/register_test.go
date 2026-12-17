@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,10 +9,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 )
 
 func TestRegisterCreate_InvalidFields_AnswersValidationFailedNamingEachField(t *testing.T) {
@@ -144,6 +155,31 @@ func TestRegisterRound_AboveInt32_AnswersValidationFailedNamingRound(t *testing.
 	}
 }
 
+func TestRegisterExportRouteAnswersTheSpreadsheet(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockStore(ctrl)
+	tenant, tender := uuid.New(), uuid.New()
+	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+	store.EXPECT().Clarifications(gomock.Any(), tenant, tender, gomock.Any()).Return(nil, nil)
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Authoring: svcauth.New(svcauth.Deps{Store: store, Tenders: tenders})}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders/"+tender.String()+"/clarifications/export?round=2", nil)
+	req.Header.Set("x-tenant-id", tenant.String())
+	req.Header.Set("x-user-id", uuid.NewString())
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", w.Header().Get("Content-Type"))
+	assert.Equal(t, `attachment; filename="clarification-register-round-2.xlsx"`, w.Header().Get("Content-Disposition"))
+	assert.Equal(t, "PK", w.Body.String()[:2], "the body is a zip archive")
+}
+
 func TestRegisterRouteRefusals(t *testing.T) {
 	gaps := "/tenders/{tender_id}/gaps"
 	list := "/tenders/{tender_id}/clarifications"
@@ -160,7 +196,11 @@ func TestRegisterRouteRefusals(t *testing.T) {
 		family(http.MethodPost, item+"/follow-up", true, true),
 		family(http.MethodPost, item+"/issue", true, true),
 		family(http.MethodPost, item+"/response", true, false),
+		family(http.MethodGet, list+"/export", false, false),
 		[]refusal{
+			invalid("an export for a Package that is no id", http.MethodGet, list+"/export", "?package_id=x", "", "package_id"),
+			invalid("an export for a vendor that is no id", http.MethodGet, list+"/export", "?vendor_id=x", "", "vendor_id"),
+			invalid("an export of round 0", http.MethodGet, list+"/export", "?round=0", "", "round"),
 			// The Idempotency-Key is optional on these three (LLD §5.2.3.5.2, §5.2.3.6.7, §5.2.3.6.8): a request without
 			// one reaches the body checks.
 			invalid("a gap resolution without a key or a record version", http.MethodPost, gaps+"/{gap_id}/resolution", "", `{"action":"reopen"}`, "record_version"),

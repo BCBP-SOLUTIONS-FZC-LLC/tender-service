@@ -88,7 +88,7 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	got, err := svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
 	require.NoError(t, err)
 	assert.True(t, got.IsCompiledOffer)
-	assert.True(t, got.PriceDecisionRequired, "the estimated value reaches the price limit (§7.4.12 step 3)")
+	assert.True(t, got.PriceDecisionRequired, "the tenant has a price limit (§7.4.12 step 3)")
 	assert.Nil(t, got.PriceDecisionID)
 	require.Len(t, got.OutstandingReturnables, 1, "only a required returnable still outstanding is listed (§7.4.12 step 6)")
 	assert.Equal(t, svcseal.Returnable{Key: "bid_bond", Name: "bid_bond", Mark: documents.ReturnableOutstanding}, got.OutstandingReturnables[0])
@@ -110,13 +110,13 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	require.NoError(t, err)
 	got, err = svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
 	require.NoError(t, err)
-	assert.False(t, got.PriceDecisionRequired, "the check reads the value at the moment of the call (§7.4.12 step 9)")
+	assert.True(t, got.PriceDecisionRequired, "a low estimate says nothing about the final price (§2.12.4 step 3)")
 
-	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value_currency = 'USD' WHERE id = $1`, e.tender)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tenant_settings SET approval_limits = '[]' WHERE tenant_id = $1`, e.id.TenantID)
 	require.NoError(t, err)
 	got, err = svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
 	require.NoError(t, err)
-	assert.True(t, got.PriceDecisionRequired, "an estimate in another currency cannot be compared, so the limit applies (§2.12.4 step 4)")
+	assert.False(t, got.PriceDecisionRequired, "the check reads the limits at the moment of the call (§7.4.12 step 9)")
 }
 
 func TestApprovalChecksListAnAddendumUntilItIsAcknowledged(t *testing.T) {

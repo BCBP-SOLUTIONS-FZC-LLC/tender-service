@@ -37,10 +37,10 @@ func TestPlainRefusesACharacterTheFontCannotShow(t *testing.T) {
 		src    portauth.RenderSource
 		detail []string
 	}{
-		{"Arabic text in a Section", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{
-			{Title: "Scope", Text: "Bridge works."}, {Title: "Terms", Text: "Payment عقد within 30 days"}}}, []string{"Terms", "U+0639"}},
-		{"Arabic in a Section title", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "نطاق", Text: "Bridge works."}}}, []string{"U+0646"}},
-		{"Arabic in the Deliverable title", portauth.RenderSource{Title: "عرض", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Bridge works."}}}, []string{"Deliverable title", "U+0639"}},
+		{"Chinese text in a Section", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{
+			{Title: "Scope", Text: "Bridge works."}, {Title: "Terms", Text: "Payment 合同 within 30 days"}}}, []string{"Terms", "U+5408"}},
+		{"Chinese in a Section title", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "合同", Text: "Bridge works."}}}, []string{"U+5408"}},
+		{"Chinese in the Deliverable title", portauth.RenderSource{Title: "合同", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Bridge works."}}}, []string{"Deliverable title", "U+5408"}},
 		{"a character outside the basic plane", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Done \U0001F600"}}}, []string{"Scope", "U+1F600"}},
 		{"a control character", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "line\x0bbreak"}}}, []string{"Scope", "U+000B"}},
 	}
@@ -60,12 +60,19 @@ func TestPlainRefusesACharacterTheFontCannotShow(t *testing.T) {
 }
 
 func TestPlainNamesTheFirstUnsupportedCharacterOnly(t *testing.T) {
-	_, err := svcseal.Plain(portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "ok عقد then \U0001F600"}}})
+	_, err := svcseal.Plain(portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "ok 合同 then \U0001F600"}}})
 
 	e, ok := errcode.As(err)
 	require.True(t, ok)
-	assert.Contains(t, e.Detail, "U+0639")
+	assert.Contains(t, e.Detail, "U+5408")
 	assert.NotContains(t, e.Detail, "U+1F600")
+}
+
+func TestPlainRendersArabicAndMixedText(t *testing.T) {
+	pdf, err := svcseal.Plain(portauth.RenderSource{Title: "العرض الفني", Sections: []portauth.RenderSection{
+		{Title: "Terms / الشروط", Text: "Payment to شركة البناء within 30 days.\nيدفع المبلغ 1,250 درهم خلال 30 يوماً."}}})
+	require.NoError(t, err)
+	assert.True(t, bytes.HasPrefix(pdf, []byte("%PDF-")))
 }
 
 func TestPlainShowsEveryLatinCodePageCharacter(t *testing.T) {
@@ -77,7 +84,7 @@ func TestPlainShowsEveryLatinCodePageCharacter(t *testing.T) {
 
 func TestRenderOfTextTheFontCannotShowStoresNothing(t *testing.T) {
 	r := newArtifactRig(t) // no expectation on the store, the objects, the encrypter or the evidence log: calling any fails the test
-	src := portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Terms", Text: "عقد"}}, Versions: []uuid.UUID{uuid.New()}}
+	src := portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Terms", Text: "合同"}}, Versions: []uuid.UUID{uuid.New()}}
 
 	_, err := r.svc.Render(context.Background(), r.tenant, uuid.New(), src)
 
@@ -85,7 +92,7 @@ func TestRenderOfTextTheFontCannotShowStoresNothing(t *testing.T) {
 	require.True(t, ok, "want a coded error, got %v", err)
 	assert.Equal(t, errcode.ArtifactCharacterUnsupported, e.Code, "the render refuses with its own code, not RENDER_UNAVAILABLE")
 	assert.Contains(t, e.Detail, "Terms")
-	assert.Contains(t, e.Detail, "U+0639")
+	assert.Contains(t, e.Detail, "U+5408")
 }
 
 type artifactRig struct {

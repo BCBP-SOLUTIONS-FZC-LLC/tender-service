@@ -48,6 +48,7 @@ func (h *registerHandlers) routes() []web.Route {
 		{Method: http.MethodPost, Path: g + "/:gap_id/resolution", Phase: 1, Handlers: []gin.HandlerFunc{h.resolve}},
 		{Method: http.MethodGet, Path: c, Phase: 1, Handlers: []gin.HandlerFunc{h.items}},
 		{Method: http.MethodPost, Path: c, Phase: 1, Handlers: []gin.HandlerFunc{h.create}},
+		{Method: http.MethodGet, Path: c + "/export", Phase: 1, Handlers: []gin.HandlerFunc{h.export}},
 		{Method: http.MethodGet, Path: item, Phase: 1, Handlers: []gin.HandlerFunc{h.item}},
 		{Method: http.MethodPatch, Path: item, Phase: 1, Handlers: []gin.HandlerFunc{h.patch}},
 		{Method: http.MethodDelete, Path: item, Phase: 1, Handlers: []gin.HandlerFunc{h.discard}},
@@ -178,6 +179,41 @@ func gapJSON(v svcauth.GapView) gin.H {
 	}
 }
 
+func queryRound(c *gin.Context, bad *[]*errcode.FieldError) *int {
+	raw, given := c.GetQuery("round")
+	if !given {
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > math.MaxInt32 {
+		*bad = append(*bad, &errcode.FieldError{Field: "round", Message: roundMessage})
+		return nil
+	}
+	return &n
+}
+
+func (h *registerHandlers) export(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id")
+	if !ok {
+		return
+	}
+	var bad []*errcode.FieldError
+	in := svcauth.RegisterExport{
+		PackageID: web.QueryUUID(c, "package_id", &bad), VendorID: web.QueryUUID(c, "vendor_id", &bad), Round: queryRound(c, &bad),
+	}
+	if err := web.Fields(bad...); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	file, err := h.svc.ExportRegister(c.Request.Context(), web.Caller(c), ids[0], in)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+file.Name+`"`)
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", file.Body)
+}
+
 func (h *registerHandlers) items(c *gin.Context) {
 	ids, ok := pathIDs(c, "tender_id")
 	if !ok {
@@ -192,13 +228,7 @@ func (h *registerHandlers) items(c *gin.Context) {
 		st := authoring.ClarificationState(*s)
 		f.State = &st
 	}
-	if raw, given := c.GetQuery("round"); given {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > math.MaxInt32 {
-			bad = append(bad, &errcode.FieldError{Field: "round", Message: roundMessage})
-		}
-		f.Round = &n
-	}
+	f.Round = queryRound(c, &bad)
 	if b := queryBool(c, "open_only", &bad); b != nil {
 		f.OpenOnly = *b
 	}

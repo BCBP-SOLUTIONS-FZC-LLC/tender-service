@@ -11,7 +11,7 @@ The Tender Service is one Go module with four binaries. Its design is the Tender
 | `cmd/reconciler` | One CronJob per job | Runs one named job and exits. The job list and phases are in `cmd/reconciler/main.go`; the phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging` |
 | `cmd/migrate` | The pre-upgrade Job | Applies the events library's outbox and inbox migrations, then the service migrations |
 
-The chart adds one more workload, the converter: a Gotenberg Deployment and Service (`tender-converter`) that converts a file to PDF or PDF/A for the `packaging` job. A NetworkPolicy admits only that job's pods and allows no egress. It is not a binary of this module, and the packaging job finds it through `CONVERTER_BASE_URL`.
+The chart adds two more workloads from one Gotenberg image, kept apart because the converter opens uploaded files and the renderer makes the documents people approve (LLD §12.11 rules 11 and 12). The renderer (`tender-renderer`) converts a Deliverable filled into the company's Word template for the API and the `authoring_runs` job, which find it through `RENDERER_BASE_URL`. The converter is a Gotenberg Deployment and Service (`tender-converter`) that converts a file to PDF or PDF/A for the `packaging` job. A NetworkPolicy admits only that job's pods and allows no egress. It is not a binary of this module, and the packaging job finds it through `CONVERTER_BASE_URL`.
 
 ## Modules
 
@@ -56,7 +56,7 @@ Their boundaries:
 
 `config.DeployedPhase` is the release phase this build serves: 2. A build serves the routes, jobs, inbound queues, peers and callers of its phase and earlier phases.
 
-The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims), `000006` (tenant export parts), `000007` (seal version and timestamp profile), `000008` (bid cost category keys: the category becomes text and the tenant settings hold the tenant's own list) `000009` (the response guard lets a replay settle a failed outside answer) and `000010` (a filled approval slot never changes) add columns, functions, indexes, a key check and a trigger function, and change one column type (`000008`), but no table. Each phase decides which of the following run:
+The migrations create all 49 tables in every phase: `000001_initial` is the only migration until the first deployment, and holds the tables of LLD §1.3 with their triggers, roles and claim functions. Each phase decides which of the following run:
 
 - routes, each of which names its phase in its module's route list (`internal/adapter/inbound/http/<module>/routes.go`);
 - reconciler jobs;

@@ -346,6 +346,86 @@ func TestTenantSettingsBaseCurrency(t *testing.T) {
 	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a code that is not three upper-case letters (§5.2.6.7.2)")
 }
 
+func TestExchangeRatesReplacement(t *testing.T) {
+	e := newSettingsEnv(t)
+	list := []commercial.ExchangeRate{
+		{Currency: "INR", Rate: "0.0441", AsOf: "2026-12-01", Source: "Finance, monthly table"},
+		{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-01", Source: "Finance, monthly table"},
+	}
+	_, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 1, list)
+	codeIs(t, "EXCHANGE_RATE_INVALID", err, "no base currency to convert into (§7.6.14 step 19)")
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+
+	got, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 2, list)
+	require.NoError(t, err)
+	assert.Equal(t, list, got.ExchangeRates)
+	read, err := e.svc.Rates(e.ctx, e.tenderAdmin)
+	require.NoError(t, err, "a Tender Admin reads the rates")
+	assert.Equal(t, list, read.ExchangeRates)
+	same, err := e.svc.PutRates(e.ctx, e.owner, 3, list)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, same.RecordVersion, "a list equal to the stored one changes nothing")
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Contracts approver": e.approver} {
+		_, err = e.svc.PutRates(e.ctx, id, 3, nil)
+		codeIs(t, "ROLE_INSUFFICIENT", err, name+" sets no rate")
+	}
+	_, err = e.svc.Rates(e.ctx, e.reviewer)
+	codeIs(t, "ROLE_INSUFFICIENT", err, "a Contracts member reads no rate")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 2, nil)
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a stale version")
+
+	kept, err := e.svc.Update(e.ctx, e.tenantAdmin, 3, commercial.SettingsPatch{BaseCurrency: new("AED"), WonReviewDays: new(45)})
+	require.NoError(t, err)
+	assert.Equal(t, list, kept.ExchangeRates, "the same base currency keeps the rates")
+	emptied, err := e.svc.Update(e.ctx, e.tenantAdmin, 4, commercial.SettingsPatch{BaseCurrency: new("SAR")})
+	require.NoError(t, err)
+	assert.Empty(t, emptied.ExchangeRates, "rates into the old base currency are gone")
+	var changed []any
+	for _, c := range e.changes(t) {
+		changed = append(changed, c["setting"])
+	}
+	assert.ElementsMatch(t, []any{"base_currency", "exchange_rates", "won_review_days", "base_currency", "exchange_rates"}, changed)
+}
+
+func TestExchangeRatesStayInTheirTenant(t *testing.T) {
+	a, b := newSettingsEnv(t), newSettingsEnv(t)
+	ratesOf := func(rate string) []commercial.ExchangeRate {
+		return []commercial.ExchangeRate{{Currency: "USD", Rate: rate, AsOf: "2026-12-01", Source: "Finance"}}
+	}
+	for _, e := range []*settingsEnv{a, b} {
+		_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+		require.NoError(t, err)
+	}
+	_, err := a.svc.PutRates(a.ctx, a.tenantAdmin, 2, ratesOf("3.6725"))
+	require.NoError(t, err)
+
+	other, err := b.svc.Rates(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, other.ExchangeRates, "another tenant's rates are not read")
+	_, err = b.svc.PutRates(b.ctx, b.tenantAdmin, 2, ratesOf("3.7000"))
+	require.NoError(t, err)
+	own, err := a.svc.Rates(a.ctx, a.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, ratesOf("3.6725"), own.ExchangeRates, "another tenant's write changes nothing here")
+}
+
+func TestExchangeRatesReplacementAnswersStoredRatesThatDoNotDecode(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`UPDATE tenant_settings SET exchange_rates = '{"USD": 3}' WHERE tenant_id = $1 RETURNING record_version`, e.tenant).Scan(&version))
+
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, version, nil)
+
+	var decode *json.UnmarshalTypeError
+	require.ErrorAs(t, err, &decode)
+	_, coded := errcode.As(err)
+	assert.False(t, coded, "the caller reads a plain internal error")
+}
+
 func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
 	e := newSettingsEnv(t)
 	_, err := e.svc.Get(e.ctx, e.tenantAdmin)

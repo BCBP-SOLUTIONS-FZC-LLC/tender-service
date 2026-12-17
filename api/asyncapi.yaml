@@ -2264,6 +2264,22 @@ components:
           - owner
           - consultant
           description: The kind of record.
+        sector:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's sector. Null when the client has none. A Tender that names no sector
+            takes it.
+        region:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's region. Null when the client has none. A Tender that names no region
+            takes it.
         packaging_rules:
           type:
           - object
@@ -3699,6 +3715,18 @@ components:
           - string
           - 'null'
           description: Null when the skeleton omits the approval tier.
+        owner_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The person responsible for the whole document. Null when nobody is named.
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the document is due. Null when no date is set.
         record_version:
           type: integer
           format: int64
@@ -4757,6 +4785,20 @@ components:
           type: string
           pattern: ^[A-Z]{3}$
           description: ISO 4217 currency of `bid_cost_amount`.
+        bid_cost_by_category:
+          type: object
+          maxProperties: 27
+          additionalProperties:
+            type: string
+            pattern: ^[0-9]{1,16}(\.[0-9]{1,2})?$
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Omitted when none was set.
+        withdrawn_by:
+          type: string
+          enum:
+          - company
+          - counterparty
+          description: The party that withdrew. Present only when `final_state` is withdrawn.
         competitors:
           type: array
           maxItems: 50

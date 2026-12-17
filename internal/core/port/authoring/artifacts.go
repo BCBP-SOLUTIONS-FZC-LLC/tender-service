@@ -19,6 +19,11 @@ type RenderSection struct {
 // RenderSource is what an artifact is rendered from: the Sections' current texts, or the file version of a
 // native-file Deliverable, and the content versions it names as its sources.
 type RenderSource struct {
+	TenderID uuid.UUID
+	// DeliverableKey and ProfileVersion choose the company's template (§2.9.5).
+	DeliverableKey string
+	ProfileVersion string
+
 	Title    string
 	Sections []RenderSection
 	File     *authoring.ContentVersion

@@ -7,6 +7,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/rendering"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
@@ -128,7 +129,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Limiter: ratelimit.New(counter).WithMetrics(m), PerMinute: cfg.Limits.ExportDownloadPerExport,
 		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow, Writes: writes,
 	})
-	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
+	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log).WithTemplates(rendering.Templates(cfg, pool, cache, m))
 	stages.WithArtifacts(artifacts)
 	authoring := authoringhttp.Services{
 		Reads: svcauth.NewReads(svcauth.ReadsDeps{
@@ -137,7 +138,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		}),
 		Authoring: svcauth.New(svcauth.Deps{
 			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,
-			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
+			Memberships: departments, Directory: departments, Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
 			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
 			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
 			Keys: docs.Keys, Terms: docs.Keys, Metrics: m, Log: logger, Promotions: authStore,

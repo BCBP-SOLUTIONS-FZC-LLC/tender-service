@@ -180,11 +180,19 @@ func (h *artifactHandlers) approve(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
+	c.JSON(http.StatusOK, approvalJSON(got))
+}
+
+func approvalJSON(got svcseal.Approved) gin.H {
 	a := got.Artifact
-	c.JSON(http.StatusOK, gin.H{
+	out := gin.H{
 		"artifact_id": a.ID, "state": a.State, "sealed_hash": a.SealedHash, "sealed_at": web.Time(a.SealedAt), "auth_time": web.Time(a.AuthTime),
 		"checks": checksJSON(got.Checks),
-	})
+	}
+	if a.TwoPersonRuleOffReason != nil {
+		out["two_person_rule_off_reason"] = *a.TwoPersonRuleOffReason
+	}
+	return out
 }
 
 func (h *artifactHandlers) checks(c *gin.Context) {
@@ -240,6 +248,9 @@ func artifactJSON(tenderID uuid.UUID, a sealing.Artifact) gin.H {
 	}
 	if a.Live() {
 		out["download_url"] = contentPath(tenderID, a.ID)
+	}
+	if a.TwoPersonRuleOffReason != nil {
+		out["two_person_rule_off_reason"] = *a.TwoPersonRuleOffReason
 	}
 	return out
 }

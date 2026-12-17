@@ -78,6 +78,20 @@
         "null"
       ]
     },
+    "owner_user_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "due_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "record_version": {
       "type": "integer",
       "format": "int64"

@@ -78,6 +78,78 @@ func (r *artDownloadRig) content() (svcseal.Content, error) {
 	return r.svc.Content(context.Background(), r.id, r.tender, r.artifact.ID)
 }
 
+type artReadRig struct {
+	svc     *svcseal.ArtifactService
+	store   *sealingmocks.MockArtifactStore
+	handoff *authoringmocks.MockApprovalHandoff
+	id      identity.Identity
+	tender  uuid.UUID
+	deliv   uuid.UUID
+}
+
+func newArtReadRig(t *testing.T) *artReadRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := &artReadRig{store: sealingmocks.NewMockArtifactStore(ctrl), handoff: authoringmocks.NewMockApprovalHandoff(ctrl),
+		id: identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender: uuid.New(), deliv: uuid.New()}
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender, TenantID: r.id.TenantID}, nil)
+	r.handoff.EXPECT().Deliverable(gomock.Any(), r.id.TenantID, r.tender, r.deliv).Return(authoring.Deliverable{ID: r.deliv}, nil)
+	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: r.store, Handoff: r.handoff})
+	return r
+}
+
+func TestArtifactServiceGet_ApprovedWhileTheTwoPersonRuleWasOff_CarriesTheReason(t *testing.T) {
+	waiver, down := uuid.New(), errors.New("encryption down")
+	cases := []struct {
+		name   string
+		waiver *uuid.UUID
+		reason *string
+		err    error
+	}{
+		{name: "the waiver's reason", waiver: &waiver, reason: new("one estimator on site")},
+		{name: "an erased reason", waiver: &waiver},
+		{name: "approved with the rule on"},
+		{name: "the reason cannot be read", waiver: &waiver, err: down},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newArtReadRig(t)
+			a := sealing.Artifact{ID: uuid.New(), DeliverableID: r.deliv, State: sealing.ArtifactSealed, TwoPersonRuleWaiverID: tc.waiver}
+			r.store.EXPECT().Artifact(gomock.Any(), r.id.TenantID, a.ID).Return(a, nil)
+			if tc.waiver != nil {
+				r.handoff.EXPECT().WaiverReasons(gomock.Any(), r.id.TenantID, []uuid.UUID{waiver}).Return(map[uuid.UUID]*string{waiver: tc.reason}, tc.err)
+			}
+
+			got, err := r.svc.Get(context.Background(), r.id, r.tender, a.ID)
+
+			require.ErrorIs(t, err, tc.err)
+			assert.Equal(t, tc.reason, got.TwoPersonRuleOffReason)
+		})
+	}
+}
+
+func TestArtifactServiceList_ReadsTheReasonsOfAPageInOneCall(t *testing.T) {
+	r := newArtReadRig(t)
+	first, second := uuid.New(), uuid.New()
+	r.store.EXPECT().Artifacts(gomock.Any(), r.id.TenantID, r.deliv, nil, nil, 11).Return([]sealing.Artifact{
+		{ID: uuid.New(), TwoPersonRuleWaiverID: &first}, {ID: uuid.New()}, {ID: uuid.New(), TwoPersonRuleWaiverID: &second},
+		{ID: uuid.New(), TwoPersonRuleWaiverID: &first},
+	}, nil)
+	r.handoff.EXPECT().WaiverReasons(gomock.Any(), r.id.TenantID, []uuid.UUID{first, second}).
+		Return(map[uuid.UUID]*string{first: new("first"), second: new("second")}, nil)
+
+	got, more, err := r.svc.List(context.Background(), r.id, r.tender, r.deliv, nil, nil, 10)
+
+	require.NoError(t, err)
+	assert.False(t, more)
+	require.Len(t, got, 4)
+	assert.Equal(t, new("first"), got[0].TwoPersonRuleOffReason)
+	assert.Nil(t, got[1].TwoPersonRuleOffReason)
+	assert.Equal(t, new("second"), got[2].TwoPersonRuleOffReason)
+	assert.Equal(t, new("first"), got[3].TwoPersonRuleOffReason)
+}
+
 func TestArtifactServiceContent_SealedCopyFailsItsIntegrityCheck_AnswersEvidenceIntegrityFailedAndCounts(t *testing.T) {
 	flipped := func(b []byte) []byte { c := bytes.Clone(b); c[len(c)-1] ^= 1; return c }
 	cases := []struct {

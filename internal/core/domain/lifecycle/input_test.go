@@ -58,6 +58,41 @@ func TestNewTenderValidate(t *testing.T) {
 	assert.Equal(t, "Bridge", n.Title)
 }
 
+func TestNewTenderTakesTheClientsDetails(t *testing.T) {
+	var none NewTender
+	none.TakeClientDetails(ptr("marine"), ptr("AE-DU"))
+	assert.Equal(t, NewTender{Sector: ptr("marine"), Region: ptr("AE-DU")}, none)
+
+	own := NewTender{Sector: ptr("roads")}
+	own.TakeClientDetails(ptr("marine"), nil)
+	assert.Equal(t, NewTender{Sector: ptr("roads")}, own, "the Tender's own sector stays and a client without a region gives none")
+}
+
+func TestPatchTakesTheClientsDetails(t *testing.T) {
+	set := func(v *string) Field[string] { return Field[string]{Set: true, Value: v} }
+	tests := []struct {
+		name   string
+		p      Patch
+		t      Tender
+		sector *string
+		want   Field[string]
+	}{
+		{name: "a Tender without a value takes the client's", sector: ptr("marine"), want: set(ptr("marine"))},
+		{name: "the Tender's own value stays", t: Tender{Sector: ptr("roads"), Region: ptr("roads")}, sector: ptr("marine")},
+		{name: "a value the request sets stays", p: Patch{Sector: set(ptr("rail")), Region: set(ptr("rail"))}, sector: ptr("marine"), want: set(ptr("rail"))},
+		{name: "a value the request clears stays cleared", p: Patch{Sector: set(nil), Region: set(nil)}, sector: ptr("marine"), want: set(nil)},
+		{name: "a client without a value changes nothing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := tt.p
+			p.TakeClientDetails(tt.t, tt.sector, tt.sector)
+			assert.Equal(t, tt.want, p.Sector)
+			assert.Equal(t, tt.want, p.Region)
+		})
+	}
+}
+
 func TestPatchValidate(t *testing.T) {
 	cur := "AED"
 	tests := []struct {

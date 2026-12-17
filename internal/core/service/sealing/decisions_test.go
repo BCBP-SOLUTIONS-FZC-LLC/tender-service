@@ -114,12 +114,14 @@ func TestDecisionsSlots_RiskScoreLimitWithNoRiskProfile_RefusesWhenTheDecisionIs
 		BaseCurrency: &base, Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinRiskScore: &score}},
 	}, nil).Times(2)
 
-	slots, _, err := svc.slots(context.Background(), e.caller.TenantID, sealing.KindBid, "", nil, nil)
+	dr := &draft{rec: sealing.Decision{TenantID: e.caller.TenantID, Kind: sealing.KindBid}}
+	slots, _, err := svc.slots(context.Background(), dr, "")
 
 	assert.Empty(t, slots, "no slot is made for a decision that is refused")
 	assert.ErrorIs(t, err, errcode.New(errcode.RiskProfileRequired, ""), "§2.12.2: refused at the take, not at an approval")
 
-	slots, _, err = svc.slots(context.Background(), e.caller.TenantID, sealing.KindBid, "", nil, &sealing.RiskRef{Score: "80"})
+	dr.risk = &sealing.RiskRef{Score: "80"}
+	slots, _, err = svc.slots(context.Background(), dr, "")
 
 	require.NoError(t, err)
 	assert.Len(t, slots, 1, "with a Risk Profile version the limit makes its slot")

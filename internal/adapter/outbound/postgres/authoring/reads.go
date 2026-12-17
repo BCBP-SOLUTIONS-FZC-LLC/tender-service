@@ -15,7 +15,7 @@ import (
 func (s *Store) Deliverables(ctx context.Context, tenantID, tenderID uuid.UUID, f portauth.DeliverableFilter) ([]authoring.Deliverable, error) {
 	p := sqlcgen.ListDeliverablesByTenderParams{
 		TenantID: tenantID, TenderID: tenderID, AfterID: f.After, StageID: pg.UUID(f.StageID), DepartmentID: pg.UUID(f.DepartmentID),
-		PackageID: pg.UUID(f.PackageID), PageSize: int32(f.Limit), //nolint:gosec // bounded by the route
+		PackageID: pg.UUID(f.PackageID), OwnerUserID: pg.UUID(f.OwnerUserID), PageSize: int32(f.Limit), //nolint:gosec // bounded by the route
 	}
 	if f.State != nil {
 		p.State = sqlcgen.NullDeliverableState{DeliverableState: sqlcgen.DeliverableState(*f.State), Valid: true}

@@ -40,6 +40,12 @@ type Store interface {
 	MoveSection(ctx context.Context, s authoring.Section, to authoring.SectionState, tierReached authoring.Tier) (authoring.Section, error)
 	DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error
 	SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error)
+	// Assign writes the Deliverable's owner and due date.
+	Assign(ctx context.Context, d authoring.Deliverable) (authoring.Deliverable, error)
+	// OpenTendersOwnedIn are the Tenders that are not closed and hold a Deliverable the person owns, in id order.
+	OpenTendersOwnedIn(ctx context.Context, tenantID, ownerID uuid.UUID) ([]uuid.UUID, error)
+	// ClearOwner takes the person off every Deliverable of the Tender they own and answers those Deliverables.
+	ClearOwner(ctx context.Context, tenantID, tenderID, ownerID uuid.UUID) ([]authoring.Deliverable, error)
 	// UpdateSectionFromProfile writes the title, type, tiers, mandatory flag, state and tier reached of a locked Section.
 	UpdateSectionFromProfile(ctx context.Context, s authoring.Section, current int64) (authoring.Section, error)
 	// StageWorkflow is the workflow, published version and instance a Stage runs.

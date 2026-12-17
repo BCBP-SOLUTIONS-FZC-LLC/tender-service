@@ -40,6 +40,19 @@ type body struct {
 	OutlineSkeletons map[string]Skeleton   `json:"outline_skeletons"`
 	RequiredFacts    map[string][]string   `json:"required_facts"`
 	Approvals        map[string][]Approver `json:"approvals"`
+
+	RenderingTemplates struct {
+		Templates []RenderingTemplate `json:"templates"`
+		Defaults  map[string]string   `json:"defaults"`
+	} `json:"rendering_templates"`
+}
+
+// RenderingTemplate is one version of a company's Word template. The file itself is read by its id and version (§16.12).
+type RenderingTemplate struct {
+	ID      string `json:"template_id"`
+	Version string `json:"version"`
+	Name    string `json:"name"`
+	SHA256  string `json:"sha256"`
 }
 
 type Regime struct {
@@ -298,6 +311,18 @@ func (p Profile) Skeleton(key string) (Skeleton, bool) {
 
 // RequiredFacts are the fact keys a Section of the type must name (§7.3.20 step 14).
 func (p Profile) RequiredFacts(sectionType string) []string { return p.body.RequiredFacts[sectionType] }
+
+// RenderingTemplate is the company's default template of a Deliverable key. named is false when the company has none; a
+// default that names no template of the profile is named with an empty RenderingTemplate (§2.9.5).
+func (p Profile) RenderingTemplate(deliverableKey string) (t RenderingTemplate, named bool) {
+	id, named := p.body.RenderingTemplates.Defaults[deliverableKey]
+	for _, t := range p.body.RenderingTemplates.Templates {
+		if named && t.ID == id {
+			return t, true
+		}
+	}
+	return RenderingTemplate{}, named
+}
 
 func (p Profile) Approvals(decisionKind string) []Approver { return p.body.Approvals[decisionKind] }
 

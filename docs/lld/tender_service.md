@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.34 |
+| Version | 0.35 |
 | Date | 2026-12-17 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -347,7 +347,7 @@ HLD carries that.
 | Handover | One received mail and its attachments, handed over by the mail intake and held until matched to a Tender (§2.1.4, §16.14) |
 | HLD | The Tender Service High-Level Design, version 0.15 (`tender_hld.md`) |
 | Key Tender Information | Fields extracted from the enquiry documents and verified by people (§2.8) |
-| Document Intake Service | The service that receives mail, scans every file for malware whatever its source, and splits an uploaded mail file into its parts (§16.14) |
+| Document Intake Service | The service every file passes through first. It receives mail and uploads, scans each file for malware and delivers only clean ones (§16.14) |
 | Mail intake | The part of the Document Intake Service that hands each received mail to the Tender Service (§16.14) |
 | Package | A procurement scope the company prices through subcontractors, with its invitations and offers (§2.6) |
 | Outbox and inbox | The tables that make event publishing and consumption exactly-once with the database transaction (§6.1) |
@@ -404,16 +404,17 @@ The service is built in the phases of Tender HLD §19.9. Business's acceptance o
 | :--- | :--- | :--- |
 | 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction, grants and department sharing, documents and Key Tender Information, authoring with Assistance and Automation runs, reviews, gaps and the Clarification Register, decisions with approval limits, artifacts, sealing, Submission records and counterparty responses except the revised offer, the compliance matrix, the Risk Profile, tenant settings and contract positions, the evidence log and its integrity jobs, the dashboard batch read, the Tender-exists read, the notification-context read and the republish route | §5.2.1 except §5.2.1.5, §5.2.1.12.3, §5.2.1.12.4, §5.2.1.12.6, §5.2.1.13 and §5.2.1.14; §5.2.2.1, §5.2.2.2; §5.2.3 except §5.2.3.2.10; §5.2.4.1 to §5.2.4.5; §5.2.6.4, §5.2.6.7 |
 | 2, general availability | Revised offers (the `revised_offer` decision and the revised Submission record), packages and the post-bid register, invitations, securities, pricing hand-offs, joint-venture partners, outcome records, Client Packaging, the copies of company records with their consumer, library promotion, tenant-level documents, the reporting export, privacy requests and tenant departure with its export | §5.2.1.12.4, §5.2.1.12.6, §5.2.1.13, §5.2.1.14; §5.2.2.3; §5.2.3.2.10; §5.2.4.6; §5.2.5; §5.2.6.1 to §5.2.6.3, §5.2.6.5, §5.2.6.6; §6.3.3; §16.19, §16.20 |
-| 3, waiting on another team | Mail handovers with client matching, and the malware scan of every received file, with the Document Intake Service (TND-Q54) | §5.2.1.5, §5.2.1.12.3, §5.2.1.12.7, §5.2.1.12.8, §7.2.22, §16.14 |
+| 3, waiting on another team | Mail handovers with client matching, from the Document Intake Service (TND-Q54) | §5.2.1.5, §5.2.1.12.3, §5.2.1.12.7, §16.14 |
 
 Phase 2 adds 14 of the 49 tables: `package`, `post_bid_item`, `invitation`, `security_record`, `pricing_handoff`, `tender_outcome`, `submission_package`, `client_copy`, `vendor_copy`, `library_item_copy`, `company_copy_state`, `privacy_request`, `tenant_departure` and `key_destruction`. Phase 3 adds `handover`. Phase 1 holds the other 34, `bid_cost_item`, `generation_citation` and `two_person_rule_waiver` among them. The separate Deployments for packaging, integrity verification and departure (Tender HLD §19.5) arrive in phase 2. A route of a later phase is absent from the build of an earlier phase, and the gateway route table of §5.1.2 lists only the routes of the phases deployed.
 
 **Pilot.** The business's formal response of 9 December 2026 approves a pilot of phase 1 on five conditions (business Decision 15): Tender notifications are on; approval limits follow §2.12.2 (one base currency, no approval without an estimate, each kind judged on its own value); the contract-risk factors of §2.12.5 are in place; the malware risk acceptance has an owner and a date (B17); the Arabic limitation is recorded. In this document "business Decision n" and "rule Rn" are the numbered decisions and rules of that response.
 
-**Pilot-only limitations,** accepted for the pilot and lifted before wider use:
+**Pilot-only limitation,** accepted for the pilot and lifted before wider use:
 
-- **Malware scanning.** Files uploaded directly are not scanned (business Decision 19). Scanning at upload, before anyone can open a file, is a go-live criterion. The Document Intake Service scans, and §7.2.22 holds a file until its verdict arrives.
-- **Arabic in signed artifacts.** A render that meets a character the template's font cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED` (§7.4.10), so a document with Arabic names, addresses or letterheads cannot be signed (business Decision 20). Pilot users are told. Arabic and mixed English-Arabic text, joined and in right-to-left order, is a go-live criterion.
+- **Malware scanning.** Files uploaded directly are not scanned (business Decision 19). Scanning at upload, before anyone can open a file, is a go-live criterion. The Document Intake Service scans every file before it delivers it, and the Tender Service takes a delivered file as safe (§7.2.22).
+
+**Arabic in signed artifacts.** Arabic and mixed English-Arabic text is signed joined and in right-to-left order (business Decision 20, §7.4.10 step 5). A person who reads Arabic checks a sample document before go-live.
 
 **Priorities after the pilot.** Phases set the order of work, not deployment.
 
@@ -789,7 +790,7 @@ Which stage types apply to a given Tender is chosen explicitly, per Tender. A sm
 
 ### 2.4 Vendors and clients
 
-A vendor and a client are records of the Company Records Service (Tender HLD §5.6, §6.9.1 and §6.9.7). Neither belongs to a Tender. The Tender Service keeps a copy of each with the identifiers, the name, the archive state, a vendor's approval status per client and prequalification, and a client's packaging rules, and never the contacts (§2.18.14). A Tender, an invitation, a vendor clarification item and a vendor document name the record by its Company Records id.
+A vendor and a client are records of the Company Records Service (Tender HLD §5.6, §6.9.1 and §6.9.7). Neither belongs to a Tender. The Tender Service keeps a copy of each with the identifiers, the name, the archive state, a vendor's approval status per client and prequalification, and a client's sector, region and packaging rules, and never the contacts (§2.18.14). A Tender, an invitation, a vendor clarification item and a vendor document name the record by its Company Records id.
 
 ### 2.5 Department reference and contribution
 
@@ -1113,6 +1114,8 @@ The Tender's working departments are the owning and contributing departments of 
 
 A Deliverable with no skeleton has exactly one Section, with no entry key and no Section type. The Section declares the tiers for which the published workflow holds a node of the owning department, starting at tier 1, and declares none when the workflow holds no prepare node. A native-file Deliverable is such a Deliverable, and covers a programme, an evaluation spreadsheet, a drawing set or a priced bill of quantities. Each upload by the preparator is a content version of its one Section whose object is the file. Review commentary attaches to the file version. At the approver tier the file version is the artifact (§2.13). A native-file Deliverable is never generatable.
 
+**Owner and due date.** A Deliverable may name an owner, the one person responsible for the whole document, and the date the document is due. Both are optional and are set on the Deliverable itself (§7.3.32). The workflow step keeps its own assignees and due date, which say who acts now. The owner is an active member of a working department of the Tender, and on a restricted Tender also holds a grant. A Deliverable is overdue when its due date has passed and it is neither Approved nor Abandoned. An owner who leaves the company is cleared from every Tender that is not closed, and the Deliverable shows as having no owner. A closed Tender keeps the name as its record.
+
 **Moving a Deliverable to a newer profile version.** The Tender Admin may move a Deliverable in any state except Abandoned to a newer profile version. The move re-reads the skeleton, copies the eligibility of the new version, and is recorded in the evidence log with its reason and the Section moves it caused. The move is refused in these cases:
 
 - The Deliverable has a live Automation run.
@@ -1244,7 +1247,24 @@ A regeneration that supersedes the generation version behind an approved content
 
 The Tender Service holds a reference to the skeleton and keeps no skeleton content. A Deliverable names its skeleton key and pinned profile version, and each Section names its entry key.
 
-A Tenant Admin authors skeletons, uploads rendering templates and edits the tenant's overrides on the Domain Profile Service's own routes, through the gateway (Tender HLD §7.4, TND-D148). The Tender Service holds no authoring route. The resolved profile carries a skeleton inline and a rendering template as a reference: its identity, its version and where to obtain the file. The template of a Deliverable is the profile's `rendering_templates` default for its Deliverable key, else the built-in plain template. In phase 1 every Section Deliverable is rendered with the built-in plain template, and the profile's `rendering_templates` entry and the tenant override are not read. Reading the profile's template for the Deliverable key arrives with the template file format and its location rule. The Tender Service renders PDF in process. The Tender Service records the template identity and version on each artifact it renders (§2.13). A later change to a skeleton or a template never alters a signed artifact.
+A Tenant Admin authors skeletons, uploads rendering templates and edits the tenant's overrides on the Domain Profile Service's own routes, through the gateway (Tender HLD §7.4, TND-D148). The Tender Service holds no authoring route. The resolved profile carries a skeleton inline and a rendering template as a reference: its identity, its version and the SHA-256 of its file. The template of a Deliverable is the `rendering_templates` default for its Deliverable key in the Deliverable's pinned profile version, else the built-in plain template. The Tender Service records the template identity and version on each artifact it renders (§2.13). A later change to a skeleton or a template never alters a signed artifact.
+
+A rendering template is a Word file (`.docx`) of at most 10 MiB that holds the company's layout, styles, headers, footers and logo. A template version never changes. The service fills its placeholders and converts the result to PDF (§7.4.10).
+
+| Placeholder | Value | Where |
+| :--- | :--- | :--- |
+| `{{document.title}}` | The Deliverable title | Body, headers, footers, notes and text boxes |
+| `{{document.version}}` | One more than the number of sealed artifacts of the Deliverable | The same |
+| `{{document.date}}` | The day of the render in UTC, such as `17 December 2026` | The same |
+| `{{tender.title}}`, `{{tender.reference}}` | The Tender's title and the client's reference | The same |
+| `{{client.name}}` | The client's name | The same |
+| `{{#sections}}` and `{{/sections}}` | The start and the end of the block that repeats once per Section in position order | The body, each alone in its paragraph, exactly once |
+| `{{section.title}}`, `{{section.text}}` | The Section's title and text. `{{section.text}}` is required and stands alone in its paragraph, which repeats once per line with its style | Inside the block |
+
+1. A value the Tender does not hold prints as nothing. A value that looks like a placeholder prints as it is.
+2. A paragraph that holds one placeholder alone takes the direction of its first strong letter, so an Arabic paragraph reads from the right.
+3. The service refuses a template with `422 RENDERING_TEMPLATE_INVALID` when it is over 10 MiB, opens to more than 100 MiB, is not a Word document, holds a macro, an embedded object, a field that reads another file or a database, or a link to an outside resource other than a link a reader clicks, names an unknown or incomplete placeholder, or lacks the Section block. The detail names the template and the reason. A default that names a template the profile does not hold is refused with the same code.
+4. A template that fails is never replaced by the plain template, because the approver would sign a document the company did not design.
 
 #### 2.9.6 Evidence grade
 
@@ -1260,7 +1280,7 @@ A Section is reviewed through the tiers it declares. The preparator's submission
 
 The person acting at a tier differs from every person who acted at an earlier tier on that Section, whether the earlier person acted through role level or through an assignee override. The earlier persons are the authors of the Section's content versions and the actors of its outcomes at lower tiers. The rule is on by default. A Tenant Admin may switch it off for the tenant. The switch is the `two_person_rule` setting in the tenant's settings row, and a tenant with no row has the rule on. The change is recorded in the evidence log in the tenant chain, which holds facts that belong to no Tender, and the payload carries identifiers only. With the rule off one person may act at several tiers. The database reads the setting at every outcome and refuses an outcome that breaks the rule while the rule is on.
 
-Switching the rule off needs a reason (business rule R1). A request that switches it off without one is refused with `422 SETTING_OUT_OF_RANGE`. Each switch-off opens a waiver: a record of the reason, who switched the rule off and when. Switching the rule on closes the open waiver. Every review outcome made while the rule is off names the waiver then open, so an outcome keeps the reason given for its own period after the rule is switched on and off again. The outcome reads and the Section read show that reason beside the outcome to every caller who may read the outcome.
+Switching the rule off needs a reason (business rule R1). A request that switches it off without one is refused with `422 SETTING_OUT_OF_RANGE`. Each switch-off opens a waiver: a record of the reason, who switched the rule off and when. Switching the rule on closes the open waiver. Every review outcome and every Deliverable approval made while the rule is off names the waiver then open, so it keeps the reason given for its own period after the rule is switched on and off again. The outcome reads, the Section read, the approval answer and the artifact reads show that reason to every caller who may read the outcome or the artifact. A decision is outside the rule, which governs the review of Sections and the approval of their Deliverable.
 
 A Section that declares no tier has no review chain and records no review outcome.
 
@@ -1318,6 +1338,8 @@ The register holds one item per question or bulletin exchanged with a counterpar
 - The direction: raised by the company, or issued by the counterparty to all bidders.
 - The question, the department that raised it, the round, the counterparty's reference number, the issue time, the response, its impact on price, programme or scope or none, and whether it is confidential to the company.
 - Whether the response was accepted or is being pursued further.
+
+The Register can be downloaded as one counterparty's copy, which holds only the items that counterparty may see (§7.3.33).
 
 A counterparty's own clarification or bulletin is an item that names the document version which carried it. A progress call, a pre-bid meeting and a site visit are items whose text names the attendees and the outcome.
 
@@ -1472,13 +1494,15 @@ Each of these kinds compares its own value with the value thresholds:
 | :--- | :--- |
 | `bid` | The Tender's estimated value. A bid decision on a Tender with no estimate is refused with `409 ESTIMATE_REQUIRED`, whether or not a limit exists, at the decision and again at its last approval. |
 | `price` | The final price of the decision's `price_terms`, in the terms' currency. |
-| `contract_acceptance` | The contract value of the Tender's current award (§2.13.6): the latest received award response that no other supersedes, when it is favourable and carries a contract value. Otherwise the Tender's estimated value. |
+| `contract_acceptance` | The contract value of the Tender's current award (§2.13.6): the latest received award response that no other supersedes, when it is favourable and carries a contract value. |
 
-A `contract_acceptance` decision that has neither value while a value limit of its kind exists is refused with `409 ESTIMATE_REQUIRED`, so a value limit is never skipped. A `price` decision always has its final price.
+A `contract_acceptance` decision that has no contract value while a value limit of its kind exists is refused with `409 CONTRACT_VALUE_REQUIRED`, so a value limit is never skipped. The estimate does not stand in for it. A `price` decision always has its final price.
 
 A decision of a kind that has a risk-score limit is refused with `409 RISK_PROFILE_REQUIRED` while the Tender has no Risk Profile version, so a risk-score limit is never skipped either. The check runs when the decision is taken, because the slots are set then.
 
-Approval limits are amounts in the tenant's base currency, the setting `base_currency` (§2.18.9). Until the business names the exchange-rate source, a decision whose value is in another currency is refused with `422 CURRENCY_RATE_UNAVAILABLE`, and so is any decision of a kind with value limits while no base currency is set. Open item B17: Finance's rate source and the base currency.
+Approval limits are amounts in the tenant's base currency, the setting `base_currency` (§2.18.9). A value in another currency is converted with the tenant's exchange rate for that currency and rounded to two decimals before it is compared. The decision's sealed inputs carry the converted value and the whole rate: currency, rate, date and source. A later change of the rate does not reach a decision already taken. A value in a currency with no rate is refused with `422 CURRENCY_RATE_UNAVAILABLE`, and so is any decision of a kind with value limits while no base currency is set.
+
+A limit applies when the value is above the limit's minimum value, or the score is above its minimum score. A value or score equal to the limit stays below it.
 
 #### 2.12.3 Sealing
 
@@ -1499,9 +1523,9 @@ The seal uses the same tenant sealing key as an artifact. The key is separate fr
 
 1. A price decision records the management's margin, contingency and final price for one offer round of one compiled offer.
 2. The offer round is 1 plus the number of revised-offer decisions with outcome `make` sealed before it.
-3. The price decision is optional unless a price limit applies to the Tender.
-4. At the approval of the compiled offer the Tender Service reads the limits, the Tender's estimated value and the latest score at that moment. A price value limit that cannot be compared counts as applying, so the price decision is required. It cannot be compared when the Tender has no estimate, when the estimate is in another currency than the base currency, or when no base currency is set.
-5. When a price limit applies and no sealed price decision exists for the compiled offer and the current offer round, the approval is refused with `409 PRICE_DECISION_REQUIRED`.
+3. The price decision is optional for a tenant with no price limit. A tenant that has one needs a sealed price decision for every compiled offer, because the estimate does not tell what the final price is.
+4. At the approval of the compiled offer the Tender Service reads the limits at that moment. Which approvers the price decision needs is set when that decision is taken, from its final price and the latest score (§2.12.2).
+5. When the tenant has a price limit and no sealed price decision exists for the compiled offer and the current offer round, the approval is refused with `409 PRICE_DECISION_REQUIRED`.
 6. A sealed price decision shows as resting on superseded prices when a vendor selection that changed a selected price was sealed after it (§2.18.4).
 
 #### 2.12.5 Risk Profile and recommendation
@@ -1518,7 +1542,7 @@ In the first release the score covers contract terms only and is labelled "Contr
 | Bonds and guarantees required | 10 |
 | Programme and completion period | 10 |
 
-The bands are risk-score approval limits (§2.18.9), one with a minimum score of 41 naming a Director and one with a minimum score of 61 naming the Managing Director. A score of 40 or below adds no approver, 41 to 60 adds the Director, and above 60 adds both, because each limit the score reaches makes one slot. The Tenant Admin enters them, with the value limits and contract positions, at onboarding. Default limits and positions for a new tenant (business Decision 6) wait on the Domain Profile.
+The bands are risk-score approval limits (§2.18.9), one with a minimum score of 40 naming a Director and one with a minimum score of 60 naming the Managing Director. A score of 40 or below adds no approver, above 40 adds the Director, and above 60 adds both, because each limit the score is above makes one slot. The Tenant Admin enters them, with the value limits and contract positions, at onboarding. Default limits and positions for a new tenant (business Decision 6) wait on the Domain Profile.
 
 Open item B18: Domain Profile, the default factors, weights, bands, limits and contract positions for a new tenant. The business factors scored by hand (strategic fit, client relationship, workload, competitive position, probability of win) come in a later phase.
 
@@ -1904,8 +1928,8 @@ The commercial module carries the per-Tender records of Tender HLD §6.9 beside 
 #### 2.18.2 Clients
 
 1. Tender/BD users maintain the client records in the Company Records Service.
-2. The Tender Service's copy of a client holds its name, its kind (`owner` or `consultant`), its packaging rules (§2.13.9) and its archive state (§2.18.14).
-3. A Tender names its client when it is created, or when Key Tender Information supplies it. The client must be in the copy and not archived.
+2. The Tender Service's copy of a client holds its name, its kind (`owner` or `consultant`), its sector and region, its packaging rules (§2.13.9) and its archive state (§2.18.14).
+3. A Tender names its client when it is created, or when Key Tender Information supplies it. The client must be in the copy and not archived. A Tender without a sector or a region of its own takes the client's at that moment and keeps it (§7.6.1).
 4. Mail intake matches a handover with no live Tender to a client through the Company Records Service's mesh-only match route, because the copy holds no contacts (§7.1).
 5. A client's standing qualifications are library items that name the client (§2.18.5).
 
@@ -2064,23 +2088,25 @@ The commercial module carries the per-Tender records of Tender HLD §6.9 beside 
 
 1. The tenant's approval limits are settings that name a further approver for a decision kind.
 2. A limit names one decision kind from `bid`, `price` and `contract_acceptance`.
-3. A limit names a minimum contract value, a minimum risk score, or both. A minimum value is an amount in the tenant's base currency, the setting `base_currency` (an ISO 4217 code). Each decision kind compares its own value, and a value in another currency is refused until the exchange-rate source exists (§2.12.2).
+3. A limit names a minimum contract value, a minimum risk score, or both. A minimum value is an amount in the tenant's base currency, the setting `base_currency` (an ISO 4217 code). Each decision kind compares its own value, converted with the tenant's exchange rate when it is in another currency (§2.12.2).
 4. A limit names one approver, by tenant role or by department and role level.
 5. A limit applies to a decision as §2.12.2 states. A risk-score limit needs a Risk Profile version: a decision of its kind on a Tender with none is refused.
-6. A price limit also makes the price decision required (§2.12.4).
+6. Any price limit also makes the price decision required for every compiled offer (§2.12.4).
 7. The Tenant Admin sets the limits through the approval-limits route.
 8. The approver a limit names is whatever role the tenant has defined. The platform has no built-in manager, director or board tier.
-9. Raising a Tender's value after a price decision was sealed under a lower threshold requires the further approvals before the offer is approved.
+9. A sealed price decision keeps the approvals it was taken with. A higher final price for the same offer is a new price decision with its own approvers.
 10. Replacing the list through the approval-limits route is a change of a tenant setting and is recorded as §2.18.13 states. A removed limit is one that the new list no longer holds.
 11. A limit with a minimum value is accepted while `base_currency` is not set. Decisions of its kind then answer `422 CURRENCY_RATE_UNAVAILABLE` until the setting is made.
+12. The Tenant Admin enters the company's finance-approved exchange rates through the exchange-rates route: one rate per currency, with its date and source. A rate is how much of the base currency one unit of the currency is worth.
+13. The list holds the rate in force for each currency. Replacing it is a change of a tenant setting (§2.18.13). Each decision keeps the rate it used in its sealed inputs, so an older rate stays on record where it counted.
+14. Changing the base currency empties the rates, because each one converts into the old base currency.
 
-Open item B17: Business, Finance's exchange-rate source and the base currency.
 Open item B18: Domain Profile, the default limits for a new tenant.
 
 #### 2.18.10 Progress and workload views
 
 1. The Tender Reporting Service serves a Tender's progress view and each person's workload view (Tender HLD §5.7).
-2. The Tender Service publishes `TenderDeliverableChanged` for every change to a Deliverable's state, owning department, contributing departments or workflow node keys, and the Tender Reporting Service takes each Deliverable's holder and due date from the Workflow Engine's events, so the progress view follows the Tender (§6.2).
+2. The Tender Service publishes `TenderDeliverableChanged` for every change to a Deliverable's state, owning department, contributing departments, workflow node keys, owner or due date, and the Tender Reporting Service takes the holder and due date of each Deliverable's current step from the Workflow Engine's events, so the progress view follows the Tender (§6.2).
 
 #### 2.18.11 Release phases and peer dependencies
 
@@ -2615,7 +2641,6 @@ One received form of a Document (section 2.7).
 | `encryption_next_part` | `int` | The number of the next part to upload. Set with encryption_upload_id, so a pass that ran out of budget continues from the last completed part. |
 | `encryption_wrapped_key_pending` | `text` | The wrapped data key of an object whose multipart upload is under way. Each part is encrypted under the data key with its part number in the nonce, so a later pass unwraps this key and continues. Moves to wrapped_data_key when the object is complete. |
 | `content_hash` | `text NOT NULL` | SHA-256 of the bytes. |
-| `malware_scan_verdict` | `text` | The mail intake's verdict for a mail attachment: clean or not_scanned. NULL for a direct upload. The document screen marks every version without clean as unscanned. |
 | `size_bytes` | `bigint NOT NULL` |  |
 | `media_type` | `text NOT NULL` |  |
 | `received_at` | `timestamptz NOT NULL` |  |
@@ -2640,7 +2665,7 @@ One received form of a Document (section 2.7).
 | `archive_attempts` | `int NOT NULL DEFAULT 0` | Failed expansion passes of the archive. Reset by a quarantine retry or a replay. |
 | `duplicate_of_id` | `uuid` | Set when identical bytes arrive again in the same Tender, or when a restored version meets a live original of the same bytes. On arrival the row shares the stored object of the version it names. A restored row keeps its own object and a data key wrapped for its own row. RESTRICT. |
 
-Constraints: `UNIQUE (document_id, version_no)`; `CHECK ((addendum_material IS NULL) = (addendum_decided_at IS NULL))`; `CHECK ((addendum_material IS NULL) = (addendum_decided_by_subject_id IS NULL))`; `CHECK (addendum_material IS NULL OR addendum_reasons IS NOT NULL)`; `CHECK (addendum_stage_id IS NULL OR addendum_material)`; `CHECK (version_no > 0 AND role_version > 0)`; `CHECK (tender_id IS NOT NULL OR handover_id IS NOT NULL OR tenant_level)`; `CHECK (tenant_level = (tenant_purpose IS NOT NULL))`; `CHECK (tenant_purpose IS NULL OR tenant_purpose IN ('library_item', 'vendor_prequalification'))`; `CHECK (NOT tenant_level OR (tender_id IS NULL AND handover_id IS NULL AND package_id IS NULL AND archive_version_id IS NULL))`; `CHECK ((ingest_state = 'quarantined') = (quarantine_reason IS NOT NULL))`; `CHECK ((deleted_at IS NULL) = (purge_due_at IS NULL))`; `CHECK ((deleted_at IS NULL) = (deleted_reason IS NULL))`; `CHECK (purge_due_at IS NULL OR purge_due_at >= deleted_at)`; `CHECK (purged_at IS NULL OR deleted_at IS NOT NULL)`; `CHECK (purged_at IS NULL OR (name IS NULL AND folder_path IS NULL))`; `CHECK (duplicate_of_id IS NULL OR tender_id IS NOT NULL OR tenant_level)`; `CHECK (duplicate_of_id IS NULL OR duplicate_of_id <> id)`; `CHECK (malware_scan_verdict IS NULL OR (handover_id IS NOT NULL AND malware_scan_verdict IN ('clean','not_scanned')))`; `CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_mark IN ('supplied', 'not_applicable'))`; `CHECK ((addendum_acknowledged_by IS NULL) = (addendum_acknowledged_at IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_by IS NOT NULL)`.
+Constraints: `UNIQUE (document_id, version_no)`; `CHECK ((addendum_material IS NULL) = (addendum_decided_at IS NULL))`; `CHECK ((addendum_material IS NULL) = (addendum_decided_by_subject_id IS NULL))`; `CHECK (addendum_material IS NULL OR addendum_reasons IS NOT NULL)`; `CHECK (addendum_stage_id IS NULL OR addendum_material)`; `CHECK (version_no > 0 AND role_version > 0)`; `CHECK (tender_id IS NOT NULL OR handover_id IS NOT NULL OR tenant_level)`; `CHECK (tenant_level = (tenant_purpose IS NOT NULL))`; `CHECK (tenant_purpose IS NULL OR tenant_purpose IN ('library_item', 'vendor_prequalification'))`; `CHECK (NOT tenant_level OR (tender_id IS NULL AND handover_id IS NULL AND package_id IS NULL AND archive_version_id IS NULL))`; `CHECK ((ingest_state = 'quarantined') = (quarantine_reason IS NOT NULL))`; `CHECK ((deleted_at IS NULL) = (purge_due_at IS NULL))`; `CHECK ((deleted_at IS NULL) = (deleted_reason IS NULL))`; `CHECK (purge_due_at IS NULL OR purge_due_at >= deleted_at)`; `CHECK (purged_at IS NULL OR deleted_at IS NOT NULL)`; `CHECK (purged_at IS NULL OR (name IS NULL AND folder_path IS NULL))`; `CHECK (duplicate_of_id IS NULL OR tender_id IS NOT NULL OR tenant_level)`; `CHECK (duplicate_of_id IS NULL OR duplicate_of_id <> id)`; `CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_mark IN ('supplied', 'not_applicable'))`; `CHECK ((addendum_acknowledged_by IS NULL) = (addendum_acknowledged_at IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_by IS NOT NULL)`.
 
 Indexes: `document_deleted_idx` on `(tenant_id, tender_id, purge_due_at, id)` where `deleted_at IS NOT NULL AND purged_at IS NULL`, ListDeletedVersions: restore screen, soonest purge first.; `document_addendum_pending_idx` on `(tenant_id, tender_id)` where `addendum_reasons IS NOT NULL AND addendum_material IS NULL AND deleted_at IS NULL`, ListDocuments with addendum_pending: the Tender Admin's queue of flagged versions.; `document_object_idx` on `(tenant_id, object_key)` where `purged_at IS NULL`, CountObjectSharers: rows that share one stored object.; `document_archive_idx` on `(tenant_id, archive_version_id)` where `archive_version_id IS NOT NULL`, ExpandedEntryExists: files expanded from one archive.; `document_archive_pending_idx` on `(received_at)` where `archive_expansion = 'pending' AND deleted_at IS NULL`, the claim of the archive expansion job across tenants.; `document_version_addendum_queue_idx` on `(tenant_id, received_at, id)` where `addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL`, ListAddendumReviewQueue (flagged versions that await a decision, oldest first); `document_version_client_addenda_idx` on `(tenant_id, tender_id, received_at, id)` where `deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL`, ListProposedVendorIssuesForTender, ListProposedVendorIssuesForTenant (document table of the documents module); `document_tender_list_idx` on `(tender_id, received_at)` where `tender_id IS NOT NULL`, the document list; `document_version_encryption_due_idx` on `(encryption_next_attempt_at NULLS FIRST, created_at)` where `wrapped_data_key IS NULL AND purged_at IS NULL AND ingest_state <> 'quarantined'`, the document encryption job across tenants; unique `document_tender_hash_uq` on `(tenant_id, tender_id, content_hash)` where `tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'`, one live original of identical bytes per Tender; unique `document_tenant_hash_uq` on `(tenant_id, content_hash)` where `tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'`, one live original of identical bytes among the tenant-level versions; `document_quarantine_idx` on `(tender_id)` where `ingest_state = 'quarantined'`, the quarantine list; `document_purge_due_idx` on `(purge_due_at)` where `purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL`, the purge job across tenants; `document_tenant_unnamed_idx` on `(received_at)` where `tenant_level AND NOT cited AND deleted_at IS NULL AND purged_at IS NULL`, the purge job's sweep of tenant-level versions no company record names; `document_handover_idx` on `(handover_id)` where `handover_id IS NOT NULL`; `document_version_package_id_idx` on `(package_id)` where `package_id IS NOT NULL`; `document_version_vendor_id_idx` on `(vendor_id)` where `vendor_id IS NOT NULL`.
 
@@ -2789,10 +2814,12 @@ One document a Stage produces (§2.9).
 | `approve_node_key` | `text` | NULL when the skeleton omits the approval tier. |
 | `state` | `deliverable_state NOT NULL DEFAULT 'not_started'` | Moves are checked against state_transition, machine deliverable. Abandoned is terminal. |
 | `alignment_lease_until` | `timestamptz` | Claim lease of the authoring_alignment job. Set by the claim and kept until the lease ends, so one run sees each Deliverable once. The item's transaction does not clear it. A lease-only change raises no record_version. |
+| `owner_user_id` | `uuid` | The person responsible for the whole document. NULL when nobody is named. Cleared when the person leaves the company, on a Tender that is not closed. No foreign key. |
+| `due_at` | `timestamptz` | When the document is due. NULL when no date is set. Cleared when a new round starts. |
 
 Constraints: `UNIQUE (id, tender_id)`; `FOREIGN KEY (package_id) REFERENCES package (id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED`; `CHECK (NOT native_file OR (skeleton_key IS NULL AND eligibility = 'not_generatable'))`; `CHECK (NOT (owning_department_id = ANY (contributing_department_ids)))`.
 
-Indexes: `deliverable_tender_live_idx` on `(tenant_id, tender_id)`, INCLUDE (owning_department_id, contributing_department_ids) WHERE state <> 'abandoned', AuthoringListWorkingDepartments, CountSectionsByDeliverableState (live Deliverables of a Tender with their departments); `deliverable_tender_id_idx` on `(tenant_id, tender_id, id)`, ListDeliverablesByTender, GetDeliverable (Tender-scoped keyset by id); `deliverable_department_open_idx` on `(tenant_id, owning_department_id, id)` where `state IN ('in_preparation', 'in_review', 'awaiting_approval')`, ListDeliverablesAwaitingByDepartment (a department's open work); `deliverable_tender_idx` on `(tenant_id, tender_id, id)`, the Deliverables of a Tender; `deliverable_tender_id_state_idx` on `(tender_id, state)`, the Tender's Deliverables by state; `deliverable_stage_idx` on `(stage_id)`, the Deliverables of a Stage; `deliverable_owning_department_id_state_idx` on `(owning_department_id, state)` where `state NOT IN ('approved', 'abandoned')`, a department's open work.
+Indexes: `deliverable_tender_live_idx` on `(tenant_id, tender_id)`, INCLUDE (owning_department_id, contributing_department_ids) WHERE state <> 'abandoned', AuthoringListWorkingDepartments, CountSectionsByDeliverableState (live Deliverables of a Tender with their departments); `deliverable_tender_id_idx` on `(tenant_id, tender_id, id)`, ListDeliverablesByTender, GetDeliverable (Tender-scoped keyset by id); `deliverable_department_open_idx` on `(tenant_id, owning_department_id, id)` where `state IN ('in_preparation', 'in_review', 'awaiting_approval')`, ListDeliverablesAwaitingByDepartment (a department's open work); `deliverable_tender_idx` on `(tenant_id, tender_id, id)`, the Deliverables of a Tender; `deliverable_tender_id_state_idx` on `(tender_id, state)`, the Tender's Deliverables by state; `deliverable_stage_idx` on `(stage_id)`, the Deliverables of a Stage; `deliverable_owning_department_id_state_idx` on `(owning_department_id, state)` where `state NOT IN ('approved', 'abandoned')`, a department's open work; `deliverable_owner_idx` on `(tenant_id, owner_user_id)` where `owner_user_id IS NOT NULL`, ListOpenTendersOwnedIn, ClearDeliverableOwner (the Deliverables a departed member owns).
 
 #### `section`
 
@@ -3114,6 +3141,7 @@ A rendered or sealed document of a Deliverable. Sealed rows are the signed artif
 | `tsa_profile` | `text NOT NULL DEFAULT 'platform'` | The timestamp authority profile that stamped the PDF signature (§16.17). |
 | `sealed_at` | `timestamptz` |  |
 | `protected` | `text` | Transit ciphertext holding the citations and groundedness frozen at approval. NULL until sealed. |
+| `two_person_rule_waiver_id` | `uuid` | two_person_rule_waiver. RESTRICT. The waiver open when the artifact was approved. NULL when the two-person rule was on. |
 
 Constraints: `CHECK ((state IN ('sealed', 'unattached')) = (sealed_object_key IS NOT NULL))`; `CHECK ((state IN ('sealed', 'unattached')) = (approver_subject_id IS NOT NULL))`; `CHECK ((state IN ('sealed', 'unattached')) = (sealed_at IS NOT NULL))`; `CHECK (state NOT IN ('sealed','unattached') OR auth_time IS NOT NULL)`; `UNIQUE (deliverable_id) WHERE state = 'rendered'`.
 
@@ -3407,7 +3435,7 @@ erDiagram
 #### Module rules
 
 - **Tenant-level records.** `client_copy`, `vendor_copy`, `library_item_copy`, `company_copy_state` and `tenant_settings` have no `tender_id`. `tender_outcome` names its Tender in `tender_id` with no foreign key to `tender`, so the row outlives the Tender.
-- **Company record copies.** The three copy tables hold what this service's checks read from the Company Records Service's clients, vendors and library item versions: identifiers, names, archive and retirement state, validity, approval status per client, packaging rules and the tenant-level document versions behind a record. They hold no contacts, no library title and no library text. Only the Company Records consumer writes them (§6.3.3). A client or vendor copy keeps the record version it was written from, and a change applies only when its version is higher. Every copy row keeps the restore epoch it was written under, and an event of a higher epoch makes the tenant's resynchronisation due. A client or vendor that the resynchronisation no longer returns is archived, and a library item version it no longer returns is withdrawn. A copy row is never deleted while the tenant is active, because Tenders, invitations, citations and outcome rows refer to it.
+- **Company record copies.** The three copy tables hold what this service's checks read from the Company Records Service's clients, vendors and library item versions: identifiers, names, archive and retirement state, validity, approval status per client, a client's sector and region, packaging rules and the tenant-level document versions behind a record. They hold no contacts, no library title and no library text. Only the Company Records consumer writes them (§6.3.3). A client or vendor copy keeps the record version it was written from, and a change applies only when its version is higher. Every copy row keeps the restore epoch it was written under, and an event of a higher epoch makes the tenant's resynchronisation due. A client or vendor that the resynchronisation no longer returns is archived, and a library item version it no longer returns is withdrawn. A copy row is never deleted while the tenant is active, because Tenders, invitations, citations and outcome rows refer to it.
 - **Copy state.** One `company_copy_state` row per tenant holds the restore epoch the copy is complete for, the highest epoch an event has announced (`wanted_epoch`), and the resynchronisation request, attempts, next attempt and job lease. A check keeps `wanted_epoch` at or above `restore_epoch`. The consumer locks the row before it writes a copy row. The `company_copy_resync` job claims due rows through a partial index, reads the mesh-only records pages outside a transaction and replaces the tenant's copy in one transaction (§6.3.3).
 - **Approval status per client.** `vendor_copy.client_approvals` maps a client id to `approved`, `not_approved` or `pending_prequalification`, as the Company Records Service holds it.
 - **Invitation checks.** An invitation is unique per Package, vendor and round. A partial unique index allows one selected invitation per Package and round. A selected invitation carries an offer amount. The amount and its currency are set together. A check ties `withdrawn_reason` to status `withdrawn`.
@@ -3418,8 +3446,8 @@ erDiagram
 - **Library item copy.** A row is one library item version. A citation names a version id and is refused when the item is retired, the version is withdrawn or the version is unknown to the copy. A resynchronisation after a Company Records restore sets `withdrawn_at` on a version it no longer returns, and the item's current version is its highest version that is not withdrawn. The consumer marks the document versions a copy row names as cited, so the purge job skips them. A tenant-level document version that no copy row names is deleted with reason `unnamed` once the tenant's deleted-document retention has passed since it was received, and is purged like any deleted version.
 - **Joint venture.** The partners are an encrypted list in the Tender's `protected` column. Each entry has a stable id and a removal marker. The service checks one lead and shares totalling at most 100 across the entries that are not removed. A document names a partner entry by its id in a plain column with no foreign key.
 - **Compliance item.** Checks tie the position result and the handling to contract-review items, and tie `handling = 'clarify'` to a Clarification Register item. `withdrawn_at` and `withdrawn_by_subject_id` are set together. The live matrix index covers items that are not withdrawn. A trigger over `withdrawn_at` derives the machine `compliance_item` and consults the move table.
-- **Outcome record.** One row per Tender, written in the transaction that moves the Tender to Won or a terminal state and updated at Contracted or when a Won Tender is withdrawn. A check limits the final state to `rejected`, `declined`, `won`, `contracted`, `lost`, `lapsed` and `withdrawn`, and the generic move trigger reads machine `tender_outcome`. It holds identifiers, dates, values, reason category and competitors, and no free text. The Risk Profile reads it. The Tender Reporting Service receives it in `TenderOutcomeRecorded` and through the reporting export. `bid_cost_currency` is copied with `bid_cost_amount`. `chain_seq` is the sequence of the `OutcomeWritten` entry of the last write. On the closing paths that entry precedes `TenderMoved`, so it is not the last entry of the transaction. A restriction stores the sequence of its restriction entry and appends no `OutcomeWritten`.
-- **Tenant settings.** One row per tenant holds the two-person review rule with its open waiver, which `two_person_rule_waiver` holds with the reason, who and when, `handover_hold_days` (default 14, checked between 1 and 365), `deleted_document_retention_days` (default 30, checked between 1 and 3650), `won_review_days` (default 30, checked between 1 and 3650), `deadline_warning_days` (default 7, 3 and 1; one to five values, each between 1 and 90), `base_currency`, the switches `returnables_hard_stop` and `single_senior_approver`, and three JSON lists. `bid_cost_categories` entries have a key, a label and an active flag. `approval_limits` entries have a decision kind (`bid`, `price` or `contract_acceptance`), an optional minimum value, an optional minimum risk score and one approver, either a tenant role or a department with a role level. `contract_positions` entries have a Key Tender Information field key, an accepted bound and an optional fallback bound. The service validates both shapes.
+- **Outcome record.** One row per Tender, written in the transaction that moves the Tender to Won or a terminal state and updated at Contracted or when a Won Tender is withdrawn. A check limits the final state to `rejected`, `declined`, `won`, `contracted`, `lost`, `lapsed` and `withdrawn`, and the generic move trigger reads machine `tender_outcome`. It holds identifiers, dates, values, reason category and competitors, and no free text. The Risk Profile reads it. The Tender Reporting Service receives it in `TenderOutcomeRecorded` and through the reporting export. `bid_cost_currency` is copied with `bid_cost_amount`, and `bid_cost_by_category` keeps the amounts it is the sum of. A check keeps `withdrawn_by` set exactly on a withdrawn record. `chain_seq` is the sequence of the `OutcomeWritten` entry of the last write. On the closing paths that entry precedes `TenderMoved`, so it is not the last entry of the transaction. A restriction stores the sequence of its restriction entry and appends no `OutcomeWritten`.
+- **Tenant settings.** One row per tenant holds the two-person review rule with its open waiver, which `two_person_rule_waiver` holds with the reason, who and when, `handover_hold_days` (default 14, checked between 1 and 365), `deleted_document_retention_days` (default 30, checked between 1 and 3650), `won_review_days` (default 30, checked between 1 and 3650), `deadline_warning_days` (default 7, 3 and 1; one to five values, each between 1 and 90), `base_currency`, the switches `returnables_hard_stop` and `single_senior_approver`, and four JSON lists. `exchange_rates` entries have a currency, a rate into `base_currency`, a date and a source. `bid_cost_categories` entries have a key, a label and an active flag. `approval_limits` entries have a decision kind (`bid`, `price` or `contract_acceptance`), an optional minimum value, an optional minimum risk score and one approver, either a tenant role or a department with a role level. `contract_positions` entries have a Key Tender Information field key, an accepted bound and an optional fallback bound. The service validates both shapes.
 - **Documents.** The documents behind a library item or a vendor's prequalification are tenant-level document versions held by this service. The document table belongs to the documents module and allows an empty `tender_id`. A person uploads them through the tenant-documents routes, and the Company Records Service checks each version it is given through the mesh-only document-version read (§5.2). A library item's versions are announced to Ingestion once encrypted, and a vendor's never are (§7.2.19 step 6). A document version that a library item version or a vendor's prequalification names, as the copies show, or that a Submission record, a counterparty response or a security record names, is marked cited.
 - **Protected fields (§3.10).** `compliance_item`: the requirement, the company's statement and any qualification wording. The other tables hold identifiers, organisation names, dates, amounts and structured JSON with no personal data.
 - **Retention and removal.** Tender-level records are retained for as long as the Tender's evidence chain. No row of this module is soft deleted. A security record ends through its status, an invitation through its status, a compliance item through `withdrawn_at`, and a pricing hand-off by a newer hand-off. Copy rows, the copy state, outcome rows and tenant settings are kept for the life of the tenant and removed with the tenant's other rows after its export.
@@ -3448,6 +3476,7 @@ The Tender Service's copy of a Company Records client: what naming a client on a
 | `id` | `uuid` | The client's id in the Company Records Service. |
 | `name` | `text NOT NULL` |  |
 | `kind` | `text NOT NULL` | owner or consultant. |
+| `sector`, `region` | `text` | The client's sector and region, which a Tender without its own takes (§7.6.1). NULL when the client has none. |
 | `packaging_rules` | `jsonb` | The client's Client Packaging rule set: file names, folder hierarchy, file-size limits, required formats and required client forms (§2.13.9). NULL when the client has none. |
 | `archived_at` | `timestamptz` | Set while the client is archived. A copy row is never deleted while the tenant is active. |
 | `source_version` | `bigint NOT NULL` | The record version in the Company Records Service. A change applies only when it is higher than the stored value within one restore epoch. |
@@ -3616,8 +3645,10 @@ The identifiers and outcome of a Tender that reached Won or a terminal state. Ke
 | `bid_cost_currency` | `char(3)` | ISO 4217. The currency of `bid_cost_amount`, copied from the Tender. |
 | `competitors` | `jsonb NOT NULL DEFAULT '[]'` | Copied from the award response: name, price, currency, rank. |
 | `restricted` | `boolean NOT NULL DEFAULT false` | Copied from the Tender's restricted flag when the record is written, and set by the restriction transaction when the Tender is restricted later. Reports leave a restricted row out for a reader without a grant on its Tender. The Risk Profile leaves it out entirely. |
+| `bid_cost_by_category` | `jsonb NOT NULL DEFAULT '{}'` | The amount of each bid cost category set when the record was written, as a decimal string by category key, in `bid_cost_currency`. |
+| `withdrawn_by` | `text` | `company` or `counterparty`. Set exactly when the final state is `withdrawn`. |
 
-Constraints: `UNIQUE (tender_id)`; `CHECK ((estimated_value IS NULL AND awarded_value IS NULL) = (currency IS NULL))`; `CHECK (final_state IN ('rejected', 'declined', 'won', 'contracted', 'lost', 'lapsed', 'withdrawn'))`.
+Constraints: `CHECK ((final_state = 'withdrawn') = (withdrawn_by IS NOT NULL) AND (withdrawn_by IS NULL OR withdrawn_by IN ('company', 'counterparty')))`; `UNIQUE (tender_id)`; `CHECK ((estimated_value IS NULL AND awarded_value IS NULL) = (currency IS NULL))`; `CHECK (final_state IN ('rejected', 'declined', 'won', 'contracted', 'lost', 'lapsed', 'withdrawn'))`.
 
 Indexes: `tender_outcome_client_idx` on `(client_id, closed_on)`, ListOutcomesForClient, the Risk Profile's history.
 
@@ -3650,6 +3681,7 @@ The tenant's review rule with its open waiver, approval limits with their base c
 | `single_senior_approver` | `boolean NOT NULL DEFAULT false` | When true, one person may fill several approval slots of a decision (§7.4.6 step 7). |
 | `approval_limits` | `jsonb NOT NULL DEFAULT '[]'` | A list of limits. Each names a decision kind, a minimum value in `base_currency` or a minimum risk score, and one approver, by tenant role or by department and role level. |
 | `base_currency` | `char(3)` | The ISO 4217 currency of the value thresholds in `approval_limits`. NULL until the Tenant Admin sets it. |
+| `exchange_rates` | `jsonb NOT NULL DEFAULT '[]'` | The finance-approved rates into `base_currency`, at most 200, one per currency. Each has a currency, a rate, a date and a source. Emptied when `base_currency` changes. |
 | `contract_positions` | `jsonb NOT NULL DEFAULT '[]'` | A list of positions. Each names a Key Tender Information field key, an accepted bound and an optional fallback bound. |
 | `handover_hold_days` | `int NOT NULL DEFAULT 14` | Days a mail handover waits in held before the deadline job closes it as expired. The handover copies the value into its hold_expires_at when it is recorded. |
 | `deleted_document_retention_days` | `int NOT NULL DEFAULT 30` | Days a soft-deleted document version stays restorable. It sets purge_due_at when the version is deleted. |
@@ -3713,7 +3745,7 @@ The transaction that inserts a Tender inserts its `chain_head` row with `last_se
 | --- | --- | --- |
 | Tender | Lifecycle | `TenderRecorded`, `TenderUpdated`, `TenderMoved` (the payload names the cause and reason), `StageStarted`, `StageMoved`, `StageCancelled`, `StageStartRefused`, `HandoverReceived`, `HandoverDecided` (outcome, reason and kind of actor), `HandoverReopened`, `ClassificationCorrected`, `DepartmentsShared`, `DepartmentsUnshared`, `RestrictionApplied`, `GrantRequested`, `GrantRevoked`, `TerminalFailureRecorded`, `TerminalFailureResolved` |
 | Tender | Documents | `DocumentVersionReceived`, `DuplicateArrivalRecorded`, `DocumentRoleChanged`, `DocumentIngestMoved`, `DocumentVersionDeleted` (with the deletion reason), `DocumentVersionRestored`, `DocumentVersionMoved`, `DocumentVersionPurged`, `KeyInformationExtracted`, `KeyInformationVerified`, `ReturnableMarked`, `AddendumFlagged`, `AddendumDecided` |
-| Tender | Authoring | `DeliverableMoved`, `DeliverableProfileMoved`, `ContentSubmitted`, `ReviewRecorded`, `ReviewForced`, `CommentAdded`, `CommentResolved`, `CommentReopened`, `GapOpened`, `GapMoved`, `GapClosed`, `ClarificationMoved`, `AutomationRunStarted`, `OutlineReleased`, `AutomationRunEnded`, `DepartmentDeclined` |
+| Tender | Authoring | `DeliverableMoved`, `DeliverableAssigned`, `DeliverableProfileMoved`, `ContentSubmitted`, `ReviewRecorded`, `ReviewForced`, `CommentAdded`, `CommentResolved`, `CommentReopened`, `GapOpened`, `GapMoved`, `GapClosed`, `ClarificationMoved`, `AutomationRunStarted`, `OutlineReleased`, `AutomationRunEnded`, `DepartmentDeclined` |
 | Tender | Sealing | `DecisionRecorded`, `DecisionApprovalFilled`, `DecisionCancelled`, `ArtifactSealed`, `ArtifactVoided`, `ApprovalAttemptUnattached`, `SubmissionRecorded`, `SubmissionCorrected`, `CounterpartyResponseRecorded`, `RiskProfileComputed`, `SubmissionPackageAssembled`, `PackagingRulesChanged` (a Tender's rule set) |
 | Tender | Procurement | `PackageMoved` (`package_id`, `tender_id`, `ordinal`, `round`, `from_state`, `to_state`), `PackageAbandoned` (`package_id`, `tender_id`, `ordinal`, `round`, `from_state`, `reason`), `PackageRetendered` (`package_id`, `tender_id`, `ordinal`, `from_state`, `from_round`, `round`, `fall_away_reason`), `InvitationMoved` (`invitation_id`, `package_id`, `vendor_id`, `round`, `from_state`, `to_state`), `InvitationWithdrawn` (`invitation_id`, `package_id`, `vendor_id`, `round`, `reason`), `PostBidItemRecorded` |
 | Tender | Commercial | `SecurityRecordMoved` (`security_id`, `kind`, `from_state`, null at creation, `to_state`), `SecurityCancelled` (`security_id`, `kind`; a cancellation appends no `SecurityRecordMoved`), `PricingHandoffMoved` (`handoff_id`, `from_state`, `to_state`), `ComplianceItemWithdrawn`, `ComplianceItemRestored`, `PartnerRecorded`, `PartnerChanged` and `PartnerRemoved` (each `partner_id`, `actor_id`, `at`), `OutcomeWritten` (`tender_id`, `final_state`; its actor is the person who made the move), `LibraryPromotionRecorded` |
@@ -4278,7 +4310,7 @@ Live work is much smaller. A tenant holds at most the plan's concurrent Tender l
 | :--- | :--- |
 | Serves | The Deliverables tab of a Tender (`listDeliverables`). |
 | Query | `ListDeliverablesByTender`, with `CountSectionsByDeliverableState` for the counts of one page. |
-| Tables and filters | `deliverable` by `tender_id`, optional `state`, `stage_id`, department and `package_id`. |
+| Tables and filters | `deliverable` by `tender_id`, optional `state`, `stage_id`, department, `package_id` and owner. |
 | Sort and page | `id` ascending. Page size 50, at most 100. Cursor key `id`. |
 | Index | `deliverable_tender_id_idx (tenant_id, tender_id, id)`. |
 | Rows | 25 per Tender typically and 800 at most, so one page reads at most 100 rows and the count query reads the Sections of those Deliverables through `section_deliverable_state_idx`. |
@@ -4386,7 +4418,7 @@ The artifact hash shown at the approve step comes from the sealing module's `art
 
 | Aspect | Value |
 | :--- | :--- |
-| Serves | The Register screen (`listClarifications`), a Package's vendor items, the unresolved obligations of the submission summary, and the round number of a new item. |
+| Serves | The Register screen (`listClarifications`), the export of a counterparty's copy (`exportClarifications`, every item in pages of 100), a Package's vendor items, the unresolved obligations of the submission summary, and the round number of a new item. |
 | Queries | `ListClarificationItems`, `GetClarificationItem`, `ListUnresolvedClarificationItems`, `MaxClarificationRound`, `CountClarificationItemsOfTender`. |
 | Sort and page | `id` ascending, page size 50, at most 100. |
 | Indexes | `clarification_item_tender_id_idx`, `clarification_item_tender_open_idx`, `clarification_item_package_idx`. |
@@ -4447,6 +4479,8 @@ The artifact hash shown at the approve step comes from the sealing module's `art
 | Profile move | `LockSectionsOfDeliverable`, `UpdateSectionFromProfile`, `InsertSection`, `SetDeliverableProfileVersion`, `MoveDeliverable`. |
 | Deliverable creation at a Stage start | `InsertDeliverable`, `InsertSection`, `InsertParticipationQuestion`. |
 | New round at a revised offer | `LockDeliverable`, `StartDeliverableRound`, `ReopenApprovedSectionsForRound`. |
+| Owner and due date | `LockDeliverable`, `AssignDeliverable`. |
+| Owner who left the company | `ListOpenTendersOwnedIn`, then per Tender its lock and `ClearDeliverableOwner`. |
 | Deliverables of an ended Stage | `LockOpenDeliverablesOfStage`, `LockSectionsOfDeliverable`, `MoveSection`, `DeleteDraftsOfDeliverable`, `MoveDeliverable`. |
 | Gap and Register moves | `InsertGap`, `MoveGapToAwaiting`, `ReopenGap`, `CloseGap`, `InsertClarificationItem`, `IssueClarificationItem`, `RecordClarificationResponse`, `AcceptClarificationItem`, `MarkClarificationFollowedUp`, `ClearGapLinkOfItem`. |
 | Automation run | `InsertAutomationRun`, `SetRunGeneration`, `ReleaseRunOutline`, `EndAutomationRun`. |
@@ -4713,7 +4747,7 @@ The row is read on every decision and on every Risk Profile computation. The ser
 
 #### 4.6.9 Hot write paths
 
-`InsertInvitation`, `DeleteInvitationBeforeIssue`, `SetInvitationStatus`, `SetInvitationOffer`, `SetInvitationsIssued`, `MarkInvitationOfferArrived`, `SelectInvitation`, `WithdrawSelectedInvitation`, `WithdrawOpenInvitationsOnAbandon`, `InsertSecurityRecord`, `UpdateSecurityDetails`, `SetSecurityStatus`, `RequestExtensionOnBidSecurities`, `CancelRequestedSecuritiesOnClose`, `MarkBidBondsReleaseDue`, `ExpireSecurity`, `InsertPricingHandoff`, `ReturnPricingHandoff`, `InsertComplianceItem`, `UpdateComplianceItem`, `WithdrawComplianceItem`, `RestoreComplianceItem`, `InsertTenderOutcome`, `UpdateTenderOutcomeState`, `UpdateTenderOutcomeAward`, `SetTenderOutcomeRestricted`, `EnsureTenantSettings`, `UpdateTenantScalarSettings`, `ReplaceApprovalLimits` and `ReplaceContractPositions`. Each writes one row or a bounded set selected by a partial index named above. An update that carries `record_version` matches no row on a stale version and the caller answers `409 OPTIMISTIC_LOCK_CONFLICT`. The Company Records consumer writes the copies with `UpsertClientCopy`, `UpsertVendorCopy` and `UpsertLibraryItemCopy`, each one row by primary key, and keeps the tenant's state row with `EnsureCompanyCopyState`, `SetCompanyCopyFirstEpoch` and `RequestCompanyCopyResync`. The resynchronisation job writes the same upserts, then `ArchiveClientCopiesBeforeEpoch`, `ArchiveVendorCopiesBeforeEpoch`, `WithdrawLibraryCopiesBeforeEpoch` and `CompleteCompanyCopyResync` in one transaction, or `DeferCompanyCopyResync` after a failure. The restore reconciliation writes `RequestCompanyCopyResyncAfterRestore` (§6.3.3, §20.6).
+`InsertInvitation`, `DeleteInvitationBeforeIssue`, `SetInvitationStatus`, `SetInvitationOffer`, `SetInvitationsIssued`, `MarkInvitationOfferArrived`, `SelectInvitation`, `WithdrawSelectedInvitation`, `WithdrawOpenInvitationsOnAbandon`, `InsertSecurityRecord`, `UpdateSecurityDetails`, `SetSecurityStatus`, `RequestExtensionOnBidSecurities`, `CancelRequestedSecuritiesOnClose`, `MarkBidBondsReleaseDue`, `ExpireSecurity`, `InsertPricingHandoff`, `ReturnPricingHandoff`, `InsertComplianceItem`, `UpdateComplianceItem`, `WithdrawComplianceItem`, `RestoreComplianceItem`, `InsertTenderOutcome`, `UpdateTenderOutcomeState`, `UpdateTenderOutcomeAward`, `SetTenderOutcomeRestricted`, `EnsureTenantSettings`, `UpdateTenantScalarSettings`, `ReplaceApprovalLimits`, `ReplaceExchangeRates` and `ReplaceContractPositions`. Each writes one row or a bounded set selected by a partial index named above. An update that carries `record_version` matches no row on a stale version and the caller answers `409 OPTIMISTIC_LOCK_CONFLICT`. The Company Records consumer writes the copies with `UpsertClientCopy`, `UpsertVendorCopy` and `UpsertLibraryItemCopy`, each one row by primary key, and keeps the tenant's state row with `EnsureCompanyCopyState`, `SetCompanyCopyFirstEpoch` and `RequestCompanyCopyResync`. The resynchronisation job writes the same upserts, then `ArchiveClientCopiesBeforeEpoch`, `ArchiveVendorCopiesBeforeEpoch`, `WithdrawLibraryCopiesBeforeEpoch` and `CompleteCompanyCopyResync` in one transaction, or `DeferCompanyCopyResync` after a failure. The restore reconciliation writes `RequestCompanyCopyResyncAfterRestore` (§6.3.3, §20.6).
 
 ## 5. API Design
 
@@ -5514,7 +5548,7 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | Route | `POST /api/v1/internal/tenants/:tenant_id/document-handovers` |
 | Purpose | Records one mail message delivered by the mail intake, matches it to a live Tender, creates a Tender for a known client contact, or holds it for a person. |
 | Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id` equal to the path tenant. A caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `iam-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). The mail intake is on the allow-list. The handover is a claim and never accepts an enquiry. |
-| Request | Body `HandoverDeliveryRequest`: `message_ref`, `received_at`, `mail_thread_id`, `client_reference`, `subject`, `sender`, `message_text`, and up to 100 attachments. An attachment is a received file in the shared format of §16.14: `upload_id`, `name`, `size_bytes`, `media_type`, `sha256`, optional `document_role` and `document_role_confidence`, and `malware_scan`, which is required here. The upload id comes from a slot of §5.2.1.12.7. A verdict other than `clean` does not refuse the handover; its file is quarantined (§7.2.22). |
+| Request | Body `HandoverDeliveryRequest`: `message_ref`, `received_at`, `mail_thread_id`, `client_reference`, `subject`, `sender`, `message_text`, and up to 100 attachments. An attachment is a received file in the shared format of §16.14: `upload_id`, `name`, `size_bytes`, `media_type`, `sha256`, and optional `document_role` and `document_role_confidence`. The upload id comes from a slot of §5.2.1.12.7. `blocked_attachments`, at most 100, names each attachment the scan held back with `name` and `reason`: `malware_found`, `password_protected`, `too_large`, `unsupported` or `engine_failed`. |
 | Response | 201 `HandoverDeliveryResponse` for a new handover. 200 with `duplicate` true for a message already recorded. |
 | Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `HANDOVER_TOO_LARGE` 413, `HANDOVER_SOURCE_INVALID` 422, `PROFILE_UNRESOLVABLE` 503, `OBJECT_STORE_UNAVAILABLE` 503, `ENCRYPTION_UNAVAILABLE` 503, `VALIDATION_FAILED` 400 |
 | Idempotency and concurrency | The unique `message_ref` of the tenant is the idempotency key. No `Idempotency-Key` header. |
@@ -5585,22 +5619,6 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | Fresh authentication | No. |
 | Evidence and events | None. |
 | Peers called | None. The URL is signed locally. |
-| Rate limit | None. The route is not exposed through the gateway. |
-
-###### 5.2.1.12.8 Malware scan report
-
-| Facet | Detail |
-| :--- | :--- |
-| Route | `POST /api/v1/internal/tenants/:tenant_id/document-versions/:version_id/malware-scan` |
-| Purpose | Records the scan verdict of one staged file, and releases or quarantines it. Release phase 3. |
-| Who may call it | Mesh only, the Document Intake Service, with the system-caller headers of §12.9. |
-| Request | Body `MalwareScanReport`: `sha256` of the bytes that were scanned, `malware_scan` (`verdict`, `scanned_at`, `engine`, `reason`), and `extracted_documents`, up to 100 received files in the shared format of §16.14, given only for a mail file that was split. |
-| Response | 200 `MalwareScanResult`: `version_id`, `verdict` and `duplicate`, true when a final verdict was already recorded. |
-| Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `DOCUMENT_VERSION_NOT_FOUND` 404, `UPLOAD_HASH_MISMATCH` 422, `UPLOAD_OBJECT_MISSING` 422, `OBJECT_STORE_UNAVAILABLE` 503, `PROFILE_UNRESOLVABLE` 503, `VALIDATION_FAILED` 400 |
-| Idempotency and concurrency | The version is locked. A `clean` or `infected` verdict is final, and a later report of any verdict answers 200 with the stored one and `duplicate` true. A `not_scanned` verdict is replaced by a later one. |
-| Fresh authentication | No. |
-| Evidence and events | Evidence `DocumentIngestMoved` when the version is quarantined, and `DocumentVersionReceived` per extracted document. Event `TenderDocumentQuarantined` when the version has a Tender. |
-| Peers called | Object storage and the Domain Profile Service, only with extracted documents. |
 | Rate limit | None. The route is not exposed through the gateway. |
 
 ##### 5.2.1.13 Privacy
@@ -6131,8 +6149,8 @@ Evidence entries and events named in each table are written in the transaction o
 | Route and method | `GET /api/v1/tenders/:tender_id/deliverables` (`listDeliverables`) |
 | Purpose | List the Deliverables of a Tender with their state and Section counts. |
 | Who may call | Any member with standing on the Tender (a department of the Tender, or a grant on a restricted Tender). Restricted Tender: grant at view level or above. |
-| Request | Query: `state`, `stage_id`, `department_id`, `package_id`, `cursor`, `limit` (1 to 100, default 50). |
-| Response | `200` `items[]` of `id`, `stage_id`, `package_id`, `deliverable_key`, `title`, `skeleton_key`, `profile_version`, `eligibility`, `native_file`, `owning_department_id`, `contributing_department_ids`, `state`, `section_counts` (a count per Section state), `record_version`, `updated_at`; `next_cursor`. |
+| Request | Query: `state`, `stage_id`, `department_id`, `package_id`, `owner_user_id`, `cursor`, `limit` (1 to 100, default 50). |
+| Response | `200` `items[]` of `id`, `stage_id`, `package_id`, `deliverable_key`, `title`, `skeleton_key`, `profile_version`, `eligibility`, `native_file`, `owning_department_id`, `contributing_department_ids`, `state`, `owner_user_id` and `due_at` (each null when not set), `overdue`, `section_counts` (a count per Section state), `record_version`, `updated_at`; `next_cursor`. |
 | Errors | `INVALID_CURSOR` (400) The cursor is not one this route issued. |
 | Idempotency and concurrency | Not applicable. Read route. |
 | Fresh authentication | No. |
@@ -6229,7 +6247,7 @@ Evidence entries and events named in each table are written in the transaction o
 | Who may call | The holder of the Deliverable's prepare step, who is a preparator or above in the owning department. Restricted Tender: grant at edit level or above. |
 | Request | Body `record_version` of the Deliverable. |
 | Response | `200` the Deliverable in its new state with `artifact_id` when an artifact was rendered. |
-| Errors | `MANDATORY_SECTIONS_NOT_SUBMITTED` (409) At least one mandatory Section is Not started or Drafting. `section_ids` lists them.; `DELIVERABLE_STATE_CONFLICT` (409) The Deliverable is not In preparation.; `NOT_STEP_HOLDER` (403) The caller does not hold the prepare step.; `WORKFLOW_STEP_CONFLICT` (409) The step was completed or reassigned.; `ARTIFACT_CHARACTER_UNSUPPORTED` (422) The Deliverable title or a Section holds a character the plain template's font cannot show. Nothing changes.; `RENDER_UNAVAILABLE` (503) The artifact could not be rendered.; `OBJECT_STORE_UNAVAILABLE` (503) Object storage failed while reading the render source or storing the rendered object.; `OPTIMISTIC_LOCK_CONFLICT` (409) `record_version` is stale.; `WORKFLOW_ENGINE_UNAVAILABLE` (503) The engine could not be reached. |
+| Errors | `MANDATORY_SECTIONS_NOT_SUBMITTED` (409) At least one mandatory Section is Not started or Drafting. `section_ids` lists them.; `DELIVERABLE_STATE_CONFLICT` (409) The Deliverable is not In preparation.; `NOT_STEP_HOLDER` (403) The caller does not hold the prepare step.; `WORKFLOW_STEP_CONFLICT` (409) The step was completed or reassigned.; `ARTIFACT_CHARACTER_UNSUPPORTED` (422) The Deliverable title or a Section holds a character the rendering template cannot show. Nothing changes.; `RENDERING_TEMPLATE_INVALID` (422) The company's template cannot be used. Nothing changes.; `PROFILE_UNRESOLVABLE` (503) The Domain Profile could not be read.; `RENDER_UNAVAILABLE` (503) The artifact could not be rendered.; `OBJECT_STORE_UNAVAILABLE` (503) Object storage failed while reading the render source or storing the rendered object.; `OPTIMISTIC_LOCK_CONFLICT` (409) `record_version` is stale.; `WORKFLOW_ENGINE_UNAVAILABLE` (503) The engine could not be reached. |
 | Idempotency and concurrency | `Idempotency-Key` required. Takes `record_version`. Lease row, because the request calls the engine. |
 | Fresh authentication | No. |
 | Evidence and events | Entry `DeliverableMoved` (cause prepare step completed). Event `TenderDeliverableChanged` (§6.2.3.16) with the Tender id as ordering key, in the transaction of the move. |
@@ -6314,6 +6332,22 @@ Evidence entries and events named in each table are written in the transaction o
 | Fresh authentication | No. |
 | Evidence and events | Entry `DeliverableMoved` (cause `created`) and events `TenderDeliverableChanged` and `TenderDepartmentsChanged` on a yes. Entry `DepartmentDeclined` on a no, with no event. |
 | Peers | Workflow Engine (task read before the transaction; completion with `{"input_required": <answer>}` after the commit, with the caller's identity headers). |
+| Rate limit class | None beyond the gateway plan limits. |
+
+###### 5.2.3.1.13 Deliverable owner and due date
+
+| Facet | Value |
+| :--- | :--- |
+| Route and method | `PATCH /api/v1/tenders/:tender_id/deliverables/:deliverable_id` (`assignDeliverable`) |
+| Purpose | Set or clear the person responsible for the whole document and the date it is due. |
+| Who may call | Tender Admin, or a reviewer or approver of the owning department. Restricted Tender: grant at edit level or above. |
+| Request | Body `record_version` of the Deliverable, and at least one of `owner_user_id` and `due_at`. A field left out keeps its value and a null one is cleared. An unknown field answers `400 VALIDATION_FAILED` naming it. |
+| Response | `200` the Deliverable with the list fields of §5.2.3.1.1, without `section_counts`. |
+| Errors | `VALIDATION_FAILED` (400); `GRANT_LEVEL_INSUFFICIENT` (403); `ROLE_INSUFFICIENT` (403); `DELIVERABLE_NOT_FOUND` (404); `TENDER_CLOSED` (409) The Tender is in a terminal state.; `DELIVERABLE_ABANDONED` (409); `OPTIMISTIC_LOCK_CONFLICT` (409) `record_version` is stale.; `DELIVERABLE_OWNER_INELIGIBLE` (422) The person is no active member of a working department of the Tender, or holds no grant on the restricted Tender.; `DEPARTMENTS_UNAVAILABLE` (503) Org & Membership could not be reached. |
+| Idempotency and concurrency | No `Idempotency-Key`. Takes `record_version`. An edit that changes nothing writes nothing and raises no version. |
+| Fresh authentication | No. |
+| Evidence and events | Entry `DeliverableAssigned` (cause `edited`). Event `TenderDeliverableChanged` (§6.2.3.16), in the transaction of the write. |
+| Peers | Org & Membership (eligibility read, only when the edit names a new owner); Tender ACL Service on a restricted Tender. |
 | Rate limit class | None beyond the gateway plan limits. |
 
 ##### 5.2.3.2 Sections
@@ -6454,7 +6488,7 @@ Evidence entries and events named in each table are written in the transaction o
 | Who may call | The holder of the Deliverable's current step: a reviewer for tier 2, an approver for a tier 3 return. Restricted Tender: grant at edit level for tier 2, approve level for a tier 3 return. An approve at tier 3 is written only by the Deliverable approval route. |
 | Request | Body `tier` (2 or 3), `outcome` (`approve` or `return`), `content_version_id`, `section_record_version` (positive), `comments[]` (`body`, `quoted_passage`, `passage_position`; at least one for a return), `additional_returns[]` (`section_id`, `content_version_id`, `comments[]`) to return more Sections with the same step. An approve that names `additional_returns` answers `400 VALIDATION_FAILED`. |
 | Response | `200` `outcomes[]` (`id`, `section_id`, `content_version_id`, `tier`, `approved`, `actor_subject_id`, `return_target_node_key`, `two_person_rule_off_reason` when the outcome was made with the rule off), `sections[]` (`id`, `state`, `tier_reached`), `deliverable_state`, `step_action` (`none`, `completed` or `deferred`), `artifact_id` when the Deliverable reached Awaiting approval. |
-| Errors | `TWO_PERSON_RULE_VIOLATION` (409) The caller authored a version of the Section or acted at a lower tier, and the rule is on.; `OUTCOME_ALREADY_RECORDED` (409) The version already holds an approve at this tier.; `CONTENT_VERSION_NOT_CURRENT` (409) `content_version_id` is not the Section's current version.; `RETURN_COMMENT_REQUIRED` (422) A return carries no comment.; `TIER_NOT_DECLARED` (422) The Section does not declare the tier.; `TIER_THREE_APPROVE_NOT_ALLOWED` (422) Tier 3 approve is written by the Deliverable approval.; `SECTION_STATE_CONFLICT` (409) The Section is not In review at the tier below, or the Deliverable is not at the matching step.; `NOT_STEP_HOLDER` (403) The caller does not hold the current step.; `WORKFLOW_STEP_CONFLICT` (409) The step was completed, deferred or reassigned.; `ARTIFACT_CHARACTER_UNSUPPORTED` (422) The approve would render the artifact and the Deliverable title or a Section holds a character the plain template's font cannot show. Nothing changes.; `RENDER_UNAVAILABLE` (503) The artifact could not be rendered.; `OBJECT_STORE_UNAVAILABLE` (503) Object storage failed while reading the render source or storing the rendered object.; `OPTIMISTIC_LOCK_CONFLICT` (409) `section_record_version` is stale.; `WORKFLOW_ENGINE_UNAVAILABLE` (503) The engine could not be reached. |
+| Errors | `TWO_PERSON_RULE_VIOLATION` (409) The caller authored a version of the Section or acted at a lower tier, and the rule is on.; `OUTCOME_ALREADY_RECORDED` (409) The version already holds an approve at this tier.; `CONTENT_VERSION_NOT_CURRENT` (409) `content_version_id` is not the Section's current version.; `RETURN_COMMENT_REQUIRED` (422) A return carries no comment.; `TIER_NOT_DECLARED` (422) The Section does not declare the tier.; `TIER_THREE_APPROVE_NOT_ALLOWED` (422) Tier 3 approve is written by the Deliverable approval.; `SECTION_STATE_CONFLICT` (409) The Section is not In review at the tier below, or the Deliverable is not at the matching step.; `NOT_STEP_HOLDER` (403) The caller does not hold the current step.; `WORKFLOW_STEP_CONFLICT` (409) The step was completed, deferred or reassigned.; `ARTIFACT_CHARACTER_UNSUPPORTED` (422) The approve would render the artifact and the Deliverable title or a Section holds a character the rendering template cannot show. Nothing changes.; `RENDERING_TEMPLATE_INVALID` (422) The approve would render the artifact and the company's template cannot be used. Nothing changes.; `PROFILE_UNRESOLVABLE` (503) The Domain Profile could not be read.; `RENDER_UNAVAILABLE` (503) The artifact could not be rendered.; `OBJECT_STORE_UNAVAILABLE` (503) Object storage failed while reading the render source or storing the rendered object.; `OPTIMISTIC_LOCK_CONFLICT` (409) `section_record_version` is stale.; `WORKFLOW_ENGINE_UNAVAILABLE` (503) The engine could not be reached. |
 | Idempotency and concurrency | `Idempotency-Key` required. Takes `section_record_version`. Lease row, because a completing approve or any return calls the engine. |
 | Fresh authentication | No. |
 | Evidence and events | Entries `ReviewRecorded`, `CommentAdded` per comment, `DeliverableMoved` when the Deliverable moved, and `ArtifactVoided` when a return from the approval tier voids a rendered artifact. Events `TenderSectionReviewed` for an approve and `TenderSectionReturned` for each returned Section, and `TenderDeliverableChanged` when the Deliverable moved. |
@@ -6821,6 +6855,22 @@ Evidence entries and events named in each table are written in the transaction o
 | Peers | Key-management transit engine. |
 | Rate limit class | None beyond the gateway plan limits. |
 
+###### 5.2.3.6.10 Register export
+
+| Facet | Value |
+| :--- | :--- |
+| Route and method | `GET /api/v1/tenders/:tender_id/clarifications/export` (`exportClarifications`) |
+| Purpose | Download one counterparty's copy of the Register as a spreadsheet. |
+| Who may call | Any member with standing on the Tender (a department of the Tender, or a grant on a restricted Tender). Restricted Tender: grant at view level or above. |
+| Request | Query: `package_id`, `vendor_id` (needs `package_id`), `round` (1 to 2,147,483,647). |
+| Response | `200` an `.xlsx` file as an attachment named `clarification-register.xlsx`, or `clarification-register-round-N.xlsx` for one round. Its columns and content are in §7.3.33. |
+| Errors | `VALIDATION_FAILED` (400) A parameter is malformed, `vendor_id` comes without `package_id`, or the Package is not the Tender's.; `VENDOR_NOT_FOUND` (404); `DEPARTMENTS_UNAVAILABLE` (503) The department names could not be read and none are cached.; `ENCRYPTION_UNAVAILABLE` (503) The transit engine could not decrypt the items. |
+| Idempotency and concurrency | Not applicable. Read route. |
+| Fresh authentication | No. |
+| Evidence and events | None. |
+| Peers | Org & Membership department list (cached, §11.6); key-management transit engine (one batch decryption per 100 items). |
+| Rate limit class | None beyond the gateway plan limits. |
+
 ##### 5.2.3.7 Addendum queue
 
 ###### 5.2.3.7.1 Addendum queue
@@ -6927,7 +6977,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Who may call it | Tender Admin. Standing on the Tender. On a restricted Tender: a grant at approve level, re-read with the strong grant check. |
 | Request | Path: `tender_id` uuid. Header: `Idempotency-Key`. Body `DecisionCreate` (* required): `kind`* (enum of 12 values), `outcome`* (string up to 32), `rationale`* (string up to 10000), `reason_category` (string up to 64), `stage_id` (uuid), `step_key` (string up to 255), `deliverable_id` (uuid), `package_id` (uuid), `invitation_id` (uuid), `response_id` (uuid), `risk_profile_id` (uuid), `price_terms` (PriceTerms), `submission_deadline` (ts, required for `revised_offer` with outcome `make`, in the future), `reopened_deliverable_ids` ([uuid] of 1 to 50, required for `revised_offer` with outcome `make`), `input_refs` ([InputRef]). `input_refs` holds at most 50 entries, otherwise `400 VALIDATION_FAILED`. `step_key` is accepted only with `stage_id`, because the step belongs to the Stage's workflow instance. A `step_key` without `stage_id` answers `400 VALIDATION_FAILED`. |
 | Response | `201` `Decision`: `id`*, `tender_id`*, `kind`*, `outcome`*, `state`*, `stage_id`, `step_key`, `deliverable_id`, `offer_round`, `package_id`, `invitation_id`, `risk_profile_id`, `accountable_user_id`*, `taken_at`*, `auth_time`, `rationale`, `rationale_hash`*, `inputs`*, `slots`*, `canonical_hash`, `seal_key_version`, `sealed_at`, `step_completed_at`, `cancelled_at`, `cancelled_by_user_id`, `cancel_reason`, `record_version`*. |
-| Errors | `DECISION_OUTCOME_INVALID` 422; `DECISION_REFERENCE_INVALID` 422; `DECISION_NOT_ALLOWED_IN_STATE` 409; `DECISION_ALREADY_TAKEN` 409; `TENDER_LIMIT_REACHED` 409; `ESTIMATE_REQUIRED` 409; `RISK_PROFILE_REQUIRED` 409; `CURRENCY_RATE_UNAVAILABLE` 422; `REASON_CATEGORY_INVALID` 422; `PRICE_TERMS_INVALID` 422; `SELECTED_OFFER_MISSING` 422; `TENDER_CLOSED` 409; `FRESH_AUTHENTICATION_REQUIRED` 401; `ENTITLEMENTS_UNAVAILABLE` 503; `TENANT_NOT_ACTIVE` 403; `SERIALIZATION_RETRY_EXHAUSTED` 503; `NOT_STEP_HOLDER` 403; `STEP_NOT_OPEN` 409; `WORKFLOW_ENGINE_UNAVAILABLE` 503; `SEALING_UNAVAILABLE` 503; `TIMESTAMP_UNAVAILABLE` 503; `PROFILE_UNRESOLVABLE` 503; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422; `AUTOMATION_PRINCIPAL_REVOKED` 409; `AUTOMATION_PRINCIPAL_UNAVAILABLE` 503; `TENDER_ON_HOLD` 409 |
+| Errors | `DECISION_OUTCOME_INVALID` 422; `DECISION_REFERENCE_INVALID` 422; `DECISION_NOT_ALLOWED_IN_STATE` 409; `DECISION_ALREADY_TAKEN` 409; `TENDER_LIMIT_REACHED` 409; `ESTIMATE_REQUIRED` 409; `CONTRACT_VALUE_REQUIRED` 409; `RISK_PROFILE_REQUIRED` 409; `CURRENCY_RATE_UNAVAILABLE` 422; `REASON_CATEGORY_INVALID` 422; `PRICE_TERMS_INVALID` 422; `SELECTED_OFFER_MISSING` 422; `TENDER_CLOSED` 409; `FRESH_AUTHENTICATION_REQUIRED` 401; `ENTITLEMENTS_UNAVAILABLE` 503; `TENANT_NOT_ACTIVE` 403; `SERIALIZATION_RETRY_EXHAUSTED` 503; `NOT_STEP_HOLDER` 403; `STEP_NOT_OPEN` 409; `WORKFLOW_ENGINE_UNAVAILABLE` 503; `SEALING_UNAVAILABLE` 503; `TIMESTAMP_UNAVAILABLE` 503; `PROFILE_UNRESOLVABLE` 503; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422; `AUTOMATION_PRINCIPAL_REVOKED` 409; `AUTOMATION_PRINCIPAL_UNAVAILABLE` 503; `TENDER_ON_HOLD` 409 |
 | Idempotency and concurrency | `Idempotency-Key` required. The key row is inserted with a lease equal to the request deadline after the checks and the encryption and before the signing calls and completed in the effect transaction. A failure or refusal before the row is inserted leaves no row. A live lease answers `409 IDEMPOTENCY_KEY_IN_FLIGHT`. No `record_version`. |
 | Fresh authentication | Required. The route is configured approver-level at the gateway, which refuses a stale authentication. The call records `x-auth-time`. |
 | Evidence and events | `DecisionRecorded` (one entry at taking, state in the payload). Events: `TenderDecisionRecorded` (state `awaiting_approval` or `sealed`), plus the events of the Tender, Stage, Package, invitation and security moves the kind causes (7.4.5). A sealed `revised_offer` with outcome `make` also enqueues `TenderDeadlineMoved` and appends `StageStarted` and `DeliverableMoved` (cause `new_round`). |
@@ -7043,7 +7093,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Purpose | Read one artifact with its hashes and, in `download_url`, the path of its content route (§5.2.4.2.6), which serves the exact bytes: the rendered bytes while rendered, the sealed bytes once sealed or unattached. `download_expires_at` is null. |
 | Who may call it | Any member with standing on the Tender. On a restricted Tender: a grant at view level or above. |
 | Request | Path: `tender_id` uuid, `artifact_id` uuid. |
-| Response | `200` `Artifact`: `id`*, `deliverable_id`*, `state`*, `rendering_template`*, `rendered_hash`*, `sealed_hash`, `embedded_file_hash`, `approver_user_id`, `approver_department_id`, `signature_image_hash`, `auth_time`, `sealing_key_version`, `sealed_at`, `source_versions`*, `download_url`, `download_expires_at`, `created_at`*, `record_version`*. |
+| Response | `200` `Artifact`: `id`*, `deliverable_id`*, `state`*, `rendering_template`*, `rendered_hash`*, `sealed_hash`, `embedded_file_hash`, `approver_user_id`, `approver_department_id`, `signature_image_hash`, `auth_time`, `sealing_key_version`, `sealed_at`, `two_person_rule_off_reason` when it was approved with the rule off, `source_versions`*, `download_url`, `download_expires_at`, `created_at`*, `record_version`*. |
 | Errors | `ARTIFACT_NOT_FOUND` 404; `TENDER_NOT_FOUND` 404; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | Not required. |
 | Fresh authentication | Not required. |
@@ -7060,7 +7110,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Who may call it | A reviewer or approver in the owning department, or a Tender Admin. Standing on the Tender (edit level on a restricted Tender). |
 | Request | Path: `tender_id` uuid, `deliverable_id` uuid. Header: `Idempotency-Key`. The route takes no body field. A request with no body and no media type is accepted, and a body that is sent is read and kept in the key's fingerprint. |
 | Response | `201` `Artifact`: `id`*, `deliverable_id`*, `state`*, `rendering_template`*, `rendered_hash`*, `sealed_hash`, `embedded_file_hash`, `approver_user_id`, `approver_department_id`, `signature_image_hash`, `auth_time`, `sealing_key_version`, `sealed_at`, `source_versions`*, `download_url`, `download_expires_at`, `created_at`*, `record_version`*. |
-| Errors | `DELIVERABLE_NOT_FOUND` 404; `DELIVERABLE_NOT_AWAITING_APPROVAL` 409; `TENDER_CLOSED` 409; `ARTIFACT_CHARACTER_UNSUPPORTED` 422; `RENDER_UNAVAILABLE` 503; `OBJECT_STORE_UNAVAILABLE` 503; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422 |
+| Errors | `DELIVERABLE_NOT_FOUND` 404; `DELIVERABLE_NOT_AWAITING_APPROVAL` 409; `TENDER_CLOSED` 409; `ARTIFACT_CHARACTER_UNSUPPORTED` 422; `RENDERING_TEMPLATE_INVALID` 422; `PROFILE_UNRESOLVABLE` 503; `RENDER_UNAVAILABLE` 503; `OBJECT_STORE_UNAVAILABLE` 503; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422 |
 | Idempotency and concurrency | `Idempotency-Key` required. The key row is claimed with a lease equal to the request deadline after the checks and the read of the render source and before the render stores its object, so a request refused by those checks leaves no row. The row is completed in the effect transaction. A refusal in the effect transaction with `TENDER_CLOSED`, `DELIVERABLE_NOT_FOUND` or `DELIVERABLE_NOT_AWAITING_APPROVAL` deletes the row. A repeat of a completed key answers the first artifact to a caller who still has standing on the Tender. A live lease answers `409 IDEMPOTENCY_KEY_IN_FLIGHT`. No `record_version`. |
 | Fresh authentication | Not required. |
 | Evidence and events | `ArtifactVoided` for the render that is replaced. A render writes no entry. No event is published. |
@@ -7091,7 +7141,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Purpose | Seal the live artifact under the approver's name and complete the approval step. The artifact is sealed first and the workflow advances second. |
 | Who may call it | Approver level in the Deliverable's owning department, and the holder of the Deliverable's approval step. Standing on the Tender. On a restricted Tender: a grant at approve level, re-read with the strong grant check. |
 | Request | Path: `tender_id` uuid, `deliverable_id` uuid. Header: `Idempotency-Key`. Body `ApproveDeliverableRequest` (* required): `artifact_id`* (uuid), `rendered_hash`* (hash), `outcome` (`approved`, the default). Any other value answers `400 VALIDATION_FAILED`. |
-| Response | `200` `ApprovalResult`: `artifact_id`*, `state`*, `sealed_hash`*, `sealed_at`*, `auth_time`, `checks`*. |
+| Response | `200` `ApprovalResult`: `artifact_id`*, `state`*, `sealed_hash`*, `sealed_at`*, `auth_time`, `two_person_rule_off_reason` when the rule was off at the approval, `checks`*. |
 | Errors | `DELIVERABLE_NOT_FOUND` 404; `DELIVERABLE_NOT_AWAITING_APPROVAL` 409; `NO_RENDERED_ARTIFACT` 409; `ARTIFACT_NOT_FOUND` 404; `ARTIFACT_NOT_CURRENT` 409; `ARTIFACT_SEAL_PENDING` 409; `NOT_STEP_HOLDER` 403; `STEP_NOT_FOUND` 404; `STEP_NOT_OPEN` 409; `STEP_ALREADY_COMPLETED` 409; `PRICE_DECISION_REQUIRED` 409; `TWO_PERSON_RULE_VIOLATION` 409; `SIGNATURE_MISSING` 422; `USER_PROFILE_UNAVAILABLE` 503; `SIGNATURE_INTEGRITY_FAILED` 502; `SEALING_UNAVAILABLE` 503; `TIMESTAMP_UNAVAILABLE` 503; `OBJECT_STORE_UNAVAILABLE` 503; `WORKFLOW_ENGINE_UNAVAILABLE` 503; `FRESH_AUTHENTICATION_REQUIRED` 401; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422; `AUTOMATION_PRINCIPAL_REVOKED` 409; `AUTOMATION_PRINCIPAL_UNAVAILABLE` 503; `PROFILE_UNRESOLVABLE` 503 |
 | Idempotency and concurrency | `Idempotency-Key` required. The key row is inserted with a lease equal to the request deadline after the checks and before sealing, and completed in the effect transaction. A request refused before the insert leaves no row. A live lease answers `409 IDEMPOTENCY_KEY_IN_FLIGHT`. No `record_version`. The row names the artifact so the approval reconciler can find an approval that died after storing the sealed object. |
 | Fresh authentication | Required. The route is configured approver-level at the gateway. The call records `x-auth-time` as the time the approver last authenticated. |
@@ -8086,7 +8136,7 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Purpose | Read the outcome record of a Tender that reached Won or a closed state. |
 | Who may call it | Any member with standing on the Tender. On a restricted Tender: a grant at view level or above. |
 | Request | Path: `tender_id` uuid. |
-| Response | `200` `TenderOutcome`: `id`*, `tender_id`*, `client_id`, `sector`, `region`, `final_state`*, `submitted_at`, `closed_on`*, `reason_category`, `estimated_value`, `awarded_value`, `currency`, `bid_cost_hours`, `bid_cost_amount`, `bid_cost_currency`, `competitors`*, `record_version`*. `bid_cost_hours` is a JSON number and the amounts are decimal strings. The body carries neither `restricted` nor `chain_seq`. |
+| Response | `200` `TenderOutcome`: `id`*, `tender_id`*, `client_id`, `sector`, `region`, `final_state`*, `submitted_at`, `closed_on`*, `reason_category`, `estimated_value`, `awarded_value`, `currency`, `bid_cost_hours`, `bid_cost_amount`, `bid_cost_currency`, `bid_cost_by_category`, `withdrawn_by`, `competitors`*, `record_version`*. `bid_cost_hours` is a JSON number and the amounts are decimal strings. The body carries neither `restricted` nor `chain_seq`. |
 | Errors | `OUTCOME_NOT_FOUND` 404; `TENDER_NOT_FOUND` 404; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | Not required. |
 | Fresh authentication | Not required. |
@@ -8190,6 +8240,38 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Fresh authentication | Not required. |
 | Evidence and events | `TenantSettingChanged` in the tenant chain. The reconciler's later run appends `RiskProfileComputed` on each Assessing Tender whose inputs changed. |
 | Peers called | Domain Profile Service (Key Tender Information field keys), read only when the list passes the structural checks of §7.6.14 step 10. |
+| Rate limit | Plan limits only. |
+
+###### 5.2.6.7.7 Exchange rates
+
+| Facet | Detail |
+| :--- | :--- |
+| Route and method | `GET /api/v1/exchange-rates` (operation `getExchangeRates`) |
+| Purpose | Read the rates that convert a decision's value into the base currency of the approval limits. |
+| Who may call it | Tenant Admin or Tender Admin. |
+| Request | No parameters. |
+| Response | `200` `ExchangeRates`: `base_currency`* (null until set), `rates`*, `record_version`*. |
+| Errors | `ROLE_INSUFFICIENT` 403 |
+| Idempotency and concurrency | Not required. |
+| Fresh authentication | Not required. |
+| Evidence and events | None. |
+| Peers called | None. |
+| Rate limit | Plan limits only. |
+
+###### 5.2.6.7.8 Exchange rates replacement
+
+| Facet | Detail |
+| :--- | :--- |
+| Route and method | `PUT /api/v1/exchange-rates` (operation `putExchangeRates`) |
+| Purpose | Replace the list of exchange rates. |
+| Who may call it | Tenant Admin (role `tenant_admin` or `tenant_owner`). |
+| Request | Body `ExchangeRatesPut` (* required): `record_version`* (int), `rates`* (at most 200 of `currency`*, `rate`* (decimal string), `as_of`* (date) and `source`* (string up to 200), §7.6.14 step 19). |
+| Response | `200` `ExchangeRates`: `base_currency`*, `rates`*, `record_version`*. |
+| Errors | `EXCHANGE_RATE_INVALID` 422; `OPTIMISTIC_LOCK_CONFLICT` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403 |
+| Idempotency and concurrency | `record_version` required. |
+| Fresh authentication | Not required. |
+| Evidence and events | `TenantSettingChanged` in the tenant chain. |
+| Peers called | None. |
 | Rate limit | Plan limits only. |
 
 ## 6. Event Design
@@ -8652,7 +8734,7 @@ Every event uses the `platform-events` envelope with `source` `tender-service` a
 | :--- | :--- |
 | Queue | `membership-tender-q` with dead-letter queue `membership-tender-q-dlq`, on topic `iam.membership.events`, inbox consumer key `membership` |
 | Types | MembershipRevoked, TenantStateChanged, TenantMembershipsPurged |
-| Handler | MembershipRevoked: deletes the dashboard cache key of the user and the user's drafting preferences, and removes the user from the stored `recipients` of every live Automation run of the tenant. After commit it reads the user's open tasks from the Workflow Engine's internal task list as the system caller, with `include_vacated=true`, so the tasks the engine vacated on the same event are still found (§16.2.1). A task where every assignee takes part and another assignee is still active after the vacate is not returned, because the step still has people on it. It publishes `TenderGrantRequired` with reason `membership_revoked` per Tender, so the Tender Admin reassigns the steps. TenantStateChanged: deletes the cached entitlements answer of the tenant. Status `cancelled` writes the tenant's `tenant_departure` row in state `window_open`, or moves a `closed` row back to it, and status `active` or `trial` moves an open window to `closed` (§19.6). TenantMembershipsPurged: moves the tenant's `tenant_departure` row to `destroying`, or inserts it in that state when the tenant has none, and sets `destruction_started_at`. The departure job of §15.1 then runs the destruction steps of §19.6. |
+| Handler | MembershipRevoked: deletes the dashboard cache key of the user and the user's drafting preferences, removes the user from the stored `recipients` of every live Automation run of the tenant, and clears the user as owner of Deliverables (§7.3.32). After commit it reads the user's open tasks from the Workflow Engine's internal task list as the system caller, with `include_vacated=true`, so the tasks the engine vacated on the same event are still found (§16.2.1). A task where every assignee takes part and another assignee is still active after the vacate is not returned, because the step still has people on it. It publishes `TenderGrantRequired` with reason `membership_revoked` per Tender, so the Tender Admin reassigns the steps. TenantStateChanged: deletes the cached entitlements answer of the tenant. Status `cancelled` writes the tenant's `tenant_departure` row in state `window_open`, or moves a `closed` row back to it, and status `active` or `trial` moves an open window to `closed` (§19.6). TenantMembershipsPurged: moves the tenant's `tenant_departure` row to `destroying`, or inserts it in that state when the tenant has none, and sets `destruction_started_at`. The departure job of §15.1 then runs the destruction steps of §19.6. |
 | Deduplication | The handler claims the envelope id in `processed_events` under the consumer key, in the same transaction as its writes. Rows older than eight days are pruned. |
 | Unknown or out of order | An event older than the one applied, by `changed_at`, changes no departure state. A cache deletion is harmless in any order. A type outside the list is recorded and ignored. |
 
@@ -9024,7 +9106,7 @@ The module consumes `wf.workflow.events` on queue `wf-workflow-tender-q` with in
 
 ##### 6.2.3.13 Membership event consumed
 
-`MembershipRevoked` arrives on `membership-tender-q` with inbox consumer key `membership`. The handler deletes the drafting preferences of the named user in the tenant, in the same transaction as the envelope claim. The deletion is not logged. A user with no preference makes the handler a no-op.
+`MembershipRevoked` arrives on `membership-tender-q` with inbox consumer key `membership`. The handler deletes the drafting preferences of the named user in the tenant, in the same transaction as the envelope claim. The deletion is not logged. The same transaction clears the user as owner of Deliverables (§7.3.32 steps 7 and 8), which is logged and published per Deliverable. A user with no preference who owns no Deliverable makes the handler a no-op.
 
 ##### 6.2.3.14 Closed Tender effects
 
@@ -9040,8 +9122,8 @@ The Tender Service does not consume its own topic, so the six terminal Tender ty
 
 | Facet | Value |
 | :--- | :--- |
-| Moment | Every authoring-module transaction that creates a Deliverable or changes its state, owning department, contributing departments or workflow node keys (§7.6.16), beside the transaction's evidence entry. One event per Deliverable. |
-| Payload | `tender_id`, `deliverable_id`, `stage_id`, `package_id` (null when none), `deliverable_key`, `owning_department_id`, `contributing_department_ids[]`, `state`, `prepare_node_key`, `review_node_key`, `approve_node_key`, `record_version`, `chain_seq` (the sequence of the evidence entry in the Tender's chain), `occurred_at`. |
+| Moment | Every authoring-module transaction that creates a Deliverable or changes its state, owning department, contributing departments, workflow node keys, owner or due date (§7.6.16), beside the transaction's evidence entry. One event per Deliverable. |
+| Payload | `tender_id`, `deliverable_id`, `stage_id`, `package_id` (null when none), `deliverable_key`, `owning_department_id`, `contributing_department_ids[]`, `state`, `prepare_node_key`, `review_node_key`, `approve_node_key`, `owner_user_id` and `due_at` (each null when not set), `record_version`, `chain_seq` (the sequence of the evidence entry in the Tender's chain), `occurred_at`. |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.deliverable.changed`, `access_90d` |
 | Consumers | Audit Log; Tender Reporting (`tender-reporting-q`), which applies an event whose `chain_seq` is at or above the Deliverable group's for the progress view (§6.1). |
@@ -9196,7 +9278,7 @@ A consumed type is used exactly as its publisher ships it. The queue is read wit
 | :--- | :--- |
 | Type and family | `TenderOutcomeRecorded`, family TenderOutcome |
 | When written | Written to the outbox in every transaction that inserts or updates an outcome record: the Tender's move to Won or a terminal state, the move to Contracted, the withdrawal of a Won Tender, a superseding award response, and the restriction of a Tender that has a record (§7.6.12). |
-| Payload (* required) | `tender_id`*, `outcome_id`*, `client_id`, `sector`, `region`, `final_state`*, `submitted_at`, `closed_on`*, `reason_category`, `estimated_value`, `awarded_value`, `currency`, `bid_cost_hours`, `bid_cost_amount`, `bid_cost_currency`, `competitors`*, `restricted`*, `record_version`*, `chain_seq`*, `occurred_at`* |
+| Payload (* required) | `tender_id`*, `outcome_id`*, `client_id`, `sector`, `region`, `final_state`*, `submitted_at`, `closed_on`*, `reason_category`, `estimated_value`, `awarded_value`, `currency`, `bid_cost_hours`, `bid_cost_amount`, `bid_cost_currency`, `bid_cost_by_category`, `withdrawn_by`, `competitors`*, `restricted`*, `record_version`*, `chain_seq`*, `occurred_at`* |
 | Ordering key | Tender id |
 | Audit tier | `tender.outcome.recorded`, `security_3y` |
 | Consumers | Audit (`tender-audit-q`); Tender Reporting (`tender-reporting-q`). |
@@ -9360,7 +9442,7 @@ A move of state names its machine in the move table of §3.3.
 
 1. Authorize as a Tender/BD user or Tender Admin.
 2. Reject a title that is empty after trimming or longer than 300 characters with `VALIDATION_FAILED`.
-3. When `client_id` is present, read the client. A missing client answers `422 CLIENT_REFERENCE_INVALID`. An archived client answers `422 CLIENT_ARCHIVED`.
+3. When `client_id` is present, read the client. A missing client answers `422 CLIENT_REFERENCE_INVALID`. An archived client answers `422 CLIENT_ARCHIVED`. A sector or region the request leaves out is taken from the client (§7.6.1 rule 1).
 4. When `reissues_tender_id` is present, require that the Tender exists in the tenant and that the caller has standing on it. Otherwise answer `422 REISSUED_TENDER_NOT_FOUND`.
 5. Insert the Tender in state `received` with `received_at` equal to the creation time, and its chain head. This is the move from none to Received in machine `tender`. The service stores `bd_owner_user_id` as given and does not check that the person is a member of the tenant, because the identity subsystem owns membership.
 6. Append `TenderRecorded` and enqueue `TenderReceived` with origin `manual`.
@@ -9373,7 +9455,7 @@ A move of state names its machine in the move table of §3.3.
 2. Answer `409 TENDER_CLOSED` when the Tender is in a terminal state. The check runs before the `record_version` comparison of step 4, so a stale version on a terminal Tender answers `409 TENDER_CLOSED`.
 3. Validate the client as in 7.1.1 when `client_id` is set to a value other than the Tender's current client. This check runs after the closed-state check of step 2, so an edit of a closed Tender answers `409 TENDER_CLOSED` whatever client it names. An edit names at least one editable field, otherwise `400 VALIDATION_FAILED` with no field named, and it writes nothing and appends no evidence entry. The no-field check runs with the other body validation, before the Tender is read and before step 2, so a request that names no field answers `400 VALIDATION_FAILED` on a terminal Tender as well. A null `title` answers `400 VALIDATION_FAILED` naming `title`. A new `bd_owner_user_id` is stored as given with no membership check, as in 7.1.1 step 5.
 4. Update the editable fields, or the bid cost, matching on the `record_version` of the request. Zero rows answer `409 OPTIMISTIC_LOCK_CONFLICT` with the current version.
-5. Append `TenderUpdated` with the names of the changed fields and `new_values_sha256`, the SHA-256 of the changed fields' new values as one JSON object with sorted keys. Enqueue `TenderDetailsChanged` as the Reporting details rule of 7.1.0 states. A change to any other field publishes no event.
+5. Append `TenderUpdated` with the names of the changed fields, a sector or region taken from the client included (§7.6.1 rule 1), and `new_values_sha256`, the SHA-256 of the changed fields' new values as one JSON object with sorted keys. Enqueue `TenderDetailsChanged` as the Reporting details rule of 7.1.0 states. A change to any other field publishes no event.
 6. An estimated value without a currency answers `400 VALIDATION_FAILED`. Bid cost `hours` with more than 7 integer digits or more than 2 decimal places, a category amount with more than 14 integer digits, more than 2 decimal places or a leading minus, and an `estimated_value` with more than 16 integer digits or more than 2 decimal places, answer `400 VALIDATION_FAILED` naming the field. Hours and estimated value take an optional leading minus and no minimum is enforced. The bid cost route writes `hours` and `currency` from the request and sets, replaces or clears each category the request names under the Tender lock, then reads the categories that are stored. A category key is checked under the same lock against the standard list and the tenant's list, which is read in the transaction under a share lock on the settings row, so a settings write that retires a category waits for the bid cost write. A category stored while `currency` is null answers `400 VALIDATION_FAILED` naming `currency`, and the transaction rolls back. `bid_cost_amount` is written as the sum of the stored categories, null when none is stored.
 
 #### 7.1.3 Tender read, list and headline
@@ -9516,12 +9598,12 @@ Open item B12: Ingestion confirms the upload path, document encryption and data-
 3. Look up the message by its message reference. A recorded message answers `200` with the stored result and `duplicate` true and does nothing else.
 4. Read the taxonomy from the Domain Profile. An outage with no valid cache answers `503 PROFILE_UNRESOLVABLE`.
 5. Check each attachment as §7.2.2 step 3 does for an upload. The upload id is the version id and the staging key is the one its slot named (§5.2.1.12.7), so no object is copied. A missing object, or a size or SHA-256 that differs from the declared values, answers `422 HANDOVER_SOURCE_INVALID` for the whole handover. The document encryption job writes the final encrypted object (§7.2.19).
-6. Apply each attachment's scan verdict (§7.2.22). An infected or unscanned attachment is quarantined and the mail is still recorded, so an enquiry is not lost to one bad file.
+6. Store the names and reasons of the blocked attachments with the handover, inside its encrypted object, so a person can ask the sender for a clean copy. A mail whose every attachment was blocked is still recorded.
 7. Resolve each attachment's role. The intake's `document_role` wins when it is in the taxonomy, otherwise the file name and format rules of the profile, otherwise `unknown` with confidence 0. The source is `claim`.
 8. Read the hold time from the tenant settings.
 9. Match. Compare the mail thread first and the quoted client reference second, against the live Tenders. When several Tenders match on the same signal the most recently received one is the suggestion. The sender breaks a tie between candidate Tenders.
 10. When nothing matches, call the Company Records Service's mesh-only match route with the sender address, before the transaction, with a 1 s timeout and one retry. The route compares the address with the contacts of the tenant's active clients, case-insensitively and exactly. Exactly one matching client makes the sender a known contact. No match, two matching clients, a client absent from the copy or no answer from the route make the sender unknown, and the handover is held.
-11. Encrypt the subject, the sender and the message text as one object.
+11. Encrypt the subject, the sender, the message text and the blocked attachments as one object.
 12. For a match or an unknown sender open the transaction. Insert the handover in state `held` with `hold_expires_at` equal to now plus the hold time and `matched_tender_id` set when a Tender matched. Insert each attachment as a version with no Tender. Append `HandoverReceived` to the chain of the matched Tender, or to the tenant chain. Publish no event, because a held version is neither filed nor indexed.
 13. For a known contact open the transaction. Insert a Tender in `received` for the client with the subject as the title, the quoted reference and the message time as `received_at`. Insert the handover in state `new_tender` with `decided_at` set and no decision maker, and with `tender_id`. Insert each attachment with the Tender. Append `TenderRecorded`, `HandoverReceived` and `DocumentVersionReceived` per version. Enqueue `TenderReceived` with origin `handover`. The document encryption job enqueues `TenderDocumentVersionReceived` per version (§7.2.19).
 14. A duplicate arriving in the same transaction (two deliveries at once) fails on the unique message reference. The loser re-reads and answers as in step 3.
@@ -10050,19 +10132,10 @@ Routes of §5.2.2.3. A tenant-level version belongs to no Tender and is named by
 
 #### 7.2.22 Malware scan
 
-Open item B23: the owner of the Document Intake Service confirms the scan contract. The steps below arrive with that service in phase 3. Until then no file waits for a verdict, and a file without a `clean` verdict is shown as unscanned.
-
-1. The configuration value `MALWARE_SCAN_REQUIRED` turns the hold on. It is off until the Document Intake Service runs in the environment. A version recorded while it was off is not held when it is turned on.
-2. A file recorded without a verdict waits for one. The recording transaction enqueues `TenderDocumentScanRequested` with the tenant, the version id, the staging key, the size, the media type and the SHA-256. The event carries no file name, no link and no credential.
-3. While a version waits, nobody opens it. Its download is refused, the document encryption job does not claim it, the archive expansion job does not expand it, and Ingestion is not told of it. The document list shows that the scan is pending.
-4. The Document Intake Service reads the staging object, scans it and reports the verdict (§5.2.1.12.8). The report names the SHA-256 it scanned. A value that differs from the version's `content_hash` answers `422 UPLOAD_HASH_MISMATCH` and records nothing.
-5. Verdict `clean` releases the version to the document encryption job (§7.2.19).
-6. Verdict `infected` quarantines the version with reason `malware_found` and deletes its staging object after the commit. The version is not retried. The uploader records a clean file instead.
-7. Verdict `not_scanned` quarantines the version with reason `scan_incomplete` and keeps the staging object. The report's `reason` says why: `password_protected`, `too_large`, `unsupported` or `engine_failed`. A Tender Admin's retry asks for a new scan.
-8. A version still waiting one hour after its request is asked for again. After 24 requests a terminal failure with operation `malware_scan` is recorded, and a replay starts again. The lifecycle rule of the staging prefix removes an object after seven days. A version whose object is gone is quarantined with reason `scan_incomplete`, and the uploader records it again.
-9. A duplicate of a version that has a verdict takes that verdict. A duplicate of a waiting version waits with it, and the original's verdict is applied to both in one transaction.
-10. An archive is scanned as a whole with its contents. The files expanded from a clean archive take its verdict and are not scanned again.
-11. A mail file that a person uploads is scanned and may be split. The report then names its parts in `extracted_documents`, each uploaded through a slot of §5.2.1.12.7 with its own verdict. Each part is recorded under the mail file's Tender and names the mail file in `archive_version_id`, as a file of an archive does. The mail file itself is kept as a document.
+1. The Document Intake Service scans every file before it delivers it (§16.14). The Tender Service takes a delivered file as safe. It requests no scan, records no verdict and holds no file back.
+2. An infected file, and a file whose scan did not finish, is never delivered. For a mail, the envelope names the blocked attachments and the reason of each (§7.1.15).
+3. Until the Document Intake Service takes direct uploads, browsers upload to the Tender Service directly and those files are not scanned. The pilot accepts this risk (§1.3).
+4. Once it does, the gateway stops exposing the upload and recording routes to browsers, and the Document Intake Service calls them with the identity of the person who uploaded the file.
 
 ### 7.3 Authoring and Review
 
@@ -10168,7 +10241,7 @@ Every Stage start calls this operation inside the transaction that inserts the S
 2. The service refuses a Deliverable that is not In preparation with `409 DELIVERABLE_STATE_CONFLICT`.
 3. The service lists the mandatory Sections that are Not started or Drafting. A non-empty list answers `409 MANDATORY_SECTIONS_NOT_SUBMITTED` with the Section ids. An optional Section, and an Abandoned Section, never holds the Deliverable back.
 4. The target state follows the skeleton. When the Deliverable has a review node key, the target is In review. When it has no review node key and has an approve node key, the target is Awaiting approval. When it has neither, the target is Approved.
-5. For the target Awaiting approval the service renders the artifact through the sealing module and stores the rendered object before any engine call. A failed render answers `503 RENDER_UNAVAILABLE`. A failure of object storage while reading the render source or storing the rendered object answers `503 OBJECT_STORE_UNAVAILABLE`. Text with a character that the plain template's font cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED` (§7.4.10 step 5). Each answer changes nothing.
+5. For the target Awaiting approval the service renders the artifact through the sealing module and stores the rendered object before any engine call. A failed render answers `503 RENDER_UNAVAILABLE`. A failure of object storage while reading the render source or storing the rendered object answers `503 OBJECT_STORE_UNAVAILABLE`. Text with a character that the rendering template cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED`, and a company template that cannot be used answers `422 RENDERING_TEMPLATE_INVALID` (§7.4.10 steps 5 and 6). Each answer changes nothing.
 6. The service inserts the idempotency row with a lease and completes the prepare task in the Workflow Engine with the outcome `prepared` and the caller's identity. A refusal because the step moved answers `409 WORKFLOW_STEP_CONFLICT`. An unreachable engine answers `503 WORKFLOW_ENGINE_UNAVAILABLE`.
 7. The service reads the task back and requires status completed for the caller (§7.3.1 rule 10).
 8. One transaction locks the Deliverable, checks `record_version` and moves the Deliverable to the target state (machine `deliverable`). For Awaiting approval it inserts the artifact row in state `rendered` through the sealing module. It appends entry `DeliverableMoved` with the cause prepare step completed and enqueues `TenderDeliverableChanged` (§6.2.3.16) with the Tender id as ordering key.
@@ -10186,7 +10259,7 @@ Every Stage start calls this operation inside the transaction that inserts the S
 8. An approve that leaves a Section declaring tier 2 pending in the Deliverable is a plain approve (steps 9 and 10). An approve that is the last tier 2 approve of the Deliverable completes the review step (steps 11 to 14). The service counts the pending Sections with `tier_reached` below 2 that declare tier 2, excluding the Section being approved. A plain approve counts them again under the Deliverable lock, and when none is left it runs as the completing approve under the same key.
 9. A plain approve runs one transaction. It inserts the review outcome (approved true, no target node), inserts each comment with the outcome id, and moves the Section (machine `section`): `tier_reached` becomes 2 and the Section becomes Approved when tier 2 is its highest declared tier. It appends entries `ReviewRecorded` and `CommentAdded` for each comment, and enqueues `TenderSectionReviewed`.
 10. The caller gets the outcome, the Section state, `deliverable_state` unchanged and `step_action` none.
-11. A completing approve first renders the artifact through the sealing module when the Deliverable has an approve node key, and stores the rendered object. A failed render answers `503 RENDER_UNAVAILABLE`. A failure of object storage while reading the render source or storing the rendered object answers `503 OBJECT_STORE_UNAVAILABLE`. Text with a character that the plain template's font cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED` (§7.4.10 step 5). Each answer changes nothing.
+11. A completing approve first renders the artifact through the sealing module when the Deliverable has an approve node key, and stores the rendered object. A failed render answers `503 RENDER_UNAVAILABLE`. A failure of object storage while reading the render source or storing the rendered object answers `503 OBJECT_STORE_UNAVAILABLE`. Text with a character that the rendering template cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED`, and a company template that cannot be used answers `422 RENDERING_TEMPLATE_INVALID` (§7.4.10 steps 5 and 6). Each answer changes nothing.
 12. It then inserts the idempotency row with a lease and completes the review task in the Workflow Engine with the outcome `reviewed` and the reviewer's identity. It reads the task back and requires status completed for the caller.
 13. One transaction records the outcome and the Section move of step 9, and moves the Deliverable (machine `deliverable`): In review to Awaiting approval with the artifact row in state `rendered` when the Deliverable has an approve node key, and In review to Approved when it has none. It appends entry `DeliverableMoved` and enqueues `TenderDeliverableChanged`.
 14. The caller gets `step_action` completed, the Deliverable's new state and `artifact_id` when one was rendered.
@@ -10381,6 +10454,7 @@ The addendum decision is §7.2.13. The queue read lists the flagged versions (§
 7. A switch of the rule takes effect at the next outcome. It changes no earlier outcome.
 8. At an approval the check covers every Section of the Deliverable that declares tier 3 and is not Abandoned, wherever the Section sits in position order and however many Sections the Deliverable holds.
 9. An outcome that names a waiver carries `two_person_rule_off_reason`, the waiver's reason, in the review route's answer and in the Section read's `outcomes[]`, to every caller who may read the outcome. The reads decrypt the reasons of a page in one batch call (§3.10). An outcome made while the rule was on carries none. An outcome whose waiver reason an erasure replaced with a tombstone carries none either.
+10. An artifact sealed by an approval while the rule was off stores the open waiver's id in `two_person_rule_waiver_id`. The approval answer, the artifact read and the artifact list carry the reason under the rules of 9.
 
 #### 7.3.25 Event handlers
 
@@ -10409,6 +10483,7 @@ Each entry type has a closed payload that forbids unknown fields. A field named 
 | Entry type | Payload fields | Text in the entry-text row of §3.9 |
 | :--- | :--- | :--- |
 | `DeliverableMoved` | `deliverable_id`, `from_state`, `to_state`, `cause` (`first_content`, `prepare_completed`, `review_completed`, `approved_without_tier`, `approved`, `returned`, `forced_back`, `reopened`, `abandoned`, `profile_moved`, `created`, `new_round`, `stage_ended`), `section_ids` (the Sections the move changed, at most 200), `reason_hash` (when a reason exists) | The reason |
+| `DeliverableAssigned` | `deliverable_id`, `from_owner_user_id`, `to_owner_user_id`, `due_at` (after the write), `cause` (`edited`, `membership_revoked`) | None |
 | `DeliverableProfileMoved` | `deliverable_id`, `from_profile_version`, `to_profile_version`, `moves[]` (`section_id`, `action`, `from_state`, `to_state`, `tier_reached`), `reason_hash` | The reason |
 | `ContentSubmitted` | Every column of the `content_version` row, the Section's state and tier reached after the write, and the draft's `record_version` when the text came from a draft | None |
 | `ReviewRecorded` | Every column of the `review_outcome` row, `comment_ids[]`, the Section's state and tier reached after the write | None |
@@ -10461,7 +10536,7 @@ The sealing transaction of a `revised_offer` decision with outcome `make` calls 
 1. The caller passes the new Stage, the Deliverables the decision names and, for each, the node key of each tier, resolved before the transaction from the published workflow version that the new Stage runs, as §7.3.2 step 1 states.
 2. Each named Deliverable is Approved and belongs to a `bid_preparation` Stage of the Tender. The decision's checks refused any other before the transaction (§7.4.2 step 11).
 3. The operation locks each Deliverable in id order, then its Sections in `position` order.
-4. Each Deliverable moves from Approved to In preparation (machine `deliverable`), takes the new Stage as its Stage and takes the new node keys.
+4. Each Deliverable moves from Approved to In preparation (machine `deliverable`), takes the new Stage as its Stage and takes the new node keys. It keeps its owner, and its due date is cleared because it belonged to the round that ended.
 5. Each Approved Section of it moves to Drafting with `tier_reached` 0 (machine `section`) and keeps its content versions. Its other Sections keep their state.
 6. The sealed artifact of the earlier round stays sealed. The Deliverable's next approval seals a new artifact.
 7. The operation appends `DeliverableMoved` with cause `new_round` and the Sections moved, and enqueues `TenderDeliverableChanged`, for each Deliverable.
@@ -10480,6 +10555,34 @@ The lifecycle module calls this operation in the transaction that moves a Stage 
 6. The operation increases `tender.departments_version` by one and enqueues `TenderDepartmentsChanged` with the full list of working departments. A department that only these Deliverables named leaves the list and loses its standing from them.
 7. The operation appends `DeliverableMoved` with cause `stage_ended` and enqueues `TenderDeliverableChanged` and `TenderDeliverableAbandoned` for each Deliverable.
 8. Open participation questions of the Stage stay open, as §7.3.29 step 14 states.
+
+#### 7.3.32 Owner and due date of a Deliverable
+
+Route `PATCH /api/v1/tenders/:tender_id/deliverables/:deliverable_id` (§5.2.3.1.13). Steps 7 and 8 run in the inbox transaction of `MembershipRevoked` (§6.2.3.13).
+
+1. The caller is a Tender Admin, or holds reviewer or approver level in the owning department. A preparator answers `403 ROLE_INSUFFICIENT`.
+2. The service refuses in this order: a closed Tender (`409 TENDER_CLOSED`), a stale `record_version` (`409 OPTIMISTIC_LOCK_CONFLICT`, with the current version), an Abandoned Deliverable (`409 DELIVERABLE_ABANDONED`). A Tender On hold and an Approved Deliverable accept the edit.
+3. When the edit names an owner other than the current one, the service asks Org & Membership whether the person is an active member of a working department of the Tender at preparator level or above (§16.4). It asks for the owning department first and then for the others, and stops at the first yes. A person who is no active member of the tenant ends the search. An unchanged or cleared owner is not checked.
+4. On a restricted Tender the new owner also holds a live grant at view level or above, read from the Tender ACL Service. A person who fails step 3 or this step answers `422 DELIVERABLE_OWNER_INELIGIBLE`.
+5. In the transaction, the service locks the Tender and the Deliverable and repeats step 2. An edit that leaves owner and due date as they are ends here and writes nothing.
+6. The transaction writes owner and due date, appends entry `DeliverableAssigned` with cause `edited` and enqueues `TenderDeliverableChanged`.
+7. When a person leaves the company, the handler reads the Tenders that are not closed and hold a Deliverable the person owns, and locks them in id order. A Tender closed meanwhile is skipped.
+8. The handler clears the owner of each such Deliverable and keeps its due date. It appends `DeliverableAssigned` with cause `membership_revoked` as the system actor and enqueues `TenderDeliverableChanged`, for each Deliverable. A second delivery finds nothing to clear.
+9. A person who only changes department stays the owner until somebody names another.
+10. `overdue` is computed at each read from the due date, the state and the service's clock. It is not stored, and no event announces it.
+
+#### 7.3.33 Export of the Clarification Register
+
+Route `GET /api/v1/tenders/:tender_id/clarifications/export` (§5.2.3.6.10). The file is a document the company may send to the counterparty, so its content is the same for every caller.
+
+1. Without a Package the copy is the client's and holds the items that name no Package. With a Package it holds the items that name the Package and no vendor, because those were addressed to all its vendors. With a vendor it also holds the items of that vendor. An item of another vendor or another Package is never in the file.
+2. Drafted items and confidential items are left out, for members of a working department and Tender Admins too.
+3. Items are ordered by issue time, then by id, and numbered from 1. The numbers are assigned before the round is applied, so an item has the same number in the whole copy and in the copy of its round.
+4. The columns are number, reference, round, raised by, question, date issued, answer, date answered and status. Dates are in UTC. The acceptance note and the impact are internal and have no column.
+5. "Raised by" is the name of the raising department, or Client or Vendor for an item the counterparty issued. The cell is blank for a department the list no longer holds. When no names can be read, the export answers `503 DEPARTMENTS_UNAVAILABLE`. No identifier is written into the file.
+6. The status is Open for an Issued item, Answered for Responded, Closed for Accepted and Followed up for Followed up.
+7. Every cell is stored as text, so a question that begins with an equals sign is not run as a formula.
+8. A Register with no such item gives a file with the heading row only.
 
 Conventions of this part. A step marked "in the transaction" commits or rolls back with every other step so marked. "Append" means the evidence module's append of one entry to the Tender's chain, or to the tenant's chain where the text says so. "Enqueue" means writing one outbox row with the Tender id as ordering key. Every transaction locks rows in the service's one order (§10.2): Tender, Stage, Deliverable, Section, artifact, decision, Package, invitation, security record. A transaction locks only the rows it needs, in that order. Every write route sets the tenant on the connection and names its read paths by section number. The gateway refuses a mutating call of a read-only tenant, refuses a stale authentication on a route configured approver-level, and applies the restricted-Tender overlay to a path that carries a Tender. The Tender Service enforces role level and standing itself on every route. A restricted Tender's grant check on a write route is the strong read of the Tender ACL Service at the level the route needs, and a failed read answers `503 TENDER_ACL_UNAVAILABLE` and writes nothing.
 
@@ -10545,8 +10648,8 @@ Checks, in this order:
     - A named Stage belongs to the Tender and has not ended.
 12. A `step_key` is accepted only with a `stage_id`, otherwise `400 VALIDATION_FAILED`. When the decision names a step, the handler reads the Stage's instance and tasks from the Workflow Engine before the transaction. A step that is not open answers `409 STEP_NOT_OPEN`. A caller who is not an active assignee of the step answers `403 NOT_STEP_HOLDER`. An engine failure answers `503 WORKFLOW_ENGINE_UNAVAILABLE`.
 13. A `bid` decision on a Tender with no estimated value answers `409 ESTIMATE_REQUIRED` (business Decision 16). For a `bid` decision the handler then reads the tenant's entitlements, because the bid decision is one of the routes that start work (§7.1.0). A state of `read_only` or `suspended` answers `403 TENANT_NOT_ACTIVE`. A failed read with no cached answer inside the bound answers `503 ENTITLEMENTS_UNAVAILABLE`. The service never assumes a limit. For a `revised_offer` decision with outcome `make`, whether it is sealed at creation or waits for approvers, the handler runs the reads that a service Stage start needs before its transaction (§7.1.22), and the slot that seals a waiting decision runs them again (§7.4.6 step 8): the automation principal, the tenant's binding for `bid_preparation`, its published workflow and the node keys of the reopened Deliverables. A missing or revoked principal answers `409 AUTOMATION_PRINCIPAL_REVOKED`, and an unreachable Token Service with no cached principal answers `503 AUTOMATION_PRINCIPAL_UNAVAILABLE`. A missing binding writes nothing here and is recorded as §7.4.5 states.
-14. The handler computes the approval slots. The first slots are the approvers of the profile's `approvals` entries for the decision's kind (§16.12), as the tenant's override sets them. An entry keyed by the kind alone applies to every decision of that kind, whether or not the decision names a Stage, so an intake `reject` can wait for approvers. An entry narrowed by a stage type applies only when the decision names a Stage of that type. An entry whose department id is not a UUID answers `503 PROFILE_UNRESOLVABLE`. It then reads the tenant's approval limits, the tenant's `base_currency`, the decision's value as §2.12.2 states (for `contract_acceptance`, the favourable award's `contract_value` and currency) and the score of the latest Risk Profile version. A limit applies when its decision kind equals the kind and either the value reaches the limit's minimum value or the score reaches the limit's minimum risk score. Only the kinds `bid`, `price` and `contract_acceptance` consult limits. Each applicable limit makes one slot. When a limit of the kind has a minimum value: a decision with no value answers `409 ESTIMATE_REQUIRED`, and a value whose currency differs from `base_currency`, or a tenant with no `base_currency`, answers `422 CURRENCY_RATE_UNAVAILABLE`. When a limit of the kind has a minimum risk score and the Tender has no Risk Profile version, the decision answers `409 RISK_PROFILE_REQUIRED`. A decision of any kind with at least one slot is born `awaiting_approval`, and a decision with none is sealed at creation. The database refuses to commit an awaiting decision with no slot.
-15. The handler builds `inputs`: the references, the estimated value and currency, the value compared with the limits and its currency (`compared_value`, `compared_value_currency`), the score and Risk Profile id, the rule version, the price terms, for a price decision the id and cost build-up of the latest returned pricing hand-off as `pricing_handoff_id` and `cost_build_up`, the reason category, and for each slot either the Domain Profile version, decision kind and stage type, if any, of the approval entry that named it, or the position of its limit in the list with the SHA-256 of that limit.
+14. The handler computes the approval slots. The first slots are the approvers of the profile's `approvals` entries for the decision's kind (§16.12), as the tenant's override sets them. An entry keyed by the kind alone applies to every decision of that kind, whether or not the decision names a Stage, so an intake `reject` can wait for approvers. An entry narrowed by a stage type applies only when the decision names a Stage of that type. An entry whose department id is not a UUID answers `503 PROFILE_UNRESOLVABLE`. It then reads the tenant's approval limits, the tenant's `base_currency` and exchange rates, the decision's value as §2.12.2 states (for `contract_acceptance`, the favourable award's `contract_value` and currency) and the score of the latest Risk Profile version. A limit applies when its decision kind equals the kind and either the value in the base currency is above the limit's minimum value or the score is above the limit's minimum risk score. Only the kinds `bid`, `price` and `contract_acceptance` consult limits. Each applicable limit makes one slot. When a limit of the kind has a minimum value: a contract acceptance with no contract value answers `409 CONTRACT_VALUE_REQUIRED`, a bid with no estimate answers `409 ESTIMATE_REQUIRED`, and a value in another currency with no exchange rate, or a tenant with no `base_currency`, answers `422 CURRENCY_RATE_UNAVAILABLE`. When a limit of the kind has a minimum risk score and the Tender has no Risk Profile version, the decision answers `409 RISK_PROFILE_REQUIRED`. A decision of any kind with at least one slot is born `awaiting_approval`, and a decision with none is sealed at creation. The database refuses to commit an awaiting decision with no slot.
+15. The handler builds `inputs`: the references, the estimated value and currency, the value compared with the limits and its currency (`compared_value`, `compared_value_currency`), when a rate converted it the converted value, its currency and the rate with its date and source (`converted_value`, `converted_value_currency`, `exchange_rate`), the score and Risk Profile id, the rule version, the price terms, for a price decision the id and cost build-up of the latest returned pricing hand-off as `pricing_handoff_id` and `cost_build_up`, the reason category, and for each slot either the Domain Profile version, decision kind and stage type, if any, of the approval entry that named it, or the position of its limit in the list with the SHA-256 of that limit.
 16. The handler generates the decision id, hashes the rationale text with SHA-256, and encrypts the rationale as the protected object with the table name and decision id as context.
 17. A decision with no slots is sealed at creation. The handler builds the canonical serialisation of 7.4.3, signs it and obtains the timestamp before the transaction.
 
@@ -10684,9 +10787,9 @@ Route `POST /api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts` r
 1. The caller has standing on the Tender, with edit level on a restricted Tender. A Tender in a closed state answers `409 TENDER_CLOSED`. The caller is a reviewer or approver in the owning department or a Tender Admin, otherwise `403 ROLE_INSUFFICIENT`.
 2. The Deliverable is at the approver tier, otherwise `409 DELIVERABLE_NOT_AWAITING_APPROVAL`.
 3. The render limiter admits the call, otherwise `429 RATE_LIMITED`.
-4. For a Section Deliverable the handler reads the current content version of each Section in position order, across every page of Sections, and renders PDF in process with the Deliverable's rendering template: the profile's `rendering_templates` default for the Deliverable key, which carries the tenant's override layer, else the built-in plain template (§2.9.5). The template file is read from the location its profile entry names (§16.12). In phase 1 every Section Deliverable is rendered with the built-in plain template, the profile's `rendering_templates` entry and the tenant override are not read, and the artifact's `rendering_template` field records the plain template as `builtin:plain`, or `native_file` for a native-file Deliverable, whose artifact is its file version. Reading the profile's template for the Deliverable key arrives with the template file format and its location rule. For a native-file Deliverable the handler takes the file version at the approver tier and makes no new bytes.
-5. The handler claims the idempotency row with a lease before the render of step 4 runs. The built-in plain template's font is the PDF core Helvetica over the Windows Latin code page. Text with a character that font cannot show, in the Deliverable title, a Section title or a Section text, answers `422 ARTIFACT_CHARACTER_UNSUPPORTED`. The detail names the title or the Section and the first such character as a code point. The refusal stores nothing and appends no entry. The handler then stores the transit engine's ciphertext of the PDF under the tenant's key at `tenants/{tenant}/artifacts/{artifact}/rendered.pdf` and records the lowercase hexadecimal SHA-256 of the PDF as `rendered_hash`. A native-file artifact names the file version's own object and hash.
-6. A storage or render failure answers `503 RENDER_UNAVAILABLE` or `503 OBJECT_STORE_UNAVAILABLE` and writes no row.
+4. For a Section Deliverable the handler reads the current content version of each Section in position order, across every page of Sections, and renders PDF with the Deliverable's rendering template: the `rendering_templates` default for the Deliverable key in the Deliverable's pinned profile version, which carries the tenant's override layer, else the built-in plain template (§2.9.5). The plain template is rendered in process. For a company's template the handler reads the file from the Domain Profile Service (§16.12), checks its SHA-256 against the profile's entry, fills it in process and sends it to the renderer (§12.11 rule 12), which answers the PDF within `RENDER_CONVERSION_TIMEOUT`. No transaction is open during these calls. The artifact's `rendering_template` field records `<template_id>@<version>`, `builtin:plain` for the plain template, or `native_file` for a native-file Deliverable, whose artifact is its file version. For a native-file Deliverable the handler takes the file version at the approver tier and makes no new bytes.
+5. The handler claims the idempotency row with a lease before the render of step 4 runs. The built-in plain template embeds the font DejaVu Sans Condensed, regular and bold, which covers Latin and Arabic script. Arabic letters are joined. Lines break in reading order, then each line is set in mixed direction by the Unicode bidirectional algorithm, and a paragraph whose first letter is Arabic is aligned right. Text copied out of the PDF comes in printed order. Text with a character the template cannot show, such as an emoji, a Chinese character or a direction override, in the Deliverable title, a Section title or a Section text, answers `422 ARTIFACT_CHARACTER_UNSUPPORTED`. With a company's template the fonts are the template's and the renderer's, so only a control character, a direction override and a code point that is no character are refused. The detail names the title or the Section and the first such character as a code point. The refusal stores nothing and appends no entry. The handler then stores the transit engine's ciphertext of the PDF under the tenant's key at `tenants/{tenant}/artifacts/{artifact}/rendered.pdf` and records the lowercase hexadecimal SHA-256 of the PDF as `rendered_hash`. A native-file artifact names the file version's own object and hash.
+6. A storage or render failure answers `503 RENDER_UNAVAILABLE` or `503 OBJECT_STORE_UNAVAILABLE` and writes no row. A template file that cannot be read or whose hash differs, and a renderer that does not answer, are render failures. A template the service or the renderer refuses answers `422 RENDERING_TEMPLATE_INVALID` (§2.9.5), and a profile that cannot be resolved answers `503 PROFILE_UNRESOLVABLE`. None falls back to the plain template.
 7. In the transaction, the handler locks the Tender row and then the Deliverable row. A Tender that has closed answers `409 TENDER_CLOSED`. A Deliverable that no longer exists when the render locks it answers `404 DELIVERABLE_NOT_FOUND`, and one that has left the approver tier answers `409 DELIVERABLE_NOT_AWAITING_APPROVAL`. Each refusal writes no row and deletes the idempotency row. The handler voids the artifact in state `rendered` and appends `ArtifactVoided` for it, inserts the new `rendered` artifact with `source_versions` listing the content versions or the file version, and completes the idempotency row.
 8. A render enqueues no event, and appends no entry beyond the `ArtifactVoided` of step 7.
 9. A change of any content version a render used, the return of the Deliverable from the approver tier and the abandon of the Deliverable void the rendered artifact in the transaction of that change. The authoring module calls the void.
@@ -10701,6 +10804,7 @@ Routes `GET .../artifacts/:artifact_id` and `GET .../deliverables/:deliverable_i
 3. A `voided` artifact carries no content route.
 4. The content route reads the object, unwraps its data key through the transit engine and streams the decrypted bytes, as §7.2.4 serves documents. A sealed object that is absent from the store, whose metadata holds no wrapped data key, whose ciphertext fails authentication or whose opened bytes differ from the recorded sealed hash answers `502 EVIDENCE_INTEGRITY_FAILED` and streams no byte. The answer is not retryable. The service counts it in `..._evidence_integrity_failures_total` by kind and reason, writes an error log line with the artifact id, and `TenderEvidenceIntegrityFailed` pages an operator. An unwrapped data key that is not 32 bytes answers `503 ENCRYPTION_UNAVAILABLE` like a failed decrypt. The durability reconciler's checksum and re-hash checks (§7.4.14) report the damaged object too. A rendered object that is absent answers `404 ARTIFACT_NOT_FOUND`.
 5. The response carries the hashes of the bytes the content route serves, so the approver sees the bytes and their hash.
+6. An artifact approved while the two-person rule was off carries `two_person_rule_off_reason` (§7.3.24 step 10).
 
 #### 7.4.12 Approval checks
 
@@ -10708,8 +10812,8 @@ Route `GET .../deliverables/:deliverable_id/approval-checks`. The approval route
 
 1. The response names the live rendered artifact and its hash.
 2. `is_compiled_offer` is true when the Deliverable belongs to a `bid_preparation` Stage and its key is the one that the `deliverable_roles` map of its pinned profile version names under the role `compiled_offer` for that stage type (§16.12).
-3. For a compiled offer the handler reads the tenant's approval limits, `base_currency`, the Tender's estimated value and the latest Risk Profile score at that moment. A price value limit applies when the estimate, in `base_currency`, reaches its minimum value, and a risk-score limit applies when the score reaches its minimum. A price value limit that cannot be compared counts as applying (§2.12.4 step 4), and so does a price risk-score limit on a Tender with no Risk Profile version. No error is raised, because the price decision is the control.
-4. When a price limit applies, the price decision is required. It is satisfied when a sealed price decision exists for this Deliverable and the current offer round, which is 1 plus the number of sealed revised-offer decisions with outcome `make`.
+3. For a compiled offer the handler reads the tenant's approval limits at that moment. It compares no value and no score, because the price decision itself is judged on its final price (§2.12.4).
+4. When the tenant has a price limit, the price decision is required. It is satisfied when a sealed price decision exists for this Deliverable and the current offer round, which is 1 plus the number of sealed revised-offer decisions with outcome `make`.
 5. A sealed price decision sealed before the latest change of a selected price shows as resting on superseded prices. In phase 1 `price_decision_resting_on_superseded_prices` is always false, because pricing hand-offs arrive in phase 2.
 6. The handler lists the outstanding returnables of the Tender from the Key Tender Information module, the stale pricing items of 7.6.8, and the library citations of the Deliverable whose version is expired or whose item is retired. In phase 1 `stale_pricing` and `expired_citations` are empty, because pricing hand-offs and the library copy arrive in phase 2. Outstanding returnables and the price decision are computed.
 7. Outstanding returnables, stale pricing and expired citations inform the approver and block nothing.
@@ -10740,7 +10844,7 @@ Checks, in this order:
 
 Sealing and storage, with no database write yet beyond the idempotency row:
 
-13. The handler loads the rendered bytes and checks their hash. A rendered object the store does not hold answers `404 ARTIFACT_NOT_FOUND`. Rendered bytes whose SHA-256 differs from the artifact's rendered hash answer `409 ARTIFACT_NOT_CURRENT`, and the client renders again (§5.2.4.2.3). Both refusals happen before the sealed object is put, so nothing is sealed and the idempotency row expires with its lease. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark at the foot of the last page, and the signed facts in the signature dictionary, which the signature covers: the approver's id as `/Name`, the department as `/Location`, `approved` as `/Reason`, and as `/ContactInfo` the canonical JSON of the role level, the `x-auth-time` value and the signature image hash. The signature is pinned to the current key version, whose certificate chain the document embeds. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash. The attachment is named by the file name of the artifact's file version, or by the artifact id when that version carries no file name.
+13. The handler loads the rendered bytes and checks their hash. A rendered object the store does not hold answers `404 ARTIFACT_NOT_FOUND`. Rendered bytes whose SHA-256 differs from the artifact's rendered hash answer `409 ARTIFACT_NOT_CURRENT`, and the client renders again (§5.2.4.2.3). Both refusals happen before the sealed object is put, so nothing is sealed and the idempotency row expires with its lease. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark at the foot of the last page, and the signed facts in the signature dictionary, which the signature covers: the approver's id as `/Name`, the department as `/Location`, `approved` as `/Reason`, and as `/ContactInfo` the canonical JSON of the role level, the `x-auth-time` value and the signature image hash. The signature is pinned to the current key version, whose certificate chain the document embeds. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash. The attachment is named by the file name of the artifact's file version, or by the artifact id when that version carries no file name. The wrapper's page shows that name in the plain template's font, with U+FFFD for a character the font lacks.
 14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock in compliance mode until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it. A native file that an earlier attempt already stored is kept, and only an existing main sealed object makes the seal pending.
 15. A failure of storage answers `503 OBJECT_STORE_UNAVAILABLE`.
 
@@ -10755,7 +10859,7 @@ Completion:
 Writes after an attached completion, in one transaction at read committed isolation:
 
 21. Lock the Tender row, then the Deliverable and its Sections in `position` order, then the artifact (§10.2), and confirm the artifact is `rendered`.
-22. Set the artifact to `sealed` with the sealed object key, hash, approver, department, signature image hash, authentication time, key version, seal time and the protected object that freezes the citations and groundedness.
+22. Set the artifact to `sealed` with the sealed object key, hash, approver, department, signature image hash, authentication time, key version, seal time, the open two-person rule waiver when the rule is off, and the protected object that freezes the citations and groundedness.
 23. Through the authoring module, set the Deliverable to approved and write a tier 3 review outcome and the approved state for each Section.
 24. Mark `cited` on each document version the artifact cites.
 25. Append `ArtifactSealed` with the approver, the hashes and the authentication time.
@@ -11187,7 +11291,7 @@ These steps run in the transaction of the Tender's move to Rejected, Declined, L
 
 The copy tables and their consumer are §3.8 and §6.3.3. Read paths 4.6.1.
 
-1. A Tender names a client that is in the copy and not archived, otherwise `422 CLIENT_REFERENCE_INVALID` or `422 CLIENT_ARCHIVED`. The check reads `client_copy` inside the Tender transaction.
+1. A Tender names a client that is in the copy and not archived, otherwise `422 CLIENT_REFERENCE_INVALID` or `422 CLIENT_ARCHIVED`. The check reads `client_copy` before the Tender transaction, and only when the request gives the Tender a client it does not already name. A Tender that has no sector takes the client's at that moment when the request says nothing of the sector, and the region works the same way. A sector or region that the request sets or clears stays as the request leaves it. A later change of the client's record changes no Tender.
 2. An invitation, a vendor clarification item and a vendor document name a vendor that is in the copy, otherwise `404 VENDOR_NOT_FOUND`. A new invitation also needs the vendor not archived (7.6.2).
 3. A client or vendor created in the Company Records Service is offered once its event has reached the copy. Until then a check answers as for an unknown record, and the caller retries.
 4. An archived client or vendor stays readable for every Tender, invitation and outcome record that already names it, and is shown as archived.
@@ -11363,7 +11467,7 @@ The outcome record is written in the transaction that moves a Tender to Won or t
 5. The reason category comes from the decision or the response that caused the move, or from the `reason_category` of the rejection, the lapse confirmation or the counterparty withdrawal request. A request that names none leaves it null.
 6. The awarded value, its currency and the competitors come from the current award response.
 7. When the award currency differs from the Tender's estimated value currency, the record keeps the awarded value and its currency and leaves the estimated value empty, because the row holds one currency.
-8. The bid cost comes from the Tender's bid cost columns: the hours, the amount and the currency.
+8. The bid cost comes from the Tender's bid cost columns: the hours, the amount and the currency. The record also keeps the amount of each category that is set, read from `bid_cost_item` in the statement that inserts the record.
 9. The handler appends `OutcomeWritten` with the Tender id and the final state, under the actor who made the move, and enqueues `TenderOutcomeRecorded` with the record and that entry's chain sequence in the same transaction.
 10. A Tender that reaches Contracted updates the Won record to `contracted`. A Won Tender that is withdrawn updates it to `withdrawn` with the date of the withdrawal, and keeps the reason category and the award facts. Each update raises `record_version` by one and appends its own `OutcomeWritten`. A Tender whose Won record is missing gets a full record on either path: a contract inserts it as `won` and moves it to `contracted` in the same write, with one entry and `record_version` 2, and a withdrawal inserts it as `withdrawn`.
 11. A superseding award response updates the awarded value, the reason category, the competitors and the close date, and appends its own `OutcomeWritten` (7.4.19).
@@ -11371,6 +11475,7 @@ The outcome record is written in the transaction that moves a Tender to Won or t
 13. The record is read through `GET /api/v1/tenders/:tender_id/outcome`, with standing on the Tender.
 14. The record copies the Tender's `restricted` flag when it is written. The restriction of a Tender that has a record sets the flag and enqueues `TenderOutcomeRecorded` again.
 15. Every update of the record in 10 and 11 enqueues `TenderOutcomeRecorded` with the whole record.
+16. A withdrawn record names the party in `withdrawn_by`: `company` for the sealed withdrawal decision and `counterparty` for the counterparty withdrawal route. The hit rate counts the first as a loss and leaves the second out (business rule R28).
 
 #### 7.6.13 Reporting export
 
@@ -11387,10 +11492,10 @@ Route `GET /api/v1/internal/tenants/:tenant_id/reporting-export` (§5.2.1.12.6).
 
 #### 7.6.14 Tenant settings
 
-Routes `GET` and `PATCH /api/v1/tenant-settings`, `GET` and `PUT /api/v1/approval-limits`, `GET` and `PUT /api/v1/company-positions`. Read path 4.6.8.
+Routes `GET` and `PATCH /api/v1/tenant-settings`, `GET` and `PUT /api/v1/approval-limits`, `GET` and `PUT /api/v1/exchange-rates`, `GET` and `PUT /api/v1/company-positions`. Read path 4.6.8.
 
 1. The first read or write of a tenant inserts the settings row with the defaults: the two-person rule on, 14 hand-over hold days, 30 deleted-document retention days, 7 record retention years, 30 Won review days and date-warning offsets of 7, 3 and 1 days. Creating the row appends no entry.
-2. A Tenant Admin (role `tenant_admin` or `tenant_owner`) sets the two-person rule, the hold days, the retention days, the record retention years, the Won review days, the date-warning offsets and the approval limits. A Contracts department approver, a Tenant Admin or a Tenant Owner sets the contract positions. A Contracts department approver holds approver level in the department resolved from the code `CONTRACTS` (§7.1.0).
+2. A Tenant Admin (role `tenant_admin` or `tenant_owner`) sets the two-person rule, the hold days, the retention days, the record retention years, the Won review days, the date-warning offsets, the approval limits and the exchange rates. A Contracts department approver, a Tenant Admin or a Tenant Owner sets the contract positions. A Contracts department approver holds approver level in the department resolved from the code `CONTRACTS` (§7.1.0).
 3. A write takes the row's `record_version`. Two people who edit at the same time collide on it, and the second answers `409 OPTIMISTIC_LOCK_CONFLICT` and retries. An update checks the caller's role first, then every submitted value against its range (steps 4 and 5), then the `record_version` against the stored row. A request with several out-of-range values answers one `422 SETTING_OUT_OF_RANGE` that names each failing setting. A stale `record_version` answers 409 even when the body changes nothing.
 4. The hold days are 1 to 365, the retention days are 1 to 3650, the record retention years are 1 to 50 and the Won review days are 1 to 3650, otherwise `422 SETTING_OUT_OF_RANGE`.
 5. The date-warning offsets are one to five distinct whole days, each from 1 to 90, otherwise `422 SETTING_OUT_OF_RANGE`. A change applies from the next pass of the deadline job. A patch that switches the two-person rule off carries `two_person_rule_off_reason` of 1 to 2000 characters, otherwise `422 SETTING_OUT_OF_RANGE`. A reason in any other patch answers `422 SETTING_OUT_OF_RANGE`, so a stated reason is never changed afterwards. In the update's transaction, switching off inserts a waiver with the reason, the caller and the time, and sets `two_person_rule_waiver_id`. Switching on sets `switched_on_at` on the open waiver and clears `two_person_rule_waiver_id`. The settings read shows the open waiver's reason to a Tenant Admin only.
@@ -11407,6 +11512,7 @@ Routes `GET` and `PATCH /api/v1/tenant-settings`, `GET` and `PUT /api/v1/approva
 16. A change of the record retention years applies to every closed Tender of the tenant from the next run of the retention purge (§19.2).
 17. The settings row is never deleted and is removed at the tenant's offboarding.
 18. A Tenant Admin sets the tenant's own bid cost categories as one ordered list of at most 20. A key is 1 to 64 lowercase letters, digits and underscores starting with a letter, appears once and is not a standard key (§2.18.7 item 4). A label is 1 to 100 characters after trimming and appears once in the list, ignoring case. A list that leaves out a key the stored list holds is refused, so a category is retired with `active` false and never removed. Each breach answers `422 SETTING_OUT_OF_RANGE` naming the entry. A changed label shows on every Tender, closed ones included, because a Tender stores the key only.
+19. An exchange rate names a currency of three upper-case letters that is not the base currency and appears once in the list, a rate above zero with at most ten digits on each side of the point, a date that is not in the future, and a source of 1 to 200 characters of plain text. The future is judged against the latest calendar day anywhere, so a company in an early time zone can enter its rate of today. The list holds at most 200 rates and is judged against the locked row, so a list that holds a rate while `base_currency` is not set is refused. Each breach answers `422 EXCHANGE_RATE_INVALID` naming the entry. A change of `base_currency` empties the list in the same update and appends `TenantSettingChanged` for both settings.
 
 #### 7.6.15 Closed Tender effects on securities and the outcome record
 
@@ -11423,7 +11529,7 @@ These steps run in the transaction of the Tender's move, after 7.4.22 and 7.5.10
 
 The Tender Reporting Service builds the progress view from these events and the workload view from the Workflow Engine's task events (Tender HLD §5.7).
 
-1. Every authoring-module transaction that changes a Deliverable's state, owning department, contributing departments or workflow node keys enqueues `TenderDeliverableChanged` with the Deliverable's id, Tender, Stage, Package, key, departments, state, node keys, `record_version` and the chain sequence of the transaction's evidence entry.
+1. Every authoring-module transaction that changes a Deliverable's state, owning department, contributing departments, workflow node keys, owner or due date enqueues `TenderDeliverableChanged` with the Deliverable's id, Tender, Stage, Package, key, departments, state, node keys, owner, due date, `record_version` and the chain sequence of the transaction's evidence entry.
 2. A transaction that changes several Deliverables enqueues one event per Deliverable, so each payload stays well under the 8 KiB limit.
 3. A consumer applies an event whose `chain_seq` is at or above the one it holds for the Deliverable.
 
@@ -11627,7 +11733,7 @@ Each cause has one code.
 | Transit engine did not encrypt or decrypt | `503 ENCRYPTION_UNAVAILABLE` |
 | Transit engine did not sign | `503 SEALING_UNAVAILABLE` |
 | User Profile Service did not answer the signature read | `503 USER_PROFILE_UNAVAILABLE` |
-| Rendering failed | `503 RENDER_UNAVAILABLE` |
+| Rendering failed, the renderer or the template file did not answer | `503 RENDER_UNAVAILABLE` |
 | The tenant's automation principal is missing or revoked | `409 AUTOMATION_PRINCIPAL_REVOKED` |
 | The Token Service did not answer | `503 AUTOMATION_PRINCIPAL_UNAVAILABLE` |
 | A client named in a body does not exist | `422 CLIENT_REFERENCE_INVALID` |
@@ -11926,7 +12032,7 @@ The service keeps no idempotency replay hint in the cache. The durable row in `i
 | After a failed read | The last good map serves for at most 10 minutes. After that a department shows its identifier. |
 | Missing id | A department that the list does not hold (deactivated) shows its identifier and no name. |
 | Invalidation | None. No event announces a department activation, so the time to live is the bound. |
-| Use | Display of names on the department list. The share route does not use the cache: it reads the department list fresh, and a read that fails by a transport error, a timeout or a `5xx` answers `503 DEPARTMENTS_UNAVAILABLE`. Any other refusal answers `500 INTERNAL_ERROR` and is counted as an unmapped peer error (§16.1.5 rule 4). |
+| Use | Display of names on the department list, and the names in a Register export, which shows no identifier and answers `503 DEPARTMENTS_UNAVAILABLE` when no map can be served (§7.3.33). The share route does not use the cache: it reads the department list fresh, and a read that fails by a transport error, a timeout or a `5xx` answers `503 DEPARTMENTS_UNAVAILABLE`. Any other refusal answers `500 INTERNAL_ERROR` and is counted as an unmapped peer error (§16.1.5 rule 4). |
 | Never used for | Authorization. Standing uses department ids from `x-departments`. The Tender/BD, Procurement and Contracts departments are identified by the ids of §11.11. |
 
 ### 11.7 Tender ACL grant answers
@@ -12004,7 +12110,7 @@ The Tender Service trusts identity only from the gateway on user routes and only
 | Every path under `/api/v1/` except `/api/v1/internal/` | Every method | The API gateway only |
 | `/api/v1/internal/tenants/*/tenders/*/exists` | GET | The Delegation Service only |
 | `/api/v1/internal/tenants/*/tenders/*/notification-context` | GET | The Notification Service only |
-| `/api/v1/internal/tenants/*/document-handovers`, `/api/v1/internal/tenants/*/document-upload-slots`, `/api/v1/internal/tenants/*/document-versions/*/malware-scan` | POST | The Document Intake Service only |
+| `/api/v1/internal/tenants/*/document-handovers`, `/api/v1/internal/tenants/*/document-upload-slots` | POST | The Document Intake Service only |
 | `/api/v1/internal/tenants/*/tenant-exports/*/link` | POST | The Notification Service only |
 | `/api/v1/internal/tenants/*/restrictions:republish` | POST | The platform's operator tooling only |
 | `/api/v1/internal/tenants/*/reporting-export` | GET | The Tender Reporting Service only |
@@ -12135,7 +12241,6 @@ The Tender Service has nine internal routes (§5.2.1.12, §5.2.2.3.3). Each foll
 | Notification context, `GET .../tenders/:tender_id/notification-context` | The Notification router and dispatcher |
 | Mail handover, `POST .../document-handovers` | The Document Intake Service |
 | Intake upload slots, `POST .../document-upload-slots` | The Document Intake Service |
-| Malware scan report, `POST .../document-versions/:version_id/malware-scan` | The Document Intake Service |
 | Tenant export link, `POST .../tenant-exports/:export_id/link` | The Notification dispatcher, which sends the link to the Tenant Owner (§19.6) |
 | Restriction republish, `POST .../restrictions:republish` | The platform's operator tooling |
 | Reporting export, `GET .../reporting-export` | The Tender Reporting Service |
@@ -12199,11 +12304,12 @@ Per-route text bounds are in each route's facet table (§5.2). Rate limits are i
 4. A download URL lives 5 minutes, is pinned to the stored object version, and sets the response headers `Content-Disposition: attachment` with the stored file name and `Content-Type` of the stored media type.
 5. The bucket blocks public access, serves no website, and admits cross-origin PUT and GET only from the front end's origins.
 6. The Tender Service never opens, executes or renders a received file. It reads an archive's directory (§12.12) and embeds a native file unparsed into a sealed PDF wrapper (§2.13.1).
-7. The Document Intake Service scans every received file for malware before anyone can open it (§7.2.22). Until that service runs no file is scanned, an accepted residual risk of the pilot (Tender HLD §15.5).
+7. The Document Intake Service scans every file before the Tender Service receives it, and it is the only malware control (§7.2.22). Until that service takes direct uploads no file is scanned, an accepted residual risk of the pilot (Tender HLD §15.5).
 8. The renderer that produces artifacts loads no external resource and escapes the text it lays out.
 9. The signature image is fetched only from an `https` URL whose host is the configured object-storage host, follows no redirect, and is checked against the hash the User Profile service returned (§2.13.4).
 10. A URL held as data, such as a client's tender portal address, is stored and shown and never fetched.
-11. The packaging job's PDF and PDF/A conversion is the one place the service parses an uploaded native file (§7.4.26). It runs in the converter, a Deployment of its own on the Gotenberg image whose network policy admits connections only from the packaging job's pods and allows no egress, with a read-only file system apart from one scratch directory, 2 GiB of memory, `PACKAGE_CONVERSION_TIMEOUT` per file and at most `PACKAGE_CONVERSION_MAX_BYTES` of input. The job sends each decrypted file to the converter over the service mesh. A conversion that breaks any bound is a failed check on that file. The API pods never convert.
+11. The packaging job's PDF and PDF/A conversion is the one place the service parses an uploaded native file (§7.4.26). It runs in the converter `tender-converter`, a Deployment of its own on the Gotenberg image whose network policy admits connections only from the packaging job's pods and allows no egress, with a read-only file system apart from one scratch directory, 2 GiB of memory, `PACKAGE_CONVERSION_TIMEOUT` per file and at most `PACKAGE_CONVERSION_MAX_BYTES` of input. The job sends each decrypted file to the converter over the service mesh. A conversion that breaks any bound is a failed check on that file. The API pods never convert an uploaded file.
+12. The renderer `tender-renderer` converts a filled rendering template to PDF (§7.4.10). It is a second Deployment of the converter's image with the same isolation. Its network policy admits the API pods and the `authoring_runs` job, and allows no egress. It is apart from the converter because an uploaded file that blocks or takes over the converter must not delay or reach a document on its way to approval.
 
 ### 12.12 Archive expansion
 
@@ -12273,7 +12379,7 @@ The first ten rows are the threats of Tender HLD §15.5 (Threats and Trust Bound
 | A restricted Tender reaches someone without a grant | §12.7 |
 | The evidence record is altered | Database refusal of update and delete, the chain head check, scheduled verification and anchored checkpoints (§3.9) |
 | A client forges identity headers | The gateway overwrites them, and the mesh admits user routes only from the gateway (§12.2) |
-| A malicious file arrives | Every file held until the Document Intake Service reports it clean (§7.2.22). Not scanned during the pilot (accepted residual risk). Files never opened or executed. Forced download (§12.11). Archive rules (§12.12). Ingestion quarantines a file that fails to parse |
+| A malicious file arrives | The Document Intake Service delivers only files it scanned clean (§7.2.22). Not scanned during the pilot (accepted residual risk). Files never opened or executed. Forced download (§12.11). Archive rules (§12.12). Ingestion quarantines a file that fails to parse |
 | A signature or seal is forged | PAdES seal under the tenant's sealing key in the transit engine with an RFC 3161 timestamp. The private key never leaves the engine (§2.13.1) |
 | An internal caller asserts another tenant | Per-route allow list in the mesh and in the handler, path tenant check, row-level security, caller recorded on writes (§12.9) |
 | A presigned upload URL is reused or shared | One object, 15 minutes, checksum bound, confirm checks size and hash (§12.11) |
@@ -12363,7 +12469,7 @@ The Tender Service and the Domain Profile Service share the rules of this sectio
 | `tsa` | Timestamp service |
 | `s3` | Object storage |
 | `valkey` | Cache |
-| `converter` | Document converter of the packaging job (§12.11 rule 11) |
+| `converter` | Document converter of the packaging job and renderer of the artifacts (§12.11 rules 11 and 12) |
 
 ### 13.2 Logging
 
@@ -13013,6 +13119,7 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | Token Service, automation principal read | 1 s | One |
 | Entitlements, read | 3 s | One |
 | Domain Profile Service, profile read | 500 ms | One |
+| Domain Profile Service, rendering template read | 2 s | None. The caller renders again |
 | Domain Profile Service, departure delete | 10 s | None. The departure job repeats |
 | Company Records Service, library creation and client match | 1 s | One, with the same `Idempotency-Key` on a creation |
 | Company Records Service, records read | 5 s per page | Not called inside a request. The `company_copy_resync` job retries with backoff (§6.3.3) |
@@ -13067,7 +13174,7 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | :--- | :--- | :--- |
 | Workflow Engine and Definition | `503 WORKFLOW_ENGINE_UNAVAILABLE` | Fail closed. A job keeps the call for its next attempt |
 | Tender ACL Service | `503 TENDER_ACL_UNAVAILABLE` | Fail closed |
-| Org & Membership | `503 DEPARTMENTS_UNAVAILABLE` on a share after a transport error, a timeout or a `5xx`, and `500 INTERNAL_ERROR` after any other refusal; names degrade to identifiers on a read | Degrade on reads |
+| Org & Membership | `503 DEPARTMENTS_UNAVAILABLE` on a share after a transport error, a timeout or a `5xx`, and `500 INTERNAL_ERROR` after any other refusal; names degrade to identifiers on a read; a Register export answers `503 DEPARTMENTS_UNAVAILABLE` (§7.3.33) | Degrade on reads |
 | Catalog, department read | `503 DEPARTMENTS_UNAVAILABLE` after a transport error, a timeout or a `5xx` when no cached id exists, and `500 INTERNAL_ERROR` after any other refusal when no cached id exists | Cached ids live 600 s, then are served for 24 hours past expiry on any failed read, a refusal included |
 | User Profile, signature | `503 USER_PROFILE_UNAVAILABLE` | Fail closed |
 | Token Service | `503 AUTOMATION_PRINCIPAL_UNAVAILABLE` | Automation work refuses |
@@ -13116,7 +13223,7 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists` | Delegation Service | System-caller headers | §16.18 |
 | `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context` | Notification router and dispatcher | `notification-system` headers | §16.13 |
-| `POST /api/v1/internal/tenants/:tenant_id/document-handovers`, `POST .../document-upload-slots`, `POST .../document-versions/:version_id/malware-scan` | Document Intake Service | System-caller headers | §16.14 |
+| `POST /api/v1/internal/tenants/:tenant_id/document-handovers`, `POST .../document-upload-slots` | Document Intake Service | System-caller headers | §16.14 |
 | `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` | Notification dispatcher | `notification-system` headers | §16.13 |
 | `POST /api/v1/internal/tenants/:tenant_id/restrictions:republish` | The platform's operator tooling | System-caller headers | §5.2.1.12.5 |
 | `POST /api/v1/public/tenant-exports/:export_id/parts/:part_name/content` | Any holder of an export link, through the gateway without a session | The link token in the body | §19.6 |
@@ -13268,13 +13375,14 @@ The Tender ACL Service calls no Tender route. Its grant and revoke publish no ev
 | :--- | :--- | :--- | :--- | :--- |
 | `GET /api/v1/internal/tenants/{tenant}/departments` | System-caller | `items[]` of `{department_id, code, name, is_system, is_active, record_version}`, active departments only | 1 s; one retry | §7.1.28 (share check, fresh), §7.1.28 and §11.6 (names, cached) |
 | Org and Membership's Tenant Owner contact read `GET /api/v1/internal/tenants/:tenant_id/owner-contact` (I-22), then User Profile's notification context read `POST /api/v1/internal/users:notification-context` for the email | System-caller | The user ids of the tenant's active Tenant Owners, then each owner's email | 1 s; one retry. A failure leaves the departure row without a contact, and the departure job reads it again before it offers the export | §19.6 |
+| `GET /api/v1/internal/tenants/{tenant}/members/{user}/eligibility?department_id=&required_level=preparator` (I-19) | System-caller | `eligible`, `reason` (`not_member`, `member_not_active`, `department_not_active`, `not_in_department`, `level_insufficient`), `role_level` | 1 s; one retry | §7.3.32 |
 
 1. A `501` counts as unavailable.
 2. A department missing from the list is not active.
-3. The Tender Service calls no other Org & Membership route than these two. The assignee override and the eligibility read are the Workflow Engine's.
+3. The Tender Service calls no other Org & Membership route than these. The assignee override is the Workflow Engine's. The eligibility read answers `200` with a reason for every person, so a refusal of it is an error: an outage answers `503 DEPARTMENTS_UNAVAILABLE` and any other refusal `500 INTERNAL_ERROR`. Org & Membership does not yet admit the Tender Service to it (B24).
 4. Org & Membership calls no Tender route. Its events reach the service on `membership-tender-q` (§6.3).
 5. Open item B4: IAM, the admission of the departure workload to User Profile's notification context read, and the `tender-app` namespace in Org and Membership's admission of the Tender Service.
-6. A transport error, a timeout or a `5xx` on the department list answers `503 DEPARTMENTS_UNAVAILABLE` on the share route. Any other refusal answers `500 INTERNAL_ERROR` and is counted as an unmapped peer error (§16.1.5 rule 4). Names degrade to identifiers on any failure of the read for display (§11.6).
+6. A transport error, a timeout or a `5xx` on the department list answers `503 DEPARTMENTS_UNAVAILABLE` on the share route. Any other refusal answers `500 INTERNAL_ERROR` and is counted as an unmapped peer error (§16.1.5 rule 4). Names degrade to identifiers on any failure of the read for display (§11.6), except in a Register export, which answers `503 DEPARTMENTS_UNAVAILABLE` (§7.3.33).
 
 ### 16.5 User Profile
 
@@ -13430,10 +13538,12 @@ Every route sits under `/api/v1` on the Retrieval and Generation service. Every 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `GET /api/v1/internal/tenants/{tenant}/domains/tender/profile?version=` | System-caller | A pinned version | `200` with the whole profile | 500 ms; one retry | §7.3.2, §7.3.14, §7.2.14 |
 | `GET /api/v1/internal/tenants/{tenant}/domains/tender/profile?held_version=` | System-caller | The version held in the cache, or none | `200` with the latest profile, or `304` | 500 ms; one retry | §7.1.15, §7.1.21, §7.2.2, §7.2.10, §7.4.20, §11.3 |
+| `GET /api/v1/internal/tenants/{tenant}/domains/tender/rendering-templates/{template_id}/versions/{version}/content` | System-caller | None | `200` with the bytes of the Word file | 2 s; no retry | §7.4.10 |
 | `DELETE /api/v1/internal/tenants/{tenant}/overrides` | System-caller | None | `204` | 10 s; the departure job repeats | §15.2 `departure` job |
 
 | Peer answer | Tender answer |
 | :--- | :--- |
+| Any answer of the template route but `200`, or a timeout | `503 RENDER_UNAVAILABLE` |
 | `304` | Renew the soft time to live (§11.3) |
 | `404 PROFILE_VERSION_NOT_FOUND` on a pinned read | `404 PROFILE_VERSION_NOT_FOUND` on a profile move; `500 INTERNAL_ERROR` for a pinned version of a live Deliverable |
 | `400` | `500 INTERNAL_ERROR` |
@@ -13457,7 +13567,7 @@ Every route sits under `/api/v1` on the Retrieval and Generation service. Every 
 | Date and mode fields | `fact_keys` | `submission_deadline`, `clarification_deadline`, `offer_validity` (a date or a duration from the submission deadline), `submission_envelopes` (`one` or `two`) | §7.2.14, §7.4.15 |
 | Required facts of a Section type | `required_facts[<section_type>][]` | Fact keys | §7.3.20 |
 | Skeleton | `outline_skeletons[<skeleton_key>]` | `entries[]` with `entry_key`, `title`, `position`, `section_type`, `tiers[]`, `mandatory`, `dependencies[]` | §7.1.21, §7.3.2, §7.3.14 |
-| Rendering templates | `rendering_templates` | `templates[]` with `template_id`, `name`, `location`; `defaults` (Deliverable key to template id) | §7.4.10 |
+| Rendering templates | `rendering_templates` | `templates[]` with `template_id`, `version`, `name`, `sha256`, one entry per template at the version the profile uses; `defaults` (Deliverable key to template id) | §2.9.5, §7.4.10 |
 | Risk Profile rule set | `compliance.risk_rules` | `rule_version`, `factors[]` with `key`, `field_keys[]` and `weight`, `bid_threshold` | §7.4.20 |
 | Submission node mapping | `intake_flow.submission_nodes` | Node key to Submission kind | §7.4.17 |
 | Response node mapping | `intake_flow.response_nodes` | Counterparty response kind to the node key of the receive task that waits for it | §7.4.18 |
@@ -13479,7 +13589,7 @@ Every route sits under `/api/v1` on the Retrieval and Generation service. Every 
 
 ### 16.14 Document intake
 
-The Document Intake Service does what a file needs before the Tender Service can trust it. It receives mail, scans every file for malware whatever its source, and splits a mail file that a person uploads. Its design is outside this document (TND-Q54). Open item B23: its owner confirms this contract. Manual creation and direct upload are a complete intake path without it (Tender HLD §9.1).
+Every file passes through the Document Intake Service before the Tender Service receives it. It receives mail and people's uploads, scans every file for malware, splits a mail file that a person uploads, and delivers only clean files. The Tender Service takes a delivered file as safe (§7.2.22). Its design is outside this document (TND-Q54). Open item B23: its owner confirms this contract. Manual creation and direct upload are a complete intake path without it (Tender HLD §9.1).
 
 **Shared file format.** Every source describes a received file with the same fields, and its plain bytes lie at the staging key of its upload id. The Tender Service treats every file alike.
 
@@ -13488,12 +13598,13 @@ The Document Intake Service does what a file needs before the Tender Service can
 | `upload_id` | The id of the upload slot. It becomes the document version's id |
 | `name`, `size_bytes`, `media_type`, `sha256` | The file name, the size, the media type and the SHA-256 of the plain bytes |
 | `document_role` | Optional. A role of the Domain Profile's taxonomy |
-| `malware_scan` | `verdict` (`clean`, `infected` or `not_scanned`), `scanned_at`, `engine`, and `reason` with `not_scanned`. Only the Document Intake Service sends it, and the public upload routes refuse it |
 
-1. For a mail, the Document Intake Service asks for slots (§5.2.1.12.7), puts each scanned attachment to its slot, and delivers the envelope with the files (§5.2.1.12.3, §7.1.15). The envelope holds the message reference, the sender, the subject, the text, the receipt time, the mail thread and the quoted client reference.
-2. For a direct upload, the Document Intake Service consumes `TenderDocumentScanRequested`, reads the staging object and reports the verdict (§5.2.1.12.8, §7.2.22).
+The format has no field for a scan result. Delivery means that the file is clean.
+
+1. For a mail, the Document Intake Service asks for slots (§5.2.1.12.7), puts each clean attachment to its slot, and delivers the envelope with the files (§5.2.1.12.3, §7.1.15). The envelope holds the message reference, the sender, the subject, the text, the receipt time, the mail thread, the quoted client reference and the names of the blocked attachments.
+2. For a direct upload, the Document Intake Service scans the file in its own storage, then calls the upload URL and recording routes (§7.2.1, §7.2.2) with the identity of the person who uploaded it. A part split from an uploaded mail file is recorded the same way, as a document of the same Tender.
 3. The unique `message_ref` of the tenant deduplicates a mail. A repeat answers `200` with `duplicate` true.
-4. The Document Intake Service holds `s3:GetObject` on the prefix `staging/` of the document bucket and no other right there. It writes through the slot's presigned PUT only. It holds no key of the transit engine, because the Tender Service encrypts every file (§7.2.19).
+4. The Document Intake Service holds no right on the document bucket. It writes through the slot's presigned PUT only. It holds no key of the transit engine, because the Tender Service encrypts every file (§7.2.19).
 5. The Tender Service calls no route of the Document Intake Service.
 6. The AI team's Ingestion service is a separate service. It parses and indexes a file after the Tender Service has recorded and encrypted it (§16.11).
 
@@ -13718,7 +13829,7 @@ The Domain Profile Service follows the same rules for build, health, replicas, m
 | CronJob, `archive_expansion`, `subject_access`, `departure`, `retention_purge` | 250m | 1 | 512 Mi | 1 Gi |
 | CronJob, large: `packaging` | 500m | 2 | 1 Gi | 2 Gi |
 
-The `packaging` CronJob streams files to the converter of §12.11 rule 11 and writes the archive, so it takes the large class. The converter Deployment takes 2 GiB of memory per replica.
+The `packaging` CronJob streams files to the converter of §12.11 rule 11 and writes the archive, so it takes the large class. The converter Deployment takes 2 GiB of memory per replica, and so does the renderer, which runs two replicas because a person waits for it.
 
 ### 17.4 Migrations and Configuration
 
@@ -13803,7 +13914,6 @@ Every variable has the default shown unless marked required. A required variable
 | `RECONCILER_BATCH_LIMIT` | The `Batch` value of §15.2 for the job | The batch limit each CronJob takes (§15.1 rule 6) |
 | `RECONCILER_SHARD_COUNT` | `24` | Tenant shards of `durability_reconciler`, fixed at 24 to match the claim function. The job stops at start with any other value (§15.1 rule 13) |
 | `PG_LOCK_TIMEOUT` | `2s` | §8.3 rule 6 |
-| `TX_RETRY_ATTEMPTS`, `TX_RETRY_MIN`, `TX_RETRY_MAX` | `5`, `10ms`, `200ms` | §8.3 rules 4 and 5 |
 
 **Cache and events.**
 
@@ -13882,6 +13992,8 @@ Every variable has the default shown unless marked required. A required variable
 | `PACKAGE_CONVERSION_MAX_BYTES` | `524288000` | Largest file the packaging job converts (§7.4.26) |
 | `PACKAGE_CONVERSION_TIMEOUT` | `120s` | Bound of one conversion (§7.4.26) |
 | `CONVERTER_BASE_URL` | none | Address of the converter Deployment (§12.11 rule 11). Required for the reconciler from release phase 2; the chart derives it from the converter's port |
+| `RENDERER_BASE_URL` | none | Address of the renderer Deployment (§12.11 rule 12). Required for the API and the reconciler; the chart derives it from the renderer's port |
+| `RENDER_CONVERSION_TIMEOUT` | `6s` | Bound of one conversion of a filled rendering template (§7.4.10). With the template read it stays under `SEALING_REQUEST_DEADLINE` |
 
 **Rate limits.** `RATE_LIMIT_<LIMITER>_PER_USER` and `RATE_LIMIT_<LIMITER>_PER_TENANT`, with `<LIMITER>` one of `GENERATION`, `EXTRACTION`, `UPLOAD_URL` and `RENDER`, and `RATE_LIMIT_EXPORT_DOWNLOAD_PER_EXPORT`. The defaults are §14.5.
 
@@ -13928,7 +14040,7 @@ The chart ships one AuthorizationPolicy for each of the API and worker Deploymen
 | API | Every path under `/api/v1/` except `/api/v1/internal/` | Every method | `mesh.callers.gateway` |
 | API | `/api/v1/internal/tenants/*/tenders/*/exists` | GET | `mesh.callers.delegation` |
 | API | `/api/v1/internal/tenants/*/tenders/*/notification-context` | GET | `mesh.callers.notificationRouter`, `mesh.callers.notificationDispatcher` |
-| API | `/api/v1/internal/tenants/*/document-handovers`, `/api/v1/internal/tenants/*/document-upload-slots`, `/api/v1/internal/tenants/*/document-versions/*/malware-scan` | POST | `mesh.callers.mailIntake` |
+| API | `/api/v1/internal/tenants/*/document-handovers`, `/api/v1/internal/tenants/*/document-upload-slots` | POST | `mesh.callers.mailIntake` |
 | API | `/api/v1/internal/tenants/*/tenant-exports/*/link` | POST | `mesh.callers.notificationDispatcher` |
 | API | `/api/v1/internal/tenants/*/restrictions:republish` | POST | `mesh.callers.operator` |
 | API | `/api/v1/internal/tenants/*/reporting-export` | GET | `mesh.callers.tenderReporting` |
@@ -13967,7 +14079,7 @@ The chart ships one AuthorizationPolicy for each of the API and worker Deploymen
 | Entitlements | Namespace `commercial`, `app.kubernetes.io/name: commercial-entitlements` | 8080 | API, worker |
 | Retrieval and Generation | Its namespace and pod label | Chart value, 8080 by convention | API, worker, `authoring_runs`, `restore_reconciliation` |
 | Ingestion | Its namespace and pod label | Chart value, 8080 by convention | API |
-| Domain Profile Service | Namespace `tender-app`, `app.kubernetes.io/name: domain-profile` | Chart value, 8080 by convention | API, worker, `risk_reconciler`, `archive_expansion`, `departure`, `packaging`, `deadline`, `approval_reconciler` |
+| Domain Profile Service | Namespace `tender-app`, `app.kubernetes.io/name: domain-profile` | Chart value, 8080 by convention | API, worker, `risk_reconciler`, `archive_expansion`, `departure`, `packaging`, `deadline`, `approval_reconciler`, `authoring_runs` |
 | Company Records Service | Namespace `tender-app`, `app.kubernetes.io/name: company-records` | Chart value, 8080 by convention | API, `company_copy_resync`, `departure` |
 | Tender Reporting Service | Namespace `tender-app`, `app.kubernetes.io/name: tender-reporting` | Chart value, 8080 by convention | `departure` |
 | OpenBao | Its namespace and pod label | 8200 | API, worker, jobs that read or write protected values, `decision_step`, `departure`, `destruction_reconciler` |
@@ -14054,7 +14166,7 @@ Each obligation runs in continuous integration. Each obligation names the LLD se
 7. The timestamp-token check refuses a status other than granted, a different imprint, a different nonce, a certificate outside the bundle of `TSA_TRUST_BUNDLE_ROOTS_FILE` and a policy other than `TSA_POLICY_OID` (§16.17).
 8. The retry backoff of §7.1.20 step 14 stays within its jitter band for every attempt number, and attempt 24 writes a terminal-failure record.
 9. The coalescing rule of §7.2.18 step 4 makes one call for several triggers inside five minutes.
-10. The slot computation of §7.4.2 step 14 is tested at each limit boundary, for a Tender with no estimated value and for each kind that consults limits. Each kind's value is a case, and so are a value in another currency, a tenant with no `base_currency`, and a risk-score limit with no base currency set. The last approval of a bid decision whose estimate was cleared is a case. A Tender with no Risk Profile version is a case for each kind with a risk-score limit, and for a compiled offer's approval checks with a price risk-score limit.
+10. The slot computation of §7.4.2 step 14 is tested at each limit boundary, for a Tender with no estimated value and for each kind that consults limits. Each kind's value is a case, and so are a value in another currency with and without a rate, a contract acceptance with no contract value, a tenant with no `base_currency`, and a risk-score limit with no base currency set. The last approval of a bid decision whose estimate was cleared is a case. A Tender with no Risk Profile version is a case for each kind with a risk-score limit. A low estimate whose final price is above a price limit is a case.
 11. The archive checks of §12.12 run against crafted archives, one per refusal reason, and an archive within every bound.
 12. The input limits of §12.10 are tested at each bound and one past it.
 13. The log-redaction canary test of §12.16 rule 10 sends a file name, a comment body and a sender address through every route and fails on any log line that holds one.
@@ -15293,7 +15405,7 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `APPROVAL_SLOT_FILLED` | 409 | The named slot was filled by another approver. | No | 5.2.4.1 |
 | `APPROVER_ALREADY_ACTED` | 409 | The caller already filled another slot of the decision, and the tenant setting `single_senior_approver` is off. | No | 5.2.4.1 |
 | `ARCHIVE_TOO_LARGE` | 413 | The archive is larger than the archive bound. | No | 5.2.2.1 |
-| `ARTIFACT_CHARACTER_UNSUPPORTED` | 422 | A Section or the title holds a character the plain template's font cannot show. The detail names the Section and the first such character as a code point. Nothing is stored. | No | 5.2.3.1, 5.2.3.2, 5.2.4.2 |
+| `ARTIFACT_CHARACTER_UNSUPPORTED` | 422 | A Section or the title holds a character the rendering template cannot show. The detail names the Section and the first such character as a code point. Nothing is stored. | No | 5.2.3.1, 5.2.3.2, 5.2.4.2 |
 | `ARTIFACT_NOT_CURRENT` | 409 | The artifact is not the live rendered artifact of the Deliverable, or its hash differs from the hash sent, or the rendered bytes differ from the artifact's rendered hash. | After re-reading | 5.2.4.2 |
 | `ARTIFACT_NOT_FOUND` | 404 | The artifact does not exist on the Tender, or its rendered object is not in the store. | No | 5.2.4.2 |
 | `ARTIFACT_SEAL_PENDING` | 409 | A sealed object of this artifact exists and the reconciler has not resolved it yet. | Yes, same request after the lease or the reconciler | 5.2.4.2 |
@@ -15325,7 +15437,8 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `CONTENT_VERSION_NOT_FOUND` | 404 | No such version on this Section, or the version holds a file where text is needed. | No | 5.2.3.2, 5.2.3.3 |
 | `CONTRACT_POSITION_INVALID` | 422 | A contract position breaks its shape or names an unknown Key Tender Information field. | No | 5.2.6.7 |
 | `CORRECTION_MISMATCH` | 422 | The correcting record differs from the corrected one in Tender, kind, Package, envelope, submission group or revised submission. | No | 5.2.4.3 |
-| `CURRENCY_RATE_UNAVAILABLE` | 422 | A decision's value is in a currency other than the tenant's base currency, or no base currency is set, while a value limit of its kind exists. The exchange-rate source is not yet named (B17). | No | 5.2.4.1 |
+| `CONTRACT_VALUE_REQUIRED` | 409 | A contract acceptance on a Tender whose current award carries no contract value, while a value limit of the kind exists. | No | 5.2.4.1 |
+| `CURRENCY_RATE_UNAVAILABLE` | 422 | A decision's value is in a currency the tenant has no exchange rate for, or no base currency is set, while a value limit of its kind exists. | No | 5.2.4.1 |
 | `DECISION_ALREADY_TAKEN` | 409 | The Tender already holds a live bid or no_bid decision. | No | 5.2.4.1 |
 | `DECISION_NOT_ALLOWED_IN_STATE` | 409 | The Tender is in a state from which the decision has no effect. | No | 5.2.4.1 |
 | `DECISION_NOT_AWAITING_APPROVAL` | 409 | The decision is sealed or cancelled. | No | 5.2.4.1 |
@@ -15337,9 +15450,10 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `DELIVERABLE_NOT_AWAITING_APPROVAL` | 409 | The Deliverable is not at the approver tier. | No | 5.2.4.2 |
 | `DELIVERABLE_NOT_FOUND` | 404 | The Deliverable does not exist on the Tender. | No | 5.2.3.1, 5.2.3.2, 5.2.4.2 |
 | `DELIVERABLE_NOT_GENERATABLE` | 409 | Automation run start: the Deliverable's eligibility is not `generatable`, or it is native-file. Generation in Assistance mode: the Deliverable is `not_generatable` or native-file. | No | 5.2.3.4 |
+| `DELIVERABLE_OWNER_INELIGIBLE` | 422 | The person is no active member of a working department of the Tender, or holds no grant on the restricted Tender. | No | 5.2.3.1 |
 | `DELIVERABLE_STATE_CONFLICT` | 409 | The Deliverable is not Approved. | No | 5.2.3.1, 5.2.3.2, 5.2.3.4 |
 | `DELIVERABLE_STEP_MISALIGNED` | 409 | The engine landed on a step with no legal Deliverable move. Nothing changed. | No | 5.2.3.1 |
-| `DEPARTMENTS_UNAVAILABLE` | 503 | The department list could not be read to validate a share, or the Catalog's department read failed with no cached system department ids, by a transport error, a timeout or a `5xx`. Any other refusal of either read answers `500 INTERNAL_ERROR`. | Yes, same `Idempotency-Key` | 5.2.1.8 |
+| `DEPARTMENTS_UNAVAILABLE` | 503 | The department list could not be read to validate a share or to name the departments of a Register export, or the Catalog's department read failed with no cached system department ids, by a transport error, a timeout or a `5xx`. Any other refusal of either read answers `500 INTERNAL_ERROR`. | Yes, same `Idempotency-Key` | 5.2.1.8 |
 | `DEPARTMENT_NOT_ACTIVE` | 422 | The department is not an active department of the tenant. | No | 5.2.1.8 |
 | `DEPARTMENT_NOT_WORKING` | 422 | `raised_by_department_id` is not a working department of the Tender, or, on a new question, not a department the caller holds a level in. | No | 5.2.3.6 |
 | `DOCUMENT_ALREADY_DELETED` | 409 | The version is already deleted. | No | 5.2.2.1 |
@@ -15353,7 +15467,8 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `ENCRYPTION_UNAVAILABLE` | 503 | The transit engine did not encrypt or decrypt. Nothing was written. | Yes, same `Idempotency-Key` | 5.2.0 (every route that the rule names), 5.2.1.4, 5.2.1.5, 5.2.1.11, 5.2.1.12, 5.2.1.13, 5.2.1.14, 5.2.2.1, 5.2.2.2, 5.2.3.2, 5.2.3.3, 5.2.3.5, 5.2.3.6, 5.2.4.2, 5.2.4.3, 5.2.4.6, 5.2.6.3.1, 5.2.6.5 |
 | `ENTITLEMENTS_UNAVAILABLE` | 503 | The Entitlements answer is older than its bound and a fresh read failed. | Yes, same `Idempotency-Key` | 5.2.0 (every route that the rule names), 5.2.1.6, 5.2.2.1, 5.2.2.2, 5.2.3.4, 5.2.4.1 |
 | `ENVELOPE_INVALID` | 422 | The envelope and the submission group do not describe a valid two-envelope pair. | No | 5.2.4.3, 5.2.4.6 |
-| `ESTIMATE_REQUIRED` | 409 | A bid decision, or the last approval of a bid decision, on a Tender with no estimated value, or a decision of a kind with value limits that has no value to compare. | No | 5.2.4.1 |
+| `ESTIMATE_REQUIRED` | 409 | A bid decision, or the last approval of a bid decision, on a Tender with no estimated value. | No | 5.2.4.1 |
+| `EXCHANGE_RATE_INVALID` | 422 | An exchange rate breaks its shape, repeats a currency, names the base currency, or is entered while no base currency is set. | No | 5.2.6.7 |
 | `ERASURE_REFUSED_CITED` | 409 | The document version named for erasure is cited and is purged only with its Tender. | No | 5.2.1.13 |
 | `ERASURE_SUBJECT_UNKNOWN` | 422 | The user or document version named for erasure does not exist in the tenant, the owner of a named contact does not exist, or the owner kind is `handover_sender`, which has no records before mail handovers. | No | 5.2.1.13 |
 | `EVIDENCE_INTEGRITY_FAILED` | 502 | The sealed copy of a Submission record or a Deliverable artifact is missing from the store, its wrapped key is missing, or the opened bytes fail authentication or differ from the stored hash. An operator is alerted. | No | 5.2.4.2, 5.2.4.3 |
@@ -15440,7 +15555,7 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `POST_BID_REFERENCE_INVALID` | 422 | The parent item or the submission is missing, of the wrong kind or on another Tender. | No | 5.2.5.2 |
 | `PREFERENCE_NOT_FOUND` | 404 | The caller has no preference for this capability. | No | 5.2.3.8 |
 | `PRICED_DELIVERABLE_INVALID` | 422 | The priced Deliverable is not a native-file Deliverable of this Tender. | No | 5.2.6.3 |
-| `PRICE_DECISION_REQUIRED` | 409 | A price limit applies and no sealed price decision exists for the compiled offer and the current offer round. | No | 5.2.4.2 |
+| `PRICE_DECISION_REQUIRED` | 409 | The tenant has a price limit and no sealed price decision exists for the compiled offer and the current offer round. | No | 5.2.4.2 |
 | `PRICE_TERMS_INVALID` | 422 | The price terms are missing or inconsistent for a price decision. | No | 5.2.4.1 |
 | `PRICING_HANDOFF_ALREADY_RETURNED` | 409 | The result of this hand-off was already uploaded. | No | 5.2.6.3 |
 | `PRICING_HANDOFF_NOT_FOUND` | 404 | The pricing hand-off does not exist on the Tender. | No | 5.2.6.3 |
@@ -15458,6 +15573,7 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `RATE_LIMITED` | 429 | A per-tenant or per-user limiter refused the call. `Retry-After` gives the wait. | After `Retry-After` | 5.1, 5.2.1.14, 5.2.2.1, 5.2.2.2, 5.2.2.3, 5.2.3.1, 5.2.3.4, 5.2.4.2 |
 | `REASON_CATEGORY_INVALID` | 422 | The reason category is not a lowercase snake-case token of at most 64 characters. | No | 5.2.1.3, 5.2.1.4, 5.2.4.1, 5.2.4.4 |
 | `REISSUED_TENDER_NOT_FOUND` | 422 | The earlier Tender does not exist or the caller has no standing on it. | No | 5.2.1.1 |
+| `RENDERING_TEMPLATE_INVALID` | 422 | The company's rendering template cannot be used, or the profile names a template it does not hold. The detail names the template and the reason. Nothing was written. | No | 5.2.3.1, 5.2.3.2, 5.2.4.2 |
 | `RENDER_UNAVAILABLE` | 503 | The artifact could not be rendered. Nothing was written. | Yes, same `Idempotency-Key` | 5.2.3.1, 5.2.3.2, 5.2.4.2 |
 | `REOPEN_NOT_POSSIBLE` | 409 | The engine cannot place the prepare step live again. | No | 5.2.3.1 |
 | `REPLACED_DOCUMENT_NOT_FOUND` | 422 | The replaced Document does not exist on this Tender. | No | 5.2.2.1 |
@@ -15573,13 +15689,14 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | B14 | Business | ~~Whether a letter of intent moves a Tender to Won; the Risk Profile's factors, weights and bid threshold; the source of sector and region; the estimating interface~~ RESOLVED (rev 0.21 — business formal response of 9 December 2026: a letter of award or intent counts as Won and a conditional award stays Submitted (Decision 1); five contract-risk factors with their weights and the bands 40 and 60 (Decisions 2, 3, 18); sector and region from lists (Decision 4); pricing by file (Decision 5)) | — | §2.12.5, §2.18.11 |
 | B15 | Workflow Engine (built by the same team as this service) | ~~The engine behaviour §16.2.1 lists as requirements~~ RESOLVED (rev 0.34): the engine serves every rule of §16.2.1 and the internal workflow and node reads of §16.2.2 | — | §7.1.20 to §7.1.25, §7.4.9, §7.5.3, §12.15, §16.2 |
 | B16 | Company Records Service, Tender Reporting Service (their own LLDs) | Each service's LLD adopts its boundary contract: `contracts/tender_company_records_contract.md` (the `companyrecords.events` types, `record_version` and `restore_epoch`, the library creation, client match, records read and deletion routes, the document-version check) and `contracts/tender_reporting_contract.md` (the events read, the ordering rule on `chain_seq`, the reporting export, the deletion route) | Both services meet their contracts: Company Records version 0.5, Tender Reporting version 0.4 | §2.18.14, §5.2.1.12.6, §6.2.3.16, §6.2.6.4, §6.3.3, §7.6.1, §7.6.9, §7.6.13, §16.19, §16.20 |
-| B17 | Business | Finance's exchange-rate source and the base currency, before the first bid decision (business Decision 16); an owner and a target date for malware scanning of uploads (business Decision 19); what makes a Tender "large" for the 14-day submission warning (R6); the "Engineering appendix" the formal response cites; how gaps closed as out of scope or accepted reach the client | A decision whose value is in another currency than the base currency answers `422 CURRENCY_RATE_UNAVAILABLE`; uploads are not scanned during the pilot; no 14-day warning is added; gap closures stay internal | §1.3, §2.12.2, §2.18.9, §7.1.33 |
+| B17 | Business | ~~Finance's exchange-rate source and the base currency, before the first bid decision (business Decision 16)~~ RESOLVED (rev 0.35: each company enters its own finance-approved rates with their source, §2.18.9); an owner and a target date for malware scanning of uploads (business Decision 19); what makes a Tender "large" for the 14-day submission warning (R6); the "Engineering appendix" the formal response cites; how gaps closed as out of scope or accepted reach the client | Uploads are not scanned during the pilot; no 14-day warning is added; gap closures stay internal | §1.3, §2.12.2, §2.18.9, §7.1.33 |
 | B18 | Domain Profile | The sector and region lists (business Decision 4); the default approval limits and contract positions for a new tenant (business Decision 6); the five contract-risk factors with their weights and the bands (business Decision 2); source precedence by the package's Order of Precedence clause, else the business's eight-step order (R19) | Sector and region stay free text; a new tenant has no limits or positions until the Tenant Admin enters them; the profile's current rule set and source-authority order apply | §2.8, §2.12.5, §2.18.9, §3.3 |
 | B19 | Tender Service design | ~~Whether a package list that reaches Approved through a review outcome without a signature (a review-only tier or a forced review) also starts the Package Stages of §7.4.13 step 32~~ RESOLVED (rev 0.33): it does not | Only the signed approval and its reconciler start them; the drafting Packages of a package list approved otherwise get no workflow until each is re-tendered or a person starts one | §2.6.1, §7.4.13 |
 | B20 | Tender Service design | ~~The rule for a vendor offer recorded while the deadline job closes its Package~~ RESOLVED (rev 0.34): the offer's transaction reads the Package again under its lock and starts the evaluation the close did not start | — | §7.5.3, §7.5.7 |
 | B21 | Domain Profile | The field keys of the post-award securities in Key Tender Information: the performance bond, the advance payment guarantee and the insurances, each with amount, currency, days after the award and contractual period end | A letter of award creates no post-award security record and still marks the bid bonds for release | §2.18.3, §7.6.6 |
 | B22 | Domain Profile | The Key Tender Information fields that carry the commercial terms of a pricing package | The pricing package carries no Key Tender Information commercial terms and records only the Key Tender Information version id | §2.18.4, §7.6.7 |
-| B23 | Document Intake Service (owner to be named, TND-Q54) | The shared file format, the upload slots, the scan request and report, and the mail envelope of §16.14; the scan engine and its size limits; what happens to a file that cannot be scanned | No file waits for a scan and no mail arrives. The routes of §5.2.1.12.3, §5.2.1.12.7 and §5.2.1.12.8 are not served. `TenderDocumentScanRequested` gets its schema when the owner confirms | §5.2.1.12, §7.1.15, §7.2.22, §16.14 |
+| B23 | Document Intake Service (owner to be named, TND-Q54) | The shared file format, the upload slots and the mail envelope of §16.14; that every file, a browser upload included, is scanned before delivery and only clean files are delivered | Browser uploads reach the Tender Service unscanned and no mail arrives. The routes of §5.2.1.12.3 and §5.2.1.12.7 are not served | §5.2.1.12, §7.1.15, §7.2.22, §16.14 |
+| B24 | IAM | Admission of the Tender Service to Org & Membership's eligibility read (I-19). Its authorization policy admits the Workflow services only | Naming an owner on a Deliverable answers `500 INTERNAL_ERROR` in an environment that enforces the policy. Due dates and clearing an owner work | §7.3.32, §16.4 |
 
 ## Revision history
 
@@ -15619,3 +15736,4 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | 0.32 | 15 December 2026 | The reply to Ingestion of 15 December is taken in. Ingestion publishes no role proposal at launch: a role comes from the claim or a correction, a version moves from Received straight to Indexed, and the proposal handler stays for a later release. The unwrap context's row id is the last segment of `object_key`, so a restored duplicate with its own object names its own id. No LLM derived corpus is encrypted under the tenant key at launch. On `TenderRestricted`, Retrieval moves the Tender to its own corpus and Ingestion acts only through Retrieval's copy request (§6.2, §7.2.10, §7.2.19, §19.6). |
 | 0.33 | 15 December 2026 | The service seals through the Platform's shared `platform-sealing` library (§7.4.1). Records keep their RFC 8785 canonical form, and the library checks the key service's signature before stamping it. A sealed PDF is extended from PAdES-B-T to PAdES-B-LT by the Platform's PDF augmenter, which adds the certificate and revocation evidence (§16.17, now "Timestamp service and PDF augmenter"). A failure of the augmenter or of the revocation evidence answers `503 SEALING_UNAVAILABLE`; a rendered PDF the sealer cannot open still answers `503 RENDER_UNAVAILABLE`; an input or configuration refusal from the library is `500 INTERNAL_ERROR` (§7.4.1 rule 9). Decisions and Submission records store the seal format version and the timestamp authority profile, and artifacts the profile (§3, §7.4.2, §7.4.15, §7.4.1 rule 11). The timestamp service is also checked against `TSA_POLICY_OID`. Settings renamed: `TSA_TRUST_BUNDLE_FILE` to `TSA_TRUST_BUNDLE_ROOTS_FILE` and `SEALING_CHAIN_PATH_TEMPLATE` to `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`; new: `TSA_POLICY_OID`, `OPENBAO_CA_FILE`, `AUGMENTER_URL`, `AUGMENTER_MESH_MTLS`, `TSA_MESH_MTLS`, `SEALING_TRUST_BUNDLE_ROOTS_FILE` and the local-only `SEALING_ALLOW_NO_SIGNING_BUNDLE` (§17). Outside a local stack OpenBao is reached over https with a CA bundle (§16.16 rule 1). The library's probe of the timestamp service is reported on `/readyz` without gating it (§17). The test stacks gain a test PKI with OCSP and CRL and the published augmenter (§18). Open item B8 now lists what the library needs from Platform. The library needs `AUGMENTER_URL`, `TSA_POLICY_OID` and the trust bundles on every workload that builds its clients (the API, `tenant_checkpoint` and `departure`); the erasure-key client reads `OPENBAO_CA_FILE` too (§16.16, §17.7). Two alerts on the library's `platform_sealing_operations_total` replace the peer alerts that no longer see sealing calls: `TenderSealingUnavailable` (page) and `TenderSealingRefused` (ticket) (§13.3, §21.1). The platform library table lists the sealing library and the current versions: gincommon v2.10.2, pgcommon v2.2.1, events v2.5.0, sealing v0.2.0 and schemagov v0.5.0 (§17). An outbox record that SNS refuses for access or KMS reasons stays pending instead of dead-lettering (§17.1.3 rule 3), and the sealing retry settings are listed (§17.7). The `deadline` and `approval_reconciler` jobs reach the Definition Service, the Token Service and the Domain Profile Service, which a service Stage start reads, and the two Workflow Engine pod labels are those its charts set (§17.11). A package list approved without a signature starts no Package Stage (§7.4.13 step 32), which resolves open item B19. A Tenant Owner files and reads privacy requests as a Tenant Admin does (§5.2.1.13). A job that replays an unapplied step resolves the record with the nil UUID, outside the artifact rendering limiter (§7.3.26 item 8). The departure run ends while a `TenderPurged` event is unpublished and resumes at that step (§19.6). Bid cost gains the standard categories materials, equipment and other, and a tenant's own categories kept in the tenant settings; the four earlier categories stay the required ones, and an amount has at most 14 integer digits (§2.18.7, §5.2.1.1.5, §5.2.6.7, §7.1.2, §7.6.14 step 18). Published events are framed with the library's codec, and the worker resolves every schema version at its start (§17.1.3 rule 6). The `restore_reconciliation` Job runs under the worker's identity, the only Tender identity the Audit Log admits, and lists the key destructions after the restore point for the operator (§16.1.6, §17.6, §20.6). The `deadline` job reaches the Tender ACL Service for the recipients of a restricted Tender's security warnings (§17.11). Start-up refuses a zero that would stop the work or lift a limit (§17.7). |
 | 0.34 | 17 December 2026 | Document intake is the same for every source. A browser upload, a mail attachment and a part split from a mail file carry the same fields and lie in the same staging area (§16.14), so the intake staging bucket and its copy step are removed (§7.1.15, §16.15). The Document Intake Service replaces the Email Ingestion Service and scans every file, and §7.2.22 holds a file until its verdict. Two internal routes are added for it in phase 3 (§5.2.1.12.7, §5.2.1.12.8). An infected attachment is quarantined and no longer refuses its mail. Open item B23 is added. The engine calls follow the Workflow Engine as built: a start names `subject_type` `tender`, a sealed decision's step and a counterparty answer go through the internal routes, the step after an abandoned Deliverable is found along the plan's successors, and live workflow updates reach the step's holders only (§7.3.13, §7.3.29, §7.4.9, §7.4.18, §16.2); open item B15 is resolved. The first run against the real engine adds the bounded read-back after every accepted signal (§7.3.1 rule 10), the rule for a force-back whose own event commits first (§7.3.12), system-caller reads of decision and participation steps (§7.3.29, §7.4.9) and receive nodes among the live nodes (§16.2.1); the settings `DECISION_STEP_GRACE` and `DECISION_STEP_WINDOW`, which nothing read, are removed. A vendor offer that arrives while its Package closes starts the evaluation (§7.5.3, §7.5.7), and open item B20 is resolved. A failed counterparty answer can be replayed (§7.4.18). The record of an automatic send names the outputs it is built from (§7.4.17). Facts the built service fixes are stated: the payload fields of every entry type and the append trigger's definer (§3.9), the common errors (§5.1), archive quarantine reasons and expanded media types (§7.2.3), the stored Key Tender Information object and date forms (§2.8, §7.2.16), extraction recipients and schema (§7.2.18), the extraction metric label (§13.4), node tiers, department ids and the tiers of a Deliverable with no skeleton (§7.1.21, §2.9.1), fact naming (§7.3.20), content and rendered object formats (§7.3.6, §7.4.10) and the profile answer and file-rule matching (§16.12). A reader whose staging object was just encrypted and deleted reads the version again, and a version purged while it is encrypted leaves no object (§7.2.19 step 7). |
+| 0.35 | 17 December 2026 | Malware scanning belongs wholly to the Document Intake Service. Every file passes through it before the Tender Service receives it, and a delivered file is taken as safe. The scan request event, the scan report route, the hold, the setting `MALWARE_SCAN_REQUIRED` and the column `malware_scan_verdict` are removed, and a mail envelope names its blocked attachments (§1.3, §3.4, §5.2.1.12.3, §7.1.15, §7.2.22, §16.14, B23). Arabic and mixed text is rendered in signed artifacts, so that pilot limitation ends (§1.3, §7.4.10, §7.4.13). A company enters its exchange rates, and a decision in another currency is converted and keeps its rate (§2.12.2, §2.18.9, §3.8, §5.2.6.7.7, §5.2.6.7.8, §7.4.2, §7.6.14). An approval limit applies above its value or score, any price limit makes the price decision required, and contract acceptance needs the contract value (§2.12.2, §2.12.4, §7.4.12). The outcome record, its event and the reporting export carry the bid cost by category and the party that withdrew (§3.8, §5.2.6.6.1, §6.2.6.4, §7.6.12). An approval made while the two-person rule is off shows the reason (§2.10.1, §5.2.4.2, §7.3.24, §7.4.11, §7.4.13). A Deliverable names an owner and a due date, which the list, the event and the reporting export carry, and an owner who leaves the company is cleared (§2.9.1, §3.5, §5.2.3.1.1, §5.2.3.1.13, §6.2.3.13, §6.2.3.16, §7.3.32, §16.4, B24). The Clarification Register downloads as a spreadsheet that holds one counterparty's items (§2.11.1, §5.2.3.6.10, §7.3.33, §11.6). A Deliverable is rendered with the company's own Word template when its Domain Profile names one, through a second converter Deployment, the renderer (§2.9.5, §7.4.10, §12.11, §16.12, §17.7). The copy of a client holds its sector and region, and a Tender without its own takes them when it names the client (§2.18.2, §3.8, §7.6.1). The bounds of a transaction's re-runs are fixed and no longer settings (§8.3, §17.7). |

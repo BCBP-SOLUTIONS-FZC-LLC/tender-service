@@ -125,6 +125,9 @@ func TestStageStartOfARevisedOfferStartsANewRoundOfTheReopenedDeliverables(t *te
 	e := newReviewEnv(t)
 	old, offer, annex, approved, drafting := roundFixture(t, e)
 	stage := insertStage(t, e.id.TenantID, e.tender, "bid_preparation", false)
+	owner := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET owner_user_id = $2, due_at = clock_timestamp() WHERE id = $1`, offer, owner)
+	require.NoError(t, err)
 	before := outboxTypes(t, e.tender.String())
 	prep, review := "New/Prep", "New/Review"
 	start := portauth.StageStart{
@@ -147,6 +150,11 @@ func TestStageStartOfARevisedOfferStartsANewRoundOfTheReopenedDeliverables(t *te
 	assert.Equal(t, "in_preparation", state, "a reopened Deliverable returns to In preparation (§7.3.30 step 4)")
 	assert.Equal(t, stage.String(), stageOf, "it takes the new Stage")
 	assert.Equal(t, []string{prep, review}, []string{prepKey, reviewKey}, "and the node keys of the workflow the new Stage runs")
+	var keeps, noDue bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT owner_user_id = $2, due_at IS NULL FROM deliverable WHERE id = $1`, offer, owner).
+		Scan(&keeps, &noDue))
+	assert.True(t, keeps, "the owner stays for the new round")
+	assert.True(t, noDue, "the due date of the round that ended is cleared")
 	sectionState := func(id uuid.UUID) (string, int) {
 		var s string
 		var tier int

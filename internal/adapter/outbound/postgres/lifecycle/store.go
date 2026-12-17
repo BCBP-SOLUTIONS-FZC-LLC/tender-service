@@ -275,7 +275,8 @@ func (s *Store) Client(ctx context.Context, tenantID, clientID uuid.UUID) (portl
 	if err != nil {
 		return portlc.Client{}, fmt.Errorf("read client: %w", err)
 	}
-	return portlc.Client{ID: row.ID, Name: row.Name, Archived: row.ArchivedAt.Valid}, nil
+	return portlc.Client{ID: row.ID, Name: row.Name, Sector: pg.FromText(row.Sector), Region: pg.FromText(row.Region),
+		Archived: row.ArchivedAt.Valid}, nil
 }
 
 func (s *Store) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {

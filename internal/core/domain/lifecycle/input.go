@@ -45,6 +45,16 @@ func (n *NewTender) Validate() error {
 	return v.err()
 }
 
+// TakeClientDetails fills the sector and region the request left out from the client it names (§7.6.1 rule 1).
+func (n *NewTender) TakeClientDetails(sector, region *string) {
+	if n.Sector == nil {
+		n.Sector = sector
+	}
+	if n.Region == nil {
+		n.Region = region
+	}
+}
+
 type Patch struct {
 	RecordVersion          int64
 	Title                  *string
@@ -62,6 +72,17 @@ type Patch struct {
 type Field[T any] struct {
 	Set   bool
 	Value *T
+}
+
+// TakeClientDetails fills a sector and region the Tender lacks and the request does not mention from the client the
+// request gives it (§7.6.1 rule 1).
+func (p *Patch) TakeClientDetails(t Tender, sector, region *string) {
+	if !p.Sector.Set && t.Sector == nil && sector != nil {
+		p.Sector = Field[string]{Set: true, Value: sector}
+	}
+	if !p.Region.Set && t.Region == nil && region != nil {
+		p.Region = Field[string]{Set: true, Value: region}
+	}
 }
 
 func (p *Patch) Changed() []string {

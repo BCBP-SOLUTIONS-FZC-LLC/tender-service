@@ -253,7 +253,7 @@ func TestArtifactRenderRoute_SectionTextTheFontCannotShow_Answers422AndStoresNot
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT v.object_key FROM section s JOIN content_version v ON v.id = s.current_content_version_id
 		WHERE s.deliverable_id = $1 AND s.skeleton_entry_key = 'scope'`, e.deliverable).Scan(&objectKey))
 	latin := e.objects.objects[objectKey]
-	e.objects.put(objectKey, []byte("vault:v1:"+base64.StdEncoding.EncodeToString([]byte("Payment within 30 days: عقد"))))
+	e.objects.put(objectKey, []byte("vault:v1:"+base64.StdEncoding.EncodeToString([]byte("Payment عقد within 30 days: 合同"))))
 	objects := func() int { e.objects.mu.Lock(); defer e.objects.mu.Unlock(); return len(e.objects.objects) }
 	artifacts := func() int {
 		var n int
@@ -267,7 +267,7 @@ func TestArtifactRenderRoute_SectionTextTheFontCannotShow_Answers422AndStoresNot
 	got := e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key)
 
 	got.refused(t, http.StatusUnprocessableEntity, "ARTIFACT_CHARACTER_UNSUPPORTED")
-	assert.Contains(t, got.JSON(t)["detail"], "U+0639", "the first character the font cannot show, as a code point")
+	assert.Contains(t, got.JSON(t)["detail"], "U+5408", "the first character the font cannot show, as a code point")
 	assert.Contains(t, got.JSON(t)["detail"], "Section", "the Section that holds it")
 	assert.Equal(t, before, writes(), "no evidence entry or event")
 	assert.Equal(t, storedObjects, objects(), "no rendered object")

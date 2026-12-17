@@ -17,9 +17,16 @@ type AwardFacts struct {
 	Competitors []Competitor
 }
 
-// OutcomeFacts is what the cause of a move says for the outcome record (LLD §7.6.12 rules 5 and 6). Both are nil when
-// the move names neither.
+// The parties of a withdrawal, as the withdrawal event and the outcome record name them.
+const (
+	PartyCompany      = "company"
+	PartyCounterparty = "counterparty"
+)
+
+// OutcomeFacts is what the cause of a move says for the outcome record (LLD §7.6.12 rules 5, 6 and 16). A field the
+// move does not name is nil.
 type OutcomeFacts struct {
 	ReasonCategory *string
 	Award          *AwardFacts
+	WithdrawnBy    *string
 }

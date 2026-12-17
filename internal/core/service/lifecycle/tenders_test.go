@@ -130,6 +130,31 @@ func TestCreate(t *testing.T) {
 		assert.Equal(t, "Received", d.Headline())
 	})
 
+	t.Run("a Tender takes the sector and region of the client it names", func(t *testing.T) {
+		f := newFixture(t)
+		id := admin()
+		client := uuid.New()
+		var inserted lifecycle.NewTender
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().Client(gomock.Any(), id.TenantID, client).Return(portlc.Client{ID: client, Sector: ptr("marine"), Region: ptr("AE-DU")}, nil)
+		f.store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+				inserted = in
+				return lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateReceived, ReceivedAt: at, StateChangedAt: at}, nil
+			})
+		f.log.EXPECT().CreateTenderChain(gomock.Any(), id.TenantID, gomock.Any()).Return(nil)
+		f.appends(lifecycle.EntryTenderRecorded, 1)
+		f.enqueues(t, "TenderReceived")
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, gomock.Any()).Return(lifecycle.Tender{TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
+
+		_, _, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: "Quay", ClientID: &client, Region: ptr("AE-AZ")})
+		require.NoError(t, err)
+		assert.Equal(t, ptr("marine"), inserted.Sector)
+		assert.Equal(t, ptr("AE-AZ"), inserted.Region, "the request's own region stays")
+	})
+
 	receivedRecipients := func(t *testing.T, f *fixture, id identity.Identity) any {
 		t.Helper()
 		var payload map[string]any
@@ -423,6 +448,29 @@ func TestEditRepeatingTheCurrentClientReadsNoClient(t *testing.T) {
 	repeated := client
 	_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &repeated}})
 	require.NoError(t, err, "the client was archived after it was set; a repeated value is not checked again")
+}
+
+func TestEditToAnotherClientTakesTheDetailsTheTenderLacks(t *testing.T) {
+	id := admin()
+	tid, other := uuid.New(), uuid.New()
+	current := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, Region: ptr("AE-AZ")}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().Client(gomock.Any(), id.TenantID, other).Return(portlc.Client{ID: other, Sector: ptr("marine"), Region: ptr("AE-DU")}, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	var written lifecycle.Patch
+	f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error) {
+			written = p
+			return current, nil
+		})
+	f.appends(lifecycle.EntryTenderUpdated, 5)
+	f.enqueues(t, "TenderDetailsChanged")
+
+	_, err := f.svc.Edit(context.Background(), id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &other}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"client_id", "sector"}, written.Changed(), "the region the Tender already had is not touched")
+	assert.Equal(t, ptr("marine"), written.Sector.Value)
 }
 
 func TestEditToAnotherArchivedClientIsRefused(t *testing.T) {

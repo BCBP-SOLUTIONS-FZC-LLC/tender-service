@@ -36,6 +36,24 @@ const sample = `{
   "approvals": {"reject": [{"department_id": "d1", "role_level": "approver", "stage_type": "bid"}]}
 }`
 
+func TestRenderingTemplateIsTheDefaultOfTheDeliverableKey(t *testing.T) {
+	p, err := Parse([]byte(`{"rendering_templates": {"templates": [
+		{"template_id": "letter", "version": "3", "name": "Letter", "sha256": "ab"}, {"template_id": "offer", "version": "1"}],
+		"defaults": {"tech": "letter", "price": "gone"}}}`))
+	require.NoError(t, err)
+
+	got, named := p.RenderingTemplate("tech")
+	assert.True(t, named)
+	assert.Equal(t, RenderingTemplate{ID: "letter", Version: "3", Name: "Letter", SHA256: "ab"}, got)
+
+	got, named = p.RenderingTemplate("price")
+	assert.True(t, named, "the company chose a template, so the plain one is no answer")
+	assert.Empty(t, got)
+
+	_, named = p.RenderingTemplate("plan")
+	assert.False(t, named)
+}
+
 func TestVendorIssueRolesReadTheTaxonomyFieldAndDefaultToAddendum(t *testing.T) {
 	named, err := Parse([]byte(`{"taxonomy": {"vendor_issue_roles": ["addendum", "clarification"]}}`))
 	require.NoError(t, err)

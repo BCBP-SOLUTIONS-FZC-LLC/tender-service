@@ -73,7 +73,7 @@ func DecodeJSON(body []byte, dst any) error {
 		}
 		return Validation(field, "the body is not a valid request")
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Validation("", "the body holds more than one JSON value")
 	}
 	return nil

@@ -15,6 +15,17 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
+func TestAReadThatTimesOutOutsideATransactionAnswersUnavailable(t *testing.T) {
+	err := postgres.Exec(asTenant(uuid.New()), tenantPool(t, postgres.RoleApp), func(db postgres.DBTX) error {
+		_, err := db.Exec(context.Background(), `DO $$ BEGIN RAISE EXCEPTION 'timeout' USING ERRCODE = '57014'; END $$`)
+		return err
+	})
+
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.TenderUnavailable, e.Code, "§9.4")
+}
+
 func TestTransactorAnswersALockTimeoutAsUnavailable(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleApp)
 	tx := postgres.NewTransactor(pool)

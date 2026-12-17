@@ -66,6 +66,7 @@ grant_edit_user=00000000-0000-4000-8000-00000000a002
 grant_approve_user=00000000-0000-4000-8000-00000000a003
 grantee_inactive=00000000-0000-4000-8000-00000000a0e1
 step_holder=00000000-0000-4000-8000-00000000c001
+dept_member=00000000-0000-4000-8000-00000000d001
 xfcc_delegation=By=spiffe://tender/tender-service;URI=spiffe://iam/iam-delegation
 xfcc_operator=By=spiffe://tender/tender-service;URI=spiffe://tender-ops/tender-operator
 xfcc_gateway=By=spiffe://tender/tender-service;URI=spiffe://gateway/envoy-gateway

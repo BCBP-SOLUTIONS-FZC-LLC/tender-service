@@ -46,6 +46,10 @@ func outcomeJSON(o commercial.Outcome) gin.H {
 	setIf(out, "currency", o.Currency)
 	setIf(out, "bid_cost_amount", o.BidCostAmount)
 	setIf(out, "bid_cost_currency", o.BidCostCurrency)
+	setIf(out, "withdrawn_by", o.WithdrawnBy)
+	if o.HasBidCostCategories() {
+		out["bid_cost_by_category"] = o.BidCostByCategory
+	}
 	if t := web.Time(o.SubmittedAt); t != nil {
 		out["submitted_at"] = *t
 	}

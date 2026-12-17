@@ -301,6 +301,18 @@ converter:
     requests: { cpu: 500m, memory: 1Gi }
     limits: { cpu: "2", memory: 2Gi }
 
+# The same image as a second, separate Deployment that renders a Deliverable with the company's Word template while a
+# person waits (§7.4.10 step 4). Only the API pods and the authoring runs job reach it. apiTimeout stays above
+# env.RENDER_CONVERSION_TIMEOUT.
+renderer:
+  replicas: 2
+  port: 3000
+  apiTimeout: 15s
+  autoStart: true
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: "2", memory: 2Gi }
+
 # Variables of §17.7. An empty value is not rendered, so the binary's default
 # applies, or its required-variable check stops it naming the variable.
 # The *_FILE variables come from secrets.* and the CALLER_* variables from
@@ -330,9 +342,6 @@ env:
   RECONCILER_STATEMENT_TIMEOUT: 300s
   RECONCILER_SHARD_COUNT: "24"
   PG_LOCK_TIMEOUT: 2s
-  TX_RETRY_ATTEMPTS: "5"
-  TX_RETRY_MIN: 10ms
-  TX_RETRY_MAX: 200ms
   # Cache and events
   VALKEY_ADDR: ""
   CACHE_TIMEOUT: 50ms
@@ -383,6 +392,7 @@ env:
   INGESTION_TIMEOUT: 5s
   DOMAIN_PROFILE_BASE_URL: ""
   DOMAIN_PROFILE_READ_TIMEOUT: 500ms
+  DOMAIN_PROFILE_TEMPLATE_TIMEOUT: 2s
   DOMAIN_PROFILE_DELETE_TIMEOUT: 10s
   AUDIT_LOG_BASE_URL: ""
   AUDIT_LOG_TIMEOUT: 5s
@@ -449,6 +459,8 @@ env:
   PACKAGE_CONVERSION_MAX_BYTES: "524288000"
   PACKAGE_CONVERSION_TIMEOUT: 120s
   CONVERTER_BASE_URL: ""   # phase 2; empty renders http://tender-converter:<converter.port>
+  RENDERER_BASE_URL: ""    # empty renders http://tender-renderer:<renderer.port>
+  RENDER_CONVERSION_TIMEOUT: 6s
   TENANT_EXPORT_LINK_BASE_URL: https://app.tender.example/tenant-export   # phase 2, the page of the emailed export link
   TENANT_EXPORT_WINDOW: 720h   # phase 2, how long the emailed link lasts after the window opens
   # Rate limits (§14.5)
@@ -630,7 +642,7 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler, authoring_runs]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200

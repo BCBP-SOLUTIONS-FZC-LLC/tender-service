@@ -21,6 +21,7 @@ type SettingsStore interface {
 	UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVersion int64, p commercial.SettingsPatch) (commercial.Settings, error)
 	ReplaceLimits(ctx context.Context, tenantID uuid.UUID, recordVersion int64, limits []commercial.ApprovalLimit) (commercial.Settings, error)
 	ReplacePositions(ctx context.Context, tenantID uuid.UUID, recordVersion int64, positions []commercial.ContractPosition) (commercial.Settings, error)
+	ReplaceRates(ctx context.Context, tenantID uuid.UUID, recordVersion int64, rates []commercial.ExchangeRate) (commercial.Settings, error)
 	// OpenWaiver inserts a waiver in the caller's transaction.
 	OpenWaiver(ctx context.Context, w commercial.Waiver) error
 	// CloseWaiver sets switched_on_at on the tenant's open waiver and answers commercial.ErrNotFound when it is not open.

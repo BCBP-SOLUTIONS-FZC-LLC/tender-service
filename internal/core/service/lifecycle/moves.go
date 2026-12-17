@@ -121,12 +121,14 @@ func (s *Tenders) CounterpartyWithdrawal(ctx context.Context, id identity.Identi
 			if err := requireState(cur, append(slices.Clone(holdable), lifecycle.StateOnHold)...); err != nil {
 				return lifecycle.Tender{}, nil, err
 			}
-			return s.close(ctx, id, cur, lifecycle.StateWithdrawn, nil, lifecycle.OutcomeFacts{ReasonCategory: in.ReasonCategory}, func(lifecycle.LiveStage) (string, string, bool) {
+			return s.close(ctx, id, cur, lifecycle.StateWithdrawn, nil, lifecycle.OutcomeFacts{
+				ReasonCategory: in.ReasonCategory, WithdrawnBy: new(lifecycle.PartyCounterparty),
+			}, func(lifecycle.LiveStage) (string, string, bool) {
 				return "cancelled", lifecycle.CauseTenderClosed, true
 			})
 		},
 		event: func(before, _ lifecycle.Tender) (string, map[string]any) {
-			return lifecycle.EventWithdrawn, map[string]any{"party_kind": "counterparty", "withdrawn_from_state": string(before.State)}
+			return lifecycle.EventWithdrawn, map[string]any{"party_kind": lifecycle.PartyCounterparty, "withdrawn_from_state": string(before.State)}
 		},
 	})
 }

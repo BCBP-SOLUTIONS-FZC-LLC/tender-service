@@ -119,7 +119,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 ## API overview
 
-`api/openapi.yaml` holds 203 operations on 164 paths.
+`api/openapi.yaml` holds 206 operations on 165 paths.
 
 | Class | Prefix | Caller | Identity |
 | :--- | :--- | :--- | :--- |
@@ -175,7 +175,7 @@ Configuration comes from environment variables, read and validated per workload 
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
 | Keys and timestamps | `OPENBAO_ADDR` (https outside loopback), `OPENBAO_CA_FILE`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, and the platform-sealing library's own `TRANSIT_SEALING_KEY_TEMPLATE`, `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, `TSA_URL`, `TSA_POLICY_OID`, `TSA_TRUST_BUNDLE_ROOTS_FILE`, `SEALING_TRUST_BUNDLE_ROOTS_FILE`, `AUGMENTER_URL` (see the library's ARCHITECTURE.md for the rest) |
-| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL`, `CONVERTER_BASE_URL` (reconciler) and `RENDERER_BASE_URL` (API and reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
 | Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |
 
 ## Cross-service dependencies
@@ -194,8 +194,9 @@ Configuration comes from environment variables, read and validated per workload 
 | IAM Audit Log | The tenant entry read of the `restore_reconciliation` job, which replays restrictions and erasure requests after a restore (`AUDIT_LOG_BASE_URL`, required by that job only) | §16.8, §20.6 |
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
 | LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
-| Domain Profile Service | The tenant's domain profile, and the delete of its overrides at departure | §16.12 |
+| Domain Profile Service | The tenant's domain profile, the files of its Word templates, and the delete of its overrides at departure | §16.12 |
 | Converter (Gotenberg) | PDF and PDF/A conversion for Client Packaging, from release phase 2 | §7.4.26, §12.11 |
+| Renderer (Gotenberg) | PDF of a Deliverable filled into the company's Word template | §7.4.10, §12.11 |
 | Company Records and Tender Reporting services | Phase 2 copies, library promotion, the tenant document version read, the reporting export and the tenant data delete at departure | §16.19, §16.20 |
 
 Readiness depends on the database only. A peer outage degrades the routes that need that peer (LLD §16.1.5).
@@ -209,7 +210,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 ## Deployment
 
 - The chart is [deploy/helm/tender-service](deploy/helm/tender-service), with values for `dev`, `staging` and `prod`.
-- It deploys the API and worker Deployments, one CronJob per reconciler job, the converter Deployment, Service and NetworkPolicy (a Gotenberg pod only the packaging job reaches, rendered when the `packaging` CronJob is enabled), the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
+- It deploys the API and worker Deployments, one CronJob per reconciler job, the converter Deployment, Service and NetworkPolicy (a Gotenberg pod only the packaging job reaches, rendered when the `packaging` CronJob is enabled), the renderer with the same three parts (a second Gotenberg pod for the API and the `authoring_runs` job), the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
 - The chart requires a digest-pinned image.
 - `make helm-check` lints the chart, validates the rendered manifests for every environment, and checks the peers and the identity of the jobs that call other services.
 - Workloads, configuration, migrations and pipeline gates are in LLD §17.

@@ -40,6 +40,9 @@ REASONS = {
     (f"DELETE {T}/sections/{{section_id}}/draft", POS, "400"):
         'A record_version query value below 1 answers 400 "is required"; the spec types the parameter as an integer '
         "with no minimum.",
+    (f"GET {T}/clarifications/export", POS, "400"):
+        'A package_id that names no Package of the Tender answers 400 "is not a Package of the Tender" on package_id '
+        "(LLD §5.2.3.6.10); the spec accepts any UUID there.",
     (f"GET {T}/key-information", POS, "400"):
         'A version_no query value above the platform int range answers 400 "is not a positive integer"; the spec '
         "gives the integer a minimum of 1 and no maximum.",
@@ -229,6 +232,9 @@ REASONS = {
         f"The company positions body refuses {UNKNOWN} with 400, at the top level or inside a positions item.",
     ("PUT /api/v1/drafting-preferences/{capability}", POS, "400"):
         f"A capability path value holding {CONTROL} answers 400; the spec sets no character rule on it.",
+    ("PUT /api/v1/exchange-rates", POS, "400"):
+        'A record_version above the int64 range answers 400 "the body is not a valid request"; the schema gives the '
+        f"integer no bound. The exchange rates body also refuses {UNKNOWN}.",
     ("PUT /api/v1/stage-bindings/{workflow_id}", POS, "422"):
         "A per-package binding for a Stage type other than subcontractor procurement or vendor bid evaluation "
         "answers 422 WORKFLOW_BINDING_INVALID; the schema does not state the rule.",
@@ -259,6 +265,9 @@ REASONS = {
     (f"DELETE {T}/partners/{{partner_id}}", POS, "400"):
         'An entry_version query value above the int64 range answers 400 "is required and at least 1"; the spec types '
         "the parameter as an integer with no format or bound.",
+    (f"GET {T}/clarifications/export", "allow_header_conformance", "|DELETE,PATCH"):
+        "The router matches the path against PATCH and DELETE /clarifications/{clarification_id} with clarification_id "
+        "export, so an OPTIONS answer advertises both; the spec documents GET on this path only.",
     (f"GET {T}/securities/coverage", "allow_header_conformance", "|PATCH"):
         "The router matches the path against PATCH /securities/{security_id} with security_id coverage, so an OPTIONS "
         "answer advertises PATCH, which then answers 404 SECURITY_NOT_FOUND; the spec documents GET on this path only.",

@@ -121,6 +121,7 @@ func TestOutcomesOnTenderOutcomeInsertsTheRecord(t *testing.T) {
 		{name: "a lapse", state: lifecycle.StateLapsed, from: lifecycle.StateActive, wantFinal: "lapsed", wantClosedOn: "2026-12-01",
 			wantEstimated: new("100000.00"), wantCurrency: "AED", wantComps: `[]`},
 		{name: "a withdrawal from another state than Won inserts", state: lifecycle.StateWithdrawn, from: lifecycle.StateActive, wantFinal: "withdrawn",
+			facts:        lifecycle.OutcomeFacts{WithdrawnBy: new(lifecycle.PartyCounterparty)},
 			wantClosedOn: "2026-12-01", wantEstimated: new("100000.00"), wantCurrency: "AED", wantComps: `[]`},
 	}
 	for _, tc := range tests {
@@ -143,6 +144,7 @@ func TestOutcomesOnTenderOutcomeInsertsTheRecord(t *testing.T) {
 			assert.Equal(t, tc.wantAwarded, inserted.AwardedValue)
 			assert.Equal(t, tc.wantCurrency, *inserted.Currency)
 			assert.Equal(t, tc.wantReason, inserted.ReasonCategory)
+			assert.Equal(t, tc.facts.WithdrawnBy, inserted.WithdrawnBy, "the party of a withdrawal (rule 16)")
 			assert.JSONEq(t, tc.wantComps, string(inserted.Competitors))
 			assert.Equal(t, tc.submitted, inserted.SubmittedAt)
 			assert.Equal(t, r.tender.ClientID, inserted.ClientID)
@@ -171,19 +173,22 @@ func TestOutcomesOnTenderOutcomeUpdatesTheWonRecord(t *testing.T) {
 	tests := []struct {
 		name         string
 		state        lifecycle.State
+		withdrawnBy  *string
 		wantClosedOn *string
 	}{
 		{name: "a contract keeps the award date", state: lifecycle.StateContracted},
-		{name: "a withdrawal from Won takes the date of the withdrawal", state: lifecycle.StateWithdrawn, wantClosedOn: new("2026-12-01")},
+		{name: "a withdrawal from Won takes the date and the party of the withdrawal", state: lifecycle.StateWithdrawn,
+			withdrawnBy: new(lifecycle.PartyCompany), wantClosedOn: new("2026-12-01")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOcRig(t)
 			won := commercial.Outcome{ID: uuid.New(), FinalState: "won", ClosedOn: "2026-12-03", Competitors: json.RawMessage(`[]`)}
 			r.store.EXPECT().Outcome(gomock.Any(), r.id.TenantID, r.tender.ID).Return(won, nil).Times(2)
-			r.store.EXPECT().UpdateOutcomeState(gomock.Any(), r.id.TenantID, r.tender.ID, string(tc.state), tc.wantClosedOn, int64(42)).Return(nil)
+			r.store.EXPECT().UpdateOutcomeState(gomock.Any(), r.id.TenantID, r.tender.ID, string(tc.state), tc.withdrawnBy, tc.wantClosedOn, int64(42)).Return(nil)
 
-			require.NoError(t, r.svc.OnTenderOutcome(context.Background(), r.id, r.moved(tc.state), lifecycle.StateWon, lifecycle.OutcomeFacts{}))
+			require.NoError(t, r.svc.OnTenderOutcome(context.Background(), r.id, r.moved(tc.state), lifecycle.StateWon,
+				lifecycle.OutcomeFacts{WithdrawnBy: tc.withdrawnBy}))
 
 			require.Len(t, r.entries, 1)
 			assert.Equal(t, commercial.OutcomeWrittenFacts(r.tender.ID, string(tc.state)), r.entries[0].Payload)
@@ -214,7 +219,7 @@ func TestOutcomesOnTenderOutcomeInsertsWhenTheWonRecordIsMissing(t *testing.T) {
 			assert.Equal(t, "won", o.FinalState, "the record's state machine has no move from nothing to contracted")
 			return nil
 		})
-		r.store.EXPECT().UpdateOutcomeState(gomock.Any(), r.id.TenantID, r.tender.ID, "contracted", nil, int64(42)).Return(nil)
+		r.store.EXPECT().UpdateOutcomeState(gomock.Any(), r.id.TenantID, r.tender.ID, "contracted", nil, nil, int64(42)).Return(nil)
 		r.announced(commercial.Outcome{ID: uuid.New(), FinalState: "contracted", Competitors: json.RawMessage(`[]`)})
 
 		require.NoError(t, r.svc.OnTenderOutcome(context.Background(), r.id, r.moved(lifecycle.StateContracted), lifecycle.StateWon, lifecycle.OutcomeFacts{}))
@@ -442,9 +447,11 @@ func TestOutcomeEventOmitsWhatIsUnset(t *testing.T) {
 		RecordVersion: 3, ChainSeq: 9, OccurredAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.FixedZone("GST", 4*3600))}
 	p := outcomeEvent(o)
 	for _, unset := range []string{"client_id", "sector", "region", "submitted_at", "reason_category", "estimated_value", "awarded_value", "currency",
-		"bid_cost_hours", "bid_cost_amount", "bid_cost_currency"} {
+		"bid_cost_hours", "bid_cost_amount", "bid_cost_currency", "bid_cost_by_category", "withdrawn_by"} {
 		assert.NotContains(t, p, unset)
 	}
+	o.BidCostByCategory = json.RawMessage(`{}`)
+	assert.NotContains(t, outcomeEvent(o), "bid_cost_by_category", "a record with no category amount sends none")
 	assert.Equal(t, o.OccurredAt.UTC(), p["occurred_at"])
 	assert.Equal(t, int64(9), p["chain_seq"])
 	assert.Equal(t, false, p["restricted"])
@@ -452,8 +459,10 @@ func TestOutcomeEventOmitsWhatIsUnset(t *testing.T) {
 	client, sent := uuid.New(), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	o.ClientID, o.SubmittedAt, o.Sector, o.Region, o.ReasonCategory = &client, &sent, new("s"), new("r"), new("price")
 	o.EstimatedValue, o.AwardedValue, o.Currency, o.BidCostHours, o.BidCostAmount = new("1.00"), new("2.00"), new("AED"), new("3.00"), new("4.00")
-	o.BidCostCurrency = new("USD")
+	o.BidCostCurrency, o.WithdrawnBy, o.BidCostByCategory = new("USD"), new(lifecycle.PartyCompany), json.RawMessage(`{"travel":"4.00"}`)
 	p = outcomeEvent(o)
+	assert.Equal(t, json.RawMessage(`{"travel":"4.00"}`), p["bid_cost_by_category"])
+	assert.Equal(t, "company", p["withdrawn_by"])
 	assert.Equal(t, "USD", p["bid_cost_currency"], "the bid cost currency is its own field, apart from the award's")
 	assert.Equal(t, "AED", p["currency"])
 	assert.Equal(t, client, p["client_id"])

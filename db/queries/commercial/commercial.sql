@@ -438,12 +438,12 @@ RETURNING resync_attempts;
 -- name: UpsertClientCopy :one
 -- Applies a client change. A row of a lower epoch, or of the same epoch and a lower source version, is replaced. A stale
 -- change returns no row.
-INSERT INTO client_copy (id, tenant_id, name, kind, packaging_rules, archived_at, source_version, restore_epoch)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(name), sqlc.arg(kind), sqlc.narg(packaging_rules)::jsonb,
-        sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
+INSERT INTO client_copy (id, tenant_id, name, kind, sector, region, packaging_rules, archived_at, source_version, restore_epoch)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(name), sqlc.arg(kind), sqlc.narg(sector), sqlc.narg(region),
+        sqlc.narg(packaging_rules)::jsonb, sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
 ON CONFLICT (id) DO UPDATE
-SET name = EXCLUDED.name, kind = EXCLUDED.kind, packaging_rules = EXCLUDED.packaging_rules,
-    archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
+SET name = EXCLUDED.name, kind = EXCLUDED.kind, sector = EXCLUDED.sector, region = EXCLUDED.region,
+    packaging_rules = EXCLUDED.packaging_rules, archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
 WHERE client_copy.tenant_id = EXCLUDED.tenant_id
   AND (client_copy.restore_epoch < EXCLUDED.restore_epoch
        OR (client_copy.restore_epoch = EXCLUDED.restore_epoch AND client_copy.source_version < EXCLUDED.source_version))
@@ -588,18 +588,23 @@ RETURNING id, record_version;
 SELECT * FROM tender_outcome WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: InsertTenderOutcome :one
+-- The cost by category is read from the rows the amount is the sum of (§7.6.12 rule 8).
 INSERT INTO tender_outcome (id, tenant_id, tender_id, client_id, sector, region, final_state, submitted_at, closed_on, reason_category,
-                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq)
+                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq,
+                            withdrawn_by, bid_cost_by_category)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(client_id), sqlc.narg(sector), sqlc.narg(region),
         sqlc.arg(final_state), sqlc.narg(submitted_at), sqlc.arg(closed_on), sqlc.narg(reason_category), sqlc.narg(estimated_value),
         sqlc.narg(awarded_value), sqlc.narg(currency), sqlc.narg(bid_cost_hours), sqlc.narg(bid_cost_amount), sqlc.narg(bid_cost_currency), sqlc.arg(competitors)::jsonb,
-        sqlc.arg(restricted), sqlc.arg(chain_seq))
+        sqlc.arg(restricted), sqlc.arg(chain_seq), sqlc.narg(withdrawn_by),
+        (SELECT COALESCE(jsonb_object_agg(i.category, i.amount::text), '{}') FROM bid_cost_item i
+         WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.tender_id = sqlc.arg(tender_id)))
 RETURNING id, record_version, created_at;
 
 -- name: UpdateTenderOutcomeState :one
--- Won to contracted, or Won to withdrawn with the date of the withdrawal. The move trigger checks the pair.
+-- Won to contracted, or Won to withdrawn with the date and the party of the withdrawal. The move trigger checks the pair.
 UPDATE tender_outcome
-SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on), chain_seq = sqlc.arg(chain_seq)
+SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on), withdrawn_by = sqlc.narg(withdrawn_by),
+    chain_seq = sqlc.arg(chain_seq)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 RETURNING id, record_version;
 
@@ -639,6 +644,7 @@ RETURNING id, record_version;
 INSERT INTO tenant_settings (tenant_id) VALUES (sqlc.arg(tenant_id)) ON CONFLICT (tenant_id) DO NOTHING;
 
 -- name: UpdateTenantScalarSettings :one
+-- Another base currency empties the exchange rates, which convert into the old one (§2.18.9).
 UPDATE tenant_settings
 SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     two_person_rule_waiver_id = CASE WHEN sqlc.arg(clear_waiver)::boolean THEN NULL
@@ -649,6 +655,8 @@ SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     won_review_days = COALESCE(sqlc.narg(won_review_days), won_review_days),
     deadline_warning_days = COALESCE(sqlc.narg(deadline_warning_days)::text[]::int[], deadline_warning_days),
     base_currency = COALESCE(sqlc.narg(base_currency)::text, base_currency),
+    exchange_rates = CASE WHEN COALESCE(sqlc.narg(base_currency)::text, base_currency) IS DISTINCT FROM base_currency THEN '[]'::jsonb
+                          ELSE exchange_rates END,
     single_senior_approver = COALESCE(sqlc.narg(single_senior_approver), single_senior_approver),
     returnables_hard_stop = COALESCE(sqlc.narg(returnables_hard_stop), returnables_hard_stop),
     bid_cost_categories = COALESCE(sqlc.narg(bid_cost_categories)::jsonb, bid_cost_categories)
@@ -657,6 +665,11 @@ RETURNING *;
 
 -- name: ReplaceApprovalLimits :one
 UPDATE tenant_settings SET approval_limits = sqlc.arg(approval_limits)::jsonb
+WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: ReplaceExchangeRates :one
+UPDATE tenant_settings SET exchange_rates = sqlc.arg(exchange_rates)::jsonb
 WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
 RETURNING *;
 

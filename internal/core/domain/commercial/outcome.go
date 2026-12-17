@@ -46,10 +46,19 @@ type Outcome struct {
 	BidCostAmount  *string
 	// BidCostCurrency is the currency of BidCostAmount, kept apart from Currency, which is the estimate's or the award's.
 	BidCostCurrency *string
-	Competitors     json.RawMessage
-	Restricted      bool
-	RecordVersion   int64
-	OccurredAt      time.Time
+	// BidCostByCategory is the amount of each set category by its key. The store reads it when it inserts the record.
+	BidCostByCategory json.RawMessage
+	// WithdrawnBy is company or counterparty on a withdrawn record, else nil.
+	WithdrawnBy   *string
+	Competitors   json.RawMessage
+	Restricted    bool
+	RecordVersion int64
+	OccurredAt    time.Time
+}
+
+// HasBidCostCategories reports whether the record holds an amount of any category.
+func (o Outcome) HasBidCostCategories() bool {
+	return len(o.BidCostByCategory) > 0 && string(o.BidCostByCategory) != "{}"
 }
 
 // OutcomeAward is what a superseding award response sets on the record (LLD §7.6.12 rule 11). EstimatedValue and

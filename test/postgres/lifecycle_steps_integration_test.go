@@ -868,7 +868,7 @@ func TestStepCompletionRoute_IdempotencyKeyNotValid_Returns400(t *testing.T) {
 	}
 }
 
-func TestStepCompletionRoute_StageReadFailsInTheDatabase_Returns500(t *testing.T) {
+func TestStepCompletionRoute_DatabaseDown_Returns503(t *testing.T) {
 	c := newLifecycleStepCompletion(t)
 	closed := tenantPool(t, postgres.RoleApp)
 	closed.Close()
@@ -877,7 +877,7 @@ func TestStepCompletionRoute_StageReadFailsInTheDatabase_Returns500(t *testing.T
 
 	got := api.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key)
 
-	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	got.refused(t, http.StatusServiceUnavailable, "TENDER_UNAVAILABLE")
 	assert.NotContains(t, strings.ToLower(string(got.Body)), "closed", "a generic problem that carries nothing of the error")
 	assert.Zero(t, c.completions(), "no engine call")
 	assert.Zero(t, c.keyRows(t, key), "no key row")
@@ -961,7 +961,7 @@ func TestStepListRoute_StageOfAnotherTenderOrTenant_Returns404(t *testing.T) {
 	}
 }
 
-func TestStepListRoute_StageReadFailsInTheDatabase_Returns500(t *testing.T) {
+func TestStepListRoute_DatabaseDown_Returns503(t *testing.T) {
 	c := newLifecycleStepCompletion(t)
 	closed := tenantPool(t, postgres.RoleApp)
 	closed.Close()
@@ -969,8 +969,8 @@ func TestStepListRoute_StageReadFailsInTheDatabase_Returns500(t *testing.T) {
 
 	got := api.do(c.admin, http.MethodGet, lifecycleStepsPath(c.tender, c.stage), nil)
 
-	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
-	assert.Equal(t, float64(http.StatusInternalServerError), got.JSON(t)["status"])
+	got.refused(t, http.StatusServiceUnavailable, "TENDER_UNAVAILABLE")
+	assert.Equal(t, float64(http.StatusServiceUnavailable), got.JSON(t)["status"])
 }
 
 func TestStepListRoute_StepWithNoActiveAssignment_ListsEmptyAssigneeIDs(t *testing.T) {

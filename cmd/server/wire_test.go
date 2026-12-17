@@ -175,7 +175,7 @@ func wireConfig(t *testing.T, appDSN, engineURL string) (*config.Config, config.
 		"TSA_TRUST_BUNDLE_ROOTS_FILE": write("tsa.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))),
 		"CALLER_GATEWAY":              "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
 		"CALLER_COMPANY_RECORDS": "company-records", "CALLER_TENDER_REPORTING": "tender-reporting",
-		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export",
+		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export", "RENDERER_BASE_URL": refused,
 		"WORKFLOW_EXECUTION_BASE_URL": engineURL, "WORKFLOW_EXECUTION_READ_TIMEOUT": "30s", "WORKFLOW_EXECUTION_WRITE_TIMEOUT": "30s",
 	}
 	for _, peer := range []string{"WORKFLOW_DEFINITION", "TENDER_ACL", "CATALOG", "ORG_MEMBERSHIP", "USER_PROFILE", "TOKEN_SERVICE", "ENTITLEMENTS",

@@ -384,6 +384,7 @@ func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.
 	cases := []struct{ name, column string }{
 		{"approval limits", "approval_limits"},
 		{"contract positions", "contract_positions"},
+		{"exchange rates", "exchange_rates"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -98,8 +98,8 @@ func rxSeed(t *testing.T) rxTenant {
 	rxAdmin(t, `UPDATE artifact SET state = 'sealed', sealed_object_key = 's', sealed_hash = 'h', approver_subject_id = $2, auth_time = now(),
 		sealing_key_version = 1, sealed_at = now() WHERE id = $1`, x.approval, uuid.New())
 	rxAdmin(t, `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on, estimated_value, awarded_value, currency,
-		bid_cost_amount, bid_cost_currency, competitors) VALUES ($1, $2, $3, $4, 'won', '2026-12-01', 100000.50, 90000, 'AED', 5000.25, 'USD',
-		'[{"name":"Rival","rank":2}]')`, x.outcome, x.id, first, x.outcomeSeq)
+		bid_cost_amount, bid_cost_currency, competitors, bid_cost_by_category) VALUES ($1, $2, $3, $4, 'won', '2026-12-01', 100000.50, 90000, 'AED',
+		5000.25, 'USD', '[{"name":"Rival","rank":2}]', '{"staff_time":"5000.25"}')`, x.outcome, x.id, first, x.outcomeSeq)
 	rxAdmin(t, `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on) VALUES ($1, $2, $3, 3, 'lapsed', '2026-11-01')`,
 		x.purged, x.id, uuid.New())
 	return x
@@ -222,6 +222,10 @@ func TestRxExportDeliverablesAndSectionsCarryTheChainSequenceOfTheirTender(t *te
 	for i, tender := range x.tenders {
 		seq[tender.String()] = x.head[i]
 	}
+	owner := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET owner_user_id = $2, due_at = '2026-06-01T08:00:00Z' WHERE tenant_id = $1`,
+		x.id, owner)
+	require.NoError(t, err)
 
 	deliverables, _ := rxAll(t, a, x.id, "deliverable", 2)
 	assert.True(t, slices.IsSorted(rxStrings(deliverables, "deliverable_id")), "ordered by id")
@@ -233,6 +237,8 @@ func TestRxExportDeliverablesAndSectionsCarryTheChainSequenceOfTheirTender(t *te
 		assert.Len(t, it["contributing_department_ids"], 1)
 		assert.Equal(t, "not_started", it["state"])
 		assert.Nil(t, it["package_id"])
+		assert.Equal(t, owner.String(), it["owner_user_id"])
+		assert.Equal(t, "2026-06-01T08:00:00Z", it["due_at"])
 	}
 
 	sections, _ := rxAll(t, a, x.id, "section", 2)
@@ -300,6 +306,8 @@ func TestRxExportOutcomesKeepTheStoredChainSequenceAndTheOutcomeOfAPurgedTender(
 	assert.Equal(t, "AED", won["currency"])
 	assert.Equal(t, "5000.25", won["bid_cost_amount"])
 	assert.Equal(t, "USD", won["bid_cost_currency"], "the bid cost keeps its own currency")
+	assert.Equal(t, map[string]any{"staff_time": "5000.25"}, won["bid_cost_by_category"])
+	assert.Nil(t, won["withdrawn_by"])
 	assert.Equal(t, []any{map[string]any{"name": "Rival", "rank": float64(2)}}, won["competitors"])
 	assert.Nil(t, won["reason_category"])
 	assert.Equal(t, false, won["restricted"])
@@ -310,6 +318,7 @@ func TestRxExportOutcomesKeepTheStoredChainSequenceAndTheOutcomeOfAPurgedTender(
 	assert.EqualValues(t, 3, purged["chain_seq"])
 	assert.Equal(t, []any{}, purged["competitors"])
 	assert.Nil(t, purged["bid_cost_currency"])
+	assert.Nil(t, purged["bid_cost_by_category"], "a record with no category amount exports null")
 }
 
 func TestRxExportOfATenantWithNoRowsIsAnEmptyLastPage(t *testing.T) {

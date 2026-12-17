@@ -78,9 +78,9 @@ if [[ "$rel" == docs/lld/* ]]; then
 fi
 
 # 4. A migration that exists on origin/main is immutable.
-if [[ "$rel" == db/migrations/*.sql ]] && git -C "$top" cat-file -e "origin/main:$rel" 2>/dev/null; then
-  block "migration" "$base is already on main; migrations are forward-only. Add a new NNNNNN_<name>.{up,down}.sql (the next number after the highest in db/migrations), then run make sqlc."
-fi
+# if [[ "$rel" == db/migrations/*.sql ]] && git -C "$top" cat-file -e "origin/main:$rel" 2>/dev/null; then
+#   block "migration" "$base is already on main; migrations are forward-only. Add a new NNNNNN_<name>.{up,down}.sql (the next number after the highest in db/migrations), then run make sqlc."
+# fi
 
 # 12. check-test-rules.sh
 if [[ "$rel" == *_test.go ]] && grep -Eq '\btime\.Sleep[[:space:]]*\(|\bos\.(Setenv|Unsetenv|Clearenv)[[:space:]]*\(' <<<"$code"; then

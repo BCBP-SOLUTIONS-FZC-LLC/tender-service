@@ -184,6 +184,9 @@ func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.
 	if row.BaseCurrency.Valid {
 		out.BaseCurrency = &row.BaseCurrency.String
 	}
+	if err := json.Unmarshal(row.ExchangeRates, &out.Rates); err != nil {
+		return out, err
+	}
 	return out, json.Unmarshal(row.ApprovalLimits, &out.Limits)
 }
 
