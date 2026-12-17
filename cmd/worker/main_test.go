@@ -94,6 +94,27 @@ func TestConsumersDoNotStartUnderTheRestoreHold(t *testing.T) {
 	assert.Empty(t, held, "no consumer starts under the hold")
 }
 
+func TestHelmPeerEgressCoversTheWorkersProfileAndKeyReads(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	reaches := map[string][]string{}
+	for _, peer := range values.Mesh.Peers {
+		reaches[peer.Name] = peer.Workloads
+	}
+	assert.Contains(t, reaches["domain-profile"], "worker", "the workflow consumer reads the Domain Profile (§7.4.17)")
+	assert.Contains(t, reaches["openbao"], "worker", "the workflow consumer encrypts through the key service (§7.4.17)")
+}
+
 type nopLog struct{}
 
 func (nopLog) Debug(string, map[string]any) {}

@@ -518,6 +518,29 @@ func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
 	t.Fatal("no domain-profile peer")
 }
 
+func TestHelmPeerEgressCoversTheDecisionStepCalls(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	reaches := map[string][]string{}
+	for _, peer := range values.Mesh.Peers {
+		reaches[peer.Name] = peer.Workloads
+	}
+	for _, peer := range []string{"workflow-execution", "token-service"} {
+		assert.Contains(t, reaches[peer], "decision_step", "the decision step job calls %s (§7.4.9 step 8, §7.4.17)", peer)
+	}
+	assert.Contains(t, reaches["openbao"], "cronjobs", "the decision step job signs and encrypts through the key service (§7.4.17)")
+}
+
 func TestHelmAugmenterAddressIsTheExtendRoute(t *testing.T) {
 	for _, overlay := range []string{"values-dev.yaml", "values-staging.yaml", "values-prod.yaml"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", overlay))

@@ -125,6 +125,8 @@ require_egress() {
 }
 require_egress deadline workflow-definition-service iam-token-service domain-profile iam-tender-acl
 require_egress approval-reconciler workflow-definition-service iam-token-service domain-profile iam-tender-acl
+# The decision step job seals connector Submission records: the automation principal, the key service and the workflow.
+require_egress decision-step iam-token-service openbao workflow-execution-service
 require_egress restore-reconciliation iam-audit-log
 # The Audit Log admits only the worker's ServiceAccount and pod label to its tenant entry read (LLD §16.8).
 restore=$(document Job tender-service-restore-reconciliation)

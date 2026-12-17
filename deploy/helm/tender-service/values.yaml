@@ -609,7 +609,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-token-service
-      workloads: [api, worker, deadline, approval_reconciler]
+      workloads: [api, worker, deadline, approval_reconciler, decision_step]
     - name: entitlements
       host: commercial-entitlements.commercial.svc.cluster.local
       port: 8080
