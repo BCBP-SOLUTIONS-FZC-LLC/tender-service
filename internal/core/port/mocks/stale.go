@@ -95,3 +95,42 @@ func (mr *MockStaleClaimerMockRecorder) ClaimStale(ctx, lease, limit any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimStale", reflect.TypeOf((*MockStaleClaimer)(nil).ClaimStale), ctx, lease, limit)
 }
+
+// MockConnectorClaimer is a mock of ConnectorClaimer interface.
+type MockConnectorClaimer struct {
+	ctrl     *gomock.Controller
+	recorder *MockConnectorClaimerMockRecorder
+	isgomock struct{}
+}
+
+// MockConnectorClaimerMockRecorder is the mock recorder for MockConnectorClaimer.
+type MockConnectorClaimerMockRecorder struct {
+	mock *MockConnectorClaimer
+}
+
+// NewMockConnectorClaimer creates a new mock instance.
+func NewMockConnectorClaimer(ctrl *gomock.Controller) *MockConnectorClaimer {
+	mock := &MockConnectorClaimer{ctrl: ctrl}
+	mock.recorder = &MockConnectorClaimerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockConnectorClaimer) EXPECT() *MockConnectorClaimerMockRecorder {
+	return m.recorder
+}
+
+// ClaimConnector mocks base method.
+func (m *MockConnectorClaimer) ClaimConnector(ctx context.Context, lease time.Duration, limit int) ([]port.ConnectorRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimConnector", ctx, lease, limit)
+	ret0, _ := ret[0].([]port.ConnectorRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimConnector indicates an expected call of ClaimConnector.
+func (mr *MockConnectorClaimerMockRecorder) ClaimConnector(ctx, lease, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimConnector", reflect.TypeOf((*MockConnectorClaimer)(nil).ClaimConnector), ctx, lease, limit)
+}

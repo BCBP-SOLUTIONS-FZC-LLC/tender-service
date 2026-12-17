@@ -18,6 +18,7 @@ import (
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
@@ -91,10 +92,14 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
+	connectors := svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{
+		Idem: pgidem.NewStore(), Profiles: extraction.Profiles(cfg, cache, m), Crypto: storage.Transit(cfg, m),
+		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "workflow_events"),
+	})
 	ingest.WithAuthoring(authoring).WithStageTriggers(stageTriggers)
 	completions.WithStageTriggers(stageTriggers)
 	return moduleHandlers{
-		"wf_workflow": consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
+		"wf_workflow": consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks, consumer.ConnectorHandlers(connectors)),
 		"membership": consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks,
 			consumer.DepartureHandlers(svclc.NewDepartureEvents(lcStore, pgevidence.NewLog().WithMetrics(m)))),
 		"llm_document": consumer.IngestHandlers(ingest),

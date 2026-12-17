@@ -20,6 +20,19 @@ func TestResponseNode(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestSubmissionNode(t *testing.T) {
+	p, err := Parse([]byte(`{"intake_flow":{"submission_nodes":{"SendClarification":"clarification","Blank":""}}}`))
+	require.NoError(t, err)
+
+	kind, ok := p.SubmissionNode("SendClarification")
+	assert.True(t, ok)
+	assert.Equal(t, "clarification", kind)
+	_, ok = p.SubmissionNode("Blank")
+	assert.False(t, ok, "an empty kind maps nothing")
+	_, ok = p.SubmissionNode("Other")
+	assert.False(t, ok)
+}
+
 func TestRiskRuleSet(t *testing.T) {
 	p, err := Parse([]byte(`{"compliance":{"risk_rules":{"rule_version":"r1","bid_threshold":40,
 		"factors":[{"key":"payment","field_keys":["payment_terms_days"],"weight":2}]}}}`))

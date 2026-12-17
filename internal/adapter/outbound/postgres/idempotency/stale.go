@@ -35,3 +35,21 @@ func (c *Claims) ClaimStale(ctx context.Context, lease time.Duration, limit int)
 	}
 	return out, err
 }
+
+var _ port.ConnectorClaimer = (*Claims)(nil)
+
+func (c *Claims) ClaimConnector(ctx context.Context, lease time.Duration, limit int) ([]port.ConnectorRow, error) {
+	var rows []sqlcgen.ClaimConnectorSubmissionsRow
+	err := postgres.Exec(ctx, c.pool, func(db postgres.DBTX) error {
+		var e error
+		rows, e = sqlcgen.New(db).ClaimConnectorSubmissions(ctx, sqlcgen.ClaimConnectorSubmissionsParams{
+			Batch: int32(limit), LeaseSeconds: int32(lease / time.Second), //nolint:gosec // a batch size and a lease of minutes
+		})
+		return e
+	})
+	out := make([]port.ConnectorRow, len(rows))
+	for i, r := range rows {
+		out[i] = port.ConnectorRow{TenantID: r.TenantID, Key: r.IdempotencyKey, Attempts: int(r.Attempts)}
+	}
+	return out, err
+}

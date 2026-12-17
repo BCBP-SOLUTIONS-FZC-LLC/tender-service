@@ -743,41 +743,55 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 			return out, err
 		}
 	}
-	seal, err := s.d.Sealer.Record(ctx, id.TenantID, p.record)
-	if err != nil {
-		return stored{}, err
-	}
-	body, err := json.Marshal(sealedObject{Record: seal.Canonical, RecordSHA256: seal.Hash, Signature: seal.Signature, KeyVersion: seal.KeyVersion,
-		TimestampToken: seal.Token, SealVersion: seal.Version, TSAProfile: seal.TSAProfile, SealedAt: seal.SealedAt.UTC()})
-	if err != nil {
-		return stored{}, err
-	}
-	dataKey, wrapped, _, err := s.d.KeyService.DataKey(ctx, id.TenantID, sealing.TableSubmission, p.id)
-	if err != nil {
-		return stored{}, err
-	}
-	ciphertext, err := envelope.SealAll(dataKey, body)
-	if err != nil {
-		return stored{}, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
-	}
-	plainSum, storedSum := sha256.Sum256(body), sha256.Sum256(ciphertext)
-	plainHash := hex.EncodeToString(plainSum[:])
-	meta := map[string]string{metaWrappedKey: wrapped, metaTender: p.tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
-		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:]),
-		metaSealVersion: strconv.Itoa(seal.Version), metaTSAProfile: seal.TSAProfile}
 	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
-	err = s.d.Sealed.PutSealed(ctx, p.objectKey, ciphertext, retain, meta)
-	if err != nil && !errors.Is(err, port.ErrObjectExists) {
-		return stored{}, objectStoreError(err)
+	out, exists, err := s.putSealed(ctx, id.TenantID, p.id, p.tenderID, p.objectKey, p.record, retain)
+	if err != nil {
+		return stored{}, err
 	}
 	if err := s.lockPackage(ctx, p, retain); err != nil {
 		return stored{}, err
 	}
-	if errors.Is(err, port.ErrObjectExists) {
+	if exists {
 		out, _, rerr := s.reuse(ctx, p.objectKey)
 		return out, rerr
 	}
-	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealVersion: seal.Version, tsaProfile: seal.TSAProfile, sealedAt: seal.SealedAt}, nil
+	return out, nil
+}
+
+// putSealed signs, timestamps and encrypts the record and puts it under the key with a conditional put. exists is true
+// when an object is already stored there, which the caller reads back.
+func (s *Submissions) putSealed(ctx context.Context, tenantID, recordID, tenderID uuid.UUID, objectKey string, record map[string]any, retain time.Time,
+) (out stored, exists bool, err error) {
+	seal, err := s.d.Sealer.Record(ctx, tenantID, record)
+	if err != nil {
+		return stored{}, false, err
+	}
+	body, err := json.Marshal(sealedObject{Record: seal.Canonical, RecordSHA256: seal.Hash, Signature: seal.Signature, KeyVersion: seal.KeyVersion,
+		TimestampToken: seal.Token, SealVersion: seal.Version, TSAProfile: seal.TSAProfile, SealedAt: seal.SealedAt.UTC()})
+	if err != nil {
+		return stored{}, false, err
+	}
+	dataKey, wrapped, _, err := s.d.KeyService.DataKey(ctx, tenantID, sealing.TableSubmission, recordID)
+	if err != nil {
+		return stored{}, false, err
+	}
+	ciphertext, err := envelope.SealAll(dataKey, body)
+	if err != nil {
+		return stored{}, false, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	plainSum, storedSum := sha256.Sum256(body), sha256.Sum256(ciphertext)
+	plainHash := hex.EncodeToString(plainSum[:])
+	meta := map[string]string{metaWrappedKey: wrapped, metaTender: tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
+		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:]),
+		metaSealVersion: strconv.Itoa(seal.Version), metaTSAProfile: seal.TSAProfile}
+	err = s.d.Sealed.PutSealed(ctx, objectKey, ciphertext, retain, meta)
+	if errors.Is(err, port.ErrObjectExists) {
+		return stored{}, true, nil
+	}
+	if err != nil {
+		return stored{}, false, objectStoreError(err)
+	}
+	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealVersion: seal.Version, tsaProfile: seal.TSAProfile, sealedAt: seal.SealedAt}, false, nil
 }
 
 // lockPackage holds the package archive and its converted files in compliance mode as long as the record (§7.4.15 step 20).
@@ -936,15 +950,7 @@ func (s *Submissions) corrected(ctx context.Context, id identity.Identity, rec s
 func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Submission, current []sealing.EnvelopeRecord,
 	items, holders, invitations []uuid.UUID,
 ) (idempotency.Result, error) {
-	facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
-		"sealed_hash": rec.SealedHash, "seal_key_version": rec.SealKeyVersion}
-	if rec.Envelope != nil {
-		facts["envelope"], facts["submission_group_id"] = *rec.Envelope, *rec.GroupID
-	}
-	e, err := s.d.Evidence.Append(ctx, evidence.Draft{
-		ID: s.newID(), TenantID: rec.TenantID, ChainKey: rec.TenderID, OccurredAt: s.now(), EntryType: sealing.EntrySubmissionRecorded,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID, Payload: facts,
-	})
+	e, err := s.appendRecorded(ctx, id, rec)
 	if err != nil {
 		return idempotency.Result{}, err
 	}
@@ -965,6 +971,19 @@ func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur li
 		}
 	}
 	return idempotency.Result{Status: 201, Type: resultSubmission, ID: rec.ID}, s.announce(ctx, id, cur, rec, e.Seq, invitations)
+}
+
+// appendRecorded appends SubmissionRecorded for a record just inserted (§7.4.15 step 21).
+func (s *Submissions) appendRecorded(ctx context.Context, id identity.Identity, rec sealing.Submission) (evidence.Entry, error) {
+	facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
+		"sealed_hash": rec.SealedHash, "seal_key_version": rec.SealKeyVersion}
+	if rec.Envelope != nil {
+		facts["envelope"], facts["submission_group_id"] = *rec.Envelope, *rec.GroupID
+	}
+	return s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: rec.TenantID, ChainKey: rec.TenderID, OccurredAt: s.now(), EntryType: sealing.EntrySubmissionRecorded,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID, Payload: facts,
+	})
 }
 
 // announce enqueues TenderSubmissionIssued (§6.2.4.3).

@@ -67,3 +67,9 @@ WHERE (k.tenant_id, k.idempotency_key) IN (
   SELECT tenant_id, idempotency_key FROM idempotency_key
   WHERE expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL)
   LIMIT sqlc.arg(batch_limit));
+
+-- name: ClaimConnectorSubmissions :many
+-- The decision step job's claim of connector Submission records not yet sealed (§7.4.17 step 7), across tenants. Each
+-- claim counts one attempt.
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, attempts::int AS attempts
+FROM claim_connector_submissions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));

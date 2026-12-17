@@ -37,3 +37,17 @@ type StaleRepair interface {
 type StaleClaimer interface {
 	ClaimStale(ctx context.Context, lease time.Duration, limit int) ([]StaleRow, error)
 }
+
+// ConnectorRow is a connector Submission record row the decision step job claimed. Attempts counts the claim itself
+// (§7.4.17 step 9).
+type ConnectorRow struct {
+	TenantID uuid.UUID
+	Key      string
+	Attempts int
+}
+
+// ConnectorClaimer takes the connector Submission rows whose lease passed with no response, across tenants, and holds
+// each for the lease (§7.4.17 step 7).
+type ConnectorClaimer interface {
+	ClaimConnector(ctx context.Context, lease time.Duration, limit int) ([]ConnectorRow, error)
+}

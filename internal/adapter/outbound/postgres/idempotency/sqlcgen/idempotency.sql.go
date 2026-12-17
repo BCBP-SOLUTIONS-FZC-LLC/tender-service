@@ -13,6 +13,44 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimConnectorSubmissions = `-- name: ClaimConnectorSubmissions :many
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, attempts::int AS attempts
+FROM claim_connector_submissions($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimConnectorSubmissionsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimConnectorSubmissionsRow struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+	Attempts       int32     `db:"attempts"`
+}
+
+// The decision step job's claim of connector Submission records not yet sealed (§7.4.17 step 7), across tenants. Each
+// claim counts one attempt.
+func (q *Queries) ClaimConnectorSubmissions(ctx context.Context, arg ClaimConnectorSubmissionsParams) ([]ClaimConnectorSubmissionsRow, error) {
+	rows, err := q.db.Query(ctx, claimConnectorSubmissions, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimConnectorSubmissionsRow{}
+	for rows.Next() {
+		var i ClaimConnectorSubmissionsRow
+		if err := rows.Scan(&i.TenantID, &i.IdempotencyKey, &i.Attempts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimStaleApprovalAttempts = `-- name: ClaimStaleApprovalAttempts :many
 SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, result_type::text AS result_type, result_id::uuid AS result_id
 FROM claim_stale_approval_attempts($1::int, make_interval(secs => $2::int))

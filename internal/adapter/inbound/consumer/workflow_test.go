@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,10 +12,12 @@ import (
 	"go.uber.org/mock/gomock"
 
 	domlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 type unmatchedMetrics struct {
@@ -127,4 +130,68 @@ func TestGrantCheckOfARevokedMember(t *testing.T) {
 	down := errors.New("engine down")
 	engine.EXPECT().RevokedUserSteps(gomock.Any(), tenant, user).Return(nil, down)
 	assert.ErrorIs(t, after(ctx, testEvent("MembershipRevoked", tenant, `{"user_id":"`+user.String()+`"}`), nil), down)
+}
+
+func connectorHandler(t *testing.T, tenant uuid.UUID, idem *mocks.MockIdempotencyStore, crypto *mocks.MockEncrypter, profiles *mocks.MockProfileSource) Handler {
+	t.Helper()
+	prof, err := profile.Parse([]byte(`{"intake_flow":{"submission_nodes":{"SendMail":"clarification"}}}`))
+	require.NoError(t, err)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
+	return ConnectorHandlers(svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{Idem: idem, Profiles: profiles, Crypto: crypto}))["WorkflowTaskCompleted"][0]
+}
+
+func TestConnectorHandlerRecordsAMappedSendStep(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	idem, crypto, profiles := mocks.NewMockIdempotencyStore(ctrl), mocks.NewMockEncrypter(ctrl), mocks.NewMockProfileSource(ctrl)
+	tenant, tender, stage, task := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	h := connectorHandler(t, tenant, idem, crypto, profiles)
+	data := `{"business_key":"` + stage.String() + `","subject_id":"` + tender.String() + `","task_id":"` + task.String() +
+		`","node_key":"SendMail","connector_type":"send-email","mapped_outputs":{"recipients":["a@x.example"],"attachments":[]},"completed_by_user_id":"` + uuid.NewString() + `"}`
+	ev := testEvent("WorkflowTaskCompleted", tenant, data)
+	ev.Time = time.Now()
+
+	crypto.EXPECT().Encrypt(gomock.Any(), tenant, "idempotency_key", task, gomock.Any()).Return("c", nil)
+	prepared, err := h.Prepare(context.Background(), ev)
+	require.NoError(t, err)
+	require.NotNil(t, prepared)
+
+	idem.EXPECT().Claim(gomock.Any(), tenant, task.String(), gomock.Any(), gomock.Any()).Return(nil, nil)
+	idem.EXPECT().SetPending(gomock.Any(), tenant, task.String(), svcseal.ResultConnectorSubmission, tender).Return(nil)
+	idem.EXPECT().SetPendingRequest(gomock.Any(), tenant, task.String(), "c").Return(nil)
+	keys, err := h.Apply(context.Background(), ev, prepared)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+}
+
+func TestConnectorHandlerLeavesOtherCompletionsAlone(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	idem, crypto, profiles := mocks.NewMockIdempotencyStore(ctrl), mocks.NewMockEncrypter(ctrl), mocks.NewMockProfileSource(ctrl)
+	tenant, tender, stage, task := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	h := connectorHandler(t, tenant, idem, crypto, profiles)
+	ids := `"business_key":"` + stage.String() + `","subject_id":"` + tender.String() + `","task_id":"` + task.String() + `"`
+
+	_, err := h.Prepare(context.Background(), testEvent("WorkflowTaskCompleted", tenant, `{`))
+	assert.ErrorIs(t, err, ErrPoison)
+	_, err = h.Prepare(context.Background(), testEvent("WorkflowTaskCompleted", uuid.Nil, `{}`))
+	assert.ErrorIs(t, err, ErrPoison)
+	for name, data := range map[string]string{
+		"a person's task":         `{` + ids + `,"node_key":"SendMail"}`,
+		"another kind of subject": `{"business_key":"a-company","subject_id":"x","task_id":"` + task.String() + `","connector_type":"send-email","node_key":"SendMail"}`,
+		"no task id":              `{"business_key":"` + stage.String() + `","subject_id":"` + tender.String() + `","connector_type":"send-email","node_key":"SendMail"}`,
+		"an unmapped node":        `{` + ids + `,"connector_type":"send-email","node_key":"Other"}`,
+	} {
+		prepared, err := h.Prepare(context.Background(), testEvent("WorkflowTaskCompleted", tenant, data))
+		require.NoError(t, err, name)
+		assert.Nil(t, prepared, name)
+		keys, err := h.Apply(context.Background(), testEvent("WorkflowTaskCompleted", tenant, data), prepared)
+		require.NoError(t, err, name)
+		assert.Empty(t, keys, name)
+	}
+
+	down := errors.New("profile service down")
+	profiles2 := mocks.NewMockProfileSource(ctrl)
+	profiles2.EXPECT().Latest(gomock.Any(), gomock.Any()).Return(profile.Profile{}, down)
+	h2 := ConnectorHandlers(svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{Profiles: profiles2}))["WorkflowTaskCompleted"][0]
+	_, err = h2.Prepare(context.Background(), testEvent("WorkflowTaskCompleted", tenant, `{`+ids+`,"connector_type":"send-email","node_key":"SendMail"}`))
+	assert.ErrorIs(t, err, down)
 }

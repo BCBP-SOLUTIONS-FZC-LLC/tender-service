@@ -20,6 +20,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -165,4 +166,33 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})
 	return res.Repaired + res.Released, err
+}
+
+// connectorRecords seals the Submission records of the connector send steps that the inbox handler left in an idempotency
+// row (§7.4.17 steps 7 to 9).
+func connectorRecords(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (*svcseal.ConnectorRecords, error) {
+	sealing, err := storage.Sealing(config.OSSource(), log)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	password, err := cfg.Cache.PasswordFile.Read()
+	if err != nil {
+		return nil, err
+	}
+	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	tx, lcStore, evidence, crypto := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m), storage.Transit(cfg, m)
+	tok := cfg.Peers["TOKEN_SERVICE"]
+	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, KeyService: crypto, Sealed: sealed,
+		Evidence: evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
+	})
+	return svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{
+		Tx: tx, Claims: pgidem.NewClaims(pool), Idem: pgidem.NewStore(), Crypto: crypto, Submissions: submissions,
+		Principals: token.New(peer.New("token-service", tok.BaseURL, nil, peer.WithMetrics(m)), cache, tok.Timeout("")).WithMetrics(m),
+		Failures:   svclc.NewRecorder(lcStore, evidence, "decision_step"),
+	}), nil
 }

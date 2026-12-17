@@ -426,6 +426,7 @@ deps:
       - service_documents
       - service_authoring
       - service_commercial
+      - service_sealing
 
   peer:
     anyVendorDeps: true

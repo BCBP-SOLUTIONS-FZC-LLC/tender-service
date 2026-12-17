@@ -20,6 +20,12 @@ func (p Profile) ResponseNode(kind string) (string, bool) {
 	return node, ok && node != ""
 }
 
+// SubmissionNode is the Submission kind that a connector send step of the node records (§7.4.17 step 1).
+func (p Profile) SubmissionNode(node string) (string, bool) {
+	kind, ok := p.body.IntakeFlow.SubmissionNodes[node]
+	return kind, ok && kind != ""
+}
+
 // RiskRuleSet is the rule set of the Risk Profile; a profile with none, one with no factor, or one whose weights are not
 // positive in sum, cannot be resolved (§7.4.20 step 4).
 func (p Profile) RiskRuleSet() (RiskRules, bool) {
