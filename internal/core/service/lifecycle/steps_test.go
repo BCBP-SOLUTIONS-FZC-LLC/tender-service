@@ -61,6 +61,23 @@ func TestReadBackOfATaskAnotherCompletedIsNotCompleted(t *testing.T) {
 	assert.Empty(t, waits)
 }
 
+func TestReadBackOfATaskWithOtherHoldersSettlesOnTheCallersOwnAssignment(t *testing.T) {
+	var waits []time.Duration
+	s, actions := readBackSteps(t, &waits)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := uuid.New()
+	done := time.Now()
+	actions.EXPECT().Task(gomock.Any(), id, step).Return(portlc.Task{ID: step, Status: "READY", Assignments: []portlc.Assignment{
+		{UserID: id.UserID, CompletedAt: &done}, {UserID: uuid.New(), Active: true}}}, nil)
+
+	task, completed, err := s.readBack(context.Background(), id, step)
+
+	require.NoError(t, err)
+	assert.False(t, completed, "the task stays open until every holder finished")
+	assert.Equal(t, "READY", task.Status)
+	assert.Empty(t, waits, "the caller's assignment is the engine's first write, so the read-back need not wait")
+}
+
 func TestReadBackOfATaskStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
 	var waits []time.Duration
 	s, actions := readBackSteps(t, &waits)

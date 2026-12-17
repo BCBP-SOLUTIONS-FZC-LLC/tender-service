@@ -83,6 +83,18 @@ func (e *fakeEngine) complete(caller uuid.UUID, task portlc.Task) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.completeErr != nil {
+		// The engine refuses a completion with INVALID_TASK_STATE when the task has ended, so the task reads as ended by
+		// someone else unless the test says who completed it.
+		var refusal *portlc.EngineError
+		if errors.As(e.completeErr, &refusal) && refusal.Code == "INVALID_TASK_STATE" {
+			if e.completed == nil {
+				e.completed = map[uuid.UUID]uuid.UUID{}
+			}
+			if _, ended := e.completed[task.ID]; !ended {
+				e.completed[task.ID] = uuid.New()
+				e.steps = slices.DeleteFunc(e.steps, func(s portlc.Step) bool { return s.ID == task.ID })
+			}
+		}
 		return e.completeErr
 	}
 	if e.completed == nil {

@@ -183,15 +183,16 @@ func (s *Steps) allowed(ctx context.Context, tenantID uuid.UUID, stageType, outc
 	return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "outcome", Message: "is not an outcome of the Stage type"})
 }
 
-// readBack reads the task until the engine shows it ended: it answers a completion 202 and applies it some hundred
-// milliseconds later (§16.2.1). A task still open at the bound answers WORKFLOW_ENGINE_UNAVAILABLE, and the retry with
+// readBack reads the task until the engine shows it ended or the caller's own assignment completed: it answers a
+// completion 202 and applies it some hundred milliseconds later, and a task with other holders stays open (§16.2.1). A
+// task still open with the caller's assignment open at the bound answers WORKFLOW_ENGINE_UNAVAILABLE, and the retry with
 // the same key replays and reads it back again (§7.1.24 step 7).
 func (s *Steps) readBack(ctx context.Context, id identity.Identity, stepID uuid.UUID) (portlc.Task, bool, error) {
 	var back portlc.Task
 	ended, err := s.t.writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
 		var err error
 		back, err = s.actions.Task(ctx, id, stepID)
-		return err == nil && !back.Open(), err
+		return err == nil && (!back.Open() || back.AssignmentDone(id.UserID)), err
 	})
 	if err != nil {
 		return back, false, stepFailure(err)

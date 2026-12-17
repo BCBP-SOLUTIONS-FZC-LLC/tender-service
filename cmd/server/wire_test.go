@@ -72,6 +72,16 @@ func (e *engineStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/internal/instances/"+e.instance.String():
+		open := []map[string]any{}
+		if !e.done {
+			open = append(open, task())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": e.instance, "status": "RUNNING", "record_version": 1, "tasks": open})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/internal/tasks/"+e.task.String() && r.Header.Get("x-user-id") == "iam-system":
+		_ = json.NewEncoder(w).Encode(task())
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/tasks" || r.URL.Path == "/api/v1/tasks/"+e.task.String()) && r.Header.Get("x-tenant-roles") == "":
+		w.WriteHeader(http.StatusForbidden)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{task()}})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+e.task.String():

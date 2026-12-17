@@ -111,6 +111,10 @@ func (t Task) DeferredBy(user uuid.UUID) bool {
 	return t.Status == "DEFERRED" && t.closedFor(user)
 }
 
+// AssignmentDone is true when the assignment of user is completed, whatever the status of the task: the engine writes
+// it first, and a task with several holders stays open until all have finished (§7.1.24 step 7).
+func (t Task) AssignmentDone(user uuid.UUID) bool { return t.closedFor(user) }
+
 func (t Task) closedFor(user uuid.UUID) bool {
 	for _, a := range t.Assignments {
 		if a.UserID == user && a.CompletedAt != nil {

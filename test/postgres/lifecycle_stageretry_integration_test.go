@@ -115,12 +115,13 @@ func (e *fakeEngine) Instance(_ context.Context, _ uuid.UUID, id uuid.UUID) (por
 	if e.instanceLive != nil {
 		return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning, LiveNodes: e.instanceLive}, nil
 	}
-	if e.down || e.taskErr != nil {
+	if e.down {
 		return portlc.Instance{}, e.unavailable()
 	}
 	inst := portlc.Instance{ID: id, Status: lifecycle.InstanceRunning}
 	for _, s := range e.steps {
 		if s.InstanceID == id {
+			s.Status = "READY"
 			inst.Tasks = append(inst.Tasks, s)
 			inst.LiveNodes = append(inst.LiveNodes, s.NodeKey)
 		}

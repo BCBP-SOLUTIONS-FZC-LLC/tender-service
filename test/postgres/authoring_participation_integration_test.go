@@ -349,7 +349,7 @@ func TestParticipationAnswersFailWholeOnAnyDependencyFailure(t *testing.T) {
 	// The task completion after the commit is swallowed into a pending completion, so it is spared in the sweeps and
 	// failed on its own below.
 	f, fr := newArmedFaults(t), newArmedFaults(t)
-	f.spare("Steps.CompleteTask", "Steps.Task", "Tx.RunInTenantTx", "Store.SetQuestionStepCompleted")
+	f.spare("Steps.CompleteTask", "Engine.SystemTask", "Tx.RunInTenantTx", "Store.SetQuestionStepCompleted")
 	svc, svcR := e.failing(f), e.failing(fr)
 	declined := e.clone(t, "second")
 
@@ -419,9 +419,9 @@ func TestParticipationAnswersFailWholeOnAnyDependencyFailure(t *testing.T) {
 }
 
 // unconfirmedTask reads every task back as still open.
-type unconfirmedTask struct{ portlc.StepActions }
+type unconfirmedTask struct{ portlc.WorkflowEngine }
 
-func (unconfirmedTask) Task(_ context.Context, _ identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+func (unconfirmedTask) SystemTask(_ context.Context, _ uuid.UUID, taskID uuid.UUID) (portlc.Task, error) {
 	return portlc.Task{ID: taskID, Status: "READY"}, nil
 }
 
@@ -430,7 +430,7 @@ func TestParticipationTaskCompletionAfterTheCommit(t *testing.T) {
 	tenant := e.id.TenantID
 	// The answer is committed before the task is completed; a completion that fails or is not read back leaves the
 	// answer in place and reports the completion as pending for the step job (§7.3.29 steps 12 and 13).
-	after := []string{"Steps.CompleteTask", "Steps.Task", "Tx.RunInTenantTx", "Store.SetQuestionStepCompleted"}
+	after := []string{"Steps.CompleteTask", "Engine.SystemTask", "Tx.RunInTenantTx", "Store.SetQuestionStepCompleted"}
 	for i, target := range after {
 		t.Run(target, func(t *testing.T) {
 			ft := newArmedFaults(t)
@@ -460,7 +460,7 @@ func TestParticipationTaskCompletionAfterTheCommit(t *testing.T) {
 	t.Run("not read back", func(t *testing.T) {
 		q := e.clone(t, "unread")
 		deps := e.deps
-		deps.Steps = unconfirmedTask{e.deps.Steps}
+		deps.Engine = unconfirmedTask{e.deps.Engine}
 		_, completion, err := svcauth.New(deps).AnswerQuestion(e.ctx, e.holder, &write.Key{Value: "unread", Fingerprint: "no"}, e.tender, q.ID, false, q.RecordVersion)
 		require.NoError(t, err)
 		assert.Equal(t, svcauth.StepPending, completion, "a task still open when read back is not a confirmed completion")
@@ -620,7 +620,7 @@ func TestParticipationStepJobFailuresAndRecovery(t *testing.T) {
 			assert.False(t, confirmed(t, q.ID), "a failed %s confirms nothing", target)
 		}
 		fo := newArmedFaults(t)
-		n, err := pass(t, fo, "Engine.OpenSteps")
+		n, err := pass(t, fo, "Engine.Instance")
 		require.NoError(t, err, "a failed engine read leaves the question for the next pass")
 		assert.Zero(t, n)
 		assert.False(t, confirmed(t, q.ID))
@@ -639,7 +639,7 @@ func TestParticipationStepJobFailuresAndRecovery(t *testing.T) {
 		e.engine.steps = slices.DeleteFunc(e.engine.steps, func(s portlc.Step) bool { return s.NodeKey == q.NodeKey })
 		e.engine.mu.Unlock()
 		ff := newArmedFaults(t)
-		ff.spare("Engine.OpenSteps")
+		ff.spare("Engine.Instance")
 		_, err := pass(t, ff, "Store.SetQuestionStepCompleted")
 		assert.ErrorIs(t, err, ff.err)
 		assert.False(t, confirmed(t, q.ID), "a failed write leaves the question for the next pass")

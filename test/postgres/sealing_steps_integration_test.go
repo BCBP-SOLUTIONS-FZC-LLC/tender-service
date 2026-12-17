@@ -184,6 +184,7 @@ func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 		}, []string{"INVALID_TASK_STATE"}},
 		{"task not found is terminal", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}
+			e.engine.taskErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}
 		}, []string{"TASK_NOT_FOUND"}},
 		{"a record version conflict is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "RECORD_VERSION_CONFLICT"}
