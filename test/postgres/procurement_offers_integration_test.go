@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
@@ -24,9 +25,13 @@ type offerRace struct {
 
 // prepareOffer runs the offer's checks while the Package is issued, and keeps the recording step for the caller to run
 // after whatever the test interleaves.
-func prepareOffer(t *testing.T) offerRace {
+func prepareOffer(t *testing.T) offerRace { return prepareOfferPlanning(t, nil) }
+
+// prepareOfferPlanning is prepareOffer with the evaluation Stage's planning failing with planErr.
+func prepareOfferPlanning(t *testing.T, planErr error) offerRace {
 	t.Helper()
 	e := newPdlEnv(t)
+	e.stages.planErr = planErr
 	pkg := e.pkg(t, "issued", e.now.Add(-time.Minute))
 	inv := e.invitation(t, pkg, "invited")
 	var vendor uuid.UUID
@@ -74,4 +79,29 @@ func TestOfferRecordedBeforeTheCloseLeavesTheEvaluationToTheClose(t *testing.T) 
 	assert.Equal(t, "under_evaluation", state)
 	assert.Len(t, r.e.stages.insertedFor(r.pkg), 1, "the close starts the one evaluation Stage of the round")
 	assert.Equal(t, "late", pdlStatus(t, r.invitation), "the close counts a late offer as an offer (§7.5.3 step 7)")
+}
+
+func TestOfferRecordedAfterTheCloseWithAFailedPlanKeepsTheOfferAndRecordsTheStageFault(t *testing.T) {
+	r := prepareOfferPlanning(t, errcode.New(errcode.WorkflowNotFound, ""))
+	_, _ = r.e.job.CloseDue(context.Background())
+	state, _ := pdlState(t, r.pkg)
+	require.Equal(t, "offers_received", state, "the close committed between the checks and the recording")
+
+	require.NoError(t, r.record(), "§7.5.7 a failed plan does not fail the offer of an issued Package")
+
+	assert.Equal(t, "late", pdlStatus(t, r.invitation), "the offer is recorded as late")
+	state, _ = pdlState(t, r.pkg)
+	assert.Equal(t, "offers_received", state, "no Stage started")
+	inserted := r.e.stages.insertedFor(r.pkg)
+	require.Len(t, inserted, 1, "the recording transaction writes the stage_start record naming the Package")
+	assert.Equal(t, errcode.WorkflowNotFound.Name(), inserted[0].Fault)
+}
+
+func TestOfferRecordedBeforeTheCloseWithAFailedPlanWritesNoFault(t *testing.T) {
+	r := prepareOfferPlanning(t, errcode.New(errcode.WorkflowNotFound, ""))
+
+	require.NoError(t, r.record())
+
+	assert.Equal(t, "late", pdlStatus(t, r.invitation))
+	assert.Empty(t, r.e.stages.insertedFor(r.pkg), "the Package is still issued, so the close job decides")
 }

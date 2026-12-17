@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
 )
 
@@ -19,7 +20,6 @@ func TestPackagesPrepareOfferPassesOnADependencyFailure(t *testing.T) {
 	}{
 		{name: "a Package that closed without an evaluation Stage", state: procurement.PackageOffersReceived},
 		{name: "a Package whose configuration faults", state: procurement.PackageOffersReceived, fault: "profile_unresolvable"},
-		{name: "an issued Package", state: procurement.PackageIssued},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,6 +64,59 @@ func TestPackagesApplyOfferOfAPackageThatClosedAfterTheChecksStartsTheEvaluation
 
 	assert.Equal(t, 1, r.stageStarts, "§7.5.7 the close that committed first started no Stage, so the offer starts it")
 	assert.Contains(t, r.appended, procurement.EntryPackageMoved)
+}
+
+func TestPackagesApplyOfferOfAnIssuedPackageWhosePlanFailedRecordsTheOfferAndTheStageFault(t *testing.T) {
+	cases := []struct {
+		name, code string
+		planErr    error
+		loadErr    error
+	}{
+		{name: "a peer answer", code: errcode.WorkflowNotFound.Name(), planErr: errcode.New(errcode.WorkflowNotFound, "")},
+		{name: "a failure with no code", code: errcode.InternalError.Name(), planErr: errPkFault},
+		{name: "the Tender read", code: errcode.InternalError.Name(), loadErr: errPkFault},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPkRig(t)
+			r.pkg.State = procurement.PackageIssued
+			r.planErr, r.loadErr = tc.planErr, tc.loadErr
+			closed := r.pkg
+			closed.State = procurement.PackageOffersReceived
+
+			step, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+			require.NoError(t, err, "§7.5.7 an offer on an issued Package is recorded when planning fails")
+			r.locked = []procurement.Package{closed}
+			require.NoError(t, step(context.Background(), r.now))
+
+			require.Len(t, r.inserted, 1)
+			assert.Equal(t, tc.code, r.inserted[0].Fault, "§7.5.7 the stage_start record carries the planning failure")
+			assert.Equal(t, &r.pkg.ID, r.inserted[0].Start.PackageID, "§7.5.7 the record names the Package")
+			assert.NotContains(t, r.appended, procurement.EntryPackageMoved, "§7.5.7 no Stage starts, so the Package stays offers_received")
+		})
+	}
+}
+
+func TestPackagesApplyOfferOfAnIssuedPackageWhosePlanFailedStartsNothingWhileIssued(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageIssued
+	r.planErr = errPkFault
+	step, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+	require.NoError(t, err)
+
+	require.NoError(t, step(context.Background(), r.now))
+
+	assert.Empty(t, r.inserted, "§7.5.7 an issued Package at the lock read is left to the close job")
+}
+
+func TestPackagesPrepareOfferReturnsThePlanFailureOfAPackageThatClosed(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageOffersReceived
+	r.planErr = errPkFault
+
+	_, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+
+	require.ErrorIs(t, err, errPkFault, "§7.5.7 a Package already offers_received keeps the planning error")
 }
 
 func TestPackagesApplyOfferOfAPackageThatStaysIssuedStartsNoStage(t *testing.T) {

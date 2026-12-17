@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
@@ -45,17 +46,28 @@ func (s *Packages) offerPlan(ctx context.Context, id identity.Identity, p procur
 	if err != nil || live {
 		return nil, err
 	}
+	start := portlc.ServiceStart{StageType: lifecycle.StageVendorBidEvaluation, PackageID: &p.ID, Cause: procurement.CauseOfferArrived}
 	t, err := s.d.Tenders.Load(ctx, id, p.TenderID, access.LevelEdit, false)
-	if err != nil {
-		return nil, err
+	var plan portlc.ServicePlan
+	if err == nil {
+		plan, err = s.d.Stages.PlanService(ctx, id, t, start)
 	}
-	plan, err := s.d.Stages.PlanService(ctx, id, t, portlc.ServiceStart{
-		StageType: lifecycle.StageVendorBidEvaluation, PackageID: &p.ID, Cause: procurement.CauseOfferArrived,
-	})
+	if err != nil && p.State == procurement.PackageIssued {
+		// The offer is recorded whatever the planning answers; if the close beat it, the fault record lets a Tender
+		// Admin start the Stage by replay (§7.5.7).
+		return &portlc.ServicePlan{Start: start, Fault: faultName(err)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &plan, nil
+}
+
+func faultName(err error) string {
+	if e, ok := errcode.As(err); ok {
+		return e.Code.Name()
+	}
+	return errcode.InternalError.Name()
 }
 
 func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID, plan *portlc.ServicePlan,
