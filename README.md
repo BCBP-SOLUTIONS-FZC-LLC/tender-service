@@ -119,7 +119,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 ## API overview
 
-`api/openapi.yaml` holds 201 operations on 162 paths.
+`api/openapi.yaml` holds 203 operations on 164 paths.
 
 | Class | Prefix | Caller | Identity |
 | :--- | :--- | :--- | :--- |

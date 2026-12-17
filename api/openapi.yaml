@@ -4223,6 +4223,11 @@ components:
     HandoverAttachment:
       type: object
       properties:
+        upload_id:
+          type: string
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: Id of the upload slot the file was put to. It becomes the document version's id.
         name:
           type: string
           minLength: 1
@@ -4239,38 +4244,22 @@ components:
         sha256:
           type: string
           pattern: ^[0-9a-f]{64}$
-          description: SHA-256 of the content, lower-case hex.
-        source_bucket:
-          type: string
-          maxLength: 63
-          description: Bucket of the attachment's object in the intake staging store.
-        source_key:
-          type: string
-          maxLength: 1024
-          description: Key of the attachment's object in the intake staging store.
-        source_version_id:
-          type: string
-          maxLength: 1024
-          description: Id of the source version.
-        claimed_role:
+          description: SHA-256 of the plain bytes, lower-case hex.
+        document_role:
           type: string
           maxLength: 64
-          description: Document role the intake determined for the attachment, when it classified it.
-        claimed_role_confidence:
-          type: number
-          description: The intake's confidence in `claimed_role`, from 0 to 1.
+          description: A role of the Domain Profile's taxonomy, when the sender chose one.
         malware_scan:
           $ref: '#/components/schemas/MalwareScan'
       required:
+      - upload_id
       - name
       - media_type
       - size_bytes
       - sha256
-      - source_bucket
-      - source_key
       - malware_scan
-      - source_version_id
-      description: One attachment of a mail handover, held in the intake staging store.
+      description: One received file in the shared file format. Its plain bytes lie at the staging key of its
+        upload id.
     HandoverDecisionRequest:
       type: object
       properties:
@@ -4600,6 +4589,19 @@ components:
       - kind
       - id
       description: A record that a decision cites as an input.
+    IntakeUploadSlotRequest:
+      type: object
+      properties:
+        files:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/UploadFileRequest'
+          description: The files to give a slot, 1 to 100.
+      required:
+      - files
+      description: Request body of `POST /api/v1/internal/tenants/{tenant_id}/document-upload-slots`.
     Invitation:
       type: object
       properties:
@@ -5202,8 +5204,9 @@ components:
       description: One live Stage row.
     MalwareScan:
       type: object
-      description: The mail intake's scan verdict for one attachment. infected refuses the handover with
-        422 HANDOVER_SOURCE_INVALID. not_scanned is accepted and the version is marked unscanned.
+      description: The Document Intake Service's scan verdict for one file. Only the Document Intake Service
+        sends it, and the public upload routes refuse it. An infected or not_scanned file is quarantined,
+        and a mail that carries it is still recorded.
       properties:
         verdict:
           type: string
@@ -5211,8 +5214,7 @@ components:
           - clean
           - infected
           - not_scanned
-          description: '`clean`, `infected` or `not_scanned`. An `infected` attachment refuses the handover,
-            and a `not_scanned` one is marked unscanned.'
+          description: '`clean`, `infected` or `not_scanned`. An `infected` or `not_scanned` file is quarantined.'
         scanned_at:
           type: string
           format: date-time
@@ -5223,9 +5225,64 @@ components:
           type: string
           nullable: true
           maxLength: 64
-          description: Name of the engine that scanned the attachment. Null when none scanned it.
+          description: Name of the engine that scanned the file. Null when none scanned it.
+        reason:
+          type: string
+          nullable: true
+          enum:
+          - password_protected
+          - too_large
+          - unsupported
+          - engine_failed
+          - null
+          description: Why the file was not scanned. Given with `not_scanned` only.
       required:
       - verdict
+    MalwareScanReport:
+      type: object
+      properties:
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: SHA-256 of the bytes that were scanned, lower-case hex. A value that differs from the
+            version's content hash answers `422 UPLOAD_HASH_MISMATCH` and records nothing.
+        malware_scan:
+          $ref: '#/components/schemas/MalwareScan'
+        extracted_documents:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/HandoverAttachment'
+          description: The parts of a mail file that was split, each uploaded through an intake upload slot
+            with its own verdict. Given only for a mail file that was split.
+      required:
+      - sha256
+      - malware_scan
+      description: Request body of `POST /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan`.
+    MalwareScanResult:
+      type: object
+      properties:
+        version_id:
+          type: string
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: Id of the document version.
+        verdict:
+          type: string
+          enum:
+          - clean
+          - infected
+          - not_scanned
+          description: The verdict the version now holds.
+        duplicate:
+          type: boolean
+          description: True when a final verdict was already recorded. The stored verdict is returned and
+            nothing else happens.
+      required:
+      - version_id
+      - verdict
+      - duplicate
+      description: Response of `POST /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan`.
     MaterialityRequest:
       type: object
       properties:
@@ -21978,6 +22035,58 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/internal/tenants/{tenant_id}/document-upload-slots:
+    post:
+      tags:
+      - Internal routes
+      summary: Intake upload slots
+      description: Gives the Document Intake Service one upload slot per file, so a mail attachment reaches
+        the staging area the way a browser upload does. A file belongs to no Tender yet, so no slot names
+        a duplicate. The call writes no row. Release phase 3.
+      operationId: createIntakeUploadSlots
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - CALLER_NOT_ADMITTED
+        - ROLE_INSUFFICIENT
+        - TENANT_PATH_MISMATCH
+        '413':
+        - UPLOAD_BATCH_TOO_LARGE
+        - UPLOAD_TOO_LARGE
+      security:
+      - InternalServiceAuth: []
+        GatewayTenantContext: []
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenantIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntakeUploadSlotRequest'
+      responses:
+        '200':
+          description: One upload slot per file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
   /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}:
     get:
       tags:
@@ -22019,6 +22128,68 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan:
+    post:
+      tags:
+      - Internal routes
+      summary: Malware scan report
+      description: Records the scan verdict of one staged file, and releases or quarantines it. A `clean`
+        or `infected` verdict is final, and a later report answers 200 with the stored verdict and `duplicate`
+        true. A `not_scanned` verdict is replaced by a later one. Release phase 3.
+      operationId: reportMalwareScan
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - CALLER_NOT_ADMITTED
+        - ROLE_INSUFFICIENT
+        - TENANT_PATH_MISMATCH
+        '404':
+        - DOCUMENT_VERSION_NOT_FOUND
+        '422':
+        - UPLOAD_HASH_MISMATCH
+        - UPLOAD_OBJECT_MISSING
+        '503':
+        - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
+      security:
+      - InternalServiceAuth: []
+        GatewayTenantContext: []
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenantIdPath'
+      - $ref: '#/components/parameters/VersionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MalwareScanReport'
+      responses:
+        '200':
+          description: The verdict is recorded, or a final verdict was already recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MalwareScanResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/internal/tenants/{tenant_id}/reporting-export:
     get:
       tags:
