@@ -3276,6 +3276,22 @@ components:
           - approved
           - abandoned
           description: Moves are checked against state_transition, machine deliverable. Abandoned is terminal.
+        owner_user_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null when nobody is named, and after
+            the person left the company.
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null when no date is set.
+        overdue:
+          type: boolean
+          description: True when the due date has passed and the Deliverable is neither approved nor abandoned.
         section_counts:
           $ref: '#/components/schemas/SectionCounts'
         artifact_voided:
@@ -3303,6 +3319,31 @@ components:
           example: '2026-12-01T09:30:00Z'
           description: When the record last changed.
       description: One document a Stage produces (§2.9).
+    DeliverableAssignmentRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 2
+      required:
+      - record_version
+      properties:
+        owner_user_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null clears the owner.
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null clears the date.
+        record_version:
+          type: integer
+          format: int64
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+      description: An edit of a Deliverable's owner and due date. It names at least one of the two.
     DeliverableDetail:
       allOf:
       - $ref: '#/components/schemas/Deliverable'
@@ -6969,6 +7010,18 @@ components:
           type: string
           nullable: true
           description: Null when the skeleton omits the approval tier.
+        owner_user_id:
+          type: string
+          nullable: true
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null when nobody is named.
+        due_at:
+          type: string
+          nullable: true
+          format: date-time
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null when no date is set.
         record_version:
           type: integer
           format: int64
@@ -14801,6 +14854,13 @@ paths:
           type: string
           format: uuid
         description: Package filter.
+      - name: owner_user_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Owner filter.
       - $ref: '#/components/parameters/CursorQuery'
       - $ref: '#/components/parameters/LimitQuery'
       responses:
@@ -14861,6 +14921,74 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags:
+      - Deliverables
+      summary: Set or clear the owner and due date of one Deliverable
+      description: 'Set or clear the person responsible for the whole document and the date it is due.
+        The workflow step keeps its own assignees and due date. A field the request leaves out keeps its
+        value, and a null one is cleared. The owner must be an active member of a working department of
+        the Tender, and on a restricted Tender must also hold a grant. An edit that changes nothing writes
+        nothing. Who: Tender Admin, or a reviewer or approver of the owning department. Restricted Tender:
+        grant at edit level or above.'
+      operationId: assignDeliverable
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
+        '404':
+        - DELIVERABLE_NOT_FOUND
+        '409':
+        - DELIVERABLE_ABANDONED
+        - OPTIMISTIC_LOCK_CONFLICT
+        - TENDER_CLOSED
+        '422':
+        - DELIVERABLE_OWNER_INELIGIBLE
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - $ref: '#/components/parameters/DeliverableIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliverableAssignmentRequest'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deliverable'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon:
     post:
       tags:

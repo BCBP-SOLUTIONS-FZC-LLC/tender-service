@@ -106,7 +106,7 @@ func exportItems(p svclc.ExportPage) []any {
 			"tender_id": r.TenderID, "deliverable_id": r.ID, "stage_id": r.StageID, "package_id": r.PackageID, "deliverable_key": r.Key,
 			"owning_department_id": r.OwningDepartmentID, "contributing_department_ids": ids(r.ContributingDepartmentIDs), "state": r.State,
 			"prepare_node_key": r.PrepareNodeKey, "review_node_key": r.ReviewNodeKey, "approve_node_key": r.ApproveNodeKey,
-			"record_version": r.RecordVersion, "chain_seq": r.ChainSeq, "occurred_at": web.Time(&r.OccurredAt),
+			"owner_user_id": r.OwnerUserID, "due_at": web.Time(r.DueAt), "record_version": r.RecordVersion, "chain_seq": r.ChainSeq, "occurred_at": web.Time(&r.OccurredAt),
 		})
 	}
 	for _, r := range p.Sections {

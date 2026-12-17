@@ -36,6 +36,7 @@ func (h *readHandlers) deliverables(c *gin.Context) {
 	f := portauth.DeliverableFilter{
 		Limit: web.ParseLimit(c, &bad), StageID: web.QueryUUID(c, "stage_id", &bad),
 		DepartmentID: web.QueryUUID(c, "department_id", &bad), PackageID: web.QueryUUID(c, "package_id", &bad),
+		OwnerUserID: web.QueryUUID(c, "owner_user_id", &bad),
 	}
 	if raw, given := c.GetQuery("state"); given {
 		st := authoring.DeliverableState(raw)
@@ -264,7 +265,7 @@ func deliverableJSON(d svcauth.DeliverableView) gin.H {
 		"title": d.Title, "skeleton_key": d.SkeletonKey, "profile_version": d.ProfileVersion, "eligibility": d.Eligibility,
 		"native_file": d.NativeFile, "owning_department_id": d.OwningDepartmentID,
 		"contributing_department_ids": nonNil(d.ContributingDepartments), "state": d.State, "section_counts": counts,
-		"record_version": d.RecordVersion, "updated_at": d.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		"owner_user_id": d.OwnerUserID, "due_at": web.Time(d.DueAt), "overdue": d.Overdue(time.Now()), "record_version": d.RecordVersion, "updated_at": d.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 

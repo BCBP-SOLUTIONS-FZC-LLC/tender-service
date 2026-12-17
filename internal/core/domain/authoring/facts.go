@@ -11,6 +11,7 @@ import (
 // Evidence entry types this module appends; their payload shapes are §7.3.27.
 const (
 	EntryDeliverableMoved   = "DeliverableMoved"
+	EntryAssigned           = "DeliverableAssigned"
 	EntryDepartmentDeclined = "DepartmentDeclined"
 	EntryContentSubmitted   = "ContentSubmitted"
 	EntryGapOpened          = "GapOpened"
@@ -42,6 +43,20 @@ const (
 	CauseAbandoned           = "abandoned"
 	CauseStageEnd            = "stage_ended"
 )
+
+// Causes of DeliverableAssigned (§7.3.27).
+const (
+	CauseEdited            = "edited"
+	CauseMembershipRevoked = "membership_revoked"
+)
+
+// AssignedFacts is the DeliverableAssigned payload (§7.3.27).
+func AssignedFacts(after Deliverable, from *uuid.UUID, cause string) map[string]any {
+	return map[string]any{
+		"deliverable_id": after.ID, "from_owner_user_id": optID(from), "to_owner_user_id": optID(after.OwnerUserID),
+		"due_at": optTime(after.DueAt), "cause": cause,
+	}
+}
 
 func init() {
 	evidence.RegisterShape(EntryLibraryPromotion, "content_version_id", "section_id", "library_item_id", "library_item_version_id",
@@ -137,6 +152,7 @@ func ChangedEvent(d Deliverable, chainSeq int64, at time.Time) map[string]any {
 		"deliverable_key": d.Key, "owning_department_id": d.OwningDepartmentID,
 		"contributing_department_ids": idStrings(d.ContributingDepartments), "state": string(d.State),
 		"prepare_node_key": d.Nodes.Prepare, "review_node_key": d.Nodes.Review, "approve_node_key": d.Nodes.Approve,
+		"owner_user_id": optID(d.OwnerUserID), "due_at": optTime(d.DueAt),
 		"record_version": d.RecordVersion, "chain_seq": chainSeq, "occurred_at": at.UTC().Format(time.RFC3339Nano),
 	}
 }
@@ -158,6 +174,13 @@ func OptString(s *string) any {
 		return nil
 	}
 	return *s
+}
+
+func optTime(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 func optID(id *uuid.UUID) any {

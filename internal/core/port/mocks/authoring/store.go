@@ -119,6 +119,21 @@ func (mr *MockStoreMockRecorder) AssessClarification(ctx, c any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AssessClarification", reflect.TypeOf((*MockStore)(nil).AssessClarification), ctx, c)
 }
 
+// Assign mocks base method.
+func (m *MockStore) Assign(ctx context.Context, d authoring.Deliverable) (authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Assign", ctx, d)
+	ret0, _ := ret[0].(authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Assign indicates an expected call of Assign.
+func (mr *MockStoreMockRecorder) Assign(ctx, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Assign", reflect.TypeOf((*MockStore)(nil).Assign), ctx, d)
+}
+
 // AwaitGap mocks base method.
 func (m *MockStore) AwaitGap(ctx context.Context, g authoring.Gap, itemID *uuid.UUID) (authoring.Gap, error) {
 	m.ctrl.T.Helper()
@@ -357,6 +372,21 @@ func (m *MockStore) ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUI
 func (mr *MockStoreMockRecorder) ClearGapLinks(ctx, tenantID, itemID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearGapLinks", reflect.TypeOf((*MockStore)(nil).ClearGapLinks), ctx, tenantID, itemID)
+}
+
+// ClearOwner mocks base method.
+func (m *MockStore) ClearOwner(ctx context.Context, tenantID, tenderID, ownerID uuid.UUID) ([]authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearOwner", ctx, tenantID, tenderID, ownerID)
+	ret0, _ := ret[0].([]authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClearOwner indicates an expected call of ClearOwner.
+func (mr *MockStoreMockRecorder) ClearOwner(ctx, tenantID, tenderID, ownerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearOwner", reflect.TypeOf((*MockStore)(nil).ClearOwner), ctx, tenantID, tenderID, ownerID)
 }
 
 // CloseGap mocks base method.
@@ -1045,6 +1075,21 @@ func (m *MockStore) OpenGapsOfSection(ctx context.Context, tenantID, sectionID u
 func (mr *MockStoreMockRecorder) OpenGapsOfSection(ctx, tenantID, sectionID, source any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGapsOfSection", reflect.TypeOf((*MockStore)(nil).OpenGapsOfSection), ctx, tenantID, sectionID, source)
+}
+
+// OpenTendersOwnedIn mocks base method.
+func (m *MockStore) OpenTendersOwnedIn(ctx context.Context, tenantID, ownerID uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenTendersOwnedIn", ctx, tenantID, ownerID)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenTendersOwnedIn indicates an expected call of OpenTendersOwnedIn.
+func (mr *MockStoreMockRecorder) OpenTendersOwnedIn(ctx, tenantID, ownerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenTendersOwnedIn", reflect.TypeOf((*MockStore)(nil).OpenTendersOwnedIn), ctx, tenantID, ownerID)
 }
 
 // OutcomeRow mocks base method.

@@ -16,3 +16,7 @@ ALTER TABLE tender_outcome
 
 -- An approval made while the two-person rule is off names the waiver that holds the reason (§2.10.1).
 ALTER TABLE artifact ADD COLUMN two_person_rule_waiver_id uuid REFERENCES two_person_rule_waiver(id) ON DELETE RESTRICT;
+
+-- The person responsible for a Deliverable and the date it is due (§2.9.2).
+ALTER TABLE deliverable ADD COLUMN owner_user_id uuid, ADD COLUMN due_at timestamptz;
+CREATE INDEX deliverable_owner_idx ON deliverable (tenant_id, owner_user_id) WHERE owner_user_id IS NOT NULL;

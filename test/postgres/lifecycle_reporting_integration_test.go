@@ -222,6 +222,10 @@ func TestRxExportDeliverablesAndSectionsCarryTheChainSequenceOfTheirTender(t *te
 	for i, tender := range x.tenders {
 		seq[tender.String()] = x.head[i]
 	}
+	owner := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET owner_user_id = $2, due_at = '2026-06-01T08:00:00Z' WHERE tenant_id = $1`,
+		x.id, owner)
+	require.NoError(t, err)
 
 	deliverables, _ := rxAll(t, a, x.id, "deliverable", 2)
 	assert.True(t, slices.IsSorted(rxStrings(deliverables, "deliverable_id")), "ordered by id")
@@ -233,6 +237,8 @@ func TestRxExportDeliverablesAndSectionsCarryTheChainSequenceOfTheirTender(t *te
 		assert.Len(t, it["contributing_department_ids"], 1)
 		assert.Equal(t, "not_started", it["state"])
 		assert.Nil(t, it["package_id"])
+		assert.Equal(t, owner.String(), it["owner_user_id"])
+		assert.Equal(t, "2026-06-01T08:00:00Z", it["due_at"])
 	}
 
 	sections, _ := rxAll(t, a, x.id, "section", 2)

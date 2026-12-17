@@ -13,6 +13,7 @@ type DeliverableFilter struct {
 	StageID      *uuid.UUID
 	DepartmentID *uuid.UUID
 	PackageID    *uuid.UUID
+	OwnerUserID  *uuid.UUID
 	After        uuid.UUID
 	Limit        int
 }

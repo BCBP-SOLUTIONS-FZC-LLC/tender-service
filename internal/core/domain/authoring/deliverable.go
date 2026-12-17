@@ -116,9 +116,46 @@ type Deliverable struct {
 	ContributingDepartments []uuid.UUID
 	Nodes                   NodeKeys
 	State                   DeliverableState
-	RecordVersion           int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
+	// OwnerUserID is the person responsible for the whole document; the workflow step keeps its own assignees (§2.9.2).
+	OwnerUserID   *uuid.UUID
+	DueAt         *time.Time
+	RecordVersion int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// Assignment is an edit of a Deliverable's owner and due date. A field that is not Set keeps its value; a Set field with
+// no value clears it.
+type Assignment struct {
+	Owner         OptionalID
+	Due           OptionalTime
+	RecordVersion int64
+}
+
+type OptionalID struct {
+	Set   bool
+	Value *uuid.UUID
+}
+
+type OptionalTime struct {
+	Set   bool
+	Value *time.Time
+}
+
+// Apply is the Deliverable with the edit's owner and due date.
+func (a Assignment) Apply(d Deliverable) Deliverable {
+	if a.Owner.Set {
+		d.OwnerUserID = a.Owner.Value
+	}
+	if a.Due.Set {
+		d.DueAt = a.Due.Value
+	}
+	return d
+}
+
+// Overdue is true for an open Deliverable whose due date has passed.
+func (d Deliverable) Overdue(now time.Time) bool {
+	return d.DueAt != nil && d.Open() && d.DueAt.Before(now)
 }
 
 // Departments are the owning and contributing departments.

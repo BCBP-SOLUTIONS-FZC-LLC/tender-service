@@ -3699,6 +3699,18 @@ components:
           - string
           - 'null'
           description: Null when the skeleton omits the approval tier.
+        owner_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The person responsible for the whole document. Null when nobody is named.
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the document is due. Null when no date is set.
         record_version:
           type: integer
           format: int64

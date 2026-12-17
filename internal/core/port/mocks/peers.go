@@ -165,6 +165,45 @@ func (mr *MockDepartmentDirectoryMockRecorder) Names(ctx, tenantID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Names", reflect.TypeOf((*MockDepartmentDirectory)(nil).Names), ctx, tenantID)
 }
 
+// MockMemberships is a mock of Memberships interface.
+type MockMemberships struct {
+	ctrl     *gomock.Controller
+	recorder *MockMembershipsMockRecorder
+	isgomock struct{}
+}
+
+// MockMembershipsMockRecorder is the mock recorder for MockMemberships.
+type MockMembershipsMockRecorder struct {
+	mock *MockMemberships
+}
+
+// NewMockMemberships creates a new mock instance.
+func NewMockMemberships(ctrl *gomock.Controller) *MockMemberships {
+	mock := &MockMemberships{ctrl: ctrl}
+	mock.recorder = &MockMembershipsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockMemberships) EXPECT() *MockMembershipsMockRecorder {
+	return m.recorder
+}
+
+// InAny mocks base method.
+func (m *MockMemberships) InAny(ctx context.Context, tenantID, userID uuid.UUID, departments []uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InAny", ctx, tenantID, userID, departments)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InAny indicates an expected call of InAny.
+func (mr *MockMembershipsMockRecorder) InAny(ctx, tenantID, userID, departments any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InAny", reflect.TypeOf((*MockMemberships)(nil).InAny), ctx, tenantID, userID, departments)
+}
+
 // MockEntitlementSource is a mock of EntitlementSource interface.
 type MockEntitlementSource struct {
 	ctrl     *gomock.Controller

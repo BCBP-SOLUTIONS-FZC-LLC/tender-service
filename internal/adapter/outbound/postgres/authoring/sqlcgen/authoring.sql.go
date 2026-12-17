@@ -176,6 +176,58 @@ func (q *Queries) AssessClarificationItem(ctx context.Context, arg AssessClarifi
 	return i, err
 }
 
+const assignDeliverable = `-- name: AssignDeliverable :one
+UPDATE deliverable
+SET owner_user_id = $1, due_at = $2
+WHERE tenant_id = $3 AND id = $4 AND record_version = $5
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
+`
+
+type AssignDeliverableParams struct {
+	OwnerUserID   pgtype.UUID        `db:"owner_user_id"`
+	DueAt         pgtype.Timestamptz `db:"due_at"`
+	TenantID      uuid.UUID          `db:"tenant_id"`
+	DeliverableID uuid.UUID          `db:"deliverable_id"`
+	RecordVersion int64              `db:"record_version"`
+}
+
+func (q *Queries) AssignDeliverable(ctx context.Context, arg AssignDeliverableParams) (Deliverable, error) {
+	row := q.db.QueryRow(ctx, assignDeliverable,
+		arg.OwnerUserID,
+		arg.DueAt,
+		arg.TenantID,
+		arg.DeliverableID,
+		arg.RecordVersion,
+	)
+	var i Deliverable
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
+	)
+	return i, err
+}
+
 const authoringDecideAddendum = `-- name: AuthoringDecideAddendum :one
 UPDATE document_version
 SET addendum_material = $1, addendum_decided_by_subject_id = $2,
@@ -589,6 +641,63 @@ func (q *Queries) ClarificationChain(ctx context.Context, arg ClarificationChain
 	for rows.Next() {
 		var i ClarificationChainRow
 		if err := rows.Scan(&i.ID, &i.State, &i.Round); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clearDeliverableOwner = `-- name: ClearDeliverableOwner :many
+UPDATE deliverable
+SET owner_user_id = NULL
+WHERE tenant_id = $1 AND tender_id = $2 AND owner_user_id = $3::uuid
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
+`
+
+type ClearDeliverableOwnerParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	TenderID    uuid.UUID `db:"tender_id"`
+	OwnerUserID uuid.UUID `db:"owner_user_id"`
+}
+
+func (q *Queries) ClearDeliverableOwner(ctx context.Context, arg ClearDeliverableOwnerParams) ([]Deliverable, error) {
+	rows, err := q.db.Query(ctx, clearDeliverableOwner, arg.TenantID, arg.TenderID, arg.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Deliverable{}
+	for rows.Next() {
+		var i Deliverable
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.StageID,
+			&i.PackageID,
+			&i.DeliverableKey,
+			&i.Title,
+			&i.SkeletonKey,
+			&i.ProfileVersion,
+			&i.Eligibility,
+			&i.NativeFile,
+			&i.OwningDepartmentID,
+			&i.ContributingDepartmentIds,
+			&i.PrepareNodeKey,
+			&i.ReviewNodeKey,
+			&i.ApproveNodeKey,
+			&i.State,
+			&i.AlignmentLeaseUntil,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.OwnerUserID,
+			&i.DueAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1295,7 +1404,7 @@ func (q *Queries) EndStartingRunsOfTender(ctx context.Context, arg EndStartingRu
 const exportDeliverables = `-- name: ExportDeliverables :many
 SELECT d.id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.owning_department_id,
        d.contributing_department_ids, d.state, d.prepare_node_key, d.review_node_key, d.approve_node_key,
-       d.record_version, d.updated_at AS occurred_at, h.last_seq AS chain_seq
+       d.owner_user_id, d.due_at, d.record_version, d.updated_at AS occurred_at, h.last_seq AS chain_seq
 FROM deliverable d
 JOIN chain_head h ON h.tenant_id = d.tenant_id AND h.chain_key = d.tender_id
 WHERE d.tenant_id = $1
@@ -1311,20 +1420,22 @@ type ExportDeliverablesParams struct {
 }
 
 type ExportDeliverablesRow struct {
-	ID                        uuid.UUID        `db:"id"`
-	TenderID                  uuid.UUID        `db:"tender_id"`
-	StageID                   uuid.UUID        `db:"stage_id"`
-	PackageID                 pgtype.UUID      `db:"package_id"`
-	DeliverableKey            string           `db:"deliverable_key"`
-	OwningDepartmentID        uuid.UUID        `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID      `db:"contributing_department_ids"`
-	State                     DeliverableState `db:"state"`
-	PrepareNodeKey            pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey             pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey            pgtype.Text      `db:"approve_node_key"`
-	RecordVersion             int64            `db:"record_version"`
-	OccurredAt                time.Time        `db:"occurred_at"`
-	ChainSeq                  int64            `db:"chain_seq"`
+	ID                        uuid.UUID          `db:"id"`
+	TenderID                  uuid.UUID          `db:"tender_id"`
+	StageID                   uuid.UUID          `db:"stage_id"`
+	PackageID                 pgtype.UUID        `db:"package_id"`
+	DeliverableKey            string             `db:"deliverable_key"`
+	OwningDepartmentID        uuid.UUID          `db:"owning_department_id"`
+	ContributingDepartmentIds []uuid.UUID        `db:"contributing_department_ids"`
+	State                     DeliverableState   `db:"state"`
+	PrepareNodeKey            pgtype.Text        `db:"prepare_node_key"`
+	ReviewNodeKey             pgtype.Text        `db:"review_node_key"`
+	ApproveNodeKey            pgtype.Text        `db:"approve_node_key"`
+	OwnerUserID               pgtype.UUID        `db:"owner_user_id"`
+	DueAt                     pgtype.Timestamptz `db:"due_at"`
+	RecordVersion             int64              `db:"record_version"`
+	OccurredAt                time.Time          `db:"occurred_at"`
+	ChainSeq                  int64              `db:"chain_seq"`
 }
 
 // Reporting export, Deliverables: the fields of the TenderDeliverableChanged payload with the last sequence of the Tender's
@@ -1350,6 +1461,8 @@ func (q *Queries) ExportDeliverables(ctx context.Context, arg ExportDeliverables
 			&i.PrepareNodeKey,
 			&i.ReviewNodeKey,
 			&i.ApproveNodeKey,
+			&i.OwnerUserID,
+			&i.DueAt,
 			&i.RecordVersion,
 			&i.OccurredAt,
 			&i.ChainSeq,
@@ -1752,7 +1865,7 @@ func (q *Queries) GetCurrentContentCitations(ctx context.Context, arg GetCurrent
 }
 
 const getDeliverable = `-- name: GetDeliverable :one
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
@@ -1787,12 +1900,14 @@ func (q *Queries) GetDeliverable(ctx context.Context, arg GetDeliverableParams) 
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
 
 const getDeliverableByID = `-- name: GetDeliverableByID :one
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable WHERE tenant_id = $1 AND id = $2
 `
 
 type GetDeliverableByIDParams struct {
@@ -1825,6 +1940,8 @@ func (q *Queries) GetDeliverableByID(ctx context.Context, arg GetDeliverableByID
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
@@ -2658,7 +2775,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11,
         $12, $13::text[]::uuid[], $14,
         $15, $16)
-RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
 `
 
 type InsertDeliverableParams struct {
@@ -2722,6 +2839,8 @@ func (q *Queries) InsertDeliverable(ctx context.Context, arg InsertDeliverablePa
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
@@ -3679,7 +3798,7 @@ func (q *Queries) ListContentVersionsByIDs(ctx context.Context, arg ListContentV
 }
 
 const listDeliverablesAwaitingByDepartment = `-- name: ListDeliverablesAwaitingByDepartment :many
-SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, t.title AS tender_title, t.restricted
+SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, d.owner_user_id, d.due_at, t.title AS tender_title, t.restricted
 FROM deliverable d
 JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
 WHERE d.tenant_id = $1
@@ -3734,6 +3853,8 @@ func (q *Queries) ListDeliverablesAwaitingByDepartment(ctx context.Context, arg 
 			&i.Deliverable.RecordVersion,
 			&i.Deliverable.CreatedAt,
 			&i.Deliverable.UpdatedAt,
+			&i.Deliverable.OwnerUserID,
+			&i.Deliverable.DueAt,
 			&i.TenderTitle,
 			&i.Restricted,
 		); err != nil {
@@ -3748,7 +3869,7 @@ func (q *Queries) ListDeliverablesAwaitingByDepartment(ctx context.Context, arg 
 }
 
 const listDeliverablesAwaitingByInstance = `-- name: ListDeliverablesAwaitingByInstance :many
-SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, s.workflow_instance_id, t.title AS tender_title, t.restricted
+SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, d.owner_user_id, d.due_at, s.workflow_instance_id, t.title AS tender_title, t.restricted
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
 JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
@@ -3802,6 +3923,8 @@ func (q *Queries) ListDeliverablesAwaitingByInstance(ctx context.Context, arg Li
 			&i.Deliverable.RecordVersion,
 			&i.Deliverable.CreatedAt,
 			&i.Deliverable.UpdatedAt,
+			&i.Deliverable.OwnerUserID,
+			&i.Deliverable.DueAt,
 			&i.WorkflowInstanceID,
 			&i.TenderTitle,
 			&i.Restricted,
@@ -3818,7 +3941,7 @@ func (q *Queries) ListDeliverablesAwaitingByInstance(ctx context.Context, arg Li
 
 const listDeliverablesByTender = `-- name: ListDeliverablesByTender :many
 
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable
 WHERE tenant_id = $1
   AND tender_id = $2
   AND id > $3::uuid
@@ -3827,8 +3950,9 @@ WHERE tenant_id = $1
   AND ($6::uuid IS NULL OR owning_department_id = $6::uuid
        OR $6::uuid = ANY (contributing_department_ids))
   AND ($7::uuid IS NULL OR package_id = $7::uuid)
+  AND ($8::uuid IS NULL OR owner_user_id = $8::uuid)
 ORDER BY id
-LIMIT $8
+LIMIT $9
 `
 
 type ListDeliverablesByTenderParams struct {
@@ -3839,6 +3963,7 @@ type ListDeliverablesByTenderParams struct {
 	StageID      pgtype.UUID          `db:"stage_id"`
 	DepartmentID pgtype.UUID          `db:"department_id"`
 	PackageID    pgtype.UUID          `db:"package_id"`
+	OwnerUserID  pgtype.UUID          `db:"owner_user_id"`
 	PageSize     int32                `db:"page_size"`
 }
 
@@ -3854,6 +3979,7 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 		arg.StageID,
 		arg.DepartmentID,
 		arg.PackageID,
+		arg.OwnerUserID,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -3885,6 +4011,8 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OwnerUserID,
+			&i.DueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3897,7 +4025,7 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 }
 
 const listDeliverablesOfStage = `-- name: ListDeliverablesOfStage :many
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable WHERE tenant_id = $1 AND stage_id = $2 ORDER BY id
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable WHERE tenant_id = $1 AND stage_id = $2 ORDER BY id
 `
 
 type ListDeliverablesOfStageParams struct {
@@ -3936,6 +4064,8 @@ func (q *Queries) ListDeliverablesOfStage(ctx context.Context, arg ListDeliverab
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OwnerUserID,
+			&i.DueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4250,6 +4380,40 @@ func (q *Queries) ListOpenGapsOfSection(ctx context.Context, arg ListOpenGapsOfS
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenTendersOwnedIn = `-- name: ListOpenTendersOwnedIn :many
+SELECT DISTINCT d.tender_id
+FROM deliverable d
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
+WHERE d.tenant_id = $1 AND d.owner_user_id = $2::uuid AND t.terminal_at IS NULL
+ORDER BY d.tender_id
+`
+
+type ListOpenTendersOwnedInParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	OwnerUserID uuid.UUID `db:"owner_user_id"`
+}
+
+// The Tenders that are not closed and hold a Deliverable the person owns, in id order.
+func (q *Queries) ListOpenTendersOwnedIn(ctx context.Context, arg ListOpenTendersOwnedInParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOpenTendersOwnedIn, arg.TenantID, arg.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tender_id uuid.UUID
+		if err := rows.Scan(&tender_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tender_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -4731,7 +4895,7 @@ func (q *Queries) LiveDocumentRoles(ctx context.Context, arg LiveDocumentRolesPa
 }
 
 const lockApprovedDeliverablesOfStage = `-- name: LockApprovedDeliverablesOfStage :many
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable
 WHERE tenant_id = $1 AND stage_id = $2 AND state = 'approved'
 ORDER BY id
 FOR UPDATE
@@ -4774,6 +4938,8 @@ func (q *Queries) LockApprovedDeliverablesOfStage(ctx context.Context, arg LockA
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OwnerUserID,
+			&i.DueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4786,7 +4952,7 @@ func (q *Queries) LockApprovedDeliverablesOfStage(ctx context.Context, arg LockA
 }
 
 const lockDeliverable = `-- name: LockDeliverable :one
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 FOR UPDATE
 `
@@ -4822,12 +4988,14 @@ func (q *Queries) LockDeliverable(ctx context.Context, arg LockDeliverableParams
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
 
 const lockOpenDeliverablesOfStage = `-- name: LockOpenDeliverablesOfStage :many
-SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at FROM deliverable
 WHERE tenant_id = $1 AND stage_id = $2 AND state NOT IN ('approved', 'abandoned')
 ORDER BY id
 FOR UPDATE
@@ -4870,6 +5038,8 @@ func (q *Queries) LockOpenDeliverablesOfStage(ctx context.Context, arg LockOpenD
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.OwnerUserID,
+			&i.DueAt,
 		); err != nil {
 			return nil, err
 		}
@@ -5105,7 +5275,7 @@ const moveDeliverable = `-- name: MoveDeliverable :one
 UPDATE deliverable
 SET state = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4
-RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
 `
 
 type MoveDeliverableParams struct {
@@ -5145,6 +5315,8 @@ func (q *Queries) MoveDeliverable(ctx context.Context, arg MoveDeliverableParams
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
@@ -5659,7 +5831,7 @@ const setDeliverableProfileVersion = `-- name: SetDeliverableProfileVersion :one
 UPDATE deliverable
 SET profile_version = $1, eligibility = $2
 WHERE tenant_id = $3 AND id = $4 AND record_version = $5
-RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
 `
 
 type SetDeliverableProfileVersionParams struct {
@@ -5701,6 +5873,8 @@ func (q *Queries) SetDeliverableProfileVersion(ctx context.Context, arg SetDeliv
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }
@@ -5808,9 +5982,9 @@ func (q *Queries) StageOfTender(ctx context.Context, arg StageOfTenderParams) (b
 const startDeliverableRound = `-- name: StartDeliverableRound :one
 UPDATE deliverable
 SET stage_id = $1, prepare_node_key = $2, review_node_key = $3,
-    approve_node_key = $4, state = 'in_preparation'
+    approve_node_key = $4, state = 'in_preparation', due_at = NULL
 WHERE tenant_id = $5 AND tender_id = $6 AND id = $7 AND state = 'approved'
-RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at, owner_user_id, due_at
 `
 
 type StartDeliverableRoundParams struct {
@@ -5824,7 +5998,7 @@ type StartDeliverableRoundParams struct {
 }
 
 // A revised offer starts a new round: an Approved Deliverable joins the new bid preparation Stage with the node keys of
-// the workflow that Stage runs and returns to In preparation.
+// the workflow that Stage runs and returns to In preparation. The due date belonged to the earlier round; the owner stays.
 func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverableRoundParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, startDeliverableRound,
 		arg.StageID,
@@ -5858,6 +6032,8 @@ func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverabl
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.OwnerUserID,
+		&i.DueAt,
 	)
 	return i, err
 }

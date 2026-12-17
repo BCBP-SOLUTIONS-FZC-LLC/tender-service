@@ -54,6 +54,7 @@ var (
 	DeliverableNotAwaitingApproval   = register("DELIVERABLE_NOT_AWAITING_APPROVAL", 409, false)
 	DeliverableNotFound              = register("DELIVERABLE_NOT_FOUND", 404, false)
 	DeliverableNotGeneratable        = register("DELIVERABLE_NOT_GENERATABLE", 409, false)
+	DeliverableOwnerIneligible       = register("DELIVERABLE_OWNER_INELIGIBLE", 422, false)
 	DeliverableStateConflict         = register("DELIVERABLE_STATE_CONFLICT", 409, false)
 	DeliverableStepMisaligned        = register("DELIVERABLE_STEP_MISALIGNED", 409, false)
 	DepartmentsUnavailable           = register("DEPARTMENTS_UNAVAILABLE", 503, true)

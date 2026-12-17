@@ -19,6 +19,7 @@
 # PATCH  /api/v1/tenders/{tender_id}/sections/{section_id}/comments/{comment_id}
 # POST   /api/v1/tenders/{tender_id}/sections/{section_id}/reviews
 # GET    /api/v1/deliverable-work-items
+# PATCH  /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}
 
 POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
@@ -680,3 +681,79 @@ x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
+
+# The owner and due date of the whole document. Org & Membership knows the member (test/peers/tenant.sql).
+GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.state" == "approved"
+jsonpath "$.owner_user_id" == null
+jsonpath "$.overdue" == false
+[Captures]
+assign_rv: jsonpath "$.record_version"
+
+PATCH {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: 00000000-0000-4000-8000-00000000b101
+x-departments: {{dept_eng}}:preparator
+x-auth-time: {{newDate}}
+{"owner_user_id": "{{dept_member}}", "record_version": {{assign_rv}}}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PATCH {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"owner_user_id": "{{plain_user}}", "record_version": {{assign_rv}}}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "DELIVERABLE_OWNER_INELIGIBLE"
+
+PATCH {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": {{assign_rv}}}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+
+PATCH {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"owner_user_id": "{{dept_member}}", "due_at": "2020-01-31T12:00:00Z", "record_version": {{assign_rv}}}
+HTTP 200
+[Asserts]
+jsonpath "$.owner_user_id" == "{{dept_member}}"
+jsonpath "$.due_at" == "2020-01-31T12:00:00Z"
+# An approved Deliverable is never overdue.
+jsonpath "$.overdue" == false
+
+PATCH {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"due_at": null, "record_version": {{assign_rv}}}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables?owner_user_id={{dept_member}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1

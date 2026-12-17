@@ -44,6 +44,7 @@ WHERE tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(department_id)::uuid IS NULL OR owning_department_id = sqlc.narg(department_id)::uuid
        OR sqlc.narg(department_id)::uuid = ANY (contributing_department_ids))
   AND (sqlc.narg(package_id)::uuid IS NULL OR package_id = sqlc.narg(package_id)::uuid)
+  AND (sqlc.narg(owner_user_id)::uuid IS NULL OR owner_user_id = sqlc.narg(owner_user_id)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size);
 
@@ -115,10 +116,10 @@ RETURNING *;
 
 -- name: StartDeliverableRound :one
 -- A revised offer starts a new round: an Approved Deliverable joins the new bid preparation Stage with the node keys of
--- the workflow that Stage runs and returns to In preparation.
+-- the workflow that Stage runs and returns to In preparation. The due date belonged to the earlier round; the owner stays.
 UPDATE deliverable
 SET stage_id = sqlc.arg(stage_id), prepare_node_key = sqlc.narg(prepare_node_key), review_node_key = sqlc.narg(review_node_key),
-    approve_node_key = sqlc.narg(approve_node_key), state = 'in_preparation'
+    approve_node_key = sqlc.narg(approve_node_key), state = 'in_preparation', due_at = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id) AND state = 'approved'
 RETURNING *;
 
@@ -150,6 +151,26 @@ FOR UPDATE;
 UPDATE deliverable
 SET profile_version = sqlc.arg(profile_version), eligibility = sqlc.arg(eligibility)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(deliverable_id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: AssignDeliverable :one
+UPDATE deliverable
+SET owner_user_id = sqlc.narg(owner_user_id), due_at = sqlc.narg(due_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(deliverable_id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: ListOpenTendersOwnedIn :many
+-- The Tenders that are not closed and hold a Deliverable the person owns, in id order.
+SELECT DISTINCT d.tender_id
+FROM deliverable d
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
+WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.owner_user_id = sqlc.arg(owner_user_id)::uuid AND t.terminal_at IS NULL
+ORDER BY d.tender_id;
+
+-- name: ClearDeliverableOwner :many
+UPDATE deliverable
+SET owner_user_id = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND owner_user_id = sqlc.arg(owner_user_id)::uuid
 RETURNING *;
 
 ------------------------------------------------------------------------------------------------
@@ -925,7 +946,7 @@ LIMIT sqlc.arg(page_size);
 -- chain.
 SELECT d.id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.owning_department_id,
        d.contributing_department_ids, d.state, d.prepare_node_key, d.review_node_key, d.approve_node_key,
-       d.record_version, d.updated_at AS occurred_at, h.last_seq AS chain_seq
+       d.owner_user_id, d.due_at, d.record_version, d.updated_at AS occurred_at, h.last_seq AS chain_seq
 FROM deliverable d
 JOIN chain_head h ON h.tenant_id = d.tenant_id AND h.chain_key = d.tender_id
 WHERE d.tenant_id = sqlc.arg(tenant_id)

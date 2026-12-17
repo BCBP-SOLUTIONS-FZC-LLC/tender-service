@@ -28,6 +28,7 @@ func (s *Store) ExportDeliverables(ctx context.Context, tenantID uuid.UUID, afte
 			ID: r.ID, TenderID: r.TenderID, StageID: r.StageID, PackageID: pg.FromUUID(r.PackageID), Key: r.DeliverableKey,
 			OwningDepartmentID: r.OwningDepartmentID, ContributingDepartmentIDs: r.ContributingDepartmentIds, State: string(r.State),
 			PrepareNodeKey: pg.FromText(r.PrepareNodeKey), ReviewNodeKey: pg.FromText(r.ReviewNodeKey), ApproveNodeKey: pg.FromText(r.ApproveNodeKey),
+			OwnerUserID: pg.FromUUID(r.OwnerUserID), DueAt: pg.FromTimestamp(r.DueAt),
 			RecordVersion: r.RecordVersion, OccurredAt: r.OccurredAt, ChainSeq: r.ChainSeq,
 		}
 	}

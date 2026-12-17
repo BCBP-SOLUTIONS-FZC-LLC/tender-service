@@ -325,12 +325,13 @@ func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
 		{"deliverable", func(st exportStores) {
 			st.authoring.EXPECT().ExportDeliverables(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportDeliverable{{
 				ID: id, TenderID: tender, StageID: dept, Key: "offer", OwningDepartmentID: dept, State: "in_review",
-				RecordVersion: 4, OccurredAt: at, ChainSeq: 7,
+				OwnerUserID: &client, DueAt: &at, RecordVersion: 4, OccurredAt: at, ChainSeq: 7,
 			}}, nil)
 		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","deliverable_id":"01000000-0000-0000-0000-000000000000",
 			"stage_id":"03000000-0000-0000-0000-000000000000","package_id":null,"deliverable_key":"offer",
 			"owning_department_id":"03000000-0000-0000-0000-000000000000","contributing_department_ids":[],"state":"in_review",
-			"prepare_node_key":null,"review_node_key":null,"approve_node_key":null,"record_version":4,
+			"prepare_node_key":null,"review_node_key":null,"approve_node_key":null,
+			"owner_user_id":"04000000-0000-0000-0000-000000000000","due_at":"2026-12-01T09:30:00Z","record_version":4,
 			"chain_seq":7,"occurred_at":"2026-12-01T09:30:00Z"}`},
 		{"section", func(st exportStores) {
 			st.authoring.EXPECT().ExportSections(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportSection{{
