@@ -106,14 +106,34 @@ func (a *Authoring) completeStep(ctx context.Context, id identity.Identity, step
 			return stepError(err)
 		}
 	}
-	back, err := a.d.Steps.Task(ctx, id, step.ID)
+	back, err := a.endedTask(ctx, id, step.ID)
 	if err != nil {
-		return stepError(err)
+		return err
 	}
 	if !back.CompletedBy(id.UserID) {
 		return errcode.New(errcode.WorkflowStepConflict, "")
 	}
 	return nil
+}
+
+// endedTask reads the task until the engine shows it ended. The engine answers a completion or a deferral 202 and
+// applies it some hundred milliseconds later, so a task still open at the first read is not a conflict (§16.2.1). A task
+// still open at the bound answers WORKFLOW_ENGINE_UNAVAILABLE, and the retry with the same key reads it back again
+// (§7.3.1 rule 9).
+func (a *Authoring) endedTask(ctx context.Context, id identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	var back portlc.Task
+	ended, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+		var err error
+		back, err = a.d.Steps.Task(ctx, id, taskID)
+		return err == nil && !back.Open(), err
+	})
+	if err != nil {
+		return back, stepError(err)
+	}
+	if !ended {
+		return back, errcode.New(errcode.WorkflowEngineUnavailable, "the engine has not applied the step")
+	}
+	return back, nil
 }
 
 // stepRecord is the input of an unapplied step's terminal-failure record: what the authoring runs job needs to run the

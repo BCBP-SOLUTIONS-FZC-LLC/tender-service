@@ -45,11 +45,32 @@ type instanceJSON struct {
 func (j instanceJSON) instance() portlc.Instance {
 	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion, BaseDate: j.BaseDate}
 	for _, t := range j.Tasks {
+		inst.Tasks = append(inst.Tasks, t.step())
+	}
+	inst.LiveNodes = j.liveNodes()
+	return inst
+}
+
+// liveNodes are the nodes of the open tasks and the current nodes no task names. A receive or wait node has no task and
+// shows only in current_node_keys. The engine writes current_node_keys as the one node it entered last, after it created
+// the node's task, and leaves it unchanged when that node ends, so it covers neither the parallel branches nor the moment
+// after a task completes; the tasks cover those, and a current node that has a task is live only while the task is open
+// (§6.2.3.11).
+func (j instanceJSON) liveNodes() []string {
+	var out []string
+	named := map[string]bool{}
+	for _, t := range j.Tasks {
+		named[t.NodeKey] = true
 		if t.open() {
-			inst.LiveNodes = append(inst.LiveNodes, t.NodeKey)
+			out = append(out, t.NodeKey)
 		}
 	}
-	return inst
+	for _, k := range j.CurrentNodeKeys {
+		if !named[k] {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // listed is an instance as a list returns it, which carries the nodes it holds and no tasks.
@@ -204,6 +225,20 @@ func (e *Execution) Task(ctx context.Context, caller identity.Identity, taskID u
 	return out.task(), err
 }
 
+// SystemTask reads one task as the system caller, with every assignment, for a caller that holds no role at the task
+// (§16.2.1). It answers TASK_NOT_FOUND for a task the engine no longer holds.
+func (e *Execution) SystemTask(ctx context.Context, tenantID, taskID uuid.UUID) (portlc.Task, error) {
+	var out taskJSON
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/internal/tasks/" + taskID.String() + "?tenant_id=" + tenantID.String(),
+		Tenant: tenantID, Caller: peer.SystemInternal, Timeout: e.read, Retries: 1, Response: &out,
+	})
+	if err != nil {
+		return portlc.Task{}, e.classify(err)
+	}
+	return out.task(), nil
+}
+
 // CompleteTask sends a completion, which the engine answers 202 when it accepts the signal. It is never repeated
 // blind: the caller reads the task back (§16.2.1).
 func (e *Execution) CompleteTask(ctx context.Context, caller identity.Identity, task portlc.Task, result map[string]any, k string) error {
@@ -227,24 +262,13 @@ func (e *Execution) DeferTask(ctx context.Context, caller identity.Identity, tas
 	}, k)
 }
 
-// InstanceView reads an instance with the caller's identity; its live nodes are the nodes of its open tasks.
+// InstanceView reads an instance with the caller's identity; its live nodes are those of Instance.
 func (e *Execution) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
-	var out struct {
-		ID            uuid.UUID  `json:"id"`
-		Status        string     `json:"status"`
-		RecordVersion int64      `json:"record_version"`
-		Tasks         []taskJSON `json:"tasks"`
-	}
+	var out instanceJSON
 	if err := e.get(identity.With(ctx, caller), caller.TenantID, "/api/v1/instances/"+instanceID.String(), &out); err != nil {
 		return portlc.InstanceView{}, err
 	}
-	v := portlc.InstanceView{ID: out.ID, Status: out.Status, RecordVersion: out.RecordVersion}
-	for _, t := range out.Tasks {
-		if t.open() {
-			v.LiveNodes = append(v.LiveNodes, t.NodeKey)
-		}
-	}
-	return v, nil
+	return portlc.InstanceView{ID: out.ID, Status: out.Status, RecordVersion: out.RecordVersion, LiveNodes: out.liveNodes()}, nil
 }
 
 func (e *Execution) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, k string) error {

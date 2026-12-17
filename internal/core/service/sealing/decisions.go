@@ -249,7 +249,7 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 	if err == nil && !replayed {
 		s.sealedTrigger(ctx, got.Decision)
 	}
-	if err == nil && !replayed && s.completeStep(ctx, id, got.Decision) {
+	if err == nil && !replayed && s.completeStep(ctx, got.Decision) {
 		got, err = s.Get(ctx, id, tenderID, res.ID)
 	}
 	return got, replayed, err

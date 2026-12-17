@@ -1,13 +1,71 @@
 package authoring
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
+
+func TestMovedView(t *testing.T) {
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	instance := uuid.New()
+	before := []string{"Eng/Review"}
+	view := func(nodes ...string) portlc.InstanceView { return portlc.InstanceView{ID: instance, LiveNodes: nodes} }
+
+	t.Run("waits while the engine still shows the nodes it held before", func(t *testing.T) {
+		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
+		var waits []time.Duration
+		a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+		gomock.InOrder(
+			steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(view("Eng/Review"), nil).Times(2),
+			steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(view("Eng/Prep"), nil),
+		)
+		got, err := a.movedView(context.Background(), id, instance, before, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Eng/Prep"}, got.LiveNodes)
+		assert.Len(t, waits, 2)
+	})
+	t.Run("answers engine unavailable when the nodes never change", func(t *testing.T) {
+		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
+		var waits []time.Duration
+		a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+		steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(view("Eng/Review"), nil).AnyTimes()
+		_, err := a.movedView(context.Background(), id, instance, before, false)
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.WorkflowEngineUnavailable, e.Code)
+	})
+	t.Run("a repeat after the lease reads once and takes what it shows", func(t *testing.T) {
+		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
+		var waits []time.Duration
+		a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+		steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(view("Eng/Review"), nil)
+		got, err := a.movedView(context.Background(), id, instance, before, true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Eng/Review"}, got.LiveNodes)
+		assert.Empty(t, waits)
+	})
+	t.Run("a failed read maps as a step action", func(t *testing.T) {
+		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
+		a := New(Deps{Steps: steps, Writes: noWait(t, new([]time.Duration))})
+		steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(portlc.InstanceView{}, &portlc.EngineError{Code: "INSTANCE_NOT_FOUND"})
+		_, err := a.movedView(context.Background(), id, instance, before, false)
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.StepNotFound, e.Code)
+	})
+}
 
 func TestMoveFacts_EachMove_ListsOnlyTheFactsItHas(t *testing.T) {
 	t.Parallel()

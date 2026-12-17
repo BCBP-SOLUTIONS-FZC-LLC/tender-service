@@ -155,7 +155,7 @@ func TestStepGoneFromTheOpenListIsReadFromItsStoredTask(t *testing.T) {
 			if tt.completer != nil {
 				e.engine.completed[step.ID] = *tt.completer
 			}
-			done, err := e.svc.RetryStep(e.ctx, e.id, got.ID)
+			done, err := e.svc.RetryStep(e.ctx, e.id.TenantID, got.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tt.completed, done)
 			again, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID)
@@ -419,7 +419,7 @@ func TestDecisionStepJobLeavesTheDecisionPendingWhenItsFailureRecordCannotBeWrit
 func TestReplayStepOfADecisionWhoseStepIsCompleteMakesNoAttempt(t *testing.T) {
 	e, d, step := refusedDecisionStep(t)
 	e.engine.completeErr = nil
-	done, err := e.svc.RetryStep(e.ctx, e.id, d.ID)
+	done, err := e.svc.RetryStep(e.ctx, e.id.TenantID, d.ID)
 	require.NoError(t, err)
 	require.True(t, done, "the step is confirmed completed before the replay")
 	// Anything the replay asked of the engine now would leave a new terminal-failure record.

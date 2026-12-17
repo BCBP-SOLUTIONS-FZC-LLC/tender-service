@@ -105,10 +105,27 @@ func (e *fakeEngine) unavailable() error {
 }
 
 func (e *fakeEngine) Instance(_ context.Context, _ uuid.UUID, id uuid.UUID) (portlc.Instance, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.instanceLive != nil {
 		return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning, LiveNodes: e.instanceLive}, nil
 	}
-	return portlc.Instance{}, e.unavailable()
+	if e.down || e.taskErr != nil {
+		return portlc.Instance{}, e.unavailable()
+	}
+	inst := portlc.Instance{ID: id, Status: lifecycle.InstanceRunning}
+	for _, s := range e.steps {
+		if s.InstanceID == id {
+			inst.Tasks = append(inst.Tasks, s)
+			inst.LiveNodes = append(inst.LiveNodes, s.NodeKey)
+		}
+	}
+	return inst, nil
+}
+
+// SystemTask is the internal task read: it answers what Task answers, whoever asks.
+func (e *fakeEngine) SystemTask(ctx context.Context, _ uuid.UUID, taskID uuid.UUID) (portlc.Task, error) {
+	return e.Task(ctx, identity.Identity{}, taskID)
 }
 
 func (e *fakeEngine) FindByBusinessKey(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (portlc.Instance, bool, error) {

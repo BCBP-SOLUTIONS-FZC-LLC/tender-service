@@ -105,9 +105,9 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 					return stepError(err)
 				}
 			}
-			after, err := a.d.Steps.InstanceView(ctx, id, view.ID)
+			after, err := a.movedView(ctx, id, view.ID, view.LiveNodes, repeat)
 			if err != nil {
-				return stepError(err)
+				return err
 			}
 			aligned = slices.Contains(after.LiveNodes, *d.Nodes.Prepare)
 			return nil

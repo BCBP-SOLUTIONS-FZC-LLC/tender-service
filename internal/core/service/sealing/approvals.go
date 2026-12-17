@@ -96,8 +96,7 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 		if err == nil && !replayed && a.last {
 			s.sealedTrigger(ctx, got.Decision)
 		}
-		decider := identity.Identity{TenantID: id.TenantID, UserID: got.AccountableID, RequestID: id.RequestID}
-		if err == nil && !replayed && a.last && s.completeStep(ctx, decider, got.Decision) {
+		if err == nil && !replayed && a.last && s.completeStep(ctx, got.Decision) {
 			got, err = s.Get(ctx, id, tenderID, res.ID)
 		}
 		return got, replayed, err

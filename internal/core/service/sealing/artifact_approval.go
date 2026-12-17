@@ -490,7 +490,14 @@ func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r r
 			return false, approvalEngineError(err)
 		}
 	}
-	back, err := s.d.Steps.Task(ctx, id, r.step.ID)
+	// The engine applies the 202 some hundred milliseconds later (§16.2.1), so the read waits for the task to end; a task
+	// still open at the bound is the case below.
+	var back portlc.Task
+	_, err = s.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+		var err error
+		back, err = s.d.Steps.Task(ctx, id, r.step.ID)
+		return err == nil && !back.Open(), err
+	})
 	if err != nil {
 		return false, approvalEngineError(err)
 	}

@@ -230,17 +230,58 @@ func TestSignals(t *testing.T) {
 }
 
 func TestInstanceRead(t *testing.T) {
-	id, tenant := uuid.New(), uuid.New()
+	id, tenant, prep, review := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, tenant.String(), r.URL.Query().Get("tenant_id"))
 		internalCaller(t, r)
 		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","status":"COMPLETED","record_version":9,
-			"tasks":[{"node_key":"Eng/Prep","status":"READY"},{"node_key":"Eng/Review","status":"COMPLETED"}]}`))
+			"current_node_keys":["Eng/Review","Sub/Answer"],
+			"tasks":[{"id":"` + prep.String() + `","node_key":"Eng/Prep","status":"READY","record_version":3},
+				{"id":"` + review.String() + `","node_key":"Eng/Review","status":"COMPLETED","record_version":5}]}`))
 	})
 	got, err := e.Instance(context.Background(), tenant, id)
 	require.NoError(t, err)
 	assert.True(t, got.Status.Ended())
-	assert.Equal(t, []string{"Eng/Prep"}, got.LiveNodes, "the live nodes are the open tasks' nodes (§6.2.3.11)")
+	assert.Equal(t, []string{"Eng/Prep", "Sub/Answer"}, got.LiveNodes,
+		"the live nodes are the open tasks' nodes and the current nodes no task names, which is a receive or wait node (§6.2.3.11)")
+	assert.Equal(t, []portlc.Step{
+		{ID: prep, NodeKey: "Eng/Prep", Status: "READY", RecordVersion: 3},
+		{ID: review, NodeKey: "Eng/Review", Status: "COMPLETED", RecordVersion: 5},
+	}, got.Tasks, "the read carries every task of the instance")
+}
+
+func TestSystemTaskReadsTheTaskThroughTheInternalRoute(t *testing.T) {
+	tenant, task, inst, user := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	done := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/internal/tasks/"+task.String(), r.URL.Path)
+		assert.Equal(t, tenant.String(), r.URL.Query().Get("tenant_id"))
+		internalCaller(t, r)
+		_, _ = w.Write([]byte(`{"id":"` + task.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"Tender/Decision",
+			"status":"COMPLETED","record_version":4,"assignments":[{"user_id":"` + user.String() + `","is_active":false,
+			"completed_at":"` + done.Format(time.RFC3339) + `","result_json":{"outcome":"go"}}]}`))
+	})
+
+	got, err := e.SystemTask(context.Background(), tenant, task)
+
+	require.NoError(t, err)
+	assert.Equal(t, portlc.Task{ID: task, InstanceID: inst, NodeKey: "Tender/Decision", Status: "COMPLETED", RecordVersion: 4,
+		Assignments: []portlc.Assignment{{UserID: user, CompletedAt: &done}}}, got)
+	assert.True(t, got.CompletedBy(user))
+}
+
+func TestSystemTaskOfAGoneTaskAnswersTaskNotFound(t *testing.T) {
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errorCode":"TASK_NOT_FOUND","status":404}`))
+	})
+
+	_, err := e.SystemTask(context.Background(), uuid.New(), uuid.New())
+
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, "TASK_NOT_FOUND", ee.Code)
 }
 
 func TestAnswerKinds(t *testing.T) {

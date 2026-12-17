@@ -62,6 +62,31 @@ func (a *Authoring) instance(ctx context.Context, id identity.Identity, d author
 	return v, nil
 }
 
+// movedView reads the instance until its live nodes differ from those it held before the engine was signalled. The
+// engine answers a force-back, a deferral or a profile move's force-back 202 and moves the instance some hundred
+// milliseconds later (§16.2.1). A repeat after the lease reads once, since the earlier attempt's signal was accepted a
+// lease ago. Nodes unchanged at the bound answer WORKFLOW_ENGINE_UNAVAILABLE, and the retry with the same key repeats
+// the read (§7.3.1 rule 9).
+func (a *Authoring) movedView(ctx context.Context, id identity.Identity, instanceID uuid.UUID, before []string, repeat bool) (portlc.InstanceView, error) {
+	var after portlc.InstanceView
+	moved, err := a.d.Writes.ReadBack(ctx, func(ctx context.Context) (bool, error) {
+		var err error
+		after, err = a.d.Steps.InstanceView(ctx, id, instanceID)
+		return err == nil && (repeat || !sameNodes(after.LiveNodes, before)), err
+	})
+	if err != nil {
+		return after, stepError(err)
+	}
+	if !moved {
+		return after, errcode.New(errcode.WorkflowEngineUnavailable, "the engine has not moved the instance")
+	}
+	return after, nil
+}
+
+func sameNodes(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
 // liveTier is the highest tier of the Deliverable whose node is live, or 0.
 func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.Nodes.HeldTier(live) }
 
@@ -111,9 +136,9 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 					return stepError(err)
 				}
 			}
-			after, err := a.d.Steps.InstanceView(ctx, id, view.ID)
+			after, err := a.movedView(ctx, id, view.ID, view.LiveNodes, repeat)
 			if err != nil {
-				return stepError(err)
+				return err
 			}
 			held = liveTier(d, after.LiveNodes)
 			return nil

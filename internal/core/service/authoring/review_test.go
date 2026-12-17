@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,74 @@ func TestStepErrorAnswersTheEngineAnswers(t *testing.T) {
 			assert.Equal(t, tt.want, e.Code)
 		})
 	}
+}
+
+// noWait is a Runner whose read-back pauses are counted and never slept.
+func noWait(t *testing.T, waits *[]time.Duration) *write.Runner {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	return write.NewRunner(mocks.NewMockTransactor(ctrl), mocks.NewMockIdempotencyStore(ctrl)).WithWaiter(
+		func(_ context.Context, d time.Duration) error { *waits = append(*waits, d); return nil })
+}
+
+func TestCompleteStepReadsBackUntilTheEngineAppliesTheCompletion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps := lifecyclemocks.NewMockStepActions(ctrl)
+	var waits []time.Duration
+	a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := portlc.Step{ID: uuid.New(), RecordVersion: 2}
+	done := time.Now()
+	open := portlc.Task{ID: step.ID, Status: "READY", Assignments: []portlc.Assignment{{UserID: id.UserID, Active: true}}}
+	completed := portlc.Task{ID: step.ID, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: id.UserID, CompletedAt: &done}}}
+	steps.EXPECT().CompleteTask(gomock.Any(), id, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	gomock.InOrder(
+		steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(open, nil).Times(2),
+		steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(completed, nil),
+	)
+
+	require.NoError(t, a.completeStep(context.Background(), id, step, "prepared", false), "a 202 the engine applies later is not a conflict (§16.2.1)")
+	assert.Equal(t, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond}, waits)
+}
+
+func TestCompleteStepStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps := lifecyclemocks.NewMockStepActions(ctrl)
+	var waits []time.Duration
+	a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := portlc.Step{ID: uuid.New()}
+	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(portlc.Task{ID: step.ID, Status: "IN_PROGRESS"}, nil).AnyTimes()
+
+	err := a.completeStep(context.Background(), id, step, "prepared", true)
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.WorkflowEngineUnavailable, e.Code, "the retry with the key reads it back again (§7.3.1 rule 9)")
+	var total time.Duration
+	for _, w := range waits {
+		total += w
+	}
+	assert.Equal(t, 3*time.Second, total)
+}
+
+func TestCompleteStepEndedByAnotherAnswersConflictWithoutWaiting(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	steps := lifecyclemocks.NewMockStepActions(ctrl)
+	var waits []time.Duration
+	a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	step := portlc.Step{ID: uuid.New()}
+	done := time.Now()
+	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(portlc.Task{ID: step.ID, Status: "COMPLETED",
+		Assignments: []portlc.Assignment{{UserID: uuid.New(), CompletedAt: &done}}}, nil)
+
+	err := a.completeStep(context.Background(), id, step, "prepared", true)
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.WorkflowStepConflict, e.Code)
+	assert.Empty(t, waits)
 }
 
 func TestUnappliedStepIsRecorded(t *testing.T) {
