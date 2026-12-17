@@ -43,8 +43,8 @@ func completedWhen(ok bool) stepOutcome {
 	return stepPending
 }
 
-// completeStep is the inline attempt of §7.4.9 steps 1 to 7: it completes the sealed decision's workflow step with
-// the decider's identity and records the confirmed completion. It answers true only when the step is confirmed
+// completeStep is the inline attempt of §7.4.9 steps 1 to 7: it completes the sealed decision's workflow step as the
+// system caller, in the name of the accountable person, and records the confirmed completion. It answers true only when the step is confirmed
 // completed. Any other end leaves the decision sealed for the next attempt, or records a terminal failure.
 func (s *Decisions) completeStep(ctx context.Context, who identity.Identity, d sealing.Decision) bool {
 	return s.attemptStep(ctx, who, d) == stepCompleted
@@ -77,7 +77,8 @@ func (s *Decisions) attemptStep(ctx context.Context, who identity.Identity, d se
 		return stepPending
 	}
 	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
-	if err := s.d.Steps.CompleteTask(ctx, who, task, map[string]any{resultKey: d.Outcome}, "decision-step-"+d.ID.String()); err != nil {
+	decider := identity.Identity{TenantID: d.TenantID, UserID: d.AccountableID}
+	if err := s.d.Steps.CompleteTaskAs(ctx, decider, task, map[string]any{resultKey: d.Outcome}, "decision-step-"+d.ID.String()); err != nil {
 		return s.stepRefused(ctx, who, d, task, err)
 	}
 	back, err := s.d.Steps.Task(ctx, who, step.ID)
@@ -120,14 +121,14 @@ func (s *Decisions) stepDone(ctx context.Context, d sealing.Decision) stepOutcom
 
 // stepRefused handles the engine's refusal of a completion: a task the decider already completed completes the step,
 // a task moved by someone else or gone ends the retries, any other answer leaves the decision for the next attempt
-// (§7.4.9 steps 6 and 7).
+// (§7.4.9 steps 6 and 7). The internal route checks no assignee, so it never answers NOT_ASSIGNEE.
 func (s *Decisions) stepRefused(ctx context.Context, who identity.Identity, d sealing.Decision, task portlc.Task, err error) stepOutcome {
 	var e *portlc.EngineError
 	if !errors.As(err, &e) {
 		return stepPending
 	}
 	switch e.Code {
-	case "INVALID_TASK_STATE", "TASK_NOT_FOUND", "NOT_ASSIGNEE":
+	case "INVALID_TASK_STATE", "TASK_NOT_FOUND":
 		back, err := s.d.Steps.Task(ctx, who, task.ID)
 		if err != nil {
 			if isTaskGone(err) {
@@ -138,9 +139,7 @@ func (s *Decisions) stepRefused(ctx context.Context, who identity.Identity, d se
 		if back.CompletedBy(d.AccountableID) {
 			return s.stepDone(ctx, d)
 		}
-		if e.Code != "NOT_ASSIGNEE" || back.Status == "COMPLETED" {
-			return s.stepFailed(ctx, d, e.Code)
-		}
+		return s.stepFailed(ctx, d, e.Code)
 	}
 	return stepPending
 }

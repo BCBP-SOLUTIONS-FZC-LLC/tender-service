@@ -31,7 +31,7 @@
       "response": {
         "status": 200,
         "headers": { "Content-Type": "application/json" },
-        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Ops/Check\",\"status\":\"READY\",\"record_version\":4,\"due_at\":null}],\"next_cursor\":\"\"}"
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Ops/Check\",\"status\":\"READY\",\"record_version\":4,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000c001\",\"is_active\":true,\"completed_at\":null}]}],\"next_cursor\":\"\"}"
       }
     },
     {
@@ -52,6 +52,20 @@
         "headers": { "Content-Type": "application/problem+json" },
         "jsonBody": { "type": "about:blank", "title": "Not Found", "status": 404, "errorCode": "TASK_NOT_FOUND" }
       }
+    },
+    {
+      "name": "workflow-execution: the system caller completes a task in the name of the person who decided, with the tenant in the body",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/workflow-execution/api/v1/internal/tasks/[^/]+/complete",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } },
+        "bodyPatterns": [
+          { "matchesJsonPath": "$.tenant_id" },
+          { "matchesJsonPath": "$.completed_by_user_id" },
+          { "matchesJsonPath": "$.record_version" }
+        ]
+      },
+      "response": { "status": 202 }
     },
     {
       "name": "workflow-execution: task completion and deferral are accepted",

@@ -54,6 +54,9 @@ func (e *reviewEnv) withCatalog(t *testing.T, nodes ...string) {
 	plan := make([]portlc.Node, len(nodes))
 	for i, n := range nodes {
 		plan[i] = portlc.Node{Key: n}
+		if i+1 < len(nodes) {
+			plan[i].Successors = []string{nodes[i+1]}
+		}
 	}
 	pool := tenantPool(t, postgres.RoleApp)
 	e.deps = svcauth.Deps{

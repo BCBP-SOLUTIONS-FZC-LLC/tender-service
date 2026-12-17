@@ -76,7 +76,12 @@ func (e *engineStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{task()}})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+e.task.String():
 		_ = json.NewEncoder(w).Encode(task())
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/"+e.task.String()+"/complete":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/internal/tasks/"+e.task.String()+"/complete":
+		var body map[string]any
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["completed_by_user_id"] != e.holder.String() || body["tenant_id"] == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		e.completed = append(e.completed, e.task)
 		e.done = true
 		w.WriteHeader(http.StatusAccepted)

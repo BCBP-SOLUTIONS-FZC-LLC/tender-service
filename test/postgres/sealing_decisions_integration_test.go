@@ -2285,7 +2285,7 @@ func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			return err
 		}}
 	}, map[string]string{
-		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "engine.OpenSteps#2": completeStepAbsorbs,
 		"TenderStore.Stage#3": completeStepAbsorbs,
 	}, nil)

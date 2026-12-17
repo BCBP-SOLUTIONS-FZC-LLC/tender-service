@@ -97,11 +97,12 @@ func TestLastApprovalCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
 	got, err := e.approve(approver, "a1", d, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, got.StepCompletedAt)
-	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "a decision completed after approvals sends the headers of the person who took it (§7.4.1)")
+	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "a decision completed after approvals records the person who took it (§7.4.1)")
+	assert.Equal(t, []uuid.UUID{step.ID}, e.engine.systemCompleted, "the step is completed through the internal route, as the system caller (§16.2.1)")
 }
 
 func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
-	for _, code := range []string{"INVALID_TASK_STATE", "TASK_NOT_FOUND", "NOT_ASSIGNEE"} {
+	for _, code := range []string{"INVALID_TASK_STATE", "TASK_NOT_FOUND"} {
 		t.Run(code, func(t *testing.T) {
 			e := newDecisionEnv(t, "")
 			stage, step := openDecisionStep(t, e)
@@ -177,15 +178,18 @@ func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 		arrange  func(e *decisionEnv, step portlc.Step)
 		failures []string
 	}{
-		{"not assignee with the task already completed is terminal", func(e *decisionEnv, step portlc.Step) {
-			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}
+		{"an invalid task state with the task completed by someone else is terminal", func(e *decisionEnv, step portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
 			e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: other}
-		}, []string{"NOT_ASSIGNEE"}},
+		}, []string{"INVALID_TASK_STATE"}},
 		{"task not found is terminal", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}
 		}, []string{"TASK_NOT_FOUND"}},
-		{"not assignee with the task still open is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
-			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}
+		{"a record version conflict is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "RECORD_VERSION_CONFLICT"}
+		}, nil},
+		{"an instance that takes no answer is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_INSTANCE_STATE"}
 		}, nil},
 		{"an invalid task state with a failing read-back is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}

@@ -213,7 +213,14 @@ func (a *Authoring) completeParticipation(ctx context.Context, id identity.Ident
 func (a *Authoring) confirmParticipationStep(ctx context.Context, id identity.Identity, q authoring.Question, step portlc.Step) error {
 	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
 	result := map[string]any{"input_required": q.State == authoring.QuestionYes}
-	if err := a.d.Steps.CompleteTask(ctx, id, task, result, "participation-step-"+q.ID.String()); err != nil {
+	k := "participation-step-" + q.ID.String()
+	complete := a.d.Steps.CompleteTask
+	if !slices.Contains(step.Holders, id.UserID) {
+		// A Tender Admin who answered in the department's place holds no assignment, so the person's route would refuse
+		// them (§7.3.29 steps 10 and 12).
+		complete = a.d.Steps.CompleteTaskAs
+	}
+	if err := complete(ctx, id, task, result, k); err != nil {
 		return err
 	}
 	back, err := a.d.Steps.Task(ctx, id, step.ID)

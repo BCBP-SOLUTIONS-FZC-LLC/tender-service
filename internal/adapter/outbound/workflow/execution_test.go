@@ -42,6 +42,7 @@ func TestStart(t *testing.T) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, tender.String(), body["subject_id"])
 		assert.Equal(t, stage.String(), body["business_key"])
+		assert.Equal(t, "tender", body["subject_type"], "the internal routes answer only instances that name a Tender")
 		assert.Equal(t, "2026-12-20T09:00:00.123456Z", body["base_date"], "cut to microseconds")
 		assert.NotContains(t, body, "override_map")
 		w.WriteHeader(http.StatusCreated)
@@ -327,13 +328,11 @@ func TestOpenSteps(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/tasks":
 			_, _ = w.Write([]byte(`{"items":[` +
-				`{"id":"` + open.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"prep","status":"IN_PROGRESS"},` +
+				`{"id":"` + open.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"prep","status":"IN_PROGRESS","assignments":[` +
+				`{"user_id":"` + holder.String() + `","is_active":true},{"user_id":"` + uuid.NewString() + `","is_active":false}]},` +
 				`{"id":"` + done.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"review","status":"COMPLETED"}]}`))
-		case "/api/v1/tasks/" + open.String():
-			_, _ = w.Write([]byte(`{"id":"` + open.String() + `","assignments":[{"user_id":"` + holder.String() + `","is_active":true},` +
-				`{"user_id":"` + uuid.NewString() + `","is_active":false}]}`))
 		default:
-			t.Errorf("unexpected %s", r.URL.Path)
+			t.Errorf("unexpected %s: the holders come with the list, one read for the page", r.URL.Path)
 		}
 	})
 	steps, err := e.OpenSteps(context.Background(), caller, &inst, nil)
@@ -662,9 +661,8 @@ func TestOpenStepsFollowsTheCursorAndBoundsThePages(t *testing.T) {
 	assert.Equal(t, maxTaskPages, reads, "the read stops at its page bound")
 }
 
-func TestOpenStepsFailsWhenAReadFails(t *testing.T) {
+func TestOpenStepsFailsWhenTheReadFails(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
-	open := uuid.New()
 
 	listDown := engine(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	steps, err := listDown.OpenSteps(context.Background(), caller, nil, nil)
@@ -672,19 +670,62 @@ func TestOpenStepsFailsWhenAReadFails(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, portlc.EngineForbidden, kind, "the task list is refused")
 	assert.Nil(t, steps)
+}
 
-	holderDown := engine(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/tasks" {
-			_, _ = w.Write([]byte(`{"items":[{"id":"` + open.String() + `","node_key":"prep","status":"READY"}]}`))
-			return
-		}
-		w.WriteHeader(http.StatusForbidden)
+func TestCompleteTaskAsRecordsThePersonThroughTheInternalRoute(t *testing.T) {
+	decider := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	task := uuid.New()
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/v1/internal/tasks/"+task.String()+"/complete", r.URL.Path)
+		internalCaller(t, r)
+		assert.Equal(t, "decision-step-d1", r.Header.Get("Idempotency-Key"))
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, map[string]any{
+			"tenant_id": decider.TenantID.String(), "completed_by_user_id": decider.UserID.String(), "record_version": float64(4),
+			"result_json": map[string]any{"outcome": "go"},
+		}, body)
+		w.WriteHeader(http.StatusAccepted)
 	})
-	steps, err = holderDown.OpenSteps(context.Background(), caller, nil, nil)
-	kind, ok = portlc.EngineErrorKindOf(err)
-	require.True(t, ok)
-	assert.Equal(t, portlc.EngineForbidden, kind, "a task's holders cannot be read")
-	assert.Nil(t, steps, "no step is returned without its holders")
+	require.NoError(t, e.CompleteTaskAs(context.Background(), decider, portlc.Task{ID: task, RecordVersion: 4}, map[string]any{"outcome": "go"}, "decision-step-d1"))
+}
+
+// The internal completion has no assignee check, so a refusal it can answer is a task or instance state, which the
+// callers read back.
+func TestCompleteTaskAsMapsTheAnswersOfTheInternalRoute(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted bool
+		want    portlc.EngineErrorKind
+	}{
+		{status: 403, code: "FORBIDDEN", want: portlc.EngineForbidden},
+		{status: 404, code: "TASK_NOT_FOUND", want: portlc.EngineUnavailable},
+		{status: 409, code: "INVALID_TASK_STATE", want: portlc.EngineUnavailable},
+		{status: 409, code: "RECORD_VERSION_CONFLICT", want: portlc.EngineUnavailable},
+		{status: 409, code: "INVALID_INSTANCE_STATE", want: portlc.EngineInvalidState},
+		{status: 409, code: "TASK_NOT_HUMAN_ACTIONABLE", counted: true, want: portlc.EngineUnmapped},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted {
+				m.EXPECT().PeerUnmapped("workflow_execution", tt.code)
+			}
+			e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}, peer.WithMetrics(m))
+			err := e.CompleteTaskAs(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, portlc.Task{ID: uuid.New()}, nil, "k")
+			kind, ok := portlc.EngineErrorKindOf(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, kind)
+			var ee *portlc.EngineError
+			require.ErrorAs(t, err, &ee)
+			assert.Equal(t, tt.code, ee.Code)
+		})
+	}
 }
 
 func TestOverrideAssignee(t *testing.T) {

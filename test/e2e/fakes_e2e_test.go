@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -361,6 +362,10 @@ func (f *e2eFakes) complete(task *e2eTask) {
 func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/instances", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
 		body := e2eDecode(r)
+		if body["subject_type"] != "tender" {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
 		version, _ := uuid.Parse(body["workflow_version_id"].(string))
 		subject, _ := uuid.Parse(body["subject_id"].(string))
 		business, _ := uuid.Parse(body["business_key"].(string))
@@ -452,7 +457,27 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 		f.complete(t)
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	mux.HandleFunc("POST /api/v1/instances/{id}/nodes/{node}/complete", instance(func(w http.ResponseWriter, r *http.Request, in *e2eInstance) {
+	// The internal completions admit only the system caller, and name the tenant in the body.
+	mux.HandleFunc("POST /api/v1/internal/tasks/{id}/complete", task(func(w http.ResponseWriter, r *http.Request, t *e2eTask) {
+		body := e2eDecode(r)
+		by, err := uuid.Parse(fmt.Sprint(body["completed_by_user_id"]))
+		if r.Header.Get("x-user-id") != "iam-system" || err != nil || body["tenant_id"] == nil {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
+		if t.status != "READY" {
+			e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "INVALID_TASK_STATE"})
+			return
+		}
+		t.holders = []uuid.UUID{by}
+		f.complete(t)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	mux.HandleFunc("POST /api/v1/internal/instances/{id}/nodes/{node}/complete", instance(func(w http.ResponseWriter, r *http.Request, in *e2eInstance) {
+		if r.Header.Get("x-user-id") != "iam-system" || e2eDecode(r)["tenant_id"] == nil {
+			e2eWrite(w, http.StatusBadRequest, map[string]any{"errorCode": "BAD_REQUEST"})
+			return
+		}
 		for _, t := range in.tasks {
 			if t.node == r.PathValue("node") && t.status == "READY" {
 				f.complete(t)
@@ -460,7 +485,7 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 				return
 			}
 		}
-		e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "NODE_ALREADY_RESOLVED"})
+		e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "NOT_WAITING"})
 	}))
 	// The engine refuses the system caller on the public task list and admits only it on the internal one.
 	mux.HandleFunc("GET /api/v1/tasks", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
@@ -522,7 +547,11 @@ func (f *e2eFakes) definitionRoutes(mux *http.ServeMux) {
 			if n.Dept != uuid.Nil {
 				dept["iam_department_id"] = n.Dept
 			}
-			nodes[i] = map[string]any{"node_key": n.Key, "role_level": n.Level, "department": dept, "extras": map[string]any{"tier": n.Tier}}
+			successors := []string{}
+			if i+1 < len(wf.nodes) {
+				successors = append(successors, wf.nodes[i+1].Key)
+			}
+			nodes[i] = map[string]any{"node_key": n.Key, "role_level": n.Level, "department": dept, "extras": map[string]any{"tier": n.Tier}, "successors": successors}
 		}
 		e2eWrite(w, http.StatusOK, map[string]any{"nodes": nodes})
 	}))

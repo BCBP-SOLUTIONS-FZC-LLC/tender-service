@@ -60,12 +60,13 @@ func (j instanceJSON) listed() portlc.Instance {
 }
 
 // Start sends the start as the person who started the Stage, the same caller on every retry (§7.1.0 Peer identity item 2).
-// Its idempotency key names the Stage and the base date sent, so a changed date is a new request to the engine.
+// Its idempotency key names the Stage and the base date sent, so a changed date is a new request to the engine. The
+// subject type is what admits the instance to the engine's internal routes (§16.2.1).
 func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
 	ctx = identity.With(ctx, identity.Identity{TenantID: tenantID, UserID: req.StartedBy})
 	body := map[string]any{
 		"workflow_version_id": req.WorkflowVersionID, "subject_id": req.TenderID.String(),
-		"business_key": req.StageID.String(), "context_json": map[string]any{},
+		"business_key": req.StageID.String(), "subject_type": "tender", "context_json": map[string]any{},
 	}
 	if len(req.OverrideMap) > 0 && string(req.OverrideMap) != "{}" {
 		body["override_map"] = req.OverrideMap
@@ -177,6 +178,17 @@ func (j taskJSON) step() portlc.Step {
 	return portlc.Step{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, RecordVersion: j.RecordVersion, DueAt: j.DueAt}
 }
 
+// holders are the users with an active assignment.
+func (j taskJSON) holders() []uuid.UUID {
+	var out []uuid.UUID
+	for _, a := range j.Assignments {
+		if a.IsActive {
+			out = append(out, a.UserID)
+		}
+	}
+	return out
+}
+
 func (j taskJSON) task() portlc.Task {
 	t := portlc.Task{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, RecordVersion: j.RecordVersion}
 	for _, a := range j.Assignments {
@@ -198,6 +210,15 @@ func (e *Execution) CompleteTask(ctx context.Context, caller identity.Identity, 
 	return e.act(ctx, caller, "/api/v1/tasks/"+task.ID.String()+"/complete", map[string]any{
 		"record_version": task.RecordVersion, "result_json": result,
 	}, k)
+}
+
+// CompleteTaskAs completes a task as the system caller and records completedBy as the person who completed it, for a
+// decision the Tender Service has already accepted from that person (§16.2.1). The engine checks no assignee, so the
+// refusals it can answer are a task or instance state. Like CompleteTask it is read back, never repeated blind.
+func (e *Execution) CompleteTaskAs(ctx context.Context, completedBy identity.Identity, task portlc.Task, result map[string]any, k string) error {
+	return e.internal(ctx, completedBy.TenantID, "/api/v1/internal/tasks/"+task.ID.String()+"/complete", map[string]any{
+		"completed_by_user_id": completedBy.UserID, "record_version": task.RecordVersion, "result_json": result,
+	}, k, e.classifyStep)
 }
 
 func (e *Execution) DeferTask(ctx context.Context, caller identity.Identity, task portlc.Task, reason, k string) error {
@@ -264,6 +285,16 @@ func (e *Execution) send(ctx context.Context, caller identity.Identity, path str
 	return classify(err)
 }
 
+// internal posts to an internal route as the system caller, which takes the tenant in the body.
+func (e *Execution) internal(ctx context.Context, tenantID uuid.UUID, path string, body map[string]any, k string, classify func(error) error) error {
+	body["tenant_id"] = tenantID
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodPost, Path: path, Tenant: tenantID, Caller: peer.SystemInternal, Body: body, Header: key(k), Timeout: e.writes,
+		KeepErrorBody: true,
+	})
+	return classify(err)
+}
+
 const (
 	dashboardPage = 100
 	// maxTaskPages bounds the open-step read at 2,000 tasks.
@@ -308,8 +339,8 @@ func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) (
 	return out, complete, nil
 }
 
-// OpenSteps reads the open tasks. The engine's task list carries no
-// assignments, so an instance's tasks are read one by one for their holders.
+// OpenSteps reads the open tasks. The engine's task list carries each task's active assignments, which are its holders
+// (§16.2.1).
 func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
 	ctx = identity.With(ctx, caller)
 	q := url.Values{"limit": {"100"}}
@@ -336,11 +367,7 @@ func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, ins
 			if assignee != nil {
 				step.Holders = []uuid.UUID{*assignee}
 			} else {
-				holders, err := e.holders(ctx, caller.TenantID, it.ID)
-				if err != nil {
-					return nil, err
-				}
-				step.Holders = holders
+				step.Holders = it.holders()
 			}
 			out = append(out, step)
 		}
@@ -385,20 +412,6 @@ func (e *Execution) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.
 		q.Set("cursor", page.NextCursor)
 	}
 	return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_TASKS"}
-}
-
-func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]uuid.UUID, error) {
-	var task taskJSON
-	if err := e.get(ctx, tenantID, "/api/v1/tasks/"+taskID.String(), &task); err != nil {
-		return nil, err
-	}
-	var out []uuid.UUID
-	for _, a := range task.Assignments {
-		if a.IsActive {
-			out = append(out, a.UserID)
-		}
-	}
-	return out, nil
 }
 
 func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, out any) error {

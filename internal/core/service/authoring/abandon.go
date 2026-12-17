@@ -17,21 +17,37 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// forwardTarget is the node a force-forward past the Deliverable lands on: the first node after the Deliverable's
-// last node in the published version's plan order that is not one of its own (§7.3.13 step 2, TS-Q43).
-func forwardTarget(d authoring.Deliverable, plan []string) (string, bool) {
-	last := -1
-	for i, n := range plan {
-		if d.Nodes.TierOf(n) != 0 {
-			last = i
+// forwardTarget is the node a force-forward past the Deliverable lands on: the one node the Deliverable does not own
+// that the forward flow reaches first from the Deliverable's live nodes, along the plan's successors. It answers false
+// when the flow reaches none or reaches several different ones (§7.3.13 step 2).
+func forwardTarget(d authoring.Deliverable, nodes []portlc.Node, live []string) (string, bool) {
+	successors := make(map[string][]string, len(nodes))
+	for _, n := range nodes {
+		successors[n.Key] = n.Successors
+	}
+	queue := slices.DeleteFunc(slices.Clone(live), func(n string) bool { return d.Nodes.TierOf(n) == 0 })
+	seen := map[string]bool{}
+	var targets []string
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		for _, next := range successors[n] {
+			switch {
+			case d.Nodes.TierOf(next) != 0:
+				queue = append(queue, next)
+			case !slices.Contains(targets, next):
+				targets = append(targets, next)
+			}
 		}
 	}
-	for _, n := range plan[last+1:] {
-		if d.Nodes.TierOf(n) == 0 {
-			return n, true
-		}
+	if len(targets) != 1 {
+		return "", false
 	}
-	return "", false
+	return targets[0], true
 }
 
 // Abandon stops one Deliverable: it forces the workflow past a live node of the Deliverable, then abandons the
@@ -104,13 +120,9 @@ func (a *Authoring) forwardPlan(ctx context.Context, id identity.Identity, d aut
 	if err != nil {
 		return "", view, err
 	}
-	plan := make([]string, len(nodes))
-	for i, n := range nodes {
-		plan[i] = n.Key
-	}
-	target, ok := forwardTarget(d, plan)
+	target, ok := forwardTarget(d, nodes, view.LiveNodes)
 	if !ok {
-		return "", view, errcode.New(errcode.WorkflowStepConflict, "no node follows the Deliverable")
+		return "", view, errcode.New(errcode.WorkflowStepConflict, "the plan names no single node that follows the Deliverable")
 	}
 	return target, view, nil
 }

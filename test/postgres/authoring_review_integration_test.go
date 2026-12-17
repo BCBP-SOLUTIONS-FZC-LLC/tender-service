@@ -65,6 +65,21 @@ func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UU
 }
 
 func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, task portlc.Task, _ map[string]any, _ string) error {
+	return e.complete(caller.UserID, task)
+}
+
+// CompleteTaskAs is the internal route: it records the person it is given and no assignee is checked.
+func (e *fakeEngine) CompleteTaskAs(_ context.Context, completedBy identity.Identity, task portlc.Task, _ map[string]any, _ string) error {
+	if err := e.complete(completedBy.UserID, task); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.systemCompleted = append(e.systemCompleted, task.ID)
+	return nil
+}
+
+func (e *fakeEngine) complete(caller uuid.UUID, task portlc.Task) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.completeErr != nil {
@@ -73,7 +88,7 @@ func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, t
 	if e.completed == nil {
 		e.completed = map[uuid.UUID]uuid.UUID{}
 	}
-	by := caller.UserID
+	by := caller
 	if e.completeAs != nil {
 		by = *e.completeAs
 	}

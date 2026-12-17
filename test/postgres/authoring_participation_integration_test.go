@@ -84,6 +84,7 @@ func TestParticipationYesCreatesTheDeliverable(t *testing.T) {
 	require.NotNil(t, got.DeliverableID, "a yes creates the Deliverable from the question's plan (§7.3.29 step 8)")
 	assert.Equal(t, svcauth.StepCompleted, completion, "the task completion is read back (§7.3.29 step 12)")
 	assert.Equal(t, e.holder.UserID, e.engine.completed[e.task])
+	assert.Empty(t, e.engine.systemCompleted, "an assignee completes the task on the person's route")
 	d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, *got.DeliverableID)
 	require.NoError(t, err)
 	assert.Equal(t, "hse", d.Key)
@@ -156,13 +157,15 @@ func TestParticipationNoOnBehalfAndTheStepJob(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload ->> 'on_behalf')::boolean FROM evidence_log
 		WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender).Scan(&onBehalf))
 	assert.True(t, onBehalf)
+	assert.Equal(t, []uuid.UUID{e.task}, e.engine.systemCompleted, "a Tender Admin who holds no assignment completes through the internal route (§7.3.29 step 12)")
+	assert.Equal(t, e.id.UserID, e.engine.completed[e.task], "recorded as the person who answered")
 
 	_, err = admin(t).Exec(context.Background(), `UPDATE participation_question SET step_completed_at = NULL,
 		answered_at = now() - interval '1 minute' WHERE id = $1`, e.question.ID)
 	require.NoError(t, err)
 	task := uuid.New()
 	e.engine.steps = append(e.engine.steps, portlc.Step{ID: task, InstanceID: e.instance, NodeKey: "Fin/Ask", Status: "READY",
-		RecordVersion: 1, Holders: []uuid.UUID{e.id.UserID}})
+		RecordVersion: 1, Holders: []uuid.UUID{e.holder.UserID}})
 	loop := tenantPool(t, postgres.RoleLoop)
 	store := pgauth.NewStore(loop)
 	job := svcauth.New(svcauth.Deps{
@@ -173,6 +176,7 @@ func TestParticipationNoOnBehalfAndTheStepJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "the job repeats an unconfirmed completion with the answerer's identity (§7.3.29 step 13)")
 	assert.Equal(t, e.id.UserID, e.engine.completed[task])
+	assert.Equal(t, []uuid.UUID{e.task, task}, e.engine.systemCompleted, "the job completes a step the answerer does not hold through the internal route too")
 	q, err := e.store.Question(e.ctx, e.id.TenantID, e.question.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, q.StepCompletedAt)

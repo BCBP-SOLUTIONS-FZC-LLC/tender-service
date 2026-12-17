@@ -48,9 +48,9 @@
         "headers": { "Content-Type": "application/json" },
         "jsonBody": {
           "nodes": [
-            { "node_key": "Eng/Prep", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "prepare" } },
-            { "node_key": "Eng/Review", "role_level": "reviewer", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "review" } },
-            { "node_key": "Fin/Ask", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11" }, "extras": { "tier": "participation" } }
+            { "node_key": "Eng/Prep", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "prepare" }, "successors": ["Eng/Review"] },
+            { "node_key": "Eng/Review", "role_level": "reviewer", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "review" }, "successors": ["Fin/Ask"] },
+            { "node_key": "Fin/Ask", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11" }, "extras": { "tier": "participation" }, "successors": [] }
           ]
         }
       }

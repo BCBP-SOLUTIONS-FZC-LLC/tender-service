@@ -570,7 +570,7 @@ func TestApprovingReturnsEveryStoreAndPeerFailure(t *testing.T) {
 				return err
 			}}
 		}, map[string]string{
-			"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+			"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 			"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 			"TenderStore.Stage": completeStepAbsorbs,
 		}, nil)
@@ -608,7 +608,7 @@ func TestApprovingAnAcceptedValidityExtensionMovesTheOfferValidity(t *testing.T)
 			return err
 		}}
 	}, map[string]string{
-		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTaskAs": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 		"TenderStore.Stage": completeStepAbsorbs,
 	}, nil)

@@ -126,7 +126,7 @@ func TestNodesRead(t *testing.T) {
 		assert.Equal(t, "/api/v1/workflows/"+wid.String()+"/versions/"+ver.String()+"/nodes", r.URL.Path)
 		assert.Equal(t, who.UserID.String(), r.Header.Get("x-user-id"), "the acting person's headers (§16.2.2)")
 		_, _ = w.Write([]byte(`{"nodes":[
-			{"node_key":"Eng/Prep","stage_type":"prep","role_level":"preparator","department":{"id":"Eng","iam_department_id":"` + dept.String() + `"}},
+			{"node_key":"Eng/Prep","stage_type":"prep","role_level":"preparator","department":{"id":"Eng","iam_department_id":"` + dept.String() + `"},"successors":["Eng/Check","Ops/Gate"]},
 			{"node_key":"Eng/Check","stage_type":"check","role_level":"reviewer","department":{"id":"Eng","iam_department_id":"` + dept.String() + `"}},
 			{"node_key":"Eng/Sign","stage_type":"sign","role_level":"approver","department":{"id":"Eng"}},
 			{"node_key":"Eng/Ask","stage_type":"prep","role_level":"preparator","department":{"id":"Eng"},"extras":{"tier":"participation"}},
@@ -138,6 +138,8 @@ func TestNodesRead(t *testing.T) {
 	require.Len(t, got, 5)
 	assert.Equal(t, "prepare", got[0].Tier)
 	assert.Equal(t, &dept, got[0].DepartmentID)
+	assert.Equal(t, []string{"Eng/Check", "Ops/Gate"}, got[0].Successors, "the steps that follow on the forward flow (§16.2.2)")
+	assert.Empty(t, got[1].Successors)
 	assert.Equal(t, "review", got[1].Tier, "a node without a tier extra takes the tier of its role level")
 	assert.Equal(t, "approve", got[2].Tier)
 	assert.Nil(t, got[2].DepartmentID, "a plan that names no IAM department")

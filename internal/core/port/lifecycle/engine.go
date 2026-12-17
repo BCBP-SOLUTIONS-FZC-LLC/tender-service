@@ -125,6 +125,10 @@ type InstanceView struct {
 type StepActions interface {
 	Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (Task, error)
 	CompleteTask(ctx context.Context, caller identity.Identity, task Task, result map[string]any, key string) error
+	// CompleteTaskAs completes the task as the system caller and records completedBy as its completer, for a step that
+	// the Tender Service has already accepted the answer to: a sealed decision, or a participation answer a Tender
+	// Admin gave in the department's place (§16.2.1). The engine checks no assignee.
+	CompleteTaskAs(ctx context.Context, completedBy identity.Identity, task Task, result map[string]any, key string) error
 	DeferTask(ctx context.Context, caller identity.Identity, task Task, reason, key string) error
 	InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (InstanceView, error)
 	ForceBack(ctx context.Context, caller identity.Identity, inst InstanceView, key string) error
