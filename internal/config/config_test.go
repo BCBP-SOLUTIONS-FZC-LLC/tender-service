@@ -40,6 +40,7 @@ func apiEnv() map[string]string {
 		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
 		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
 		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
+		"RENDERER_BASE_URL":              "http://tender-renderer:3000",
 		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
 	}
 	for name, classes := range peerTimeouts {
@@ -228,7 +229,7 @@ func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
 		"PG_STATEMENT_TIMEOUT": "0s", "RECONCILER_STATEMENT_TIMEOUT": "0s", "PG_LOCK_TIMEOUT": "0s",
 		"CACHE_TIMEOUT": "0s", "INBOX_VISIBILITY_TIMEOUT": "0s", "OUTBOX_POLL_INTERVAL": "0s",
 		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
-		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s",
+		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s", "RENDER_CONVERSION_TIMEOUT": "0s",
 		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
 		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
 		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
@@ -386,6 +387,21 @@ func TestConverterBaseURLIsRequiredByTheReconcilerFromPhase2(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "http://tender-converter:3000", cfg.Rules.ConverterBaseURL)
+}
+
+func TestRendererBaseURLIsRequiredByTheProgramsThatRender(t *testing.T) {
+	for _, w := range []Workload{API, Reconciler} {
+		env := apiEnv()
+		delete(env, "RENDERER_BASE_URL")
+		_, err := Load(w, MapSource(env))
+		require.ErrorContains(t, err, "RENDERER_BASE_URL")
+	}
+
+	cfg, err := Load(API, MapSource(apiEnv()))
+
+	require.NoError(t, err)
+	assert.Equal(t, "http://tender-renderer:3000", cfg.Rules.RendererBaseURL)
+	assert.Equal(t, 6*time.Second, cfg.Rules.RenderConversionTimeout)
 }
 
 func TestReconcilerWarnsWithoutPushgateway(t *testing.T) {

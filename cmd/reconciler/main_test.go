@@ -42,7 +42,7 @@ func envWith(extra map[string]string) config.Source {
 		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "x",
-		"CONVERTER_BASE_URL":           "http://x",
+		"CONVERTER_BASE_URL":           "http://x", "RENDERER_BASE_URL": "http://x",
 	}
 	for k, v := range extra {
 		m[k] = v

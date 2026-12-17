@@ -11,6 +11,7 @@ The Tender Service is one Go module with four binaries and six modules. Its desi
 | CronJobs | One CronJob per job of LLD §15.2 | `cmd/reconciler --job <name>` | `tender-service`, or `tender-departure` for `departure` and `destruction_reconciler` | The role LLD §15.2 names for the job | Nothing |
 | Migration | Helm pre-install and pre-upgrade hook Job | `cmd/migrate` | `tender-service` | Migration role | Nothing |
 | Converter | Deployment and Service `tender-converter`, rendered when the `packaging` CronJob is enabled | Gotenberg image, not a binary of this module | None; no service account token | None | PDF and PDF/A conversion for the `packaging` job on the converter port. A NetworkPolicy admits that job's pods only and allows no egress |
+| Renderer | Deployment and Service `tender-renderer` | The same Gotenberg image | None; no service account token | None | PDF of a Deliverable filled into the company's Word template, for the API and the `authoring_runs` job. A NetworkPolicy admits their pods only and allows no egress |
 
 - Neither the API nor the worker holds a purge or migration credential.
 - Each workload refuses to start when a pool's connected role differs from the role that pool expects (LLD §17.2 rule 3).

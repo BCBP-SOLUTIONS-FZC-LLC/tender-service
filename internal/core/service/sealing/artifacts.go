@@ -30,6 +30,8 @@ type Artifacts struct {
 	evidence port.EvidenceLog
 	now      func() time.Time
 	newID    func() uuid.UUID
+	// templates are the company's Word templates; nil renders every Deliverable with the plain one.
+	templates *TemplateDeps
 }
 
 var _ portauth.Artifacts = (*Artifacts)(nil)
@@ -39,20 +41,18 @@ func NewArtifacts(store portseal.ArtifactStore, objects port.ObjectStore, crypto
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
-// Render renders the Sections in position order with the built-in plain template and stores the PDF encrypted under
-// the tenant's key. A native-file Deliverable's artifact is its file version, with no new bytes (§7.4.10 steps 4 to 6).
-func (a *Artifacts) Render(ctx context.Context, tenantID, _ uuid.UUID, src portauth.RenderSource) (portauth.Rendered, error) {
+// Render renders the Sections in position order with the company's template or the built-in plain one and stores the PDF
+// encrypted under the tenant's key. A native-file Deliverable's artifact is its file version, with no new bytes
+// (§7.4.10 steps 4 to 6).
+func (a *Artifacts) Render(ctx context.Context, tenantID, deliverableID uuid.UUID, src portauth.RenderSource) (portauth.Rendered, error) {
 	id := a.newID()
 	if src.File != nil {
 		return portauth.Rendered{ID: id, ObjectKey: src.File.ObjectKey, Hash: src.File.ContentHash, Template: sealing.TemplateNativeFile,
 			Versions: []uuid.UUID{src.File.ID}}, nil
 	}
-	pdf, err := Plain(src)
-	if _, coded := errcode.As(err); coded {
-		return portauth.Rendered{}, err
-	}
+	pdf, template, err := a.layout(ctx, tenantID, deliverableID, src)
 	if err != nil {
-		return portauth.Rendered{}, errcode.Wrap(errcode.RenderUnavailable, "", err)
+		return portauth.Rendered{}, err
 	}
 	ciphertext, err := a.crypto.Encrypt(ctx, tenantID, tableArtifact, id, pdf)
 	if err != nil {
@@ -70,14 +70,14 @@ func (a *Artifacts) Render(ctx context.Context, tenantID, _ uuid.UUID, src porta
 		return portauth.Rendered{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
 	}
 	sum := sha256.Sum256(pdf)
-	return portauth.Rendered{ID: id, ObjectKey: key, Hash: hex.EncodeToString(sum[:]), Template: sealing.TemplatePlain, Versions: src.Versions}, nil
+	return portauth.Rendered{ID: id, ObjectKey: key, Hash: hex.EncodeToString(sum[:]), Template: template, Versions: src.Versions}, nil
 }
 
 // Plain renders the built-in plain template: the Deliverable's title, then each Section's title and text. Text with a
 // character the template's font cannot show is refused with ARTIFACT_CHARACTER_UNSUPPORTED naming the first one
 // (§7.4.10 step 5).
 func Plain(src portauth.RenderSource) ([]byte, error) {
-	if err := checkPlainCharacters(src); err != nil {
+	if err := checkCharacters(src, pdftext.Unsupported, "the plain template's font cannot show"); err != nil {
 		return nil, err
 	}
 	doc := pdftext.New()
@@ -90,10 +90,10 @@ func Plain(src portauth.RenderSource) ([]byte, error) {
 	return doc.Bytes()
 }
 
-func checkPlainCharacters(src portauth.RenderSource) error {
+func checkCharacters(src portauth.RenderSource, unsupported func(string) (rune, bool), why string) error {
 	check := func(where, text string) error {
-		if r, found := pdftext.Unsupported(text); found {
-			return errcode.New(errcode.ArtifactCharacterUnsupported, fmt.Sprintf("%s holds the character U+%04X, which the plain template's font cannot show.", where, r))
+		if r, found := unsupported(text); found {
+			return errcode.New(errcode.ArtifactCharacterUnsupported, fmt.Sprintf("%s holds the character U+%04X, which %s.", where, r, why))
 		}
 		return nil
 	}

@@ -106,7 +106,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-reporting` | Tender Reporting Service, departure delete |
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
-| `converter` | File converter of Client Packaging |
+| `converter` | File converter of Client Packaging and renderer of the artifacts |
 | `openbao` | Transit engine, erasure keys only (sealing keys are counted by platform-sealing) |
 | `s3` | Object storage |
 | `valkey` | Cache |

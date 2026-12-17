@@ -146,6 +146,12 @@ spec:
   egress:
     {{- include "tender.np.commonEgress" (dict "root" . "cache" true) | nindent 4 }}
     {{- include "tender.np.peerEgress" (dict "root" . "workload" "api" "isJob" false "timestamp" true) | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tender-renderer
+      ports:
+        - { port: {{ .Values.renderer.port }}, protocol: TCP }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -198,6 +204,14 @@ spec:
               app.kubernetes.io/name: tender-converter
       ports:
         - { port: {{ $.Values.converter.port }}, protocol: TCP }
+    {{- end }}
+    {{- if eq $name "authoring_runs" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tender-renderer
+      ports:
+        - { port: {{ $.Values.renderer.port }}, protocol: TCP }
     {{- end }}
 {{- end }}
 {{- end }}

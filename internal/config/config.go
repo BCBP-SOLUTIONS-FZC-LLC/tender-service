@@ -175,6 +175,9 @@ type Rules struct {
 	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it, so the reconciler
 	// requires it once phase 2 is deployed.
 	ConverterBaseURL string
+	// RendererBaseURL is the converter pod of the branded artifacts (§7.4.10), apart from the one that opens uploaded files.
+	RendererBaseURL         string
+	RenderConversionTimeout time.Duration
 }
 
 type Limit struct {
@@ -355,7 +358,7 @@ var peerTimeouts = map[string]map[string]time.Duration{
 	"ENTITLEMENTS":        {"": 3 * time.Second},
 	"LLM_GENERATION":      {"START": 5 * time.Second, "READ": 2 * time.Second, "STREAM_FIRST_FRAME": 5 * time.Second, "STREAM_FRAME_GAP": 60 * time.Second},
 	"INGESTION":           {"": 5 * time.Second},
-	"DOMAIN_PROFILE":      {"READ": 500 * time.Millisecond, "DELETE": 10 * time.Second},
+	"DOMAIN_PROFILE":      {"READ": 500 * time.Millisecond, "TEMPLATE": 2 * time.Second, "DELETE": 10 * time.Second},
 	"COMPANY_RECORDS":     {"WRITE": time.Second, "READ": 5 * time.Second, "DELETE": 10 * time.Second},
 	"TENDER_REPORTING":    {"": 10 * time.Second},
 	"AUDIT_LOG":           {"": 5 * time.Second},
@@ -476,6 +479,8 @@ func loadRules(r *reader, w Workload) Rules {
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.limit("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
+		RendererBaseURL:           r.required("RENDERER_BASE_URL", w == API || w == Reconciler),
+		RenderConversionTimeout:   r.limit("RENDER_CONVERSION_TIMEOUT", 6*time.Second),
 	}
 	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)
 	return rules

@@ -1045,7 +1045,8 @@ components:
             row never changes again.'
         rendering_template:
           type: string
-          description: Identity and version of the rendering template the Artifact was rendered with.
+          description: 'Identity and version of the rendering template the Artifact was rendered with: `<template_id>@<version>`
+            of the company''s template, `builtin:plain`, or `native_file` for an uploaded file.'
         rendered_hash:
           type: string
           pattern: ^[0-9a-f]{64}$
@@ -15407,7 +15408,9 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
+        - RENDERING_TEMPLATE_INVALID
         '503':
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -15861,10 +15864,12 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
+        - RENDERING_TEMPLATE_INVALID
         - RETURN_COMMENT_REQUIRED
         - TIER_NOT_DECLARED
         - TIER_THREE_APPROVE_NOT_ALLOWED
         '503':
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -18369,9 +18374,11 @@ paths:
       - Artifacts
       summary: Artifact render
       description: Render the Deliverable's live artifact again. The first render runs when the Deliverable
-        reaches the approver tier. This route repeats it after a failed render or after a void. Text with
-        a character that the built-in plain template's font cannot show, an emoji for one, answers 422 ARTIFACT_CHARACTER_UNSUPPORTED
-        naming the Section and the first such character as a code point, and stores nothing.
+        reaches the approver tier. This route repeats it after a failed render or after a void. The
+        document takes the company's Word template when its Domain Profile names one for the Deliverable,
+        else the built-in plain template. A template that cannot be used answers 422 RENDERING_TEMPLATE_INVALID
+        naming the reason. Text with a character the template cannot show answers 422 ARTIFACT_CHARACTER_UNSUPPORTED
+        naming the Section and the first such character as a code point. Each refusal stores nothing.
       operationId: renderArtifact
       x-error-codes:
         '400':
@@ -18394,8 +18401,10 @@ paths:
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
         - IDEMPOTENCY_KEY_REUSED
+        - RENDERING_TEMPLATE_INVALID
         '503':
         - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:

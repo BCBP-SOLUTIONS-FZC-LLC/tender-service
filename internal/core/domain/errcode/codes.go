@@ -177,6 +177,7 @@ var (
 	RateLimited                      = register("RATE_LIMITED", 429, true)
 	ReasonCategoryInvalid            = register("REASON_CATEGORY_INVALID", 422, false)
 	ReissuedTenderNotFound           = register("REISSUED_TENDER_NOT_FOUND", 422, false)
+	RenderingTemplateInvalid         = register("RENDERING_TEMPLATE_INVALID", 422, false)
 	RenderUnavailable                = register("RENDER_UNAVAILABLE", 503, true)
 	ReopenNotPossible                = register("REOPEN_NOT_POSSIBLE", 409, false)
 	ReplacedDocumentNotFound         = register("REPLACED_DOCUMENT_NOT_FOUND", 422, false)

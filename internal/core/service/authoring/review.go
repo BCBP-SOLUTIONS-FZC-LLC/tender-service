@@ -297,7 +297,7 @@ func (a *Authoring) renderRows(ctx context.Context, tenantID uuid.UUID, d author
 }
 
 func (a *Authoring) renderSourceOf(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, rows renderRows) (portauth.RenderSource, error) {
-	src := portauth.RenderSource{Title: d.Title}
+	src := portauth.RenderSource{Title: d.Title, TenderID: d.TenderID, DeliverableKey: d.Key, ProfileVersion: d.ProfileVersion}
 	for _, s := range rows.sections {
 		if s.CurrentContentVersionID == nil || s.State == authoring.SectionAbandoned {
 			continue
