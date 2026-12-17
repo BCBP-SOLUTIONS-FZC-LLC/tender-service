@@ -388,6 +388,44 @@ func TestExchangeRatesReplacement(t *testing.T) {
 	assert.ElementsMatch(t, []any{"base_currency", "exchange_rates", "won_review_days", "base_currency", "exchange_rates"}, changed)
 }
 
+func TestExchangeRatesStayInTheirTenant(t *testing.T) {
+	a, b := newSettingsEnv(t), newSettingsEnv(t)
+	ratesOf := func(rate string) []commercial.ExchangeRate {
+		return []commercial.ExchangeRate{{Currency: "USD", Rate: rate, AsOf: "2026-12-01", Source: "Finance"}}
+	}
+	for _, e := range []*settingsEnv{a, b} {
+		_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+		require.NoError(t, err)
+	}
+	_, err := a.svc.PutRates(a.ctx, a.tenantAdmin, 2, ratesOf("3.6725"))
+	require.NoError(t, err)
+
+	other, err := b.svc.Rates(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, other.ExchangeRates, "another tenant's rates are not read")
+	_, err = b.svc.PutRates(b.ctx, b.tenantAdmin, 2, ratesOf("3.7000"))
+	require.NoError(t, err)
+	own, err := a.svc.Rates(a.ctx, a.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, ratesOf("3.6725"), own.ExchangeRates, "another tenant's write changes nothing here")
+}
+
+func TestExchangeRatesReplacementAnswersStoredRatesThatDoNotDecode(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`UPDATE tenant_settings SET exchange_rates = '{"USD": 3}' WHERE tenant_id = $1 RETURNING record_version`, e.tenant).Scan(&version))
+
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, version, nil)
+
+	var decode *json.UnmarshalTypeError
+	require.ErrorAs(t, err, &decode)
+	_, coded := errcode.As(err)
+	assert.False(t, coded, "the caller reads a plain internal error")
+}
+
 func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
 	e := newSettingsEnv(t)
 	_, err := e.svc.Get(e.ctx, e.tenantAdmin)

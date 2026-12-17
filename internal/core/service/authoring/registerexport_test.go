@@ -282,6 +282,10 @@ func TestExportRegisterRefusals(t *testing.T) {
 		{"a Package of another Tender", RegisterExport{PackageID: &pkg}, func(e *exportEnv) {
 			e.store.EXPECT().PackageOfTender(gomock.Any(), gomock.Any(), gomock.Any(), pkg).Return(false, nil)
 		}, "VALIDATION_FAILED", nil},
+		{"a vendor that does not exist", RegisterExport{PackageID: &pkg, VendorID: &vendor}, func(e *exportEnv) {
+			e.store.EXPECT().PackageOfTender(gomock.Any(), gomock.Any(), gomock.Any(), pkg).Return(true, nil)
+			e.store.EXPECT().VendorExists(gomock.Any(), e.caller.TenantID, vendor).Return(false, nil)
+		}, "VENDOR_NOT_FOUND", nil},
 		{"no department names", RegisterExport{}, func(e *exportEnv) {
 			e.holds(e.item(1, 1, "q", nil))
 			e.depts.EXPECT().Names(gomock.Any(), gomock.Any()).Return(nil)

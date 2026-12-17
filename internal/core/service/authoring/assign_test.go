@@ -267,6 +267,50 @@ func TestAssignOnARestrictedTenderNeedsAGrantOfTheOwner(t *testing.T) {
 	})
 }
 
+func TestAssignAnswersTheRefusalOfTheTenderAndAMissingDeliverable(t *testing.T) {
+	for _, code := range []errcode.Code{errcode.TenderNotFound, errcode.GrantLevelInsufficient} {
+		t.Run("a caller refused with "+code.Name(), func(t *testing.T) {
+			e := newAssignEnv(t)
+			e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(code, ""))
+
+			_, err := e.assign(e.edit())
+
+			assert.Equal(t, code, codeOf(t, err))
+		})
+	}
+	t.Run("a Deliverable that is not on the Tender", func(t *testing.T) {
+		e := newAssignEnv(t)
+		e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelEdit, true).Return(e.tender, nil)
+		e.reads.EXPECT().Deliverable(gomock.Any(), e.tender.TenantID, e.tender.ID, e.deliverable.ID).Return(authoring.Deliverable{}, authoring.ErrNotFound)
+
+		_, err := e.assign(e.edit())
+
+		assert.Equal(t, errcode.DeliverableNotFound, codeOf(t, err))
+	})
+}
+
+func TestAssignTakesATenderOnHoldAndAnApprovedDeliverable(t *testing.T) {
+	cases := map[string]func(e *assignEnv){
+		"a Tender on hold":        func(e *assignEnv) { e.tender.State = lifecycle.StateOnHold },
+		"an approved Deliverable": func(e *assignEnv) { e.deliverable.State = authoring.DeliverableApproved },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAssignEnv(t)
+			change(e)
+			e.loads()
+			e.works(true)
+			e.locks(e.deliverable)
+			e.writes(&evidence.Draft{}, &port.Event{})
+
+			d, err := e.assign(e.edit())
+
+			require.NoError(t, err)
+			assert.Equal(t, &e.owner, d.OwnerUserID)
+		})
+	}
+}
+
 func TestAssignRefusesAClosedTenderAnAbandonedDeliverableAndAStaleVersion(t *testing.T) {
 	closed := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
