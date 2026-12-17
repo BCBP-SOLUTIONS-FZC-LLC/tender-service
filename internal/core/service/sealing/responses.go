@@ -32,6 +32,8 @@ const (
 	resultResponse = "counterparty_response"
 	// opResponseReceive is the terminal-failure operation of a failed outside answer (§7.4.18 step 14).
 	opResponseReceive = "response_receive_completion"
+	// codeWaitNotFound is the engine's answer to a node that holds no wait (§16.2.1).
+	codeWaitNotFound = "WAIT_NOT_FOUND"
 )
 
 type ResponseDeps struct {
@@ -522,6 +524,41 @@ func (s *Responses) post(ctx context.Context, id identity.Identity, rec sealing.
 		return sealing.CompletionCompleted, nil
 	}
 	return sealing.CompletionNone, nil
+}
+
+// ReplayAnswer posts the outside answer of a response again for a Tender Admin's replay of its terminal failure, to the
+// node the profile maps, with the key of the first post (§7.1.30 step 4, §7.4.18 steps 12 to 14). It runs before the
+// replay's transaction, because it calls the engine. An answer that is no longer failed is left alone. A post that
+// reaches the node, or finds no wait, settles the answer. `WAIT_NOT_FOUND` settles it as none and writes no record,
+// because no later replay can reach a wait the engine no longer holds. Any other failure, `NOT_WAITING` included, writes
+// a new terminal-failure record that can be replayed again (§7.1.30 step 6).
+func (s *Responses) ReplayAnswer(ctx context.Context, tenantID, responseID uuid.UUID) error {
+	var rec sealing.Response
+	err := s.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var e error
+		rec, e = s.d.Store.Response(ctx, tenantID, responseID)
+		return e
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil
+	}
+	if err != nil || rec.WorkflowCompletion == nil || *rec.WorkflowCompletion != sealing.CompletionFailed {
+		return err
+	}
+	who := identity.Identity{TenantID: tenantID, UserID: rec.RecordedBy, RequestID: opResponseReceive}
+	completion, fail := s.post(ctx, who, rec)
+	if fail != nil && fail.ErrorCode == codeWaitNotFound {
+		completion, fail = sealing.CompletionNone, nil
+	}
+	return s.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		if fail != nil {
+			fail.ID, fail.TenantID, fail.TenderID, fail.SubjectID = uuid.Nil, rec.TenantID, &rec.TenderID, &rec.ID
+			fail.Operation, fail.Attempts, fail.At = opResponseReceive, 1, s.now()
+			return s.d.Failures.Record(ctx, *fail)
+		}
+		_, err := s.d.Store.SettleFailedCompletion(ctx, tenantID, rec.ID, completion)
+		return err
+	})
 }
 
 // CorrectInput is a correction request (§5.2.4.4.4). SameKind and SameFavourable, when sent, must equal those of the

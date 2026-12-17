@@ -191,6 +191,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger, Metrics: m,
 	})
+	lifecycle.Failures.WithResponseAnswers(responses)
 	risk := svcseal.NewRisk(svcseal.RiskDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,

@@ -117,6 +117,21 @@ func (mr *MockResponseStoreMockRecorder) SetWorkflowCompletion(ctx, tenantID, id
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetWorkflowCompletion", reflect.TypeOf((*MockResponseStore)(nil).SetWorkflowCompletion), ctx, tenantID, id, completion)
 }
 
+// SettleFailedCompletion mocks base method.
+func (m *MockResponseStore) SettleFailedCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SettleFailedCompletion", ctx, tenantID, id, completion)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SettleFailedCompletion indicates an expected call of SettleFailedCompletion.
+func (mr *MockResponseStoreMockRecorder) SettleFailedCompletion(ctx, tenantID, id, completion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SettleFailedCompletion", reflect.TypeOf((*MockResponseStore)(nil).SettleFailedCompletion), ctx, tenantID, id, completion)
+}
+
 // MockConditionRecorder is a mock of ConditionRecorder interface.
 type MockConditionRecorder struct {
 	ctrl     *gomock.Controller

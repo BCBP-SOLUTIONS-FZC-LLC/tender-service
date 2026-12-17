@@ -98,6 +98,17 @@ func (s *Store) SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUI
 	return n == 1, err
 }
 
+func (s *Store) SettleFailedCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error) {
+	var n int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		n, err = q.SettleFailedResponseWorkflowCompletion(ctx, sqlcgen.SettleFailedResponseWorkflowCompletionParams{TenantID: tenantID, ID: id,
+			WorkflowCompletion: pgtype.Text{String: completion, Valid: true}})
+		return err
+	})
+	return n == 1, err
+}
+
 func (s *Store) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error) {
 	var recorded bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

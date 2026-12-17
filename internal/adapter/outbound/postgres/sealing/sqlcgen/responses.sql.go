@@ -171,3 +171,23 @@ func (q *Queries) SetResponseWorkflowCompletion(ctx context.Context, arg SetResp
 	}
 	return result.RowsAffected(), nil
 }
+
+const settleFailedResponseWorkflowCompletion = `-- name: SettleFailedResponseWorkflowCompletion :execrows
+UPDATE counterparty_response SET workflow_completion = $1
+WHERE tenant_id = $2 AND id = $3 AND workflow_completion = 'failed'
+`
+
+type SettleFailedResponseWorkflowCompletionParams struct {
+	WorkflowCompletion pgtype.Text `db:"workflow_completion"`
+	TenantID           uuid.UUID   `db:"tenant_id"`
+	ID                 uuid.UUID   `db:"id"`
+}
+
+// A Tender Admin's replay of a failed outside answer settles it once more (§7.4.18 step 14, §7.1.30 step 4).
+func (q *Queries) SettleFailedResponseWorkflowCompletion(ctx context.Context, arg SettleFailedResponseWorkflowCompletionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, settleFailedResponseWorkflowCompletion, arg.WorkflowCompletion, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

@@ -2251,3 +2251,143 @@ func TestRecordConditionalAwardWithoutARegisterFails(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&n))
 	assert.Zero(t, n)
 }
+
+// answerFailed records a favourable award whose outside answer the engine refused with the code, and leaves the open
+// terminal-failure record.
+func answerFailed(t *testing.T, code string) (e *respEnv, response sealing.Response, instance uuid.UUID) {
+	t.Helper()
+	e = newRespEnv(t, "active", "submitted")
+	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
+	e.engine.live[instance] = []string{"AwaitAward"}
+	e.engine.err = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: code}
+	got, _, err := e.record("failed-"+code, respAward(true))
+	require.NoError(t, err)
+	require.Equal(t, "failed", *got.WorkflowCompletion)
+	return e, got.Response, instance
+}
+
+func openAnswerFailure(t *testing.T, response uuid.UUID) (id uuid.UUID, code string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, error_code FROM terminal_failure
+		WHERE subject_id = $1 AND operation = 'response_receive_completion' AND resolved_at IS NULL`, response).Scan(&id, &code))
+	return id, code
+}
+
+func answerFailures(t *testing.T, response uuid.UUID) (open, all int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE resolved_at IS NULL), count(*) FROM terminal_failure
+		WHERE subject_id = $1 AND operation = 'response_receive_completion'`, response).Scan(&open, &all))
+	return open, all
+}
+
+func completionOf(t *testing.T, response uuid.UUID) string {
+	t.Helper()
+	var c string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_completion FROM counterparty_response WHERE id = $1`, response).Scan(&c))
+	return c
+}
+
+func replayAnswer(t *testing.T, e *respEnv, failure uuid.UUID, key string) error {
+	t.Helper()
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	svc.WithResponseAnswers(e.svc)
+	_, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, failure, nil)
+	return err
+}
+
+func TestReplayOfAFailedOutsideAnswerPostsItAgainWithTheSameKey(t *testing.T) {
+	e, response, instance := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+	e.engine.err = nil
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-up"))
+
+	assert.Equal(t, "completed", completionOf(t, response.ID), "the replay settles the answer (§7.4.18 step 13)")
+	require.Len(t, e.engine.calls, 2)
+	assert.Equal(t, e.engine.calls[0].key, e.engine.calls[1].key, "the same idempotency key")
+	assert.Equal(t, "response-answer-"+response.ID.String(), e.engine.calls[1].key)
+	assert.Equal(t, instance, e.engine.calls[1].instance)
+	assert.Equal(t, "AwaitAward", e.engine.calls[1].node)
+	assert.Equal(t, e.id.UserID, e.engine.calls[1].caller, "with the recorder's identity")
+	open, all := answerFailures(t, response.ID)
+	assert.Zero(t, open, "the record is resolved")
+	assert.Equal(t, 1, all, "and a post that reaches the node writes no new record")
+}
+
+func TestReplayOfAFailedOutsideAnswerThatFailsAgainWritesANewRecordNotWaitingCanRetry(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-still-down"))
+
+	assert.Equal(t, "failed", completionOf(t, response.ID))
+	open, all := answerFailures(t, response.ID)
+	assert.Equal(t, 1, open, "a replay that fails again leaves a new open record (§7.1.30 step 6)")
+	assert.Equal(t, 2, all)
+	next, code := openAnswerFailure(t, response.ID)
+	assert.Equal(t, "NOT_WAITING", code)
+	assert.NotEqual(t, failure, next)
+
+	e.engine.err = nil
+	require.NoError(t, replayAnswer(t, e, next, "replay-up"))
+	assert.Equal(t, "completed", completionOf(t, response.ID), "the new record replays the same way")
+	open, _ = answerFailures(t, response.ID)
+	assert.Zero(t, open)
+}
+
+func TestReplayOfAFailedOutsideAnswerEndsForGoodWhereTheEngineHoldsNoWait(t *testing.T) {
+	e, response, _ := answerFailed(t, "WAIT_NOT_FOUND")
+	failure, _ := openAnswerFailure(t, response.ID)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-no-wait"))
+
+	assert.Equal(t, "none", completionOf(t, response.ID), "no later replay can reach a wait the engine does not hold")
+	open, all := answerFailures(t, response.ID)
+	assert.Zero(t, open)
+	assert.Equal(t, 1, all, "and no new record is written")
+}
+
+func TestReplayOfAFailedOutsideAnswerFindsNoWaitLeft(t *testing.T) {
+	e, response, instance := answerFailed(t, "NOT_WAITING")
+	failure, _ := openAnswerFailure(t, response.ID)
+	e.engine.err, e.engine.live[instance] = nil, nil
+	calls := len(e.engine.calls)
+
+	require.NoError(t, replayAnswer(t, e, failure, "replay-gone"))
+
+	assert.Equal(t, "none", completionOf(t, response.ID), "no node of a live instance waits for it now (§7.4.18 step 13)")
+	assert.Len(t, e.engine.calls, calls, "nothing is posted")
+}
+
+func TestReplayOfAnOutsideAnswerAlreadySettledPostsNothing(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	first, _ := openAnswerFailure(t, response.ID)
+	e.engine.err = nil
+	require.NoError(t, replayAnswer(t, e, first, "replay-first"))
+	again := insertFailure(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)), pglc.NewStore(tenantPool(t, postgres.RoleApp)), e.id.TenantID, &e.tender,
+		&response.ID, lifecycle.OpResponseReceive)
+	calls := len(e.engine.calls)
+
+	require.NoError(t, replayAnswer(t, e, again, "replay-second"))
+
+	assert.Len(t, e.engine.calls, calls, "an answer that is no longer failed is not posted again")
+	assert.Equal(t, "completed", completionOf(t, response.ID))
+}
+
+func TestWorkflowCompletionChangesFromNullOnceAndFromFailedToSettledOnce(t *testing.T) {
+	e, response, _ := answerFailed(t, "NOT_WAITING")
+	set := func(id uuid.UUID, to string) error {
+		_, err := admin(t).Exec(context.Background(), `UPDATE counterparty_response SET workflow_completion = $2 WHERE id = $1`, id, to)
+		return err
+	}
+	require.ErrorContains(t, set(response.ID, "failed"), "immutable table", "a failed answer stays failed in an update that changes nothing")
+	require.NoError(t, set(response.ID, "none"), "a failed answer is settled by a replay")
+	require.ErrorContains(t, set(response.ID, "completed"), "immutable table", "a settled answer never changes again")
+	require.ErrorContains(t, set(response.ID, "failed"), "immutable table")
+
+	other, _, err := e.record("other", svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE counterparty_response SET workflow_completion = NULL WHERE id = $1`, other.ID)
+	require.ErrorContains(t, err, "immutable table", "a recorded answer is never cleared")
+}

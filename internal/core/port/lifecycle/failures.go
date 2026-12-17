@@ -47,6 +47,13 @@ type DecisionStepReplay interface {
 	ReplayStep(ctx context.Context, tenantID, decisionID uuid.UUID) error
 }
 
+// ResponseAnswerReplay makes the one attempt at the outside answer of a counterparty response that a Tender Admin's
+// replay of its terminal failure asks for (§7.4.18 step 14, §7.1.30 step 4). It runs before the replay's transaction,
+// because it calls the engine.
+type ResponseAnswerReplay interface {
+	ReplayAnswer(ctx context.Context, tenantID, responseID uuid.UUID) error
+}
+
 // PackageStates tells a replayed service Stage start whether its Package can still take a Stage: one abandoned or
 // selected since the failure cannot (§7.1.30 step 4). It runs in the replay's transaction, with the Tender locked.
 type PackageStates interface {
