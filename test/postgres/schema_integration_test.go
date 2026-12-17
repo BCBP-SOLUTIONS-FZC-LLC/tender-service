@@ -591,18 +591,133 @@ func TestDecisionApprovalMoveTable(t *testing.T) {
 	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
 	approver := uuid.New()
 	walkMachine(t, []moveStep{
-		{name: "insert the decision", sql: `INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id, taken_at,
-			auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, sealed_at, protected)
-			VALUES ($1, $2, $3, 'reject', 'reject', 'sealed', $4, now(), now(), '{}', 'h', 'c', '\x01', 1, now(), 'p')`, args: []any{decision, tenant, tender, approver}},
+		{name: "insert the decision with its open slot", sql: `WITH d AS (INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id, taken_at,
+			auth_time, inputs, rationale_hash, protected)
+			VALUES ($1, $2, $3, 'reject', 'reject', 'awaiting_approval', $4, now(), now(), '{}', 'h', 'p') RETURNING id)
+			INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role) SELECT $5, $2, id, 'tender_admin' FROM d`,
+			args: []any{decision, tenant, tender, approver, slot}},
 		{name: "insert a filled slot", sql: `INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role, approved_by_subject_id, approved_at, auth_time)
 			VALUES ($1, $2, $3, 'tender_admin', $4, now(), now())`, args: []any{uuid.New(), tenant, decision, approver}, refusedBy: "decision_approval"},
-		{name: "insert an open slot", sql: `INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role) VALUES ($1, $2, $3, 'tender_admin')`,
-			args: []any{slot, tenant, decision}},
 		{name: "open to filled", sql: `UPDATE decision_approval SET approved_by_subject_id = $2, approved_at = now(), auth_time = now() WHERE id = $1`, args: []any{slot, approver}},
 		{name: "filled to open", sql: `UPDATE decision_approval SET approved_by_subject_id = NULL, approved_at = NULL, auth_time = NULL WHERE id = $1`,
 			args: []any{slot}, refusedBy: "decision_approval"},
 	})
 	assert.Equal(t, approver.String(), schemaScalar(t, `SELECT approved_by_subject_id::text FROM decision_approval WHERE id = $1`, slot), "the refused move left the slot filled")
+}
+
+// approvalFixture is a Tender with one decision in the state, holding one open slot, and the slot's id.
+func approvalFixture(t *testing.T, state string) (tenant, tender, decision, slot uuid.UUID) {
+	t.Helper()
+	tenant, tender, decision, slot = uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	extra := ""
+	switch state {
+	case "sealed":
+		extra = `, canonical_hash = 'c', seal = '\x01', seal_key_version = 1, sealed_at = now()`
+	case "cancelled":
+		extra = `, cancelled_at = now(), cancel_reason = 'tender_closed'`
+	}
+	// A decision awaits approval only with a slot at commit, so the decision and its slot go in together, then it moves on.
+	_, err := admin(t).Exec(context.Background(), `WITH d AS (INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id, taken_at,
+		auth_time, inputs, rationale_hash, protected)
+		VALUES ($1, $2, $3, 'reject', 'reject', 'awaiting_approval', $4, now(), now(), '{}', 'h', 'p') RETURNING id)
+		INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role) SELECT $5, $2, id, 'tender_admin' FROM d`,
+		decision, tenant, tender, uuid.New(), slot)
+	require.NoError(t, err)
+	if extra != "" {
+		_, err = admin(t).Exec(context.Background(), `UPDATE decision_record SET state = $2::decision_state`+extra+` WHERE id = $1`, decision, state)
+		require.NoError(t, err)
+	}
+	return tenant, tender, decision, slot
+}
+
+func fillSlot(t *testing.T, slot uuid.UUID) error {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE decision_approval SET approved_by_subject_id = $2, approved_at = now(), auth_time = now() WHERE id = $1`, slot, uuid.New())
+	return err
+}
+
+func TestDecisionApprovalSlotFreezesOnceFilled(t *testing.T) {
+	_, _, _, slot := approvalFixture(t, "awaiting_approval")
+	require.NoError(t, fillSlot(t, slot), "an open slot of a decision awaiting approval fills")
+	before := schemaScalar(t, `SELECT to_jsonb(a)::text FROM decision_approval a WHERE id = $1`, slot)
+
+	changes := map[string]string{
+		"the approver":      `approved_by_subject_id = gen_random_uuid()`,
+		"the approval time": `approved_at = approved_at + interval '1 minute'`,
+		"the auth time":     `auth_time = auth_time + interval '1 minute'`,
+		"the warnings":      `warnings = ARRAY['approver_is_decider']`,
+		"the role":          `approver_role = 'tender_member'`,
+		"the decision":      `decision_id = gen_random_uuid()`,
+		"the tenant":        `tenant_id = gen_random_uuid()`,
+		"the slot id":       `id = gen_random_uuid()`,
+	}
+	for name, set := range changes {
+		t.Run("a change of "+name+" is refused", func(t *testing.T) {
+			_, err := admin(t).Exec(context.Background(), `UPDATE decision_approval SET `+set+` WHERE id = $1`, slot)
+			require.ErrorContains(t, err, "filled approval slot", "the trigger refuses it")
+		})
+	}
+	t.Run("a delete is refused", func(t *testing.T) {
+		_, err := admin(t).Exec(context.Background(), `DELETE FROM decision_approval WHERE id = $1`, slot)
+		require.ErrorContains(t, err, "filled approval slot")
+	})
+	t.Run("an update that changes nothing is allowed", func(t *testing.T) {
+		_, err := admin(t).Exec(context.Background(), `UPDATE decision_approval SET warnings = warnings WHERE id = $1`, slot)
+		require.NoError(t, err)
+	})
+	assert.Equal(t, before, schemaScalar(t, `SELECT to_jsonb(a)::text FROM decision_approval a WHERE id = $1`, slot), "the slot is as it was filled")
+}
+
+func TestDecisionApprovalSlotFillsOnlyWhileTheDecisionAwaitsApproval(t *testing.T) {
+	for _, state := range []string{"sealed", "cancelled"} {
+		t.Run(state, func(t *testing.T) {
+			_, _, _, slot := approvalFixture(t, state)
+			require.ErrorContains(t, fillSlot(t, slot), "not awaiting approval", "a slot of a "+state+" decision stays open (LLD §2.12.6)")
+			assert.Equal(t, "false", schemaScalar(t, `SELECT (approved_at IS NOT NULL)::text FROM decision_approval WHERE id = $1`, slot))
+		})
+	}
+}
+
+func TestDecisionApprovalSlotKeepsItsLegitimatePaths(t *testing.T) {
+	t.Run("a cancelled decision keeps its slots open", func(t *testing.T) {
+		_, _, decision, slot := approvalFixture(t, "awaiting_approval")
+		_, err := admin(t).Exec(context.Background(), `UPDATE decision_record SET state = 'cancelled', cancelled_at = now(), cancel_reason = 'tender_closed' WHERE id = $1`, decision)
+		require.NoError(t, err)
+		assert.Equal(t, "false", schemaScalar(t, `SELECT (approved_at IS NOT NULL)::text FROM decision_approval WHERE id = $1`, slot))
+	})
+	t.Run("the last approval fills the slot and seals the decision in one transaction", func(t *testing.T) {
+		_, _, decision, slot := approvalFixture(t, "awaiting_approval")
+		conn := admin(t)
+		tx, err := conn.Begin(context.Background())
+		require.NoError(t, err)
+		_, err = tx.Exec(context.Background(), `UPDATE decision_approval SET approved_by_subject_id = $2, approved_at = now(), auth_time = now() WHERE id = $1`, slot, uuid.New())
+		require.NoError(t, err)
+		_, err = tx.Exec(context.Background(), `UPDATE decision_record SET state = 'sealed', canonical_hash = 'c', seal = '\x01', seal_key_version = 1, sealed_at = now() WHERE id = $1`, decision)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(context.Background()))
+	})
+	t.Run("the retention purge deletes and changes a filled slot", func(t *testing.T) {
+		tenant, _, _, slot := approvalFixture(t, "awaiting_approval")
+		require.NoError(t, fillSlot(t, slot))
+		purge := tenantPool(t, postgres.RolePurge)
+		require.NoError(t, pgcommon.RunInTx(asTenant(tenant), purge, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE decision_approval SET warnings = ARRAY['approver_is_decider'] WHERE id = $1`, slot); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `DELETE FROM decision_approval WHERE id = $1`, slot)
+			return err
+		}))
+		assert.Equal(t, "0", schemaScalar(t, `SELECT count(*)::text FROM decision_approval WHERE id = $1`, slot))
+	})
+	t.Run("the application role deletes an open slot", func(t *testing.T) {
+		tenant, _, _, slot := approvalFixture(t, "cancelled")
+		app := tenantPool(t, postgres.RoleApp)
+		require.NoError(t, pgcommon.RunInTx(asTenant(tenant), app, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM decision_approval WHERE id = $1`, slot)
+			return err
+		}))
+	})
 }
 
 func TestIdempotencyKeyMoveTable(t *testing.T) {
