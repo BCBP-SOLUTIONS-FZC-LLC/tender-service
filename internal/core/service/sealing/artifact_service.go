@@ -124,7 +124,37 @@ func (s *ArtifactService) List(ctx context.Context, id identity.Identity, tender
 	if more {
 		rows = rows[:limit]
 	}
-	return rows, more, nil
+	return rows, more, s.withReasons(ctx, id.TenantID, rows)
+}
+
+// withReasons sets the two-person rule reason of each artifact approved while the rule was off, read in one batch
+// (§2.10.1).
+func (s *ArtifactService) withReasons(ctx context.Context, tenantID uuid.UUID, rows []sealing.Artifact) error {
+	var waivers []uuid.UUID
+	for _, a := range rows {
+		if w := a.TwoPersonRuleWaiverID; w != nil && !slices.Contains(waivers, *w) {
+			waivers = append(waivers, *w)
+		}
+	}
+	if len(waivers) == 0 {
+		return nil
+	}
+	reasons, err := s.d.Handoff.WaiverReasons(ctx, tenantID, waivers)
+	if err != nil {
+		return err
+	}
+	for i, a := range rows {
+		if a.TwoPersonRuleWaiverID != nil {
+			rows[i].TwoPersonRuleOffReason = reasons[*a.TwoPersonRuleWaiverID]
+		}
+	}
+	return nil
+}
+
+func (s *ArtifactService) withReason(ctx context.Context, tenantID uuid.UUID, a sealing.Artifact) (sealing.Artifact, error) {
+	rows := []sealing.Artifact{a}
+	err := s.withReasons(ctx, tenantID, rows)
+	return rows[0], err
 }
 
 // Get reads one artifact (§5.2.4.2.2).
@@ -132,7 +162,16 @@ func (s *ArtifactService) Get(ctx context.Context, id identity.Identity, tenderI
 	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
 		return sealing.Artifact{}, err
 	}
-	return s.artifact(ctx, id.TenantID, tenderID, artifactID)
+	return s.read(ctx, id.TenantID, tenderID, artifactID)
+}
+
+// read reads an artifact as the routes answer it, with its two-person rule reason.
+func (s *ArtifactService) read(ctx context.Context, tenantID, tenderID, artifactID uuid.UUID) (sealing.Artifact, error) {
+	a, err := s.artifact(ctx, tenantID, tenderID, artifactID)
+	if err != nil {
+		return a, err
+	}
+	return s.withReason(ctx, tenantID, a)
 }
 
 // Content is the bytes of an artifact for the content route.
@@ -250,7 +289,7 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 		if err != nil {
 			return sealing.Artifact{}, false, err
 		}
-		got, err := s.artifact(ctx, id.TenantID, tenderID, res.ID)
+		got, err := s.read(ctx, id.TenantID, tenderID, res.ID)
 		return got, true, err
 	}
 	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, false)

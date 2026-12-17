@@ -407,7 +407,7 @@ func (q *Queries) ExpireSecurity(ctx context.Context, arg ExpireSecurityParams) 
 }
 
 const exportTenderOutcomes = `-- name: ExportTenderOutcomes :many
-SELECT o.id, o.tenant_id, o.tender_id, o.chain_seq, o.client_id, o.sector, o.region, o.final_state, o.submitted_at, o.closed_on, o.reason_category, o.estimated_value, o.awarded_value, o.currency, o.bid_cost_hours, o.bid_cost_amount, o.competitors, o.restricted, o.record_version, o.created_at, o.updated_at, o.bid_cost_currency
+SELECT o.id, o.tenant_id, o.tender_id, o.chain_seq, o.client_id, o.sector, o.region, o.final_state, o.submitted_at, o.closed_on, o.reason_category, o.estimated_value, o.awarded_value, o.currency, o.bid_cost_hours, o.bid_cost_amount, o.competitors, o.restricted, o.record_version, o.created_at, o.updated_at, o.bid_cost_currency, o.bid_cost_by_category, o.withdrawn_by
 FROM tender_outcome o
 WHERE o.tenant_id = $1
   AND ($2::uuid IS NULL OR o.id > $2::uuid)
@@ -454,6 +454,8 @@ func (q *Queries) ExportTenderOutcomes(ctx context.Context, arg ExportTenderOutc
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.BidCostCurrency,
+			&i.BidCostByCategory,
+			&i.WithdrawnBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1123,7 +1125,7 @@ func (q *Queries) GetTenderEstimate(ctx context.Context, arg GetTenderEstimatePa
 
 const getTenderOutcome = `-- name: GetTenderOutcome :one
 
-SELECT id, tenant_id, tender_id, chain_seq, client_id, sector, region, final_state, submitted_at, closed_on, reason_category, estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, competitors, restricted, record_version, created_at, updated_at, bid_cost_currency FROM tender_outcome WHERE tenant_id = $1 AND tender_id = $2
+SELECT id, tenant_id, tender_id, chain_seq, client_id, sector, region, final_state, submitted_at, closed_on, reason_category, estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, competitors, restricted, record_version, created_at, updated_at, bid_cost_currency, bid_cost_by_category, withdrawn_by FROM tender_outcome WHERE tenant_id = $1 AND tender_id = $2
 `
 
 type GetTenderOutcomeParams struct {
@@ -1158,6 +1160,8 @@ func (q *Queries) GetTenderOutcome(ctx context.Context, arg GetTenderOutcomePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BidCostCurrency,
+		&i.BidCostByCategory,
+		&i.WithdrawnBy,
 	)
 	return i, err
 }
@@ -1443,11 +1447,14 @@ func (q *Queries) InsertSubmissionPackage(ctx context.Context, arg InsertSubmiss
 
 const insertTenderOutcome = `-- name: InsertTenderOutcome :one
 INSERT INTO tender_outcome (id, tenant_id, tender_id, client_id, sector, region, final_state, submitted_at, closed_on, reason_category,
-                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq)
+                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq,
+                            withdrawn_by, bid_cost_by_category)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11,
         $12, $13, $14, $15, $16, $17::jsonb,
-        $18, $19)
+        $18, $19, $20,
+        (SELECT COALESCE(jsonb_object_agg(i.category, i.amount::text), '{}') FROM bid_cost_item i
+         WHERE i.tenant_id = $2 AND i.tender_id = $3))
 RETURNING id, record_version, created_at
 `
 
@@ -1471,6 +1478,7 @@ type InsertTenderOutcomeParams struct {
 	Competitors     json.RawMessage    `db:"competitors"`
 	Restricted      bool               `db:"restricted"`
 	ChainSeq        int64              `db:"chain_seq"`
+	WithdrawnBy     pgtype.Text        `db:"withdrawn_by"`
 }
 
 type InsertTenderOutcomeRow struct {
@@ -1479,6 +1487,7 @@ type InsertTenderOutcomeRow struct {
 	CreatedAt     time.Time `db:"created_at"`
 }
 
+// The cost by category is read from the rows the amount is the sum of (§7.6.12 rule 8).
 func (q *Queries) InsertTenderOutcome(ctx context.Context, arg InsertTenderOutcomeParams) (InsertTenderOutcomeRow, error) {
 	row := q.db.QueryRow(ctx, insertTenderOutcome,
 		arg.ID,
@@ -1500,6 +1509,7 @@ func (q *Queries) InsertTenderOutcome(ctx context.Context, arg InsertTenderOutco
 		arg.Competitors,
 		arg.Restricted,
 		arg.ChainSeq,
+		arg.WithdrawnBy,
 	)
 	var i InsertTenderOutcomeRow
 	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
@@ -3285,17 +3295,19 @@ func (q *Queries) UpdateTenderOutcomeAward(ctx context.Context, arg UpdateTender
 
 const updateTenderOutcomeState = `-- name: UpdateTenderOutcomeState :one
 UPDATE tender_outcome
-SET final_state = $1, closed_on = COALESCE($2, closed_on), chain_seq = $3
-WHERE tenant_id = $4 AND tender_id = $5
+SET final_state = $1, closed_on = COALESCE($2, closed_on), withdrawn_by = $3,
+    chain_seq = $4
+WHERE tenant_id = $5 AND tender_id = $6
 RETURNING id, record_version
 `
 
 type UpdateTenderOutcomeStateParams struct {
-	FinalState TenderState `db:"final_state"`
-	ClosedOn   pgtype.Date `db:"closed_on"`
-	ChainSeq   int64       `db:"chain_seq"`
-	TenantID   uuid.UUID   `db:"tenant_id"`
-	TenderID   uuid.UUID   `db:"tender_id"`
+	FinalState  TenderState `db:"final_state"`
+	ClosedOn    pgtype.Date `db:"closed_on"`
+	WithdrawnBy pgtype.Text `db:"withdrawn_by"`
+	ChainSeq    int64       `db:"chain_seq"`
+	TenantID    uuid.UUID   `db:"tenant_id"`
+	TenderID    uuid.UUID   `db:"tender_id"`
 }
 
 type UpdateTenderOutcomeStateRow struct {
@@ -3303,11 +3315,12 @@ type UpdateTenderOutcomeStateRow struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-// Won to contracted, or Won to withdrawn with the date of the withdrawal. The move trigger checks the pair.
+// Won to contracted, or Won to withdrawn with the date and the party of the withdrawal. The move trigger checks the pair.
 func (q *Queries) UpdateTenderOutcomeState(ctx context.Context, arg UpdateTenderOutcomeStateParams) (UpdateTenderOutcomeStateRow, error) {
 	row := q.db.QueryRow(ctx, updateTenderOutcomeState,
 		arg.FinalState,
 		arg.ClosedOn,
+		arg.WithdrawnBy,
 		arg.ChainSeq,
 		arg.TenantID,
 		arg.TenderID,

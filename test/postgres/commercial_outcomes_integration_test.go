@@ -367,6 +367,17 @@ func TestOcDeclineDecisionRecordsTheOutcome(t *testing.T) {
 	ocAssertAnnounced(t, d.tender, row)
 }
 
+func TestOcWithdrawalDecisionNamesTheCompany(t *testing.T) {
+	d, _ := ocDecisions(t, "")
+
+	_, _, err := d.take("oc-withdraw", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"})
+	require.NoError(t, err)
+
+	row := ocMustRead(t, d.tender)
+	assert.Equal(t, "withdrawn", row.FinalState)
+	assert.Equal(t, "company", ocLastEvent(t, d.tender)["withdrawn_by"], "a sealed withdrawal is the company's own (rule 16)")
+}
+
 func TestOcDeclineApprovedByTheLastApproverRecordsTheOutcome(t *testing.T) {
 	d, _ := ocDecisions(t, `{"no_bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	awaiting, _, err := d.take("oc-await", svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid", ReasonCategory: new("no_capacity")})
@@ -530,6 +541,30 @@ func TestOcWithdrawalOfAWonTenderUpdatesTheWonRecord(t *testing.T) {
 	assert.Equal(t, "best_value", *row.Reason, "the award's reason stays")
 	assert.EqualValues(t, won.Version+1, row.Version)
 	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+	assert.Equal(t, "counterparty", ocLastEvent(t, e.tender)["withdrawn_by"])
+}
+
+func ocLastEvent(t *testing.T, tender uuid.UUID) map[string]any {
+	t.Helper()
+	events := ocEvents(t, tender)
+	require.NotEmpty(t, events)
+	return events[len(events)-1]
+}
+
+func TestOcWonRecordKeepsTheBidCostByCategory(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	ocWon(t, e, ocResponses(t, e), "AED")
+
+	want := map[string]any{"staff_time": "4000.25", "consultants": "1000.00", "printing_courier": "0.00", "bonds": "0.00"}
+	ev := ocLastEvent(t, e.tender)
+	assert.Equal(t, want, ev["bid_cost_by_category"], "the amounts the sum is made of (rule 8)")
+	assert.NotContains(t, ev, "withdrawn_by", "nobody withdrew")
+	got := ocAPI(t, e).do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, want, got["bid_cost_by_category"])
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender_outcome SET withdrawn_by = 'company' WHERE tender_id = $1`, e.tender)
+	assert.ErrorContains(t, err, "tender_outcome_withdrawn_by_check", "only a withdrawn record names a party")
 }
 
 func TestOcMissingWonRecordIsInsertedWhenTheTenderIsContracted(t *testing.T) {
@@ -695,6 +730,8 @@ func TestOcOutcomeRoute(t *testing.T) {
 	assert.Equal(t, row.ID.String(), got["id"])
 	assert.Equal(t, e.tender.String(), got["tender_id"])
 	assert.Equal(t, "withdrawn", got["final_state"])
+	assert.Equal(t, "counterparty", got["withdrawn_by"])
+	assert.NotContains(t, got, "bid_cost_by_category", "the Tender held no category amount")
 	assert.Equal(t, row.ClosedOn, got["closed_on"])
 	assert.Equal(t, e.client.String(), got["client_id"])
 	assert.Equal(t, "100000.00", got["estimated_value"])
@@ -775,7 +812,7 @@ func TestOutcomeStoreRefusesAValueThePostgresTypesCannotHold(t *testing.T) {
 	stxAssertNotANumber(t, insert(func(o *commercial.Outcome) { o.BidCostAmount = &bad }))
 
 	badDate := stxNotADate
-	stxAssertNotADate(t, store.UpdateOutcomeState(ctx, tenant, uuid.New(), "lost", &badDate, 1))
+	stxAssertNotADate(t, store.UpdateOutcomeState(ctx, tenant, uuid.New(), "lost", nil, &badDate, 1))
 	stxAssertNotANumber(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{AwardedValue: &bad}, 1))
 	stxAssertNotANumber(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{EstimatedValue: &bad}, 1))
 	stxAssertNotADate(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{ClosedOn: &badDate}, 1))

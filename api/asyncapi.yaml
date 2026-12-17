@@ -4757,6 +4757,20 @@ components:
           type: string
           pattern: ^[A-Z]{3}$
           description: ISO 4217 currency of `bid_cost_amount`.
+        bid_cost_by_category:
+          type: object
+          maxProperties: 27
+          additionalProperties:
+            type: string
+            pattern: ^[0-9]{1,16}(\.[0-9]{1,2})?$
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Omitted when none was set.
+        withdrawn_by:
+          type: string
+          enum:
+          - company
+          - counterparty
+          description: The party that withdrew. Present only when `final_state` is withdrawn.
         competitors:
           type: array
           maxItems: 50

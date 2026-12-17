@@ -48,15 +48,7 @@ func (s *Store) ExportOutcomes(ctx context.Context, tenantID uuid.UUID, after *u
 	}
 	out := make([]commercial.Outcome, len(rows))
 	for i, r := range rows {
-		out[i] = commercial.Outcome{
-			ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, ChainSeq: r.ChainSeq, ClientID: pg.FromUUID(r.ClientID),
-			Sector: pg.FromText(r.Sector), Region: pg.FromText(r.Region), FinalState: string(r.FinalState),
-			SubmittedAt: pg.FromTimestamp(r.SubmittedAt), ClosedOn: *pg.FromDate(r.ClosedOn), ReasonCategory: pg.FromText(r.ReasonCategory),
-			EstimatedValue: pg.FromNumeric(r.EstimatedValue), AwardedValue: pg.FromNumeric(r.AwardedValue), Currency: pg.FromText(r.Currency),
-			BidCostHours: pg.FromNumeric(r.BidCostHours), BidCostAmount: pg.FromNumeric(r.BidCostAmount),
-			BidCostCurrency: pg.FromText(r.BidCostCurrency), Competitors: r.Competitors, Restricted: r.Restricted,
-			RecordVersion: r.RecordVersion, OccurredAt: r.UpdatedAt,
-		}
+		out[i] = outcome(r)
 	}
 	return out, nil
 }

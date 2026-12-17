@@ -20,8 +20,9 @@ type OutcomeStore interface {
 	FirstMainOfferSentAt(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error)
 	// TenderEstimate is the Tender's estimated value and its currency.
 	TenderEstimate(ctx context.Context, tenantID, tenderID uuid.UUID) (value, currency *string, err error)
-	// UpdateOutcomeState moves the record from won to the state, and sets the close date when given.
-	UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, closedOn *string, chainSeq int64) error
+	// UpdateOutcomeState moves the record from won to the state, with the party of a withdrawal, and sets the close date
+	// when given.
+	UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, withdrawnBy, closedOn *string, chainSeq int64) error
 	UpdateOutcomeAward(ctx context.Context, tenantID, tenderID uuid.UUID, a commercial.OutcomeAward, chainSeq int64) error
 	SetOutcomeRestricted(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) error
 }

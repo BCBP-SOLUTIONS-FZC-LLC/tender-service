@@ -347,6 +347,29 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	assert.True(t, sealedObject.retain.Equal(markerSealedAt.AddDate(10, 0, 0)), "locked for ARTIFACT_LOCK_YEARS after the seal")
 }
 
+func TestDeliverableApprovalWithTheTwoPersonRuleOffShowsTheReason(t *testing.T) {
+	e := newApprovalEnv(t)
+	ctx := context.Background()
+	waiver := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected) VALUES ($1, $2, now(), $3, $4)`,
+		waiver, e.id.TenantID, e.id.UserID, "vault:v1:"+base64.StdEncoding.EncodeToString([]byte(`{"reason":"one estimator on site"}`)))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id) VALUES ($1, false, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = false, two_person_rule_waiver_id = $2`, e.id.TenantID, waiver)
+	require.NoError(t, err)
+
+	got, _, err := e.approve(e.signer(), "off")
+	require.NoError(t, err)
+	assert.Equal(t, new("one estimator on site"), got.Artifact.TwoPersonRuleOffReason)
+
+	// Switching the rule on again closes the waiver and leaves the approval's reason in place.
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_settings SET two_person_rule = true, two_person_rule_waiver_id = NULL WHERE tenant_id = $1`, e.id.TenantID)
+	require.NoError(t, err)
+	read, err := e.svc.Get(e.ctx, e.id, e.tender, e.artifact)
+	require.NoError(t, err)
+	assert.Equal(t, new("one estimator on site"), read.TwoPersonRuleOffReason)
+}
+
 func TestSealedArtifactContent_CopyGoneOrTampered_AnswersEvidenceIntegrityFailedAndCounts(t *testing.T) {
 	tests := []struct {
 		name   string

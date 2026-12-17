@@ -959,6 +959,10 @@ components:
           format: date-time
           example: '2026-12-01T09:30:00Z'
           description: Authentication time of the approving call, from `x-auth-time`.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason given when the two-person rule was switched off. Present only when the
+            rule was off at the approval and only while the reason is kept.
         checks:
           $ref: '#/components/schemas/ApprovalChecks'
       required:
@@ -1083,6 +1087,10 @@ components:
           format: date-time
           example: '2026-12-01T09:30:00Z'
           description: When the record was sealed.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason given when the two-person rule was switched off. Present only on a document
+            approved while the rule was off and only while the reason is kept; an erasure removes it.
         source_versions:
           type: array
           items:
@@ -7068,6 +7076,18 @@ components:
           type: string
           nullable: true
           description: ISO 4217 currency of `bid_cost_amount`.
+        bid_cost_by_category:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Null when none was set.
+        withdrawn_by:
+          type: string
+          nullable: true
+          description: The party that withdrew, company or counterparty. Null unless `final_state` is
+            withdrawn.
         competitors:
           type: array
           items:
@@ -10130,6 +10150,18 @@ components:
           type: string
           pattern: ^[A-Z]{3}$
           description: ISO 4217 currency of the bid cost. Always present when `bid_cost_amount` is.
+        bid_cost_by_category:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Omitted when none was set.
+        withdrawn_by:
+          type: string
+          enum:
+          - company
+          - counterparty
+          description: The party that withdrew. Present only when `final_state` is withdrawn.
         competitors:
           type: array
           items:

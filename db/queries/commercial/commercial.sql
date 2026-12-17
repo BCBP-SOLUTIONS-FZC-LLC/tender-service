@@ -588,18 +588,23 @@ RETURNING id, record_version;
 SELECT * FROM tender_outcome WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: InsertTenderOutcome :one
+-- The cost by category is read from the rows the amount is the sum of (§7.6.12 rule 8).
 INSERT INTO tender_outcome (id, tenant_id, tender_id, client_id, sector, region, final_state, submitted_at, closed_on, reason_category,
-                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq)
+                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq,
+                            withdrawn_by, bid_cost_by_category)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(client_id), sqlc.narg(sector), sqlc.narg(region),
         sqlc.arg(final_state), sqlc.narg(submitted_at), sqlc.arg(closed_on), sqlc.narg(reason_category), sqlc.narg(estimated_value),
         sqlc.narg(awarded_value), sqlc.narg(currency), sqlc.narg(bid_cost_hours), sqlc.narg(bid_cost_amount), sqlc.narg(bid_cost_currency), sqlc.arg(competitors)::jsonb,
-        sqlc.arg(restricted), sqlc.arg(chain_seq))
+        sqlc.arg(restricted), sqlc.arg(chain_seq), sqlc.narg(withdrawn_by),
+        (SELECT COALESCE(jsonb_object_agg(i.category, i.amount::text), '{}') FROM bid_cost_item i
+         WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.tender_id = sqlc.arg(tender_id)))
 RETURNING id, record_version, created_at;
 
 -- name: UpdateTenderOutcomeState :one
--- Won to contracted, or Won to withdrawn with the date of the withdrawal. The move trigger checks the pair.
+-- Won to contracted, or Won to withdrawn with the date and the party of the withdrawal. The move trigger checks the pair.
 UPDATE tender_outcome
-SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on), chain_seq = sqlc.arg(chain_seq)
+SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on), withdrawn_by = sqlc.narg(withdrawn_by),
+    chain_seq = sqlc.arg(chain_seq)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 RETURNING id, record_version;
 

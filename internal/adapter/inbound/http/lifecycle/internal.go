@@ -126,11 +126,16 @@ func exportItems(p svclc.ExportPage) []any {
 		if len(competitors) == 0 {
 			competitors = json.RawMessage("[]")
 		}
+		var byCategory any
+		if r.HasBidCostCategories() {
+			byCategory = r.BidCostByCategory
+		}
 		items = append(items, gin.H{
 			"tender_id": r.TenderID, "outcome_id": r.ID, "client_id": r.ClientID, "sector": r.Sector, "region": r.Region,
 			"final_state": r.FinalState, "submitted_at": web.Time(r.SubmittedAt), "closed_on": r.ClosedOn, "reason_category": r.ReasonCategory,
 			"estimated_value": r.EstimatedValue, "awarded_value": r.AwardedValue, "currency": r.Currency, "bid_cost_hours": r.BidCostHours,
-			"bid_cost_amount": r.BidCostAmount, "bid_cost_currency": r.BidCostCurrency, "competitors": competitors,
+			"bid_cost_amount": r.BidCostAmount, "bid_cost_currency": r.BidCostCurrency, "bid_cost_by_category": byCategory,
+			"withdrawn_by": r.WithdrawnBy, "competitors": competitors,
 			"restricted": r.Restricted, "record_version": r.RecordVersion, "chain_seq": r.ChainSeq, "occurred_at": web.Time(&r.OccurredAt),
 		})
 	}

@@ -86,6 +86,20 @@
       "type": "string",
       "pattern": "^[A-Z]{3}$"
     },
+    "bid_cost_by_category": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9]{1,16}(\\.[0-9]{1,2})?$"
+      }
+    },
+    "withdrawn_by": {
+      "type": "string",
+      "enum": [
+        "company",
+        "counterparty"
+      ]
+    },
     "competitors": {
       "type": "array",
       "maxItems": 50,

@@ -136,6 +136,9 @@ func (s *ArtifactService) answer(ctx context.Context, id identity.Identity, res 
 		return Approved{}, replayed, errcode.New(errcode.StepAlreadyCompleted, "").With("artifact_id", res.ID)
 	}
 	a, err := s.d.Store.Artifact(ctx, id.TenantID, res.ID)
+	if err == nil {
+		a, err = s.withReason(ctx, id.TenantID, a)
+	}
 	if err != nil {
 		return Approved{}, replayed, err
 	}

@@ -2086,28 +2086,29 @@ func (ns NullVerificationResult) Value() (driver.Value, error) {
 }
 
 type Artifact struct {
-	ID                   uuid.UUID          `db:"id"`
-	TenantID             uuid.UUID          `db:"tenant_id"`
-	DeliverableID        uuid.UUID          `db:"deliverable_id"`
-	RenderingTemplate    string             `db:"rendering_template"`
-	State                ArtifactState      `db:"state"`
-	SourceVersions       json.RawMessage    `db:"source_versions"`
-	RenderedObjectKey    string             `db:"rendered_object_key"`
-	RenderedHash         string             `db:"rendered_hash"`
-	SealedObjectKey      pgtype.Text        `db:"sealed_object_key"`
-	SealedHash           pgtype.Text        `db:"sealed_hash"`
-	EmbeddedFileHash     pgtype.Text        `db:"embedded_file_hash"`
-	ApproverSubjectID    pgtype.UUID        `db:"approver_subject_id"`
-	ApproverDepartmentID pgtype.UUID        `db:"approver_department_id"`
-	SignatureImageHash   pgtype.Text        `db:"signature_image_hash"`
-	AuthTime             pgtype.Timestamptz `db:"auth_time"`
-	SealingKeyVersion    pgtype.Int4        `db:"sealing_key_version"`
-	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
-	Protected            pgtype.Text        `db:"protected"`
-	RecordVersion        int64              `db:"record_version"`
-	CreatedAt            time.Time          `db:"created_at"`
-	UpdatedAt            time.Time          `db:"updated_at"`
-	TsaProfile           string             `db:"tsa_profile"`
+	ID                    uuid.UUID          `db:"id"`
+	TenantID              uuid.UUID          `db:"tenant_id"`
+	DeliverableID         uuid.UUID          `db:"deliverable_id"`
+	RenderingTemplate     string             `db:"rendering_template"`
+	State                 ArtifactState      `db:"state"`
+	SourceVersions        json.RawMessage    `db:"source_versions"`
+	RenderedObjectKey     string             `db:"rendered_object_key"`
+	RenderedHash          string             `db:"rendered_hash"`
+	SealedObjectKey       pgtype.Text        `db:"sealed_object_key"`
+	SealedHash            pgtype.Text        `db:"sealed_hash"`
+	EmbeddedFileHash      pgtype.Text        `db:"embedded_file_hash"`
+	ApproverSubjectID     pgtype.UUID        `db:"approver_subject_id"`
+	ApproverDepartmentID  pgtype.UUID        `db:"approver_department_id"`
+	SignatureImageHash    pgtype.Text        `db:"signature_image_hash"`
+	AuthTime              pgtype.Timestamptz `db:"auth_time"`
+	SealingKeyVersion     pgtype.Int4        `db:"sealing_key_version"`
+	SealedAt              pgtype.Timestamptz `db:"sealed_at"`
+	Protected             pgtype.Text        `db:"protected"`
+	RecordVersion         int64              `db:"record_version"`
+	CreatedAt             time.Time          `db:"created_at"`
+	UpdatedAt             time.Time          `db:"updated_at"`
+	TsaProfile            string             `db:"tsa_profile"`
+	TwoPersonRuleWaiverID pgtype.UUID        `db:"two_person_rule_waiver_id"`
 }
 
 type AutomationRun struct {
@@ -3015,28 +3016,30 @@ type Tender struct {
 }
 
 type TenderOutcome struct {
-	ID              uuid.UUID          `db:"id"`
-	TenantID        uuid.UUID          `db:"tenant_id"`
-	TenderID        uuid.UUID          `db:"tender_id"`
-	ChainSeq        int64              `db:"chain_seq"`
-	ClientID        pgtype.UUID        `db:"client_id"`
-	Sector          pgtype.Text        `db:"sector"`
-	Region          pgtype.Text        `db:"region"`
-	FinalState      TenderState        `db:"final_state"`
-	SubmittedAt     pgtype.Timestamptz `db:"submitted_at"`
-	ClosedOn        pgtype.Date        `db:"closed_on"`
-	ReasonCategory  pgtype.Text        `db:"reason_category"`
-	EstimatedValue  pgtype.Numeric     `db:"estimated_value"`
-	AwardedValue    pgtype.Numeric     `db:"awarded_value"`
-	Currency        pgtype.Text        `db:"currency"`
-	BidCostHours    pgtype.Numeric     `db:"bid_cost_hours"`
-	BidCostAmount   pgtype.Numeric     `db:"bid_cost_amount"`
-	Competitors     json.RawMessage    `db:"competitors"`
-	Restricted      bool               `db:"restricted"`
-	RecordVersion   int64              `db:"record_version"`
-	CreatedAt       time.Time          `db:"created_at"`
-	UpdatedAt       time.Time          `db:"updated_at"`
-	BidCostCurrency pgtype.Text        `db:"bid_cost_currency"`
+	ID                uuid.UUID          `db:"id"`
+	TenantID          uuid.UUID          `db:"tenant_id"`
+	TenderID          uuid.UUID          `db:"tender_id"`
+	ChainSeq          int64              `db:"chain_seq"`
+	ClientID          pgtype.UUID        `db:"client_id"`
+	Sector            pgtype.Text        `db:"sector"`
+	Region            pgtype.Text        `db:"region"`
+	FinalState        TenderState        `db:"final_state"`
+	SubmittedAt       pgtype.Timestamptz `db:"submitted_at"`
+	ClosedOn          pgtype.Date        `db:"closed_on"`
+	ReasonCategory    pgtype.Text        `db:"reason_category"`
+	EstimatedValue    pgtype.Numeric     `db:"estimated_value"`
+	AwardedValue      pgtype.Numeric     `db:"awarded_value"`
+	Currency          pgtype.Text        `db:"currency"`
+	BidCostHours      pgtype.Numeric     `db:"bid_cost_hours"`
+	BidCostAmount     pgtype.Numeric     `db:"bid_cost_amount"`
+	Competitors       json.RawMessage    `db:"competitors"`
+	Restricted        bool               `db:"restricted"`
+	RecordVersion     int64              `db:"record_version"`
+	CreatedAt         time.Time          `db:"created_at"`
+	UpdatedAt         time.Time          `db:"updated_at"`
+	BidCostCurrency   pgtype.Text        `db:"bid_cost_currency"`
+	BidCostByCategory json.RawMessage    `db:"bid_cost_by_category"`
+	WithdrawnBy       pgtype.Text        `db:"withdrawn_by"`
 }
 
 type TerminalFailure struct {

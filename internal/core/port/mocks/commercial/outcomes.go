@@ -134,17 +134,17 @@ func (mr *MockOutcomeStoreMockRecorder) UpdateOutcomeAward(ctx, tenantID, tender
 }
 
 // UpdateOutcomeState mocks base method.
-func (m *MockOutcomeStore) UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, closedOn *string, chainSeq int64) error {
+func (m *MockOutcomeStore) UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, withdrawnBy, closedOn *string, chainSeq int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateOutcomeState", ctx, tenantID, tenderID, finalState, closedOn, chainSeq)
+	ret := m.ctrl.Call(m, "UpdateOutcomeState", ctx, tenantID, tenderID, finalState, withdrawnBy, closedOn, chainSeq)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateOutcomeState indicates an expected call of UpdateOutcomeState.
-func (mr *MockOutcomeStoreMockRecorder) UpdateOutcomeState(ctx, tenantID, tenderID, finalState, closedOn, chainSeq any) *gomock.Call {
+func (mr *MockOutcomeStoreMockRecorder) UpdateOutcomeState(ctx, tenantID, tenderID, finalState, withdrawnBy, closedOn, chainSeq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateOutcomeState", reflect.TypeOf((*MockOutcomeStore)(nil).UpdateOutcomeState), ctx, tenantID, tenderID, finalState, closedOn, chainSeq)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateOutcomeState", reflect.TypeOf((*MockOutcomeStore)(nil).UpdateOutcomeState), ctx, tenantID, tenderID, finalState, withdrawnBy, closedOn, chainSeq)
 }
 
 // MockOutcomeEffects is a mock of OutcomeEffects interface.

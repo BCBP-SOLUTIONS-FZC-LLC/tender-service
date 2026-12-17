@@ -246,9 +246,11 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(deliverable_id), sqlc.arg(re
 RETURNING *;
 
 -- name: SealArtifact :one
--- The approval transaction after the Workflow Engine completed the step.
+-- The approval transaction after the Workflow Engine completed the step. The waiver is the tenant's open one, as on a
+-- review outcome (§7.3.24 step 2).
 UPDATE artifact
 SET state = 'sealed', sealed_object_key = sqlc.arg(sealed_object_key), sealed_hash = sqlc.arg(sealed_hash),
+    two_person_rule_waiver_id = (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
     embedded_file_hash = sqlc.narg(embedded_file_hash), approver_subject_id = sqlc.arg(approver_subject_id),
     approver_department_id = sqlc.arg(approver_department_id), signature_image_hash = sqlc.arg(signature_image_hash),
     auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), tsa_profile = sqlc.arg(tsa_profile),
