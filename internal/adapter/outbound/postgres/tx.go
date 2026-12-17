@@ -94,7 +94,7 @@ func classify(err error, serializable bool) error {
 	case pgcommon.IsSerializationFailure(err):
 		// A first append that kept losing its race is a fault (§10.5 rules 7 and 8).
 		return errcode.Wrap(errcode.InternalError, "", err)
-	case pgcommon.IsDeadlock(err), pgcommon.IsLockNotAvailable(err), pgcommon.IsUnavailable(err):
+	case pgcommon.IsDeadlock(err), pgcommon.IsLockNotAvailable(err), pgcommon.IsQueryCanceled(err), pgcommon.IsUnavailable(err):
 		return errcode.Wrap(errcode.TenderUnavailable, "", err)
 	}
 	return fmt.Errorf("transaction: %w", err)

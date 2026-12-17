@@ -67,6 +67,22 @@ func TestReadyzHoldsBackAPodOnAnUnsupportedSchema(t *testing.T) {
 	}
 }
 
+func TestReadyzStaysReadyWhileAPeerHangs(t *testing.T) {
+	t.Parallel()
+	hangs := PingFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	answers := PingFunc(func(ctx context.Context) error { return ctx.Err() })
+	r := gin.New()
+	r.GET("/readyz", readyz(answers, answers, []Dependency{{Name: "cache", Ping: hangs}}, nil))
+
+	w := serve(r, http.MethodGet, "/readyz")
+
+	assert.Equal(t, http.StatusOK, w.Code, "the hanging peer used up the database's time (LLD §17.2 rule 5)")
+	assert.Contains(t, w.Body.String(), `"cache":"unavailable"`)
+}
+
 func TestReadyzSkipsTheSchemaCheckWhenTheDatabaseIsDown(t *testing.T) {
 	t.Parallel()
 	r := gin.New()

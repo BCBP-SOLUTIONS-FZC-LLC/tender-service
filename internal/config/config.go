@@ -79,9 +79,6 @@ type Database struct {
 	ReconcilerBatch   int64
 	ReconcilerShards  int64
 	LockTimeout       time.Duration
-	TxRetryAttempts   int64
-	TxRetryMin        time.Duration
-	TxRetryMax        time.Duration
 }
 
 type Cache struct {
@@ -280,7 +277,7 @@ func loadDatabase(r *reader, w Workload) Database {
 	if w == Reconciler {
 		maxDefault = 10
 	}
-	d := Database{
+	return Database{
 		URLFile:           SecretFile(r.required("DATABASE_URL_FILE", w == API)),
 		LoopURLFile:       SecretFile(r.required("LOOP_DATABASE_URL_FILE", w == Worker)),
 		SystemURLFile:     SecretFile(r.required("SYSTEM_DATABASE_URL_FILE", w == Worker)),
@@ -297,14 +294,7 @@ func loadDatabase(r *reader, w Workload) Database {
 		ReconcilerBatch:   r.integer("RECONCILER_BATCH_LIMIT", 0),
 		ReconcilerShards:  r.integer("RECONCILER_SHARD_COUNT", 24),
 		LockTimeout:       r.limit("PG_LOCK_TIMEOUT", 2*time.Second),
-		TxRetryAttempts:   r.count("TX_RETRY_ATTEMPTS", 5),
-		TxRetryMin:        r.duration("TX_RETRY_MIN", 10*time.Millisecond),
-		TxRetryMax:        r.duration("TX_RETRY_MAX", 200*time.Millisecond),
 	}
-	if d.TxRetryMin > d.TxRetryMax {
-		r.invalid = append(r.invalid, "TX_RETRY_MIN (must not exceed TX_RETRY_MAX)")
-	}
-	return d
 }
 
 func loadCache(r *reader, w Workload) Cache {
