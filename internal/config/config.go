@@ -149,8 +149,6 @@ type Rules struct {
 	EngineRetryCap           time.Duration
 	EngineRetryJitter        float64
 	EngineRetryMaxAttempts   int64
-	DecisionStepGrace        time.Duration
-	DecisionStepWindow       time.Duration
 	AutomationStartWindow    time.Duration
 	AutomationQuietBound     time.Duration
 	VendorIssueFlagHours     int64
@@ -458,8 +456,6 @@ func loadRules(r *reader, w Workload) Rules {
 		EngineRetryCap:            r.duration("ENGINE_RETRY_CAP", 15*time.Minute),
 		EngineRetryJitter:         r.float("ENGINE_RETRY_JITTER", 0.2),
 		EngineRetryMaxAttempts:    r.integer("ENGINE_RETRY_MAX_ATTEMPTS", 24),
-		DecisionStepGrace:         r.duration("DECISION_STEP_GRACE", 30*time.Second),
-		DecisionStepWindow:        r.duration("DECISION_STEP_WINDOW", 24*time.Hour),
 		AutomationStartWindow:     r.duration("AUTOMATION_START_WINDOW", 10*time.Minute),
 		AutomationQuietBound:      r.duration("AUTOMATION_QUIET_BOUND", 30*time.Minute),
 		VendorIssueFlagHours:      r.integer("VENDOR_ISSUE_FLAG_HOURS", 72),
