@@ -105,7 +105,7 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 					return stepError(err)
 				}
 			}
-			after, err := a.movedView(ctx, id, view.ID, view.LiveNodes, repeat)
+			after, err := a.movedView(ctx, id, view.ID, view, repeat)
 			if err != nil {
 				return err
 			}
@@ -176,10 +176,15 @@ func (a *Authoring) profileTarget(ctx context.Context, id identity.Identity, d a
 	return pt, err
 }
 
-// sectionsUnchanged reports whether the locked Sections are those the plan read, each at the record version it read.
-func sectionsUnchanged(locked []authoring.Section, seen map[uuid.UUID]int64) bool {
+// sectionsUnchanged reports whether the locked Sections are those the plan read, each at the record version it read. When
+// the engine's event aligned the Deliverable first, a Section it returned to Drafting at tier 0 has a later version and
+// is still the one the plan read (§7.3.12 step 9).
+func sectionsUnchanged(locked []authoring.Section, seen map[uuid.UUID]int64, aligned bool) bool {
 	return len(locked) == len(seen) && !slices.ContainsFunc(locked, func(s authoring.Section) bool {
 		v, ok := seen[s.ID]
+		if aligned && ok && s.State == authoring.SectionDrafting && s.TierReached == 0 {
+			return false
+		}
 		return !ok || v != s.RecordVersion
 	})
 }
@@ -205,8 +210,14 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 	if err != nil {
 		return Forced{}, err
 	}
+	// The engine's event for the force-back can commit first and return the Deliverable to preparation itself; a version
+	// that differs only so is not a conflict (§7.3.12 step 9, §7.3.14 step 8).
+	aligned := false
 	if locked.RecordVersion != recordVersion {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
+		if !pt.returns || locked.State != authoring.DeliverableInPreparation || d.State == authoring.DeliverableInPreparation {
+			return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
+		}
+		aligned = true
 	}
 	from := locked.ProfileVersion
 	if locked, err = a.d.Store.SetProfileVersion(ctx, locked, version, pt.eligibility); err != nil {
@@ -216,7 +227,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 	if err != nil {
 		return Forced{}, err
 	}
-	if pt.seen != nil && !sectionsUnchanged(sections, pt.seen) {
+	if pt.seen != nil && !sectionsUnchanged(sections, pt.seen, aligned) {
 		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "")
 	}
 	moves := pt.plan.Moves
@@ -270,7 +281,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 		return Forced{}, err
 	}
 	out := Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}
-	if pt.returns {
+	if pt.returns && !aligned {
 		out.Deliverable, err = a.moveDeliverable(ctx, id, locked, authoring.DeliverableInPreparation, authoring.CauseProfileMoved, sectionIDs(moves))
 	}
 	return out, err

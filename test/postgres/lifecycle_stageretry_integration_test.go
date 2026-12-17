@@ -56,6 +56,11 @@ type fakeEngine struct {
 	systemCompleted []uuid.UUID
 	// taskErr fails the read of a task.
 	taskErr error
+	// onForceBack, when set, runs after the engine moved the instance and before the call answers, as the event the
+	// engine publishes for the move can reach the service before the request continues (§7.3.12 steps 6 and 9).
+	onForceBack func()
+	// moves counts the moves of the instance, which raise its record version as the engine does.
+	moves int64
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }

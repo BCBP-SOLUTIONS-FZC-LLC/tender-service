@@ -106,13 +106,14 @@ func (e *fakeEngine) DeferTask(_ context.Context, caller identity.Identity, task
 	}
 	e.deferred[task.ID] = caller.UserID
 	e.steps = e.afterDefer
+	e.moves++
 	return nil
 }
 
 func (e *fakeEngine) InstanceView(_ context.Context, _ identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	v := portlc.InstanceView{ID: instanceID, Status: "RUNNING", RecordVersion: 1}
+	v := portlc.InstanceView{ID: instanceID, Status: "RUNNING", RecordVersion: 1 + e.moves}
 	for _, s := range e.steps {
 		if s.InstanceID == instanceID {
 			v.LiveNodes = append(v.LiveNodes, s.NodeKey)
@@ -123,8 +124,13 @@ func (e *fakeEngine) InstanceView(_ context.Context, _ identity.Identity, instan
 
 func (e *fakeEngine) ForceBack(context.Context, identity.Identity, portlc.InstanceView, string) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.steps = e.afterForce
+	e.moves++
+	hook := e.onForceBack
+	e.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return nil
 }
 

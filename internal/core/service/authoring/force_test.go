@@ -20,8 +20,10 @@ import (
 func TestMovedView(t *testing.T) {
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
 	instance := uuid.New()
-	before := []string{"Eng/Review"}
-	view := func(nodes ...string) portlc.InstanceView { return portlc.InstanceView{ID: instance, LiveNodes: nodes} }
+	before := portlc.InstanceView{RecordVersion: 4, LiveNodes: []string{"Eng/Review"}}
+	view := func(nodes ...string) portlc.InstanceView {
+		return portlc.InstanceView{ID: instance, RecordVersion: 4, LiveNodes: nodes}
+	}
 
 	t.Run("waits while the engine still shows the nodes it held before", func(t *testing.T) {
 		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
@@ -35,6 +37,16 @@ func TestMovedView(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"Eng/Prep"}, got.LiveNodes)
 		assert.Len(t, waits, 2)
+	})
+	t.Run("settles on a later record version even when the nodes read the same", func(t *testing.T) {
+		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
+		a := New(Deps{Steps: steps, Writes: noWait(t, new([]time.Duration))})
+		later := view("Eng/Review")
+		later.RecordVersion = 5
+		steps.EXPECT().InstanceView(gomock.Any(), id, instance).Return(later, nil)
+		got, err := a.movedView(context.Background(), id, instance, before, false)
+		require.NoError(t, err)
+		assert.Equal(t, int64(5), got.RecordVersion, "a move the engine applied raises its record version (§16.2.1)")
 	})
 	t.Run("answers engine unavailable when the nodes never change", func(t *testing.T) {
 		steps := lifecyclemocks.NewMockStepActions(gomock.NewController(t))
