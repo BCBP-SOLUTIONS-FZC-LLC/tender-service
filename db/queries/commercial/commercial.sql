@@ -438,12 +438,12 @@ RETURNING resync_attempts;
 -- name: UpsertClientCopy :one
 -- Applies a client change. A row of a lower epoch, or of the same epoch and a lower source version, is replaced. A stale
 -- change returns no row.
-INSERT INTO client_copy (id, tenant_id, name, kind, packaging_rules, archived_at, source_version, restore_epoch)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(name), sqlc.arg(kind), sqlc.narg(packaging_rules)::jsonb,
-        sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
+INSERT INTO client_copy (id, tenant_id, name, kind, sector, region, packaging_rules, archived_at, source_version, restore_epoch)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(name), sqlc.arg(kind), sqlc.narg(sector), sqlc.narg(region),
+        sqlc.narg(packaging_rules)::jsonb, sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
 ON CONFLICT (id) DO UPDATE
-SET name = EXCLUDED.name, kind = EXCLUDED.kind, packaging_rules = EXCLUDED.packaging_rules,
-    archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
+SET name = EXCLUDED.name, kind = EXCLUDED.kind, sector = EXCLUDED.sector, region = EXCLUDED.region,
+    packaging_rules = EXCLUDED.packaging_rules, archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
 WHERE client_copy.tenant_id = EXCLUDED.tenant_id
   AND (client_copy.restore_epoch < EXCLUDED.restore_epoch
        OR (client_copy.restore_epoch = EXCLUDED.restore_epoch AND client_copy.source_version < EXCLUDED.source_version))

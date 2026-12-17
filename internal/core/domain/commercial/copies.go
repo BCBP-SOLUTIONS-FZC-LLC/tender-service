@@ -22,6 +22,8 @@ type ClientCopy struct {
 	ID             uuid.UUID
 	Name           string
 	Kind           string
+	Sector         *string
+	Region         *string
 	PackagingRules []byte
 	ArchivedAt     *time.Time
 	RecordVersion  int64
@@ -94,7 +96,8 @@ func ParseCopyRecord(eventType string, data []byte) (int, CopyRecord, error) {
 		if p.ClientID == nil {
 			return 0, CopyRecord{}, errors.New("commercial: client_id missing")
 		}
-		r.Client = &ClientCopy{ID: *p.ClientID, Name: p.Name, Kind: p.Kind, ArchivedAt: p.ArchivedAt, RecordVersion: p.RecordVersion}
+		r.Client = &ClientCopy{ID: *p.ClientID, Name: p.Name, Kind: p.Kind, Sector: p.Sector, Region: p.Region,
+			ArchivedAt: p.ArchivedAt, RecordVersion: p.RecordVersion}
 		if len(p.PackagingRules) > 0 && string(p.PackagingRules) != "null" {
 			r.Client.PackagingRules = p.PackagingRules
 		}
@@ -125,6 +128,8 @@ type copyPayload struct {
 	RestoreEpoch                int               `json:"restore_epoch"`
 	Name                        string            `json:"name"`
 	Kind                        string            `json:"kind"`
+	Sector                      *string           `json:"sector"`
+	Region                      *string           `json:"region"`
 	PackagingRules              json.RawMessage   `json:"packaging_rules"`
 	ArchivedAt                  *time.Time        `json:"archived_at"`
 	ClientApprovals             map[string]string `json:"client_approvals"`

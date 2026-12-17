@@ -985,6 +985,8 @@ CREATE TABLE client_copy (
   tenant_id uuid NOT NULL,
   name text NOT NULL,
   kind text NOT NULL,
+  sector text,
+  region text,
   packaging_rules jsonb,
   archived_at timestamptz,
   source_version bigint NOT NULL,

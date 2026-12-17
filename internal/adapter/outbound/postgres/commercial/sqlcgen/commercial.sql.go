@@ -3331,12 +3331,12 @@ func (q *Queries) UpdateTenderOutcomeState(ctx context.Context, arg UpdateTender
 }
 
 const upsertClientCopy = `-- name: UpsertClientCopy :one
-INSERT INTO client_copy (id, tenant_id, name, kind, packaging_rules, archived_at, source_version, restore_epoch)
-VALUES ($1, $2, $3, $4, $5::jsonb,
-        $6, $7, $8)
+INSERT INTO client_copy (id, tenant_id, name, kind, sector, region, packaging_rules, archived_at, source_version, restore_epoch)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7::jsonb, $8, $9, $10)
 ON CONFLICT (id) DO UPDATE
-SET name = EXCLUDED.name, kind = EXCLUDED.kind, packaging_rules = EXCLUDED.packaging_rules,
-    archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
+SET name = EXCLUDED.name, kind = EXCLUDED.kind, sector = EXCLUDED.sector, region = EXCLUDED.region,
+    packaging_rules = EXCLUDED.packaging_rules, archived_at = EXCLUDED.archived_at, source_version = EXCLUDED.source_version, restore_epoch = EXCLUDED.restore_epoch
 WHERE client_copy.tenant_id = EXCLUDED.tenant_id
   AND (client_copy.restore_epoch < EXCLUDED.restore_epoch
        OR (client_copy.restore_epoch = EXCLUDED.restore_epoch AND client_copy.source_version < EXCLUDED.source_version))
@@ -3348,6 +3348,8 @@ type UpsertClientCopyParams struct {
 	TenantID       uuid.UUID          `db:"tenant_id"`
 	Name           string             `db:"name"`
 	Kind           string             `db:"kind"`
+	Sector         pgtype.Text        `db:"sector"`
+	Region         pgtype.Text        `db:"region"`
 	PackagingRules json.RawMessage    `db:"packaging_rules"`
 	ArchivedAt     pgtype.Timestamptz `db:"archived_at"`
 	SourceVersion  int64              `db:"source_version"`
@@ -3362,6 +3364,8 @@ func (q *Queries) UpsertClientCopy(ctx context.Context, arg UpsertClientCopyPara
 		arg.TenantID,
 		arg.Name,
 		arg.Kind,
+		arg.Sector,
+		arg.Region,
 		arg.PackagingRules,
 		arg.ArchivedAt,
 		arg.SourceVersion,

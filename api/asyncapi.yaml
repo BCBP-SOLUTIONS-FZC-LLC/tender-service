@@ -2264,6 +2264,22 @@ components:
           - owner
           - consultant
           description: The kind of record.
+        sector:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's sector. Null when the client has none. A Tender that names no sector
+            takes it.
+        region:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's region. Null when the client has none. A Tender that names no region
+            takes it.
         packaging_rules:
           type:
           - object

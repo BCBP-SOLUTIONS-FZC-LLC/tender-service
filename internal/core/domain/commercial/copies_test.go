@@ -31,7 +31,7 @@ func TestCopyStateStep(t *testing.T) {
 
 func TestParseCopyRecordClient(t *testing.T) {
 	epoch, got, err := ParseCopyRecord(EventClientChanged, []byte(`{"client_id":"0197a3c2-0000-7000-8000-000000000001",
-		"record_version":4,"restore_epoch":2,"name":"Port Authority","kind":"owner","packaging_rules":{"copies":2},
+		"record_version":4,"restore_epoch":2,"name":"Port Authority","kind":"owner","sector":"marine","region":"AE-DU","packaging_rules":{"copies":2},
 		"archived_at":"2026-12-01T08:00:00Z"}`))
 
 	require.NoError(t, err)
@@ -41,6 +41,8 @@ func TestParseCopyRecordClient(t *testing.T) {
 	assert.Equal(t, int64(4), got.Client.RecordVersion)
 	assert.Equal(t, "Port Authority", got.Client.Name)
 	assert.Equal(t, "owner", got.Client.Kind)
+	assert.Equal(t, new("marine"), got.Client.Sector)
+	assert.Equal(t, new("AE-DU"), got.Client.Region)
 	assert.JSONEq(t, `{"copies":2}`, string(got.Client.PackagingRules))
 	require.NotNil(t, got.Client.ArchivedAt)
 	assert.Equal(t, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), got.Client.ArchivedAt.UTC())
@@ -48,10 +50,12 @@ func TestParseCopyRecordClient(t *testing.T) {
 
 func TestParseCopyRecordClientWithNullRulesHasNone(t *testing.T) {
 	_, got, err := ParseCopyRecord(EventClientChanged, []byte(`{"client_id":"0197a3c2-0000-7000-8000-000000000001",
-		"record_version":1,"restore_epoch":1,"name":"A","kind":"consultant","packaging_rules":null}`))
+		"record_version":1,"restore_epoch":1,"name":"A","kind":"consultant","sector":null,"packaging_rules":null}`))
 
 	require.NoError(t, err)
 	assert.Nil(t, got.Client.PackagingRules)
+	assert.Nil(t, got.Client.Sector)
+	assert.Nil(t, got.Client.Region)
 	assert.Nil(t, got.Client.ArchivedAt)
 }
 

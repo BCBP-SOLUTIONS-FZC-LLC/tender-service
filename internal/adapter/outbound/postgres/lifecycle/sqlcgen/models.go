@@ -2191,6 +2191,8 @@ type ClientCopy struct {
 	TenantID       uuid.UUID          `db:"tenant_id"`
 	Name           string             `db:"name"`
 	Kind           string             `db:"kind"`
+	Sector         pgtype.Text        `db:"sector"`
+	Region         pgtype.Text        `db:"region"`
 	PackagingRules json.RawMessage    `db:"packaging_rules"`
 	ArchivedAt     pgtype.Timestamptz `db:"archived_at"`
 	SourceVersion  int64              `db:"source_version"`

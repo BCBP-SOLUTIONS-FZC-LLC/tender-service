@@ -735,7 +735,7 @@ func (q *Queries) GetBinding(ctx context.Context, arg GetBindingParams) (StageWo
 }
 
 const getClientForTender = `-- name: GetClientForTender :one
-SELECT id, name, archived_at FROM client_copy WHERE tenant_id = $1 AND id = $2
+SELECT id, name, sector, region, archived_at FROM client_copy WHERE tenant_id = $1 AND id = $2
 `
 
 type GetClientForTenderParams struct {
@@ -746,13 +746,21 @@ type GetClientForTenderParams struct {
 type GetClientForTenderRow struct {
 	ID         uuid.UUID          `db:"id"`
 	Name       string             `db:"name"`
+	Sector     pgtype.Text        `db:"sector"`
+	Region     pgtype.Text        `db:"region"`
 	ArchivedAt pgtype.Timestamptz `db:"archived_at"`
 }
 
 func (q *Queries) GetClientForTender(ctx context.Context, arg GetClientForTenderParams) (GetClientForTenderRow, error) {
 	row := q.db.QueryRow(ctx, getClientForTender, arg.TenantID, arg.ID)
 	var i GetClientForTenderRow
-	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Sector,
+		&i.Region,
+		&i.ArchivedAt,
+	)
 	return i, err
 }
 

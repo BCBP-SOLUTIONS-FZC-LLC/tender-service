@@ -131,9 +131,11 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 	if err := in.Validate(); err != nil {
 		return Detail{}, false, err
 	}
-	if err := s.checkClient(ctx, id.TenantID, in.ClientID); err != nil {
+	client, err := s.checkClient(ctx, id.TenantID, in.ClientID)
+	if err != nil {
 		return Detail{}, false, err
 	}
+	in.TakeClientDetails(client.Sector, client.Region)
 	if err := s.checkReissued(ctx, id, in.ReissuesTenderID); err != nil {
 		return Detail{}, false, err
 	}
@@ -269,8 +271,9 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 	if loaded.State.Closed() {
 		return Detail{}, errcode.New(errcode.TenderClosed, "")
 	}
+	var client portlc.Client
 	if p.ClientID.Set && !sameClient(loaded.ClientID, p.ClientID.Value) {
-		if err := s.checkClient(ctx, id.TenantID, p.ClientID.Value); err != nil {
+		if client, err = s.checkClient(ctx, id.TenantID, p.ClientID.Value); err != nil {
 			return Detail{}, err
 		}
 	}
@@ -283,6 +286,8 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 		if cur.State.Closed() {
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
+		p := p // A deadlock re-runs this function, which must fill from the request as it came.
+		p.TakeClientDetails(cur, client.Sector, client.Region)
 		t, err := s.store.UpdateMetadata(ctx, id.TenantID, tenderID, p)
 		if err != nil {
 			return idempotency.Result{}, versioned(err, cur.RecordVersion)
@@ -488,20 +493,20 @@ func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error
 	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items, BidCostCategories: lifecycle.BidCostCategoryViews(tenant, items)}, nil
 }
 
-func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) error {
+func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) (portlc.Client, error) {
 	if clientID == nil {
-		return nil
+		return portlc.Client{}, nil
 	}
 	c, err := s.store.Client(ctx, tenantID, *clientID)
 	switch {
 	case errors.Is(err, lifecycle.ErrNotFound):
-		return errcode.New(errcode.ClientReferenceInvalid, "")
+		return portlc.Client{}, errcode.New(errcode.ClientReferenceInvalid, "")
 	case err != nil:
-		return err
+		return portlc.Client{}, err
 	case c.Archived:
-		return errcode.New(errcode.ClientArchived, "")
+		return portlc.Client{}, errcode.New(errcode.ClientArchived, "")
 	}
-	return nil
+	return c, nil
 }
 
 func (s *Tenders) checkReissued(ctx context.Context, id identity.Identity, tenderID *uuid.UUID) error {
