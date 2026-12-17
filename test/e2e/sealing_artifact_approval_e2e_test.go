@@ -31,7 +31,7 @@ func TestSealingDecisionAndApprovalThroughTheRunningServer(t *testing.T) {
 	assert.EqualValues(t, 1, decision["seal_key_version"], "the tenant's first sealing key version signed it")
 	assert.Equal(t, "active", tn.call(tn.admin, http.MethodGet, f.path(), nil).ok(t, http.StatusOK).JSON(t)["state"])
 
-	version := tn.drafted(f, "Scope: two flyovers and four slip roads.")
+	version := tn.drafted(f, "Scope: two flyovers and four slip roads for شركة الطرق الحديثة.\nيشمل العمل جسرين وأربعة طرق فرعية بقيمة 1,250,000 درهم.")
 	tn.reviewed(f, version)
 	approved := tn.approved(f)
 	assert.Equal(t, "sealed", approved["state"])

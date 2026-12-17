@@ -1,7 +1,6 @@
 package sealing
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -29,6 +27,7 @@ import (
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing/pdftext"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -437,20 +436,11 @@ func hashCheck(b []byte, want string) error {
 // NativeWrapper is the PDF that carries a native file as an embedded attachment, with the file's name and hash on its
 // page (§7.4.13 step 13).
 func NativeWrapper(name, hash string, file []byte) ([]byte, error) {
-	doc := fpdf.New("P", "mm", "A4", "")
-	tr := doc.UnicodeTranslatorFromDescriptor("")
-	doc.SetMargins(20, 20, 20)
-	doc.AddPage()
-	doc.SetFont("Helvetica", "B", 14)
-	doc.MultiCell(0, 8, tr("Native file: "+name), "", "L", false)
-	doc.SetFont("Helvetica", "", 10)
-	doc.MultiCell(0, 6, "SHA-256 "+hash, "", "L", false)
-	doc.SetAttachments([]fpdf.Attachment{{Content: file, Filename: name, Description: "Native file approved with this document"}})
-	var buf bytes.Buffer
-	if err := doc.Output(&buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	doc := pdftext.New()
+	doc.Write("Native file: "+name, pdftext.Style{Bold: true, Size: 14, Height: 8})
+	doc.Write("SHA-256 "+hash, pdftext.Style{Size: 10, Height: 6})
+	doc.Attach(name, "Native file approved with this document", file)
+	return doc.Bytes()
 }
 
 func departmentList(id identity.Identity) string {

@@ -2,7 +2,6 @@
 package sealing
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -19,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing/pdftext"
 )
 
 const tableArtifact = "artifact"
@@ -74,54 +73,27 @@ func (a *Artifacts) Render(ctx context.Context, tenantID, _ uuid.UUID, src porta
 	return portauth.Rendered{ID: id, ObjectKey: key, Hash: hex.EncodeToString(sum[:]), Template: sealing.TemplatePlain, Versions: src.Versions}, nil
 }
 
-// Plain renders the built-in plain template: the Deliverable's title, then each Section's title and text. The template's
-// font is the PDF core Helvetica over the Windows Latin code page; text with a character the font cannot show is refused
-// with ARTIFACT_CHARACTER_UNSUPPORTED naming the first one (§7.4.10 step 4).
+// Plain renders the built-in plain template: the Deliverable's title, then each Section's title and text. Text with a
+// character the template's font cannot show is refused with ARTIFACT_CHARACTER_UNSUPPORTED naming the first one
+// (§7.4.10 step 5).
 func Plain(src portauth.RenderSource) ([]byte, error) {
-	doc := fpdf.New("P", "mm", "A4", "")
-	tr := doc.UnicodeTranslatorFromDescriptor("")
-	if err := checkPlainCharacters(src, tr); err != nil {
+	if err := checkPlainCharacters(src); err != nil {
 		return nil, err
 	}
-	doc.SetMargins(20, 20, 20)
-	doc.AddPage()
-	doc.SetFont("Helvetica", "B", 16)
-	doc.MultiCell(0, 8, tr(src.Title), "", "L", false)
+	doc := pdftext.New()
+	doc.Write(src.Title, pdftext.Style{Bold: true, Size: 16, Height: 8})
 	for _, s := range src.Sections {
-		doc.Ln(4)
-		doc.SetFont("Helvetica", "B", 12)
-		doc.MultiCell(0, 6, tr(s.Title), "", "L", false)
-		doc.SetFont("Helvetica", "", 11)
-		doc.MultiCell(0, 5, tr(s.Text), "", "L", false)
+		doc.Space(4)
+		doc.Write(s.Title, pdftext.Style{Bold: true, Size: 12, Height: 6})
+		doc.Write(s.Text, pdftext.Style{Size: 11, Height: 5})
 	}
-	var buf bytes.Buffer
-	if err := doc.Output(&buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return doc.Bytes()
 }
 
-// checkPlainCharacters finds the first character of the laid-out text that the font cannot show. The translator keeps
-// every ASCII character and replaces an unmapped one with a full stop, so a character above the ASCII range is shown only
-// when the translator changes it. Of the ASCII range the font shows the printable characters, and the layout takes tab and
-// the line breaks.
-func checkPlainCharacters(src portauth.RenderSource, tr func(string) string) error {
-	shown := func(r rune) bool {
-		switch {
-		case r == '\t' || r == '\n' || r == '\r':
-			return true
-		case r < ' ' || r == 0x7f:
-			return false
-		case r < 0x80:
-			return true
-		}
-		return tr(string(r)) != "."
-	}
+func checkPlainCharacters(src portauth.RenderSource) error {
 	check := func(where, text string) error {
-		for _, r := range text {
-			if !shown(r) {
-				return errcode.New(errcode.ArtifactCharacterUnsupported, fmt.Sprintf("%s holds the character U+%04X, which the plain template's font cannot show.", where, r))
-			}
+		if r, found := pdftext.Unsupported(text); found {
+			return errcode.New(errcode.ArtifactCharacterUnsupported, fmt.Sprintf("%s holds the character U+%04X, which the plain template's font cannot show.", where, r))
 		}
 		return nil
 	}

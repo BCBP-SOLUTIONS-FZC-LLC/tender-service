@@ -238,6 +238,7 @@ deps:
   service_sealing:
     anyVendorDeps: true
     mayDependOn:
+      - service_sealing
       - service_shared
       - domain_sealing
       - domain_authoring
