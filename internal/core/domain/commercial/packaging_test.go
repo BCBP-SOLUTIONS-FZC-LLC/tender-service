@@ -32,6 +32,9 @@ func rulesPath(t *testing.T, err error) string {
 
 func TestPackagingRulesValidate(t *testing.T) {
 	deep := strings.Repeat("a/", 8) + "a"
+	level := strings.Repeat("a", 100)
+	atLimit := strings.Join([]string{level, level, level, level, level, level, level, strings.Repeat("a", 93)}, "/")
+	overLimit := strings.Join([]string{level, level, level, level, level, level, level, level}, "/")
 	cases := []struct {
 		name  string
 		rules PackagingRules
@@ -47,6 +50,8 @@ func TestPackagingRulesValidate(t *testing.T) {
 		{"a source of no known kind", PackagingRules{Entries: []RuleEntry{{Source: "file:x"}}}, "rules.entries[0].source"},
 		{"a folder with ..", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a/../b"}}}, "rules.entries[0].folder"},
 		{"a ninth folder level", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: deep}}}, "rules.entries[0].folder"},
+		{"a folder of 800 characters", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: atLimit}}}, ""},
+		{"a folder of 807 characters", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: overLimit}}}, "rules.entries[0].folder"},
 		{"a leading slash", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "/a"}}}, "rules.entries[0].folder"},
 		{"an empty folder level", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a//b"}}}, "rules.entries[0].folder"},
 		{"a forbidden folder character", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a|b"}}}, "rules.entries[0].folder"},

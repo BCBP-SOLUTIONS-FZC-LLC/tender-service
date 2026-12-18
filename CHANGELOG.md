@@ -47,6 +47,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A packaging rule's folder path is limited to 800 characters in all.** The 8 levels of 100 characters could add up to 807, which the service accepted and the specification refuses. A longer path answers `422 PACKAGING_RULES_INVALID` with the folder's path (LLD §7.4.24 item 3).
 - **A pod stays ready while a peer hangs.** `/readyz` asked the peers first, so one that did not answer used up the second the database check had, and every pod left the load balancer. The peers are now asked beside the database (LLD §17.2).
 - **A statement timeout answers `503 TENDER_UNAVAILABLE`.** It answered `500 INTERNAL_ERROR`, and so did any database wait or outage during a read outside a transaction (LLD §9.4).
 - A request body with a stray closing brace or bracket after its JSON value answers `400 VALIDATION_FAILED`. It was accepted.
