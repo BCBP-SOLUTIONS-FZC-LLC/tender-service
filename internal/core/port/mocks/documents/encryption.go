@@ -73,6 +73,20 @@ func (mr *MockEncryptionStoreMockRecorder) ClaimEncryptions(ctx, batch, lease an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimEncryptions", reflect.TypeOf((*MockEncryptionStore)(nil).ClaimEncryptions), ctx, batch, lease)
 }
 
+// ClearEncryption mocks base method.
+func (m *MockEncryptionStore) ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearEncryption", ctx, tenantID, versionID, uploadID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearEncryption indicates an expected call of ClearEncryption.
+func (mr *MockEncryptionStoreMockRecorder) ClearEncryption(ctx, tenantID, versionID, uploadID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearEncryption", reflect.TypeOf((*MockEncryptionStore)(nil).ClearEncryption), ctx, tenantID, versionID, uploadID)
+}
+
 // CompleteEncryption mocks base method.
 func (m *MockEncryptionStore) CompleteEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) (documents.Version, []documents.Version, error) {
 	m.ctrl.T.Helper()
@@ -149,15 +163,15 @@ func (mr *MockEncryptionStoreMockRecorder) ResetEncryption(ctx, tenantID, versio
 }
 
 // StartEncryption mocks base method.
-func (m *MockEncryptionStore) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error {
+func (m *MockEncryptionStore) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartEncryption", ctx, tenantID, versionID, uploadID, wrappedKey)
+	ret := m.ctrl.Call(m, "StartEncryption", ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // StartEncryption indicates an expected call of StartEncryption.
-func (mr *MockEncryptionStoreMockRecorder) StartEncryption(ctx, tenantID, versionID, uploadID, wrappedKey any) *gomock.Call {
+func (mr *MockEncryptionStoreMockRecorder) StartEncryption(ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartEncryption", reflect.TypeOf((*MockEncryptionStore)(nil).StartEncryption), ctx, tenantID, versionID, uploadID, wrappedKey)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartEncryption", reflect.TypeOf((*MockEncryptionStore)(nil).StartEncryption), ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
 }

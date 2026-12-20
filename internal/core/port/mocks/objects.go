@@ -146,6 +146,21 @@ func (mr *MockObjectStoreMockRecorder) Head(ctx, key any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Head", reflect.TypeOf((*MockObjectStore)(nil).Head), ctx, key)
 }
 
+// ListParts mocks base method.
+func (m *MockObjectStore) ListParts(ctx context.Context, key, uploadID string) ([]port.UploadedPart, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListParts", ctx, key, uploadID)
+	ret0, _ := ret[0].([]port.UploadedPart)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListParts indicates an expected call of ListParts.
+func (mr *MockObjectStoreMockRecorder) ListParts(ctx, key, uploadID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListParts", reflect.TypeOf((*MockObjectStore)(nil).ListParts), ctx, key, uploadID)
+}
+
 // PresignGet mocks base method.
 func (m *MockObjectStore) PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error) {
 	m.ctrl.T.Helper()

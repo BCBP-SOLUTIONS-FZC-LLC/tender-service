@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
+	"sort"
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	pekeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -41,7 +47,8 @@ func encryptionResults(t *testing.T, v documents.Version, getErr error, setup fu
 		setup(keys, store, failures)
 	}
 	cfg := EncryptionConfig{Batch: 10, Lease: time.Minute, Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 3}}
-	job := NewEncryption(cfg, tx, store, nil, nil, keys, nil, failures, log)
+	objects := newBucket(v, []byte("staged"))
+	job := NewEncryption(cfg, tx, store, nil, objects, keys, nil, failures, log)
 	ctx, items := port.WithItemResults(context.Background())
 
 	n, err := job.RunOnce(ctx)
@@ -167,53 +174,399 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 	}
 }
 
-func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) {
-	tenant, at := uuid.New(), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
-	plain := []byte("library item")
-	sum := sha256.Sum256(plain)
-	version := documents.Version{ID: uuid.New(), TenantID: tenant, TenantLevel: true, ObjectKey: "final/key", ContentHash: hex.EncodeToString(sum[:])}
-	live, gone := documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at}, documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at, PurgedAt: &at}
+// bucket is the document bucket in memory: a versioned staging object, uploads under way with the SHA-256 of each
+// part, and the final object with its metadata.
+type bucket struct {
+	port.ObjectStore
+	stagingKey, finalKey string
+	staging              map[string][]byte // storage version → bytes
+	latest               string
+	uploads              map[string]map[int32][]byte
+	meta                 map[string]map[string]string
+	final                []byte
+	finalMeta            map[string]string
+	finalVersion         string
+	uploaded             []int32
+	aborted, deleted     []string
+	started              int
+	onStart              func()
+	omitListed           int32 // a part the listing leaves out
+	cutFinal             bool  // the completed object loses its last byte
+	failFinalDelete      bool
+}
 
+func newBucket(v documents.Version, staged []byte) *bucket {
+	return &bucket{
+		stagingKey: documents.StagingKey(v.TenantID, v.ID), finalKey: v.ObjectKey,
+		staging: map[string][]byte{"s1": staged}, latest: "s1",
+		uploads: map[string]map[int32][]byte{}, meta: map[string]map[string]string{},
+	}
+}
+
+func (b *bucket) Head(_ context.Context, key string) (port.ObjectInfo, error) {
+	if key == b.stagingKey {
+		if b.latest == "" {
+			return port.ObjectInfo{}, port.ErrObjectMissing
+		}
+		return port.ObjectInfo{Size: int64(len(b.staging[b.latest])), VersionID: b.latest}, nil
+	}
+	if b.finalVersion == "" {
+		return port.ObjectInfo{}, port.ErrObjectMissing
+	}
+	return port.ObjectInfo{Size: int64(len(b.final)), VersionID: b.finalVersion, Metadata: b.finalMeta}, nil
+}
+
+func (b *bucket) Get(_ context.Context, key, version string) (io.ReadCloser, error) {
+	if version == "" {
+		version = b.latest
+	}
+	data, ok := b.staging[version]
+	if key != b.stagingKey || !ok {
+		return nil, port.ErrObjectMissing
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func (b *bucket) Delete(_ context.Context, key, version string) error {
+	if b.failFinalDelete && key == b.finalKey {
+		return assert.AnError
+	}
+	b.deleted = append(b.deleted, key+"@"+version)
+	return nil
+}
+
+func (b *bucket) StartUpload(_ context.Context, _ string, metadata map[string]string) (string, error) {
+	id := fmt.Sprintf("up-%d", b.started+1)
+	b.started++
+	b.uploads[id], b.meta[id] = map[int32][]byte{}, metadata
+	if b.onStart != nil {
+		b.onStart()
+	}
+	return id, nil
+}
+
+func (b *bucket) UploadPart(_ context.Context, _, uploadID string, part int32, body []byte) error {
+	b.uploads[uploadID][part] = bytes.Clone(body)
+	b.uploaded = append(b.uploaded, part)
+	return nil
+}
+
+func (b *bucket) ListParts(_ context.Context, _, uploadID string) ([]port.UploadedPart, error) {
+	parts, ok := b.uploads[uploadID]
+	if !ok {
+		return nil, port.ErrObjectMissing
+	}
+	var out []port.UploadedPart
+	for n, body := range parts {
+		if n != b.omitListed {
+			out = append(out, port.UploadedPart{Number: n, SHA256: sum64(body)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
+	return out, nil
+}
+
+func (b *bucket) CompleteUpload(_ context.Context, _, uploadID string) (string, error) {
+	parts := b.uploads[uploadID]
+	b.final = nil
+	for n := int32(1); n <= int32(len(parts)); n++ {
+		b.final = append(b.final, parts[n]...)
+	}
+	if b.cutFinal {
+		b.final = b.final[:len(b.final)-1]
+	}
+	b.finalMeta, b.finalVersion = b.meta[uploadID], "ov-"+uploadID
+	delete(b.uploads, uploadID)
+	return b.finalVersion, nil
+}
+
+func (b *bucket) AbortUpload(_ context.Context, _, uploadID string) error {
+	delete(b.uploads, uploadID)
+	b.aborted = append(b.aborted, uploadID)
+	return nil
+}
+
+func sum64(b []byte) string {
+	s := sha256.Sum256(b)
+	return base64.StdEncoding.EncodeToString(s[:])
+}
+
+// encStore is the version row the job reads and writes.
+type encStore struct {
+	portdoc.EncryptionStore
+	v           documents.Version
+	started     []string // staging versions recorded by each start
+	cleared     int
+	done        *documents.Version
+	completeAs  *documents.Version // what a completion answers, when set
+	dups        []documents.Version
+	failed      int
+	quarantined bool
+}
+
+func (s *encStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+	return s.v, nil
+}
+
+func (s *encStore) StartEncryption(_ context.Context, _, _ uuid.UUID, uploadID, wrapped, staging string) error {
+	next := 1
+	s.v.UploadID, s.v.PendingKey, s.v.StagingVersion, s.v.NextPart = &uploadID, &wrapped, &staging, &next
+	s.started = append(s.started, staging)
+	return nil
+}
+
+func (s *encStore) ClearEncryption(_ context.Context, _, _ uuid.UUID, uploadID string) error {
+	if s.v.UploadID != nil && *s.v.UploadID == uploadID {
+		s.v.UploadID, s.v.PendingKey, s.v.StagingVersion, s.v.NextPart = nil, nil, nil, nil
+	}
+	s.cleared++
+	return nil
+}
+
+func (s *encStore) AdvanceEncryption(_ context.Context, _, _ uuid.UUID, _ string, next int) error {
+	s.v.NextPart = &next
+	return nil
+}
+
+func (s *encStore) CompleteEncryption(_ context.Context, _, _ uuid.UUID, uploadID, objectVersion string, keyVersion int) (documents.Version, []documents.Version, error) {
+	if s.v.UploadID == nil || *s.v.UploadID != uploadID {
+		return documents.Version{}, nil, documents.ErrNotFound
+	}
+	done := s.v
+	done.ObjectVersionID, done.WrappedDataKey, done.DataKeyVersion = &objectVersion, s.v.PendingKey, &keyVersion
+	s.done = &done
+	if s.completeAs != nil {
+		return *s.completeAs, s.dups, nil
+	}
+	return done, s.dups, nil
+}
+
+func (s *encStore) FailEncryption(context.Context, uuid.UUID, uuid.UUID, time.Time) (int, error) {
+	s.failed++
+	return s.failed, nil
+}
+
+func (s *encStore) QuarantineMismatch(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+	s.quarantined = true
+	return s.v, nil
+}
+
+// sourceKeys issues and unwraps the data keys of one tenant's document key on a test transit server.
+type sourceKeys struct {
+	port.KeyService
+	src    *datakey.Source
+	issued int
+}
+
+func (k *sourceKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+	k.issued++
+	return k.src.Key(row), nil
+}
+
+func (k *sourceKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return k.src.Unwrap(row, pekeys.WrappedKey(wrapped)), nil
+}
+
+type encryptionRun struct {
+	t      *testing.T
+	job    *Encryption
+	bucket *bucket
+	store  *encStore
+	keys   *sourceKeys
+	plain  []byte
+}
+
+// newEncryptionRun sets up the job over one tenant-level version whose staging object holds plain.
+func newEncryptionRun(t *testing.T, plain []byte) *encryptionRun {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	src := datakey.NewSource(t)
+	hash := sha256.Sum256(plain)
+	v := documents.Version{ID: uuid.New(), TenantID: src.Tenant, TenantLevel: true, ObjectKey: "final/key",
+		ContentHash: hex.EncodeToString(hash[:]), SizeBytes: int64(len(plain))}
+	tx, log := mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	r := &encryptionRun{bucket: newBucket(v, plain), store: &encStore{v: v}, keys: &sourceKeys{src: src}, plain: plain}
+	cfg := EncryptionConfig{Batch: 1, Lease: time.Minute, Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}}
+	r.job = NewEncryption(cfg, tx, r.store, nil, r.bucket, r.keys, nil, nil, log)
+	return r
+}
+
+// pending leaves an upload of an earlier pass: its data key sealed the given parts of the source.
+func (r *encryptionRun) pending(t *testing.T, parts ...int32) {
+	t.Helper()
+	key := r.keys.src.Key(r.store.v.ID)
+	wrapped, staging, next, id := string(key.Wrapped()), "s1", len(parts)+1, "up-0"
+	r.bucket.uploads[id] = map[int32][]byte{}
+	r.bucket.meta[id] = map[string]string{"wrapped-data-key": wrapped}
+	for _, n := range parts {
+		lo := int(n-1) * envelope.PartSize
+		sealed, err := envelope.SealPart(key, uint64(n), r.plain[lo:min(lo+envelope.PartSize, len(r.plain))]) //nolint:gosec // test parts
+		require.NoError(t, err)
+		r.bucket.uploads[id][n] = sealed
+	}
+	r.store.v.UploadID, r.store.v.PendingKey, r.store.v.StagingVersion, r.store.v.NextPart = &id, &wrapped, &staging, &next
+}
+
+// opened decrypts the final object with the data key the row records.
+func (r *encryptionRun) opened(t *testing.T) []byte {
+	t.Helper()
+	require.NotNil(t, r.store.done, "the version is recorded as encrypted")
+	key := r.keys.src.Unwrap(r.store.v.ID, pekeys.WrappedKey(*r.store.done.WrappedDataKey))
+	got, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(r.bucket.final)))
+	require.NoError(t, err)
+	return got
+}
+
+func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
+	r := newEncryptionRun(t, []byte("tender pack"))
+	r.bucket.onStart = func() {
+		r.bucket.staging["s2"], r.bucket.latest = []byte("a later write"), "s2"
+	}
+
+	require.NoError(t, r.job.encrypt(context.Background(), r.store.v))
+	assert.Equal(t, []string{"s1"}, r.store.started, "the start records the staging version it read")
+	assert.Equal(t, r.plain, r.opened(t), "the object holds the recorded version, not a later write")
+	assert.Equal(t, "ov-up-1", *r.store.done.ObjectVersionID)
+	assert.Equal(t, *r.store.done.WrappedDataKey, r.bucket.finalMeta["wrapped-data-key"])
+	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@", "the staging object is deleted after the commit")
+}
+
+func TestEncryptionResumesFromTheListedPartsWhenTheyMatchTheSource(t *testing.T) {
+	r := newEncryptionRun(t, bytes.Repeat([]byte("p"), envelope.PartSize+3))
+	r.pending(t, 1)
+
+	require.NoError(t, r.job.encrypt(context.Background(), r.store.v))
+	assert.Equal(t, []int32{2}, r.bucket.uploaded, "only the part the earlier pass did not upload is sent")
+	assert.Zero(t, r.keys.issued, "the pending data key is reused")
+	assert.Equal(t, r.plain, r.opened(t))
+}
+
+func TestEncryptionStartsAgainWhenTheUploadCannotBeResumed(t *testing.T) {
+	plain := bytes.Repeat([]byte("q"), envelope.PartSize+3)
 	tests := []struct {
-		name       string
-		dups       []documents.Version
-		wantDelete bool
-		deleteErr  error
+		name  string
+		spoil func(r *encryptionRun)
 	}{
-		{"with no duplicate", nil, true, nil},
-		{"with a purged duplicate", []documents.Version{gone}, true, nil},
-		{"with a duplicate that still needs it", []documents.Version{gone, live}, false, nil},
-		{"and logs a failed delete", nil, true, assert.AnError},
+		{"the recorded staging version is gone", func(r *encryptionRun) {
+			r.bucket.staging["s2"], r.bucket.latest = r.plain, "s2"
+			delete(r.bucket.staging, "s1")
+		}},
+		{"the pending key is missing", func(r *encryptionRun) { r.store.v.PendingKey = nil }},
+		{"a listed part differs from the source sealed again", func(r *encryptionRun) {
+			r.bucket.uploads["up-0"][1] = append(r.bucket.uploads["up-0"][1][:10:10], r.bucket.uploads["up-0"][1][11:]...)
+		}},
+		{"the upload is gone and no object holds its key", func(r *encryptionRun) { delete(r.bucket.uploads, "up-0") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			store, tx, keys := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockKeyService(ctrl)
-			objects, log := mocks.NewMockObjectStore(ctrl), mocks.NewMockLogger(ctrl)
-			tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
-				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
-			key := datakey.New(t)
-			wrapped := string(key.Wrapped())
-			purged := version
-			purged.WrappedDataKey, purged.DeletedAt, purged.PurgedAt = &wrapped, &at, &at
-			keys.EXPECT().DataKey(gomock.Any(), tenant, versionTable, version.ID).Return(key, nil)
-			objects.EXPECT().StartUpload(gomock.Any(), "final/key", gomock.Any()).Return("up", nil)
-			store.EXPECT().StartEncryption(gomock.Any(), tenant, version.ID, "up", wrapped).Return(nil)
-			staging := documents.StagingKey(tenant, version.ID)
-			objects.EXPECT().Get(gomock.Any(), staging, "").Return(io.NopCloser(bytes.NewReader(plain)), nil)
-			objects.EXPECT().UploadPart(gomock.Any(), "final/key", "up", int32(1), gomock.Any()).Return(nil)
-			store.EXPECT().AdvanceEncryption(gomock.Any(), tenant, version.ID, "up", 2).Return(nil)
-			objects.EXPECT().CompleteUpload(gomock.Any(), "final/key", "up").Return("ov", nil)
-			store.EXPECT().CompleteEncryption(gomock.Any(), tenant, version.ID, "up", "ov", key.Version()).Return(purged, tt.dups, nil)
-			objects.EXPECT().Delete(gomock.Any(), staging, "").Return(nil)
-			if tt.wantDelete {
-				objects.EXPECT().Delete(gomock.Any(), "final/key", "ov").Return(tt.deleteErr)
-			}
-			if tt.deleteErr != nil {
-				log.EXPECT().Error("the final object of a version purged while it was encrypted was not deleted", gomock.Any())
-			}
+			r := newEncryptionRun(t, plain)
+			r.pending(t, 1)
+			tt.spoil(r)
 
-			require.NoError(t, NewEncryption(EncryptionConfig{}, tx, store, nil, objects, keys, nil, nil, log).encrypt(context.Background(), version))
+			require.NoError(t, r.job.encrypt(context.Background(), r.store.v))
+			assert.Contains(t, r.bucket.aborted, "up-0", "the old upload is aborted")
+			assert.Equal(t, 1, r.store.cleared, "the upload columns are cleared")
+			assert.Equal(t, 1, r.keys.issued, "a new data key is issued")
+			assert.Equal(t, []int32{1, 2}, r.bucket.uploaded, "every part is sent to the new upload")
+			assert.Equal(t, "ov-up-1", *r.store.done.ObjectVersionID)
+			assert.Equal(t, r.plain, r.opened(t))
+		})
+	}
+}
+
+func TestEncryptionRecordsAnObjectAnEarlierPassCompleted(t *testing.T) {
+	r := newEncryptionRun(t, []byte("completed before the commit failed"))
+	r.pending(t, 1)
+	_, err := r.bucket.CompleteUpload(context.Background(), r.bucket.finalKey, "up-0")
+	require.NoError(t, err)
+
+	require.NoError(t, r.job.encrypt(context.Background(), r.store.v))
+	assert.Zero(t, r.keys.issued, "no new data key for an object that exists")
+	assert.Empty(t, r.bucket.uploaded)
+	assert.Equal(t, "ov-up-0", *r.store.done.ObjectVersionID)
+	assert.Equal(t, *r.store.v.PendingKey, *r.store.done.WrappedDataKey)
+	assert.Equal(t, r.plain, r.opened(t))
+}
+
+func TestEncryptionQuarantinesAVersionWhoseObjectFailsItsChecks(t *testing.T) {
+	tests := []struct {
+		name        string
+		arrange     func(r *encryptionRun)
+		wantAborted bool
+	}{
+		{"a staging object that differs from its hash", func(r *encryptionRun) { r.store.v.ContentHash = "00" }, true},
+		{"a completed object of the wrong length", func(r *encryptionRun) { r.bucket.cutFinal = true }, false},
+		{"an object an earlier pass completed with the wrong length", func(r *encryptionRun) {
+			r.pending(r.t, 1)
+			_, _ = r.bucket.CompleteUpload(context.Background(), r.bucket.finalKey, "up-0")
+			r.bucket.final = r.bucket.final[1:]
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newEncryptionRun(t, []byte("staged bytes"))
+			r.t = t
+			tt.arrange(r)
+
+			result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+			require.NoError(t, err)
+			assert.Equal(t, port.ItemTerminal, result)
+			assert.True(t, r.store.quarantined)
+			assert.Nil(t, r.store.done, "nothing is recorded as encrypted")
+			if tt.wantAborted {
+				assert.Contains(t, r.bucket.aborted, "up-1", "the upload under way is aborted")
+			}
+		})
+	}
+}
+
+func TestEncryptionDoesNotCompleteAnUploadThatLacksAPart(t *testing.T) {
+	r := newEncryptionRun(t, []byte("one part"))
+	r.bucket.omitListed = 1
+
+	result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+	require.Error(t, err)
+	assert.Equal(t, port.ItemRetry, result)
+	assert.Nil(t, r.store.done)
+	assert.Empty(t, r.bucket.final, "the upload is not completed")
+	assert.Contains(t, r.bucket.aborted, "up-1")
+	assert.Equal(t, 1, r.store.cleared, "the next attempt starts a new upload")
+	assert.Equal(t, 1, r.store.failed, "the attempt counts as a failure")
+}
+
+func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) {
+	at := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		dups       func(tenant uuid.UUID) []documents.Version
+		wantDelete bool
+	}{
+		{"with no duplicate", func(uuid.UUID) []documents.Version { return nil }, true},
+		{"with a purged duplicate", func(tenant uuid.UUID) []documents.Version {
+			return []documents.Version{{ID: uuid.New(), TenantID: tenant, DeletedAt: &at, PurgedAt: &at}}
+		}, true},
+		{"with a duplicate that still needs it", func(tenant uuid.UUID) []documents.Version {
+			return []documents.Version{{ID: uuid.New(), TenantID: tenant, DeletedAt: &at, PurgedAt: &at}, {ID: uuid.New(), TenantID: tenant, DeletedAt: &at}}
+		}, false},
+		{"and logs a failed delete", func(uuid.UUID) []documents.Version { return nil }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newEncryptionRun(t, []byte("library item"))
+			purged := r.store.v
+			purged.DeletedAt, purged.PurgedAt = &at, &at
+			r.store.completeAs, r.store.dups = &purged, tt.dups(r.store.v.TenantID)
+			r.bucket.failFinalDelete = tt.name == "and logs a failed delete"
+
+			require.NoError(t, r.job.encrypt(context.Background(), r.store.v), "a failed delete of the unused object is logged only")
+			if tt.wantDelete {
+				assert.Contains(t, r.bucket.deleted, "final/key@ov-up-1")
+			} else {
+				assert.NotContains(t, r.bucket.deleted, "final/key@ov-up-1")
+			}
 		})
 	}
 }

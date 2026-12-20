@@ -55,9 +55,10 @@ import (
 
 // memObjects is an in-memory document bucket keyed by object key.
 type memObjects struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	uploads map[string]map[int32][]byte
+	mu       sync.Mutex
+	objects  map[string][]byte
+	uploads  map[string]map[int32][]byte
+	metadata map[string]map[string]string // by upload id, then by the key it completed into
 }
 
 func (m *memObjects) put(key string, b []byte) {
@@ -82,7 +83,7 @@ func (m *memObjects) Head(_ context.Context, key string) (port.ObjectInfo, error
 		return port.ObjectInfo{}, port.ErrObjectMissing
 	}
 	sum := sha256.Sum256(b)
-	return port.ObjectInfo{Size: int64(len(b)), SHA256: base64.StdEncoding.EncodeToString(sum[:])}, nil
+	return port.ObjectInfo{Size: int64(len(b)), SHA256: base64.StdEncoding.EncodeToString(sum[:]), VersionID: "v1", Metadata: m.metadata[key]}, nil
 }
 
 func (m *memObjects) Get(_ context.Context, key, _ string) (io.ReadCloser, error) {
@@ -502,15 +503,33 @@ func TestDocumentStoreInsertNamesALiveOriginalOfTheSameBytes(t *testing.T) {
 	assert.True(t, pgcommon.IsUniqueViolation(err))
 }
 
-func (m *memObjects) StartUpload(context.Context, string, map[string]string) (string, error) {
+func (m *memObjects) StartUpload(_ context.Context, _ string, metadata map[string]string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id := uuid.NewString()
 	if m.uploads == nil {
 		m.uploads = map[string]map[int32][]byte{}
 	}
-	m.uploads[id] = map[int32][]byte{}
+	if m.metadata == nil {
+		m.metadata = map[string]map[string]string{}
+	}
+	m.uploads[id], m.metadata[id] = map[int32][]byte{}, metadata
 	return id, nil
+}
+
+func (m *memObjects) ListParts(_ context.Context, _, uploadID string) ([]port.UploadedPart, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	parts, ok := m.uploads[uploadID]
+	if !ok {
+		return nil, port.ErrObjectMissing
+	}
+	out := make([]port.UploadedPart, 0, len(parts))
+	for n := int32(1); n <= int32(len(parts)); n++ {
+		sum := sha256.Sum256(parts[n])
+		out = append(out, port.UploadedPart{Number: n, SHA256: base64.StdEncoding.EncodeToString(sum[:])})
+	}
+	return out, nil
 }
 
 func (m *memObjects) UploadPart(_ context.Context, _, uploadID string, part int32, body []byte) error {
@@ -534,7 +553,8 @@ func (m *memObjects) CompleteUpload(_ context.Context, key, uploadID string) (st
 	for i := int32(1); i <= int32(len(m.uploads[uploadID])); i++ {
 		all = append(all, m.uploads[uploadID][i]...)
 	}
-	m.objects[key] = all
+	m.objects[key], m.metadata[key] = all, m.metadata[uploadID]
+	delete(m.uploads, uploadID)
 	return "v1", nil
 }
 

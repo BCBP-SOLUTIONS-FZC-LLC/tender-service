@@ -13,6 +13,13 @@ type ObjectInfo struct {
 	Size      int64
 	SHA256    string // base64, as S3 reports the checksum
 	VersionID string
+	Metadata  map[string]string
+}
+
+// UploadedPart is one part of an upload under way, with the base64 SHA-256 of its bytes.
+type UploadedPart struct {
+	Number int32
+	SHA256 string
 }
 
 type PresignedPut struct {
@@ -30,7 +37,10 @@ type ObjectStore interface {
 	Copy(ctx context.Context, srcKey, srcVersionID, key string) (ObjectInfo, error)
 	Delete(ctx context.Context, key, versionID string) error
 	StartUpload(ctx context.Context, key string, metadata map[string]string) (uploadID string, err error)
+	// UploadPart sends the part with its SHA-256 checksum, which the store checks (§7.2.19 step 3).
 	UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error
+	// ListParts lists the parts of an upload under way in part order. An upload that is gone answers ErrObjectMissing.
+	ListParts(ctx context.Context, key, uploadID string) ([]UploadedPart, error)
 	CompleteUpload(ctx context.Context, key, uploadID string) (versionID string, err error)
 	// AbortUpload drops the parts of an upload that will not be completed, so the bucket keeps no incomplete upload.
 	AbortUpload(ctx context.Context, key, uploadID string) error

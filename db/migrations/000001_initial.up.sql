@@ -409,6 +409,7 @@ CREATE TABLE document_version (
   encryption_upload_id text,
   encryption_next_part int,
   encryption_wrapped_key_pending text,
+  encryption_staging_version text,
   content_hash text NOT NULL,
   size_bytes bigint NOT NULL,
   media_type text NOT NULL,
@@ -2420,6 +2421,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
     WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND duplicate_of_id IS NULL
       AND ingest_state <> 'quarantined'
       AND (encryption_next_attempt_at IS NULL OR encryption_next_attempt_at <= now())
+      AND NOT EXISTS (SELECT 1 FROM tenant_departure d
+                      WHERE d.departing_tenant_id = document_version.tenant_id AND d.state IN ('destroying', 'destroyed'))
     ORDER BY encryption_next_attempt_at NULLS FIRST, created_at
     LIMIT p_limit
     FOR UPDATE SKIP LOCKED)

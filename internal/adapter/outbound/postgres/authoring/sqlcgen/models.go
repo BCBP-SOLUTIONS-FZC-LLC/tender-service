@@ -2406,6 +2406,7 @@ type DocumentVersion struct {
 	EncryptionUploadID          pgtype.Text               `db:"encryption_upload_id"`
 	EncryptionNextPart          pgtype.Int4               `db:"encryption_next_part"`
 	EncryptionWrappedKeyPending pgtype.Text               `db:"encryption_wrapped_key_pending"`
+	EncryptionStagingVersion    pgtype.Text               `db:"encryption_staging_version"`
 	ContentHash                 string                    `db:"content_hash"`
 	SizeBytes                   int64                     `db:"size_bytes"`
 	MediaType                   string                    `db:"media_type"`

@@ -12,6 +12,7 @@ import (
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -281,6 +283,88 @@ func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
 	assert.Empty(t, plain)
 }
 
+// recordedVersion records one document version of a new tenant, with its staging object, and gives its tenant and id.
+func recordedVersion(t *testing.T) (tenantID, versionID uuid.UUID) {
+	t.Helper()
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Harbour works"})
+	require.NoError(t, err)
+	body := []byte("bid letter")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("letter.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("letter.pdf", body)}})
+	require.NoError(t, err)
+	return id.TenantID, got[0].ID
+}
+
+func TestEncryptionClaimLeavesTheVersionsOfADestroyedTenant(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	bg := context.Background()
+	claimed := func(state string) bool {
+		tx, err := admin(t).Begin(bg)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(bg) }()
+		// Inside this transaction, which rolls back, only this test's version is due.
+		_, err = tx.Exec(bg, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
+		require.NoError(t, err)
+		if state != "" {
+			first := state
+			if state == "destroyed" {
+				first = "destroying"
+			}
+			_, err = tx.Exec(bg, `INSERT INTO tenant_departure (departing_tenant_id, state, destruction_started_at)
+				VALUES ($1, $2::tenant_departure_state, CASE WHEN $2::text = 'destroying' THEN now() END)`, tenant, first)
+			require.NoError(t, err)
+			if state == "destroyed" {
+				_, err = tx.Exec(bg, `UPDATE tenant_departure SET state = 'destroyed', destroyed_at = now() WHERE departing_tenant_id = $1`, tenant)
+				require.NoError(t, err)
+			}
+		}
+		rows, err := tx.Query(bg, `SELECT document_version_id FROM claim_document_encryptions(10, interval '1 minute')`)
+		require.NoError(t, err)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		require.NoError(t, err)
+		return slices.Contains(ids, version)
+	}
+
+	assert.True(t, claimed(""), "a tenant with no departure")
+	assert.True(t, claimed("window_open"), "a departure whose window is open")
+	assert.False(t, claimed("destroying"), "a tenant whose keys are being destroyed")
+	assert.False(t, claimed("destroyed"), "a tenant whose keys are destroyed")
+}
+
+func TestEncryptionStoreRecordsAndClearsTheStagingVersion(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	store, tx, bg := pgdoc.NewStore(pool), postgres.NewTransactor(pool), context.Background()
+	inTx := func(fn func(ctx context.Context) error) { require.NoError(t, tx.RunInTenantTx(bg, tenant, fn)) }
+	read := func() (v documents.Version) {
+		inTx(func(ctx context.Context) (err error) { v, err = store.Get(ctx, tenant, version); return err })
+		return v
+	}
+
+	inTx(func(ctx context.Context) error {
+		return store.StartEncryption(ctx, tenant, version, "up-1", "vault:v1:k", "staging-7")
+	})
+	v := read()
+	require.NotNil(t, v.StagingVersion)
+	assert.Equal(t, "staging-7", *v.StagingVersion)
+
+	inTx(func(ctx context.Context) error { return store.ClearEncryption(ctx, tenant, version, "another-upload") })
+	assert.NotNil(t, read().UploadID, "a clear names the upload it drops")
+
+	inTx(func(ctx context.Context) error { return store.ClearEncryption(ctx, tenant, version, "up-1") })
+	v = read()
+	assert.Nil(t, v.UploadID)
+	assert.Nil(t, v.PendingKey)
+	assert.Nil(t, v.StagingVersion)
+	assert.Nil(t, v.NextPart)
+}
+
 // ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
 // a pass touches no other test's rows.
 type ownedClaims struct {
@@ -453,8 +537,9 @@ func TestEncryptionJobRecordsTheTerminalFailureAtTheBound(t *testing.T) {
 func TestEncryptionJobLogsAFailureItCannotBackOff(t *testing.T) {
 	f := newArmedFaults(t)
 	x := newEncryptionFixture(t, f, 24, brokenKeys{})
-	// The claim, the read of the version and the data key come first; the back-off is the next dependency call.
-	f.arm(4)
+	// The claim, the read of the version, the staging object's head and the data key come first; the back-off is the
+	// next dependency call.
+	f.arm(5)
 	_, err := x.job.RunOnce(context.Background())
 	require.NoError(t, err)
 	name, fired := f.result()

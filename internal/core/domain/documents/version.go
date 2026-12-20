@@ -93,6 +93,7 @@ type Version struct {
 	UploadID         *string
 	NextPart         *int
 	PendingKey       *string
+	StagingVersion   *string
 	Attempts         int
 	ArchiveAttempts  int
 	ContentHash      string

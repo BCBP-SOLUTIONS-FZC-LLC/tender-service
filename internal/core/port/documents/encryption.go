@@ -18,7 +18,9 @@ type VersionRef struct {
 type EncryptionStore interface {
 	ClaimEncryptions(ctx context.Context, batch int, lease time.Duration) ([]VersionRef, error)
 	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
-	StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error
+	StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error
+	// ClearEncryption drops the upload columns of an upload that cannot be resumed (§7.2.19 step 4).
+	ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error
 	AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error
 	CompleteEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) (documents.Version, []documents.Version, error)
 	FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error)

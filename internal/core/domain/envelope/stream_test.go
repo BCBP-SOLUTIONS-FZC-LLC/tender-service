@@ -28,6 +28,17 @@ func TestEncryptReaderMatchesSealAll(t *testing.T) {
 	}
 }
 
+func TestPartsCountsOneEmptyPartForAnEmptyObject(t *testing.T) {
+	tests := []struct {
+		size  int64
+		parts int
+	}{{0, 1}, {1, 1}, {PartSize, 1}, {PartSize + 1, 2}, {3 * PartSize, 3}}
+	for _, tt := range tests {
+		assert.Equal(t, tt.parts, Parts(tt.size), "parts of %d bytes", tt.size)
+		assert.Equal(t, tt.size+int64(tt.parts)*tagSize, SealedSize(tt.size), "each part carries one tag")
+	}
+}
+
 func TestEncryptReaderFailures(t *testing.T) {
 	_, err := io.ReadAll(NewEncryptReader(nil, bytes.NewReader([]byte("x"))))
 	assert.Error(t, err, "a missing key is refused")

@@ -10,8 +10,12 @@ import (
 // SealedSize is the stored length of plain bytes sealed as the consecutive parts SealAll writes: each part of PartSize
 // plain bytes, the last one shorter, carries one tag, and an empty object is one empty part.
 func SealedSize(plain int64) int64 {
-	parts := max((plain+PartSize-1)/PartSize, 1)
-	return plain + parts*tagSize
+	return plain + int64(Parts(plain))*tagSize
+}
+
+// Parts is the number of parts plain bytes are sealed as (§7.2.19 step 5).
+func Parts(plain int64) int {
+	return int(max((plain+PartSize-1)/PartSize, 1))
 }
 
 type encryptReader struct {
