@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	domainenvelope "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
@@ -19,7 +19,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -35,13 +34,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -563,7 +560,7 @@ func faultyDocuments(t *testing.T, f *armedFaults) (*svcdoc.Documents, *svclc.Te
 func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
 	svc, tenders, objects := faultyDocuments(t, f)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	svc.WithKeys(faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(f.ctrl), port.KeyService(keys)))
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
@@ -579,11 +576,9 @@ func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	first, _, err := svc.Record(ctx, id, &write.Key{Value: "r0", Fingerprint: "r0"}, d.ID,
 		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", boq)}})
 	require.NoError(t, err)
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v3:wrapped', data_key_version = 3,
-		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first[0].ID)
-	require.NoError(t, err)
-
-	sealed, err := domainenvelope.SealAll(keys.key, boq)
+	sealed, wrapped, keyVersion := keys.issue(t, first[0].ID, boq)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = $2, data_key_version = $3,
+		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first[0].ID, wrapped, keyVersion)
 	require.NoError(t, err)
 	objects.put(first[0].ObjectKey, sealed)
 
@@ -1441,10 +1436,8 @@ func TestDocumentRoutesContentDependencyFailures(t *testing.T) {
 		{name: "version read fails in the database", wire: func(t *testing.T, e *docsHTTP, _ *documentsReadObjects) (portdoc.Store, port.KeyService) {
 			return documentsFailingStore{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), err: errors.New("connection reset by peer")}, e.dataKey
 		}, status: http.StatusInternalServerError, code: "INTERNAL_ERROR"},
-		{name: "transit login fails", encrypted: true, wire: func(t *testing.T, _ *docsHTTP, _ *documentsReadObjects) (portdoc.Store, port.KeyService) {
-			missing := filepath.Join(t.TempDir(), "no-token")
-			return nil, transit.New(peer.New("transit", "http://127.0.0.1:1", nil),
-				transit.Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: missing, Timeout: time.Second})
+		{name: "the key service cannot be reached", encrypted: true, wire: func(*testing.T, *docsHTTP, *documentsReadObjects) (portdoc.Store, port.KeyService) {
+			return nil, documentsDownKeys{}
 		}, status: http.StatusServiceUnavailable, code: "ENCRYPTION_UNAVAILABLE"},
 		{name: "object store read of a staged object fails", wire: func(_ *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService) {
 			objects.err = errcode.New(errcode.ObjectStoreUnavailable, "")
@@ -1492,11 +1485,10 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 			require.NotNil(t, dup.DuplicateOfID)
 			require.Equal(t, original.ID, *dup.DuplicateOfID)
 			key := documents.ObjectKey(e.id.TenantID, e.tender, dup.ID)
-			sealed, err := domainenvelope.SealAll(e.dataKey.key, content)
-			require.NoError(t, err)
+			sealed, wrapped, keyVersion := e.dataKey.issue(t, dup.ID, content)
 			e.objects.put(key, sealed)
-			_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-				wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, dup.ID, key, e.dataKey.wrap(dup.ID, e.dataKey.key))
+			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+				wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, dup.ID, key, wrapped, keyVersion)
 			require.NoError(t, err)
 			return dup
 		}, check: func(t *testing.T, objects *documentsReadObjects, v documents.Version) {
@@ -1695,12 +1687,19 @@ func documentsLoggedContentAPI(t *testing.T, tenders portlc.TenderAccess, object
 	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Documents: svc, Log: log}))
 }
 
-// documentsShortKeys unwraps every data key to half its length.
-type documentsShortKeys struct{ port.KeyService }
+// documentsDownKeys is a key service that cannot be reached: the adapter answers every call with ENCRYPTION_UNAVAILABLE
+// (LLD §7.2.19).
+type documentsDownKeys struct{ port.KeyService }
 
-func (k documentsShortKeys) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
-	key, err := k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped)
-	return key[:len(key)/2], err
+func (documentsDownKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+	return nil, errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+// documentsNoKeys answers every unwrap with no data key.
+type documentsNoKeys struct{ port.KeyService }
+
+func (documentsNoKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+	return nil, nil
 }
 
 func TestDocumentRoutesContent_ObjectGoneFromTheBucket_Answers404AndLogsTheVersion(t *testing.T) {
@@ -1735,12 +1734,12 @@ func TestDocumentRoutesContent_ObjectGoneFromTheBucket_Answers404AndLogsTheVersi
 	}
 }
 
-func TestDocumentRoutesContent_UnwrappedKeyOfTheWrongLength_Answers503EncryptionUnavailable(t *testing.T) {
+func TestDocumentRoutesContent_NoUnwrappedKey_Answers503EncryptionUnavailable(t *testing.T) {
 	e := newDocsHTTP(t)
 	content := []byte("sealed plan")
 	v := e.record(t, e.tender, "plan.pdf", content)
 	e.encrypt(t, e.tender, v, content)
-	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, documentsShortKeys{e.dataKey}, nopLog{})
+	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, documentsNoKeys{e.dataKey}, nopLog{})
 
 	got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
 

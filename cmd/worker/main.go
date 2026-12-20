@@ -14,6 +14,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
@@ -83,12 +84,17 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		return nil, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
-	loops, err := loops(ctx, cfg, pools[0], cache, m, log)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pools[0]))
 	if err != nil {
 		closeAll()
 		return nil, err
 	}
-	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, m, log), m, log)
+	loops, err := loops(ctx, cfg, pools[0], cache, crypto, m, log)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, crypto, m, log), m, log)
 	if err != nil {
 		closeAll()
 		return nil, err

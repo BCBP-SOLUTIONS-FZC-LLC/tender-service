@@ -63,7 +63,7 @@ func TestLoopsClaimNothingUnderTheRestoreHold(t *testing.T) {
 		Rules:   config.Rules{LoopInterval: time.Hour, LoopPassBudget: time.Hour},
 	}
 	m := &jobRuns{}
-	built, err := loops(context.Background(), cfg, nil, nil, m, nopLog{})
+	built, err := loops(context.Background(), cfg, nil, nil, nil, m, nopLog{})
 	require.NoError(t, err)
 	require.Len(t, built, 3, "stage_retry, document_encryption and extraction")
 

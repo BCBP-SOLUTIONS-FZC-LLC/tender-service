@@ -76,13 +76,17 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	tx, store, authStore := postgres.NewTransactor(pool), pgdoc.NewStore(pool), pgauth.NewStore(pool)
 	// The addenda a replacement archive entry flags name a restricted Tender's grant holders (§6.2.3.1).
 	gate := svclc.NewLockGate(lcStore).WithGrantList(grants)
+	crypto, err := storage.Encryption(cfg, m, lcStore)
+	if err != nil {
+		return 0, err
+	}
 	authoring := svcauth.New(svcauth.Deps{
-		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: storage.Transit(cfg, m),
+		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: crypto,
 		Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
 	})
 	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 		gate, store, objects, profiles, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), nil,
-	).WithKeys(storage.Transit(cfg, m)).WithAuthoring(authoring)
+	).WithKeys(crypto).WithAuthoring(authoring)
 	n, err := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: cfg.Rules.ArchiveMaxEntries, MaxExpandedBytes: cfg.Rules.ArchiveMaxExpandedBytes, MaxRatio: cfg.Rules.ArchiveMaxRatio,
 		Lease: archiveLease, Policy: lifecycle.RetryPolicy{

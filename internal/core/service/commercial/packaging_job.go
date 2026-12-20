@@ -421,11 +421,14 @@ func (j *PackagingJob) convert(ctx context.Context, p commercial.SubmissionPacka
 // store encrypts the bytes under a data key of the tenant's erasure key and writes them with a conditional put. An object
 // an earlier attempt left under the key is removed and written again (§7.4.26 step 10).
 func (j *PackagingJob) store(ctx context.Context, p commercial.SubmissionPackage, key string, size int64, plainHash string, open func() (io.Reader, error)) error {
-	dataKey, wrapped, _, err := j.d.Crypto.DataKey(ctx, p.TenantID, TablePackage, p.ID)
+	dataKey, err := j.d.Crypto.DataKey(ctx, p.TenantID, TablePackage, p.ID)
 	if err != nil {
 		return transient(commercial.FailObjectStore, err)
 	}
-	meta := map[string]string{metaWrappedKey: wrapped, metaPlainHash: plainHash}
+	defer dataKey.Close()
+	// A rewrite after an earlier attempt seals the same bytes under the same part numbers, which the key allows
+	// (LLD §7.2.19).
+	meta := map[string]string{metaWrappedKey: string(dataKey.Wrapped()), metaPlainHash: plainHash}
 	for attempt := 0; ; attempt++ {
 		body, err := open()
 		if err != nil {

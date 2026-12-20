@@ -104,6 +104,13 @@ WHERE id > sqlc.arg(after_id)
 ORDER BY id
 LIMIT sqlc.arg(batch)::int;
 
+-- name: EncryptionClosed :one
+-- The write gate: from TenantMembershipsPurged the service makes no new encryption and no new data key for the tenant
+-- (LLD §3.10).
+SELECT EXISTS (
+  SELECT 1 FROM tenant_departure WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state IN ('destroying', 'destroyed')
+) AS closed;
+
 -- name: PageKeyDestructions :many
 -- The destruction register read of the Company Records Service: rows approved or destroyed after changed_after, by id
 -- after the cursor (LLD §5.2.1.12.8). It names only the columns the application role may read.

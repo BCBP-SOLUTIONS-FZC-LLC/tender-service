@@ -203,6 +203,22 @@ func (s *Store) MarkDestroyed(ctx context.Context, tenantID uuid.UUID, at time.T
 	})
 }
 
+// EncryptionClosed reports whether the tenant's departure is destroying or destroyed, from which the encryption adapter
+// makes no new encryption and no new data key for it (LLD §3.10). The table has no row-level security, so the read
+// needs no tenant transaction.
+func (s *Store) EncryptionClosed(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var closed bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		closed, e = q.EncryptionClosed(ctx, tenantID)
+		return e
+	})
+	if err != nil {
+		return false, fmt.Errorf("encryption write gate: %w", err)
+	}
+	return closed, nil
+}
+
 func (s *Store) WorkAges(ctx context.Context) (map[string]time.Duration, error) {
 	var rows []sqlcgen.OldestDepartureWorkRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

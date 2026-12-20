@@ -13,6 +13,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/platformsealing"
@@ -72,6 +73,22 @@ func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
 		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
 		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	}).WithMetrics(m)
+}
+
+// Encryption builds the platform-encryption adapter for protected columns and document data keys, with the departure
+// store as its write gate (LLD §3.10, §16.16). A setting the library refuses is returned here, so the service stops at
+// start-up (LLD §16.16 rule 5).
+func Encryption(cfg *config.Config, m port.Metrics, gate encryption.WriteGate) (*encryption.Keys, error) {
+	st := cfg.Storage
+	keys, err := encryption.New(encryption.Config{
+		Addr: st.OpenBaoAddr, CAFile: st.OpenBaoCAFile, Mount: st.TransitMount, ErasureKeyTemplate: st.ErasureKeyTemplate,
+		DocumentKeyTemplate: st.DocumentKeyTemplate, AuthRole: st.OpenBaoAuthRole, TokenFile: string(st.OpenBaoTokenFile),
+		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries,
+	}, gate, m)
+	if err != nil {
+		return nil, fmt.Errorf("platform-encryption: %w", err)
+	}
+	return keys, nil
 }
 
 // defaultAuthRole is the OpenBao role the library logs in with when OPENBAO_AUTH_ROLE is unset, as for the erasure client.

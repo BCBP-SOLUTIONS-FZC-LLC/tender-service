@@ -24,6 +24,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // teCounter counts by key without its minute suffix, so a test never straddles a window.
@@ -67,8 +68,8 @@ func newTERig(t *testing.T) *teRig {
 	r := &teRig{
 		store: lifecyclemocks.NewMockDepartureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), outbox: mocks.NewMockOutbox(ctrl), tenant: uuid.New(), export: uuid.New(),
-		plain: []byte(strings.Repeat("tenant export bytes ", 1000)), wrapped: "wrapped-key",
-		now: time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
+		plain: []byte(strings.Repeat("tenant export bytes ", 1000)),
+		now:   time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
 	}
 	token, sum, err := lifecycle.NewLinkToken(make([]byte, 32))
 	require.NoError(t, err)
@@ -82,7 +83,8 @@ func newTERig(t *testing.T) *teRig {
 	r.store.EXPECT().Departure(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) { return r.row, nil }).AnyTimes()
 	r.store.EXPECT().DepartureByExport(gomock.Any(), r.export).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) { return r.row, nil }).AnyTimes()
 
-	key := make([]byte, 32)
+	key := datakey.NewSource(t).Key(r.export)
+	r.wrapped = string(key.Wrapped())
 	sealed, err := envelope.SealAll(key, r.plain)
 	require.NoError(t, err)
 	object := binary.BigEndian.AppendUint32(nil, uint32(len(r.wrapped)))

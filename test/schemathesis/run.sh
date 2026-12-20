@@ -35,6 +35,7 @@ key() {
   curl -fsS --max-time 10 -X POST -H "X-Vault-Token: dev-root-token" -d "$2" "$OPENBAO/v1/transit/keys/$1" >/dev/null
 }
 key "tender-erasure-$ST_TENANT" '{"type": "aes256-gcm96", "derived": true}'
+key "tender-document-$ST_TENANT" '{"type": "aes256-gcm96", "derived": true}'
 key "tender-sealing-$ST_TENANT" '{"type": "ecdsa-p256"}'
 
 includes=()

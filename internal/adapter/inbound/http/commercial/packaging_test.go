@@ -33,6 +33,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // pkgh is the packaging routes over a Packaging service whose ports are mocks. Every transaction runs its function in
@@ -378,7 +379,7 @@ func TestByteRange(t *testing.T) {
 // pkghArchive stores plain as the one sealed object of an assembled package the mocks answer.
 func (h *pkgh) archive(t *testing.T, plain []byte) commercial.SubmissionPackage {
 	t.Helper()
-	key := bytes.Repeat([]byte{7}, 32)
+	key := datakey.New(t)
 	sealed, err := envelope.SealAll(key, plain)
 	require.NoError(t, err)
 	p := pkghPackage(h.tender, commercial.PackageAssembled)

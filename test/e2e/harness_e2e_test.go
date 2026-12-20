@@ -79,6 +79,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"OBJECT_STORE_SIGNATURE_HOST": fakes.signatureHost,
 		"OPENBAO_ADDR":                infra.openbao, "OPENBAO_TOKEN_FILE": path("openbao_token"), "TRANSIT_MOUNT": "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant_id}", "TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant_id}",
+		"TRANSIT_DOCUMENT_KEY_TEMPLATE":       "tender-document-{tenant_id}",
 		"TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
 		"TSA_URL":                             infra.tsa, "TSA_POLICY_OID": e2eTSAPolicy,
 		// The test PKI's root and intermediates anchor the timestamp tokens and the sealing certificates; the augmenter
@@ -578,6 +579,8 @@ func e2eTenantKeys(t *testing.T, tenant uuid.UUID) {
 	ctx := context.Background()
 	base := e2eSuite.infra.openbao
 	require.NoError(t, e2eBao(ctx, base, http.MethodPost, "/v1/transit/keys/tender-erasure-"+tenant.String(),
+		map[string]any{"type": "aes256-gcm96", "derived": true}, nil))
+	require.NoError(t, e2eBao(ctx, base, http.MethodPost, "/v1/transit/keys/tender-document-"+tenant.String(),
 		map[string]any{"type": "aes256-gcm96", "derived": true}, nil))
 	sealing := "/v1/transit/keys/tender-sealing-" + tenant.String()
 	require.NoError(t, e2eBao(ctx, base, http.MethodPost, sealing, map[string]any{"type": "ecdsa-p256"}, nil))

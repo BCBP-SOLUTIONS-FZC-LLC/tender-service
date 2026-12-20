@@ -473,10 +473,12 @@ func (j *SubjectAccess) seal(ctx context.Context, req lifecycle.PrivacyRequest, 
 	if err != nil {
 		return nil, err
 	}
-	key, wrapped, _, err := j.d.Keys.DataKey(ctx, req.TenantID, exportKeyTable, req.ID)
+	key, err := j.d.Keys.DataKey(ctx, req.TenantID, exportKeyTable, req.ID)
 	if err != nil {
 		return nil, err
 	}
+	defer key.Close()
+	wrapped := key.Wrapped()
 	sealed, err := envelope.SealAll(key, plain)
 	if err != nil {
 		return nil, err

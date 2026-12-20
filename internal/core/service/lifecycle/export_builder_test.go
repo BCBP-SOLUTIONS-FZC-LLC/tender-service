@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,6 +36,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // ebStore is an object store that keeps multipart uploads in memory.
@@ -123,8 +126,12 @@ type ebRig struct {
 	store  *ebStore
 	tenant uuid.UUID
 	export uuid.UUID
-	key    []byte
-	text   string
+	// src issues a new data key for each export object: one key seals one content per part number (LLD §7.2.19).
+	src  *datakey.Source
+	text string
+	// docSealed is the document's sealed object, and artWrapped the wrapped key its signed artifact is sealed under.
+	docSealed  []byte
+	artWrapped string
 }
 
 func newEBRig(t *testing.T, partSize int64) *ebRig {
@@ -132,29 +139,35 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 	ctrl := gomock.NewController(t)
 	r := &ebRig{
 		store: &ebStore{parts: map[string]map[int32][]byte{}, done: map[string][]byte{}, docs: map[string][]byte{}, keys: map[string]string{}}, tenant: uuid.New(), export: uuid.New(),
-		key: bytes.Repeat([]byte{7}, 32), text: "the reason for the decision",
+		src: datakey.NewSource(t), text: "the reason for the decision",
 	}
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(r.store.start).AnyTimes()
 	objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(r.store.put).AnyTimes()
 	objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(r.store.complete).AnyTimes()
 	objects.EXPECT().AbortUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(r.store.abort).AnyTimes()
-	docKey := bytes.Repeat([]byte{9}, 32)
-	docSealed, err := envelope.SealAll(docKey, []byte("document bytes"))
+	docRow := uuid.New()
+	docKey := r.src.Key(docRow)
+	var err error
+	r.docSealed, err = envelope.SealAll(docKey, []byte("document bytes"))
 	require.NoError(t, err)
-	objects.EXPECT().Get(gomock.Any(), "doc-object", "ver1").Return(io.NopCloser(bytes.NewReader(docSealed)), nil).AnyTimes()
+	wrappedDoc := string(docKey.Wrapped())
+	objects.EXPECT().Get(gomock.Any(), "doc-object", "ver1").Return(io.NopCloser(bytes.NewReader(r.docSealed)), nil).AnyTimes()
 
 	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().DataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export).Return(r.key, "wrapped-export-key", 1, nil).AnyTimes()
-	docRow := uuid.New()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DocumentTable, docRow, "wrapped-doc").Return(docKey, nil).AnyTimes()
-	sealedKey := bytes.Repeat([]byte{5}, 32)
+	keys.EXPECT().DataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+			return r.src.Key(r.export), nil
+		}).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DocumentTable, docRow, wrappedDoc).Return(docKey, nil).AnyTimes()
 	artifact := uuid.New()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, "wrapped-art").Return(sealedKey, nil).AnyTimes()
+	sealedKey := r.src.Key(artifact)
+	r.artWrapped = string(sealedKey.Wrapped())
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, r.artWrapped).Return(sealedKey, nil).AnyTimes()
 	artSealed, err := envelope.SealAll(sealedKey, []byte("signed pdf"))
 	require.NoError(t, err)
 	sealed := mocks.NewMockSealedObjects(ctrl)
-	sealed.EXPECT().GetSealed(gomock.Any(), "art-object").Return(artSealed, map[string]string{"wrapped-data-key": "wrapped-art"}, nil).AnyTimes()
+	sealed.EXPECT().GetSealed(gomock.Any(), "art-object").Return(artSealed, map[string]string{"wrapped-data-key": r.artWrapped}, nil).AnyTimes()
 
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
@@ -192,7 +205,7 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 			return nil, nil
 		}).AnyTimes()
 	reader.EXPECT().DocumentsPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
-		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: "wrapped-doc", KeyRowID: docRow, SizeBytes: 14},
+		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: wrappedDoc, KeyRowID: docRow, SizeBytes: 14},
 	}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{{ID: artifact, ObjectKey: "art-object"}}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedSubmission, r.tenant, uuid.Nil, gomock.Any()).Return(nil, nil).AnyTimes()
@@ -210,8 +223,8 @@ func (r *ebRig) object(t *testing.T, name string) []byte {
 	raw, ok := r.store.done[lifecycle.ExportObjectKey(r.tenant, name)]
 	require.True(t, ok, "object %s was written", name)
 	n := binary.BigEndian.Uint32(raw)
-	assert.Equal(t, "wrapped-export-key", string(raw[4:4+n]))
-	plain, err := io.ReadAll(envelope.NewDecryptReader(r.key, bytes.NewReader(raw[4+n:])))
+	key := r.src.Unwrap(r.export, libkeys.WrappedKey(raw[4:4+n]))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(raw[4+n:])))
 	require.NoError(t, err)
 	return plain
 }
@@ -515,14 +528,14 @@ type ebfKeys struct {
 	f *ebfFault
 }
 
-func (k ebfKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) ([]byte, string, int, error) {
+func (k ebfKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
 	if err := k.f.hit(); err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
 	return k.KeyService.DataKey(ctx, tenant, table, row)
 }
 
-func (k ebfKeys) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
+func (k ebfKeys) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if err := k.f.hit(); err != nil {
 		return nil, err
 	}
@@ -697,11 +710,9 @@ func TestExportBuilderReadsEveryPageOfAFullListing(t *testing.T) {
 	r := newEBRig(t, 0)
 	d := r.b.d
 	d.Reader = ebpReader{ExportReader: d.Reader, text: "not json"}
-	doc, err := envelope.SealAll(bytes.Repeat([]byte{9}, 32), []byte("document bytes"))
-	require.NoError(t, err)
-	d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: doc}
+	d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: r.docSealed}
 	r.b = NewExportBuilder(d)
-	_, _, err = r.b.Build(context.Background(), r.tenant, r.export)
+	_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
 	require.NoError(t, err)
 	files := unzipAll(t, r.object(t, "part-0001.zip"))
 	assert.Equal(t, (exportPage+2)/3, strings.Count(string(files["records/tender-0001.ndjson"]), `"protected":"not json"`),
@@ -745,24 +756,23 @@ func (ebpNoChains) ChainHeads(context.Context, uuid.UUID) ([]portlc.ExportChainH
 }
 
 func TestExportBuilderRefusesWhatItCannotOpen(t *testing.T) {
-	other := bytes.Repeat([]byte{3}, 32)
-	foreign, err := envelope.SealAll(other, []byte("sealed under another key"))
+	foreign, err := envelope.SealAll(datakey.New(t), []byte("sealed under another key"))
 	require.NoError(t, err)
-	cases := map[string]func(d *ExportBuilderDeps){
-		"a data key of the wrong length":      func(d *ExportBuilderDeps) { d.Keys = ebpShortKey{KeyService: d.Keys} },
-		"a public key of an unsupported type": func(d *ExportBuilderDeps) { d.Signing = ebpBadPublic{SigningKeys: d.Signing} },
-		"a document body sealed under another key": func(d *ExportBuilderDeps) {
+	cases := map[string]func(r *ebRig, d *ExportBuilderDeps){
+		"a data key the key service refuses":  func(_ *ebRig, d *ExportBuilderDeps) { d.Keys = ebpKeyDown{KeyService: d.Keys} },
+		"a public key of an unsupported type": func(_ *ebRig, d *ExportBuilderDeps) { d.Signing = ebpBadPublic{SigningKeys: d.Signing} },
+		"a document body sealed under another key": func(_ *ebRig, d *ExportBuilderDeps) {
 			d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: foreign}
 		},
-		"a sealed object sealed under another key": func(d *ExportBuilderDeps) {
-			d.Sealed = ebpForeignSealed{SealedObjects: d.Sealed, body: foreign}
+		"a sealed object sealed under another key": func(r *ebRig, d *ExportBuilderDeps) {
+			d.Sealed = ebpForeignSealed{SealedObjects: d.Sealed, body: foreign, wrapped: r.artWrapped}
 		},
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newEBRig(t, 0)
 			d := r.b.d
-			change(&d)
+			change(r, &d)
 			r.b = NewExportBuilder(d)
 			_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
 			require.Error(t, err)
@@ -771,10 +781,20 @@ func TestExportBuilderRefusesWhatItCannotOpen(t *testing.T) {
 	}
 }
 
-type ebpShortKey struct{ port.KeyService }
+type ebpKeyDown struct{ port.KeyService }
 
-func (ebpShortKey) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return []byte("short"), "wrapped", 1, nil
+func (ebpKeyDown) DataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+	return nil, errors.New("key service down")
+}
+
+// ebpOpensWith answers every unwrap with one key.
+type ebpOpensWith struct {
+	port.KeyService
+	key *libenv.DataKey
+}
+
+func (k ebpOpensWith) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+	return k.key, nil
 }
 
 type ebpBadPublic struct{ port.SigningKeys }
@@ -794,22 +814,24 @@ func (o ebpForeignBody) Get(context.Context, string, string) (io.ReadCloser, err
 
 type ebpForeignSealed struct {
 	port.SealedObjects
-	body []byte
+	body    []byte
+	wrapped string
 }
 
 func (o ebpForeignSealed) GetSealed(context.Context, string) ([]byte, map[string]string, error) {
-	return o.body, map[string]string{"wrapped-data-key": "wrapped-art"}, nil
+	return o.body, map[string]string{"wrapped-data-key": o.wrapped}, nil
 }
 
 // TestExportBuilderStopsWhenAPartCannotBeUploadedWhileAFileIsWritten writes a document larger than a sealed part, so the upload
 // fails inside the file's own write, and the build ends with that error and no incomplete upload.
 func TestExportBuilderStopsWhenAPartCannotBeUploadedWhileAFileIsWritten(t *testing.T) {
 	r := newEBRig(t, 0)
-	docKey := bytes.Repeat([]byte{9}, 32)
-	big, err := envelope.SealAll(docKey, bytes.Repeat([]byte{1}, envelope.PartSize+1))
+	bigKey := datakey.New(t)
+	big, err := envelope.SealAll(bigKey, bytes.Repeat([]byte{1}, envelope.PartSize+1))
 	require.NoError(t, err)
 	d := r.b.d
 	d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: big}
+	d.Keys = ebpOpensWith{KeyService: d.Keys, key: bigKey}
 	r.b = NewExportBuilder(d)
 	r.store.failPutOn = "part-0001.zip"
 	_, _, err = r.b.Build(context.Background(), r.tenant, r.export)

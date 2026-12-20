@@ -16,6 +16,7 @@ import (
 	"io"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -219,6 +220,7 @@ func (w *exportWriter) newSink(name string) (*partSink, error) {
 func (w *exportWriter) abortOpen() {
 	ctx := context.WithoutCancel(w.ctx)
 	for _, s := range w.sinks {
+		s.dataKey.Close()
 		if !s.completed {
 			_ = w.b.d.Objects.AbortUpload(ctx, s.key, s.uploadID)
 		}
@@ -590,28 +592,28 @@ type partSink struct {
 	name     string
 	key      string
 	uploadID string
-	dataKey  []byte
-	header   []byte
-	buf      []byte
-	envPart  uint64
-	s3Part   int32
-	sum      hash.Hash
-	size     int64
+	// dataKey seals this part's object only; close releases it.
+	dataKey *libenv.DataKey
+	header  []byte
+	buf     []byte
+	envPart uint64
+	s3Part  int32
+	sum     hash.Hash
+	size    int64
 	// completed is true once the upload is complete, which a failed build leaves alone.
 	completed bool
 }
 
 func (b *ExportBuilder) newSink(ctx context.Context, tenantID, exportID uuid.UUID, name string) (*partSink, error) {
-	plain, wrapped, _, err := b.d.Keys.DataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
+	plain, err := b.d.Keys.DataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
 	if err != nil {
 		return nil, fmt.Errorf("export data key: %w", err)
 	}
-	if err := envelope.CheckKey(plain); err != nil {
-		return nil, err
-	}
+	wrapped := string(plain.Wrapped())
 	key := lifecycle.ExportObjectKey(tenantID, name)
 	upload, err := b.d.Objects.StartUpload(ctx, key, map[string]string{})
 	if err != nil {
+		plain.Close()
 		return nil, fmt.Errorf("start export upload: %w", err)
 	}
 	header := binary.BigEndian.AppendUint32(nil, uint32(len(wrapped))) //nolint:gosec // a wrapped key is short
@@ -651,6 +653,7 @@ func (s *partSink) flush(plain []byte) error {
 
 // close writes the last part, which holds what is left or, for an empty object, one empty part, and completes the upload.
 func (s *partSink) close() (lifecycle.ExportPart, error) {
+	defer s.dataKey.Close()
 	if len(s.buf) > 0 || s.s3Part == 0 {
 		if err := s.flush(s.buf); err != nil {
 			return lifecycle.ExportPart{}, err

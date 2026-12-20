@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
@@ -121,6 +122,10 @@ func Telemetry(cfg *config.Config, log port.Logger, jobLabel string) (*metrics.M
 	}
 	for _, w := range sealing.InitMetrics() {
 		log.Warn("platform-sealing metric not registered", map[string]any{"metric": w.Metric, "error": w.Err.Error()})
+	}
+	// The encryption library's collectors and spans, after gincommon's observability (LLD §16.16, §13.4).
+	for _, w := range encryption.InitMetrics() {
+		log.Warn("platform-encryption metric not registered", map[string]any{"metric": w.Metric, "error": w.Err.Error()})
 	}
 	m, err := metrics.New(reg, jobLabel)
 	if err != nil {

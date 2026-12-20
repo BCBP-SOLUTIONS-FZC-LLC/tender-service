@@ -119,6 +119,7 @@ OPENBAO_AUTH_ROLE=tender-service
 OPENBAO_TOKEN_FILE=$secrets/openbao_token
 TRANSIT_MOUNT=transit
 TRANSIT_ERASURE_KEY_TEMPLATE=tender-erasure-{tenant_id}
+TRANSIT_DOCUMENT_KEY_TEMPLATE=tender-document-{tenant_id}
 TRANSIT_SEALING_KEY_TEMPLATE=tender-sealing-{tenant_id}
 TRANSIT_SEALING_CHAIN_PATH_TEMPLATE=secret/data/tender-sealing/{tenant_id}
 TSA_URL=http://localhost:$TSA_PORT/api/v1/timestamp

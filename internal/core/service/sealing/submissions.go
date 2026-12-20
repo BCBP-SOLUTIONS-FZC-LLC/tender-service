@@ -771,10 +771,12 @@ func (s *Submissions) putSealed(ctx context.Context, tenantID, recordID, tenderI
 	if err != nil {
 		return stored{}, false, err
 	}
-	dataKey, wrapped, _, err := s.d.KeyService.DataKey(ctx, tenantID, sealing.TableSubmission, recordID)
+	dataKey, err := s.d.KeyService.DataKey(ctx, tenantID, sealing.TableSubmission, recordID)
 	if err != nil {
 		return stored{}, false, err
 	}
+	defer dataKey.Close()
+	wrapped := string(dataKey.Wrapped())
 	ciphertext, err := envelope.SealAll(dataKey, body)
 	if err != nil {
 		return stored{}, false, errcode.Wrap(errcode.EncryptionUnavailable, "", err)

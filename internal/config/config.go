@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -131,6 +132,13 @@ type Storage struct {
 	OpenBaoRootCAs     *x509.CertPool
 	TransitMount       string
 	ErasureKeyTemplate string
+	// OpenBaoCAFile is the path of OPENBAO_CA_FILE, which platform-encryption reads itself; empty on a local stack.
+	OpenBaoCAFile string
+	// DocumentKeyTemplate names the tenant's document key, under which document data keys are wrapped (LLD §16.16).
+	DocumentKeyTemplate string
+	// EncryptionTimeout bounds one transit call and EncryptionRetries counts its retries (LLD §17.7).
+	EncryptionTimeout time.Duration
+	EncryptionRetries int
 }
 
 type Rules struct {
@@ -399,11 +407,16 @@ func loadStorage(r *reader, w Workload) Storage {
 		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
 		TransitMount:          r.required("TRANSIT_MOUNT", need),
 		ErasureKeyTemplate:    r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
+		DocumentKeyTemplate:   r.required("TRANSIT_DOCUMENT_KEY_TEMPLATE", need),
+		EncryptionTimeout:     r.limit("ENCRYPTION_TRANSIT_TIMEOUT", time.Second),
+		EncryptionRetries:     int(r.integer("ENCRYPTION_TRANSIT_RETRIES", 1)),
 		ReplicaRegion:         r.str("REPLICA_REGION", ""),
 		ReplicaDocumentBucket: r.str("REPLICA_DOCUMENT_BUCKET", ""),
 		ReplicaArtifactBucket: r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
 	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
+	st.OpenBaoCAFile, _ = r.raw("OPENBAO_CA_FILE")
+	checkKeyTemplates(r, st.ErasureKeyTemplate, st.DocumentKeyTemplate)
 	set := 0
 	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
 		if v != "" {
@@ -417,6 +430,19 @@ func loadStorage(r *reader, w Workload) Storage {
 }
 
 // loadRootCAs reads the PEM roots a variable names. An unreadable file or one with no certificate fails start-up.
+// checkKeyTemplates refuses a key template that does not hold {tenant_id} exactly once, and one key named for both
+// purposes, so the service stops at start-up rather than at its first transit call (LLD §16.16 rule 1).
+func checkKeyTemplates(r *reader, erasure, document string) {
+	for name, tpl := range map[string]string{"TRANSIT_ERASURE_KEY_TEMPLATE": erasure, "TRANSIT_DOCUMENT_KEY_TEMPLATE": document} {
+		if tpl != "" && strings.Count(tpl, "{tenant_id}") != 1 {
+			r.invalid = append(r.invalid, name+" (must hold {tenant_id} exactly once)")
+		}
+	}
+	if erasure != "" && erasure == document {
+		r.invalid = append(r.invalid, "TRANSIT_ERASURE_KEY_TEMPLATE and TRANSIT_DOCUMENT_KEY_TEMPLATE (one key for both purposes)")
+	}
+}
+
 func loadRootCAs(r *reader, name string) *x509.CertPool {
 	path, ok := r.raw(name)
 	if !ok {

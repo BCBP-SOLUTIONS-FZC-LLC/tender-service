@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,12 +28,12 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-// sarKey is a fixed data key; the wrapped form is the text "wrapped:" and the key.
-var sarKey = bytes.Repeat([]byte{7}, 32)
-
 type sarRig struct {
+	// src issues a new data key for each export object (a key seals one content per part number, LLD §7.2.19).
+	src     *datakey.Source
 	job     *SubjectAccess
 	store   *lifecyclemocks.MockSubjectAccessStore
 	tenant  uuid.UUID
@@ -68,7 +71,7 @@ func newSarRig(t *testing.T) *sarRig {
 	user, requester := uuid.New(), uuid.New()
 	r := &sarRig{
 		store: lifecyclemocks.NewMockSubjectAccessStore(ctrl), tenant: uuid.New(), tables: map[string][]lifecycle.AuthoredRow{},
-		granted: map[uuid.UUID]bool{}, objects: map[string][]byte{},
+		granted: map[uuid.UUID]bool{}, objects: map[string][]byte{}, src: datakey.NewSource(t),
 	}
 	r.req = lifecycle.PrivacyRequest{ID: uuid.New(), TenantID: r.tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyPending,
 		SubjectKind: lifecycle.SubjectUser, SubjectUserID: &user, RequestedBy: requester}
@@ -89,10 +92,16 @@ func newSarRig(t *testing.T) *sarRig {
 		}).AnyTimes()
 	keys := mocks.NewMockKeyService(ctrl)
 	keys.EXPECT().DataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID).DoAndReturn(
-		func(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-			return sarKey, "wrapped-key", 1, r.fail["datakey"]
+		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+			if err := r.fail["datakey"]; err != nil {
+				return nil, err
+			}
+			return r.src.Key(r.req.ID), nil
 		}).AnyTimes()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(sarKey, nil).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+			return r.src.Unwrap(r.req.ID, libkeys.WrappedKey(wrapped)), nil
+		}).AnyTimes()
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string, _ map[string]string) (string, error) {
 		return "up-" + key, errors.Join(r.putErr, r.fail["start"])
@@ -260,7 +269,6 @@ func (r *sarRig) export(t *testing.T) map[string]any {
 	require.NotEmpty(t, body, "the job put the export")
 	n := int(uint32(body[0])<<24 | uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3]))
 	wrapped := string(body[4 : 4+n])
-	assert.Equal(t, "wrapped-key", wrapped)
 	plain, err := r.job.d.Keys.UnwrapDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
 	require.NoError(t, err)
 	got, err := io.ReadAll(envelope.NewDecryptReader(plain, bytes.NewReader(body[4+n:])))
@@ -518,6 +526,8 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 	_, err := r.job.RunOnce(context.Background())
 	require.NoError(t, err)
 	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
 	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
 	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
 	ctrl := gomock.NewController(t)
@@ -552,12 +562,12 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 		}},
 		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(nil, errors.New("keys down"))
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errors.New("keys down"))
 			return k
 		}},
 		{name: "a key that does not open the document", reqID: r.req.ID, plain: "subject access export", keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(bytes.Repeat([]byte{9}, 32), nil)
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
 			return k
 		}},
 	}

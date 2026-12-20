@@ -28,6 +28,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 func TestPrivacyRouteRefusals(t *testing.T) {
@@ -204,7 +205,7 @@ func TestPrivacyRoutesStreamTheExport(t *testing.T) {
 		ID: requestID, TenantID: tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyCompleted, ExportObjectKey: &key,
 		RequestedBy: user,
 	}, nil)
-	keyData := bytes.Repeat([]byte{3}, 32)
+	keyData := datakey.New(t)
 	sealed, err := envelope.SealAll(keyData, []byte(`{"request_id":"x"}`))
 	require.NoError(t, err)
 	body := append(binary.BigEndian.AppendUint32(nil, uint32(len("wrapped"))), append([]byte("wrapped"), sealed...)...)

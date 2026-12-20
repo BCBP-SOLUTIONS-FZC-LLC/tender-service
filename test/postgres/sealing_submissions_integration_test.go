@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,23 +80,6 @@ func (s *subSealed) HeadSealed(context.Context, string) (port.SealedInfo, error)
 	return port.SealedInfo{}, nil
 }
 
-// subDataKeys hands every record the same data key.
-type subDataKeys struct{}
-
-var subKey = bytes.Repeat([]byte{7}, 32)
-
-func (subDataKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return subKey, "wrapped-key", 2, nil
-}
-
-func (subDataKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, string) ([]byte, error) {
-	return subKey, nil
-}
-
-func (subDataKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
-	return "wrapped-key", 2, nil
-}
-
 // subRoles gives each Deliverable the role a test names.
 type subRoles map[uuid.UUID]string
 
@@ -116,6 +101,8 @@ type subEnv struct {
 	proof       uuid.UUID
 	stamps      *decisionKeys
 	packages    *subPackages
+	// dataKeys issues a data key of its own for every record (LLD §7.2.19).
+	dataKeys *keyBook
 }
 
 // subPackages stands in for the Procurement module's side of a Package issue.
@@ -160,10 +147,10 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 	pool := tenantPool(t, postgres.RoleApp)
 	e := &subEnv{registerEnv: r, sealed: &subSealed{objects: map[string][]byte{}, meta: map[string]map[string]string{}, retain: map[string]time.Time{}},
 		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)},
-		packages: &subPackages{}}
+		packages: &subPackages{}, dataKeys: newKeyBook(t)}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
-		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys,
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -226,11 +213,12 @@ func (e *subEnv) open(t *testing.T, r sealing.Submission) map[string]any {
 	t.Helper()
 	raw, meta, err := e.sealed.GetSealed(context.Background(), r.SealedObjectKey)
 	require.NoError(t, err)
-	assert.Equal(t, "wrapped-key", meta["wrapped-data-key"])
+	assert.NotEmpty(t, meta["wrapped-data-key"])
 	assert.Equal(t, e.tender.String(), meta["tender-id"], "the object names its Tender (§7.4.15 step 14)")
 	stored := sha256.Sum256(raw)
 	assert.Equal(t, hex.EncodeToString(stored[:]), meta["stored-hash"], "the object carries the hash of its stored bytes")
-	plain, err := io.ReadAll(domenvelope.NewDecryptReader(subKey, bytes.NewReader(raw)))
+	key := e.dataKeys.src.Unwrap(r.ID, libkeys.WrappedKey(meta["wrapped-data-key"]))
+	plain, err := io.ReadAll(domenvelope.NewDecryptReader(key, bytes.NewReader(raw)))
 	require.NoError(t, err)
 	sum := sha256.Sum256(plain)
 	assert.Equal(t, hex.EncodeToString(sum[:]), r.SealedHash, "the hash is that of the unencrypted record (TS-Q60)")
@@ -1297,7 +1285,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}),
-		KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
+		KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
 	mutate(&deps)
@@ -1726,13 +1714,6 @@ func (s sealingNoDepartments) WorkingDepartments(context.Context, uuid.UUID, uui
 	return nil, errors.New("departments read")
 }
 
-// sealingShortKey hands out a data key the cipher refuses.
-type sealingShortKey struct{ subDataKeys }
-
-func (sealingShortKey) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return []byte("short"), "wrapped-key", 2, nil
-}
-
 func sealingRecords(t *testing.T, tender uuid.UUID) int {
 	t.Helper()
 	var n int
@@ -1945,8 +1926,8 @@ func TestRecordReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.T) {
 		{"the timestamp service is unavailable", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
 			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE"},
-		{"the data key is one the cipher refuses", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.KeyService = sealingShortKey{}
+		{"the data key is one that cannot seal", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
+			d.KeyService = closedKeys{newKeyBook(t)}
 		}, "ENCRYPTION_UNAVAILABLE"},
 		{"the read-back of an existing object fails", func(_ *svcseal.SubmissionDeps, b *sealingBucket) {
 			b.putErr, b.getErr = port.ErrObjectExists, storeDown
@@ -2210,15 +2191,15 @@ func TestSubmissionsList_TenderInAClosedState_StillListsItsRecords(t *testing.T)
 
 // sealingKeys is a key service that unwraps by what the test sets, and notes the wrapped key it was handed.
 type sealingKeys struct {
-	subDataKeys
-	unwrap func(wrapped string) ([]byte, error)
+	port.KeyService
+	unwrap func(wrapped string) (*libenv.DataKey, error)
 	mu     sync.Mutex
 	asked  []string
 	rows   []uuid.UUID
 	tenant []uuid.UUID
 }
 
-func (k *sealingKeys) UnwrapDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) ([]byte, error) {
+func (k *sealingKeys) UnwrapDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	k.mu.Lock()
 	k.asked = append(k.asked, wrapped)
 	k.rows = append(k.rows, row)
@@ -2292,20 +2273,21 @@ func TestSubmissionContent_UnknownRecord_AnswersAProblemWithoutADownloadHeader(t
 
 func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 	tests := []struct {
-		name   string
-		setup  func(t *testing.T, e *subEnv, rec sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys
-		code   string
-		wanted []string
+		name  string
+		setup func(t *testing.T, e *subEnv, rec sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys
+		code  string
+		// asked is true when the key service is expected to be asked for the key the object wraps.
+		asked bool
 	}{
 		{"the object store read fails", func(_ *testing.T, e *subEnv, _ sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys {
 			d.Sealed = &sealingBucket{subSealed: e.sealed, getErr: errors.New("store down")}
 			return nil
-		}, "OBJECT_STORE_UNAVAILABLE", nil},
+		}, "OBJECT_STORE_UNAVAILABLE", false},
 		{"the transit engine cannot unwrap the data key", func(_ *testing.T, _ *subEnv, _ sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys {
-			keys := &sealingKeys{unwrap: func(string) ([]byte, error) { return nil, errcode.New(errcode.EncryptionUnavailable, "") }}
+			keys := &sealingKeys{unwrap: func(string) (*libenv.DataKey, error) { return nil, errcode.New(errcode.EncryptionUnavailable, "") }}
 			d.KeyService = keys
 			return keys
-		}, "ENCRYPTION_UNAVAILABLE", []string{"wrapped-key"}},
+		}, "ENCRYPTION_UNAVAILABLE", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2319,8 +2301,9 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 			got := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/submissions/"+rec.ID.String()+"/content", nil)
 			got.refused(t, http.StatusServiceUnavailable, tt.code)
 			assert.Empty(t, got.Header.Get("Content-Disposition"), "a refusal is no attachment")
-			if keys != nil {
-				assert.Equal(t, tt.wanted, keys.wrappedKeysAsked(), "the key service was asked once, with the wrapped key the object carries")
+			if tt.asked {
+				require.NotNil(t, keys)
+				assert.Equal(t, []string{e.sealed.meta[rec.SealedObjectKey]["wrapped-data-key"]}, keys.wrappedKeysAsked(), "the key service was asked once, with the wrapped key the object carries")
 				assert.Equal(t, []uuid.UUID{rec.ID}, keys.rowsAsked(), "for the record that was read")
 				assert.Equal(t, []uuid.UUID{e.id.TenantID}, keys.tenantsAsked(), "under the caller's tenant")
 			}
@@ -2768,7 +2751,7 @@ func newOffpkgEnv(t *testing.T) *offpkgEnv {
 	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
-		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
 		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
 	})

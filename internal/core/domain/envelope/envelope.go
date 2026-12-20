@@ -1,81 +1,54 @@
-// Package envelope seals and opens document parts with AES-256-GCM (LLD §7.2.19).
-// The nonce layout and the absence of associated data are working assumptions until Ingestion confirms them (open item B12).
+// Package envelope lays document objects out as consecutive parts sealed by platform-encryption's object format v1:
+// AES-256-GCM, a 12-byte nonce of four zero bytes and the big-endian part number, no associated data (LLD §7.2.19).
 package envelope
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 )
 
 // PartSize keeps every part but the last at or above the 5 MiB S3 part minimum (§7.2.19).
 const PartSize = 8 << 20
 
-const (
-	keySize   = 32
-	nonceSize = 12
-	tagSize   = 16
-)
+const tagSize = 16
 
+// ErrTampered is a part that fails authentication: changed, moved to another position or object, or cut short.
 var ErrTampered = errors.New("envelope: authentication failed")
 
-// CheckKey reports whether key can seal and open parts, so a wrong-length key is refused before any byte is sent.
-func CheckKey(key []byte) error {
-	if len(key) != keySize {
-		return fmt.Errorf("envelope: key is %d bytes, want %d", len(key), keySize)
+var errNoKey = errors.New("envelope: no data key")
+
+// CheckKey refuses a missing key before any byte is sent. It seals nothing: a key seals each part number once, with one
+// content, so a probe would spend part 1 (platform-encryption W3). A closed key fails at its first part.
+func CheckKey(key *libenv.DataKey) error {
+	if key == nil {
+		return errNoKey
 	}
 	return nil
 }
 
-func newGCM(key []byte) (cipher.AEAD, error) {
-	if err := CheckKey(key); err != nil {
-		return nil, err
+func SealPart(key *libenv.DataKey, part uint64, plain []byte) ([]byte, error) {
+	if key == nil {
+		return nil, errNoKey
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
+	return libenv.SealPart(key, part, plain)
 }
 
-// The part number in the nonce lets a later pass resume from the last stored part (§7.2.19).
-func nonce(part uint64) []byte {
-	n := make([]byte, nonceSize)
-	binary.BigEndian.PutUint64(n[4:], part)
-	return n
-}
-
-func SealPart(key []byte, part uint64, plain []byte) ([]byte, error) {
-	gcm, err := newGCM(key)
-	if err != nil {
-		return nil, err
+func OpenPart(key *libenv.DataKey, part uint64, sealed []byte) ([]byte, error) {
+	if key == nil {
+		return nil, errNoKey
 	}
-	if part == 0 {
-		return nil, errors.New("envelope: part numbers start at 1")
-	}
-	return gcm.Seal(nil, nonce(part), plain, nil), nil
-}
-
-func OpenPart(key []byte, part uint64, sealed []byte) ([]byte, error) {
-	gcm, err := newGCM(key)
-	if err != nil {
-		return nil, err
-	}
-	if part == 0 {
-		return nil, errors.New("envelope: part numbers start at 1")
-	}
-	plain, err := gcm.Open(nil, nonce(part), sealed, nil)
-	if err != nil {
+	plain, err := libenv.OpenPart(key, part, sealed)
+	if errors.Is(err, encerr.ErrTampered) {
 		return nil, ErrTampered
 	}
-	return plain, nil
+	return plain, err
 }
 
 // SealAll seals a whole object as consecutive parts of PartSize, the layout NewDecryptReader opens.
-func SealAll(key, plain []byte) ([]byte, error) {
+func SealAll(key *libenv.DataKey, plain []byte) ([]byte, error) {
 	var out []byte
 	for part := uint64(1); ; part++ {
 		n := min(len(plain), PartSize)
@@ -91,7 +64,7 @@ func SealAll(key, plain []byte) ([]byte, error) {
 }
 
 type decryptReader struct {
-	key  []byte
+	key  *libenv.DataKey
 	r    io.Reader
 	buf  []byte
 	part uint64
@@ -100,9 +73,9 @@ type decryptReader struct {
 	err  error
 }
 
-func NewDecryptReader(key []byte, r io.Reader) io.Reader {
+func NewDecryptReader(key *libenv.DataKey, r io.Reader) io.Reader {
 	d := &decryptReader{key: key, r: r, buf: make([]byte, PartSize+tagSize)}
-	if _, err := newGCM(key); err != nil {
+	if err := CheckKey(key); err != nil {
 		d.err = err
 	}
 	return d
@@ -149,7 +122,7 @@ func (d *decryptReader) fill() {
 type RangeFunc func(offset, length int64) ([]byte, error)
 
 type readerAt struct {
-	key   []byte
+	key   *libenv.DataKey
 	size  int64
 	read  RangeFunc
 	part  int64
@@ -158,7 +131,7 @@ type readerAt struct {
 
 // NewReaderAt reads a sealed object of size plain bytes at any offset, opening one part at a time,
 // so an archive's central directory is read without the whole object.
-func NewReaderAt(key []byte, size int64, read RangeFunc) io.ReaderAt {
+func NewReaderAt(key *libenv.DataKey, size int64, read RangeFunc) io.ReaderAt {
 	return &readerAt{key: key, size: size, read: read, part: -1}
 }
 

@@ -418,6 +418,10 @@ env:
   OPENBAO_AUTH_ROLE: tender-service
   TRANSIT_MOUNT: ""
   TRANSIT_ERASURE_KEY_TEMPLATE: ""
+  # The tenant's document key, which wraps each stored object's data key (LLD §16.16)
+  TRANSIT_DOCUMENT_KEY_TEMPLATE: ""
+  ENCRYPTION_TRANSIT_TIMEOUT: 1s
+  ENCRYPTION_TRANSIT_RETRIES: "1"
   # Read by the platform-sealing library, not by the service's own settings
   TRANSIT_SEALING_KEY_TEMPLATE: ""
   TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: ""

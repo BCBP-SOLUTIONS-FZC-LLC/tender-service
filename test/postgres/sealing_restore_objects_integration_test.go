@@ -82,7 +82,7 @@ func TestRestoreObjectsRecreateLostSubmissionRecordsFromTheirSealedObjects(t *te
 	delete(e.sealed.meta[offer.SealedObjectKey], "tsa-profile")
 	loseSubmissions(t, letter.ID, offer.ID)
 	job := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: subDataKeys{}, Evidence: pgevidence.NewLog(),
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
 		Listing: listedSealed{subSealed: e.sealed, modified: time.Now()},
 	})
 	since := time.Now().Add(-time.Hour)
@@ -124,7 +124,7 @@ func TestRestoreObjectsRecreateLostSubmissionRecordsFromTheirSealedObjects(t *te
 	assert.Zero(t, again.Recreated+again.NotRecreated, "a repeat run finds every row present")
 
 	later, err := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: subDataKeys{}, Evidence: pgevidence.NewLog(),
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
 		Listing: listedSealed{subSealed: e.sealed, modified: time.Now().Add(-48 * time.Hour)},
 	}).RecoverSealed(ctx, tenant, since)
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestRestoreObjectsLeaveARecordWhoseReferencesTheRestoreLost(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleLoop)
 	store := pgseal.NewStore(pool)
 	got, err := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: subDataKeys{}, Evidence: pgevidence.NewLog(),
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
 		Listing: listedSealed{subSealed: e.sealed, modified: time.Now()},
 	}).RecoverSealed(ctx, tenant, time.Now().Add(-time.Hour))
 	require.NoError(t, err)

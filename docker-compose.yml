@@ -157,6 +157,7 @@ services:
         bao secrets enable -path=transit transit || true
         tenant=00000000-0000-0000-0000-000000000001
         bao write -f transit/keys/tender-erasure-$$tenant type=aes256-gcm96 derived=true
+        bao write -f transit/keys/tender-document-$$tenant type=aes256-gcm96 derived=true
         bao write -f transit/keys/tender-sealing-$$tenant type=ecdsa-p256
         # The tenant's sealing certificate chain: the test PKI certifies the sealing key's public key, and the chain
         # goes to KV at TRANSIT_SEALING_CHAIN_PATH_TEMPLATE, so a PDF seal on the local stack finds it.

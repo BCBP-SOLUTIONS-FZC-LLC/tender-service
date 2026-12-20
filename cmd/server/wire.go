@@ -58,7 +58,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
 	roles := catalog.NewRoles(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout(""), logger)
 
-	crypto := storage.Transit(cfg, m)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
 	definition := workflow.NewDefinition(peer.New("workflow-definition", def.BaseURL, nil, withM), def.Timeout(""))
 

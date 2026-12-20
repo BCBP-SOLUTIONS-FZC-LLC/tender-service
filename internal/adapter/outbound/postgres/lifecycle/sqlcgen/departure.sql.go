@@ -232,6 +232,21 @@ func (q *Queries) DeleteTenantWorkflowBindings(ctx context.Context, tenantID uui
 	return result.RowsAffected(), nil
 }
 
+const encryptionClosed = `-- name: EncryptionClosed :one
+SELECT EXISTS (
+  SELECT 1 FROM tenant_departure WHERE departing_tenant_id = $1 AND state IN ('destroying', 'destroyed')
+) AS closed
+`
+
+// The write gate: from TenantMembershipsPurged the service makes no new encryption and no new data key for the tenant
+// (LLD §3.10).
+func (q *Queries) EncryptionClosed(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, encryptionClosed, tenantID)
+	var closed bool
+	err := row.Scan(&closed)
+	return closed, err
+}
+
 const getKeyDestruction = `-- name: GetKeyDestruction :one
 SELECT id, departed_tenant_id, key_purpose, key_name, operation, reason, authorized_by_event_id, approved_at, recorded_at, attempts, last_attempt_at, last_result, last_error_class, destroyed_at, audit_event_id, destroyed_event_id, record_version, created_at, updated_at FROM key_destruction WHERE departed_tenant_id = $1 AND key_name = $2
 `

@@ -22,6 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 type restoreObjectsRig struct {
@@ -34,7 +35,8 @@ type restoreObjectsRig struct {
 	log         *mocks.MockEvidenceLog
 	tenant      uuid.UUID
 	point       time.Time
-	dataKey     []byte
+	// src issues one data key per stored object: a key seals one content per part number (LLD §7.2.19).
+	src *datakey.Source
 }
 
 func newRestoreObjectsRig(t *testing.T) *restoreObjectsRig {
@@ -47,7 +49,7 @@ func newRestoreObjectsRig(t *testing.T) *restoreObjectsRig {
 		store: sealingmocks.NewMockRestoreStore(ctrl), submissions: sealingmocks.NewMockSubmissionStore(ctrl),
 		sealed: mocks.NewMockSealedObjects(ctrl), listing: mocks.NewMockSealedListing(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		log: mocks.NewMockEvidenceLog(ctrl), tenant: uuid.New(), point: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC),
-		dataKey: make([]byte, 32),
+		src: datakey.NewSource(t),
 	}
 	r.job = NewRestoreObjects(RestoreDeps{Tx: tx, Store: r.store, Submissions: r.submissions, Sealed: r.sealed, Listing: r.listing, Keys: r.keys, Evidence: r.log})
 	return r
@@ -87,14 +89,16 @@ func (r *restoreObjectsRig) object(t *testing.T, id uuid.UUID, record map[string
 	if hashOf != "" {
 		plainHash = hashOf
 	}
-	stored, err := envelope.SealAll(r.dataKey, body)
+	key := r.src.Key(id)
+	stored, err := envelope.SealAll(key, body)
 	require.NoError(t, err)
+	wrapped := string(key.Wrapped())
 	meta := map[string]string{
-		metaWrappedKey: "wrapped", metaTender: record["tender_id"].(uuid.UUID).String(), metaKeyVersion: "3",
+		metaWrappedKey: wrapped, metaTender: record["tender_id"].(uuid.UUID).String(), metaKeyVersion: "3",
 		metaSealedAt: r.after().Format(time.RFC3339Nano), metaSealedHash: plainHash,
 	}
 	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, meta, nil)
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "wrapped").Return(r.dataKey, nil)
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, wrapped).Return(key, nil)
 }
 
 // recordOf matches the Submission record rebuilt for the id.

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 )
 
@@ -20,12 +21,17 @@ type Encrypter interface {
 	Decrypt(ctx context.Context, tenantID uuid.UUID, items []Protected) ([][]byte, error)
 }
 
-// KeyService issues and unwraps the per-version data keys of document envelope encryption (LLD §7.2.19).
+// KeyService issues and unwraps the per-object data keys of document envelope encryption under the tenant's document
+// key (LLD §7.2.19). A data key never leaves platform-encryption's type: the caller persists its Wrapped and Version,
+// seals with it, and closes it. A key seals each part number with one content only, so it serves one object.
 type KeyService interface {
-	DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (plain []byte, wrapped string, keyVersion int, err error)
-	UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error)
-	// WrapDataKey wraps an existing data key for another row, because a wrapped key opens for its own row id only.
-	WrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (wrapped string, keyVersion int, err error)
+	// DataKey issues a new data key for the row; it is refused for a departing tenant (LLD §3.10).
+	DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error)
+	UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error)
+	// Rebind wraps an object's data key again for another row, because a wrapped key opens for its own row only; the
+	// object bytes do not change (LLD §7.2.7 step 3).
+	Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string, fromRow uuid.UUID, toTable string, toRow uuid.UUID,
+		wrapped string) (rewrapped string, keyVersion int, err error)
 }
 
 // SigningKeys signs a SHA-256 digest with the tenant's sealing key in the key service and reads the public key of a

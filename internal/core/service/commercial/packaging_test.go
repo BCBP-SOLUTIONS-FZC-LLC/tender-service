@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,9 +34,8 @@ import (
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
-
-var pkgDataKey = bytes.Repeat([]byte{7}, 32)
 
 const pkgProfile = `{"version":"1","taxonomy":{"document_roles":["role_a"]},"intake_flow":{"stage_types":{"s":{` +
 	`"deliverables":[{"key":"tech","title":"Technical"},{"key":"price","title":"Price"}],"deliverable_roles":{"tech":"tech_role"}}}}}`
@@ -72,32 +72,42 @@ func (l *pkgLog) Warn(msg string, f map[string]any) {
 	l.lines = append(l.lines, pkgLine{"warn", msg, f})
 }
 
-// pkgCrypto hands out one fixed data key.
+// pkgCrypto issues a fresh data key for every object (a data key seals one content per part number, LLD §7.2.19) and
+// opens a wrapped key again as a later reader does.
 type pkgCrypto struct {
 	port.KeyService
+	src                *datakey.Source
 	dataErr, unwrapErr error
-	// shortKey answers a key the cipher refuses.
-	shortKey bool
+	// nilKey answers no key at all, which the cipher refuses.
+	nilKey bool
 }
 
-func (c *pkgCrypto) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+func newPkgCrypto(t *testing.T) *pkgCrypto { return &pkgCrypto{src: datakey.NewSource(t)} }
+
+func (c *pkgCrypto) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
 	if c.dataErr != nil {
-		return nil, "", 0, c.dataErr
+		return nil, c.dataErr
 	}
-	return pkgDataKey, "wrapped-key", 1, nil
+	return c.src.Key(row), nil
 }
 
-func (c *pkgCrypto) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) ([]byte, error) {
+func (c *pkgCrypto) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if c.unwrapErr != nil {
 		return nil, c.unwrapErr
 	}
-	if c.shortKey {
-		return []byte{1}, nil
+	if c.nilKey {
+		return nil, nil
 	}
-	if wrapped != "wrapped-key" {
-		return nil, errors.New("unexpected wrapped key " + wrapped)
-	}
-	return pkgDataKey, nil
+	return c.src.Unwrap(row, keys.WrappedKey(wrapped)), nil
+}
+
+// seal seals plain under a new data key of the row and gives the sealed bytes and the key's wrapped form.
+func (c *pkgCrypto) seal(t *testing.T, row uuid.UUID, plain []byte) ([]byte, string) {
+	t.Helper()
+	key := c.src.Key(row)
+	sealed, err := envelope.SealAll(key, plain)
+	require.NoError(t, err)
+	return sealed, string(key.Wrapped())
 }
 
 type pkgObject struct {
@@ -263,7 +273,7 @@ func newPkgRig(t *testing.T) *pkgRig {
 		store: commercialmocks.NewMockPackageStore(ctrl), tenders: lifecyclemocks.NewMockTenderAccess(ctrl),
 		checks: commercialmocks.NewMockPackageRequestChecks(ctrl), kti: commercialmocks.NewMockKeyInfoReader(ctrl),
 		profiles: mocks.NewMockProfileSource(ctrl), idem: mocks.NewMockIdempotencyStore(ctrl),
-		objects: newPkgObjects(), crypto: &pkgCrypto{}, log: &pkgLog{},
+		objects: newPkgObjects(), crypto: newPkgCrypto(t), log: &pkgLog{},
 		id:     identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}, RequestID: "req-1"},
 		tender: uuid.New(), pkgID: uuid.New(), state: lifecycle.StateActive, version: 3,
 	}
@@ -363,10 +373,9 @@ func newPkgRig(t *testing.T) *pkgRig {
 // storeArchive seals plain into the fake bucket and holds the assembled package that names it.
 func (r *pkgRig) storeArchive(t *testing.T, plain []byte) {
 	t.Helper()
-	sealed, err := envelope.SealAll(pkgDataKey, plain)
-	require.NoError(t, err)
+	sealed, wrapped := r.crypto.seal(t, r.pkgID, plain)
 	key := commercial.ArchiveKey(r.id.TenantID, r.pkgID)
-	r.objects.objs[key] = &pkgObject{data: sealed, meta: map[string]string{metaWrappedKey: "wrapped-key"}, version: "v1"}
+	r.objects.objs[key] = &pkgObject{data: sealed, meta: map[string]string{metaWrappedKey: wrapped}, version: "v1"}
 	size, hash := int64(len(plain)), pkgHex(plain)
 	r.held = commercial.SubmissionPackage{ID: r.pkgID, TenantID: r.id.TenantID, TenderID: r.tender, State: commercial.PackageAssembled,
 		ObjectKey: &key, SizeBytes: &size, PackageHash: &hash}

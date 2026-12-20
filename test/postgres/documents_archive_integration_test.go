@@ -70,7 +70,7 @@ func expanded(t *testing.T, archive uuid.UUID) map[string]expandedRow {
 
 func TestArchiveExpansionJob(t *testing.T) {
 	e := newVersionsEnv(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	e.docs.WithKeys(keys)
 	tid := e.tender(t)
 	// The jobs claim across tenants, so the documents other tests left waiting to be encrypted or expanded are leased
@@ -191,7 +191,7 @@ type archiveEnv struct {
 	jobDocs *svcdoc.Documents
 	log     *recordLog
 	metrics *countedMetrics
-	keys    fixedKeys
+	keys    *keyBook
 	tender  uuid.UUID
 	ref     *portdoc.VersionRef
 	store   *pgdoc.Store
@@ -202,7 +202,7 @@ type archiveEnv struct {
 func newArchiveEnv(t *testing.T, f *armedFaults, cfg svcdoc.ArchiveConfig) *archiveEnv {
 	t.Helper()
 	e := newVersionsEnv(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	pool := tenantPool(t, postgres.RoleLoop)
 	lc, store, tx := pglc.NewStore(pool), pgdoc.NewStore(pool), postgres.NewTransactor(pool)
 	c := f.ctrl

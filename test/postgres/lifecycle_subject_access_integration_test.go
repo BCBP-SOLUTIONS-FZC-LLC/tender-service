@@ -3,7 +3,6 @@
 package postgres_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -24,26 +23,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
-
-// saKeys wraps one fixed data key, so the export opens only for the row it was wrapped for.
-type saKeys struct{}
-
-var saDataKey = bytes.Repeat([]byte{5}, 32)
-
-func (saKeys) DataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID) ([]byte, string, int, error) {
-	return saDataKey, "wrapped/" + table + "/" + row.String(), 1, nil
-}
-
-func (saKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
-	if wrapped != "wrapped/"+table+"/"+row.String() {
-		return nil, context.DeadlineExceeded
-	}
-	return saDataKey, nil
-}
-
-func (saKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
-	return "", 0, nil
-}
 
 // saGrants gives the requester a view grant on the Tenders it names and none on the others.
 type saGrants struct{ allowed map[uuid.UUID]bool }
@@ -117,8 +96,9 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	removal := &purgeObjects{}
 	pool := tenantPool(t, postgres.RoleLoop)
 	tx, store, crypto := postgres.NewTransactor(pool), pglc.NewStore(pool), e.crypto
+	keys := newKeyBook(t)
 	job := svclc.NewSubjectAccess(svclc.SubjectAccessDeps{
-		Tx: tx, Store: store, Grants: saGrants{allowed: map[uuid.UUID]bool{}}, Crypto: crypto, Keys: saKeys{}, Objects: objects, Removal: removal,
+		Tx: tx, Store: store, Grants: saGrants{allowed: map[uuid.UUID]bool{}}, Crypto: crypto, Keys: keys, Objects: objects, Removal: removal,
 		Evidence: pgevidence.NewLog(), Log: nopLog{}, Requests: 10, Days: 30,
 		Now: func() time.Time { return dbNowT.AddDate(0, 2, 0) },
 	})
@@ -138,7 +118,7 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 		"each of the tenant's two requests completes in the tenant chain")
 	assert.NotContains(t, string(objects.objects[key]), "my open question", "the export is stored encrypted")
 
-	exports := svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: saKeys{}, Objects: objects})
+	exports := svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects})
 	body, err := exports.Download(ctx, prv.id, filed.ID)
 	require.NoError(t, err)
 	var doc struct {

@@ -12,6 +12,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +60,8 @@ type pjRig struct {
 	art       portcomm.SourceArtifact
 	native    portcomm.SourceNative
 	sealedRaw []byte
+	// sealedWrapped is the wrapped data key that sealedRaw is sealed under.
+	sealedWrapped string
 
 	claimErr, pkgErr, sourcesErr, profErr, clientErr error
 	dropArtifact, dropNative                         bool
@@ -91,7 +94,7 @@ func newPJRig(t *testing.T) *pjRig {
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	r := &pjRig{
 		store: commercialmocks.NewMockPackageStore(ctrl), sealed: mocks.NewMockSealedObjects(ctrl), files: commercialmocks.NewMockNativeFiles(ctrl),
-		conv: commercialmocks.NewMockConverter(ctrl), objects: newPkgObjects(), crypto: &pkgCrypto{}, log: &pkgLog{},
+		conv: commercialmocks.NewMockConverter(ctrl), objects: newPkgObjects(), crypto: newPkgCrypto(t), log: &pkgLog{},
 		recorded: true, attemptState: "assembling", reference: "CL-1",
 	}
 	tenant, pkgID, tender := uuid.New(), uuid.New(), uuid.New()
@@ -100,9 +103,7 @@ func newPJRig(t *testing.T) *pjRig {
 		FileName: "price.xlsx"}
 	r.p = commercial.SubmissionPackage{ID: pkgID, TenantID: tenant, TenderID: tender, Kind: "main_offer", State: commercial.PackageAssembling,
 		ArtifactIDs: []uuid.UUID{r.art.ID}, NativeFileVersionIDs: []uuid.UUID{r.native.ID}, Rules: []byte(pjRoleRules), RulesHash: "rules-hash", CreatedAt: pjNow}
-	var err error
-	r.sealedRaw, err = envelope.SealAll(pkgDataKey, []byte(pjArtPlain))
-	require.NoError(t, err)
+	r.sealedRaw, r.sealedWrapped = r.crypto.seal(t, r.art.ID, []byte(pjArtPlain))
 
 	r.store.EXPECT().Claim(gomock.Any(), gomock.Any(), 1).DoAndReturn(
 		func(context.Context, time.Duration, int) ([]portcomm.PackageRef, error) {
@@ -148,7 +149,7 @@ func newPJRig(t *testing.T) *pjRig {
 			if r.sealedErr != nil {
 				return nil, nil, r.sealedErr
 			}
-			return r.sealedRaw, map[string]string{metaWrappedKey: "wrapped-key"}, nil
+			return r.sealedRaw, map[string]string{metaWrappedKey: r.sealedWrapped}, nil
 		}).AnyTimes()
 	r.files.EXPECT().Get(gomock.Any(), "docs/1", "").DoAndReturn(
 		func(context.Context, string, string) (io.ReadCloser, error) {
@@ -198,10 +199,10 @@ func (r *pjRig) archive(t *testing.T, key string) map[string]string {
 	t.Helper()
 	obj, ok := r.objects.objs[key]
 	require.True(t, ok, "archive stored")
-	plain, err := io.ReadAll(envelope.NewDecryptReader(pkgDataKey, bytes.NewReader(obj.data)))
+	dataKey := r.crypto.src.Unwrap(r.p.ID, keys.WrappedKey(obj.meta[metaWrappedKey]))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(dataKey, bytes.NewReader(obj.data)))
 	require.NoError(t, err)
 	assert.Equal(t, pkgHex(plain), obj.meta[metaPlainHash])
-	assert.Equal(t, "wrapped-key", obj.meta[metaWrappedKey])
 	zr, err := zip.NewReader(bytes.NewReader(plain), int64(len(plain)))
 	require.NoError(t, err)
 	out := map[string]string{}
@@ -341,7 +342,7 @@ func TestPackagingJob_RunOnce_AttemptFailures(t *testing.T) {
 		{name: "native read breaks", setup: func(r *pjRig) {
 			r.nativeBody = func() io.ReadCloser { return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)) }
 		}, reason: commercial.FailObjectStore, transient: true},
-		{name: "data key unusable", setup: func(r *pjRig) { r.crypto.shortKey = true }, reason: commercial.FailObjectStore, transient: true},
+		{name: "data key unusable", setup: func(r *pjRig) { r.crypto.nilKey = true }, reason: commercial.FailObjectStore, transient: true},
 		{name: "key service unwrap fails", setup: func(r *pjRig) { r.crypto.unwrapErr = io.ErrNoProgress }, reason: commercial.FailObjectStore, transient: true},
 		{name: "key service issues no data key", setup: func(r *pjRig) { r.crypto.dataErr = io.ErrNoProgress }, reason: commercial.FailObjectStore, transient: true},
 		{name: "bucket refuses the archive", setup: func(r *pjRig) { r.objects.putErr = io.ErrClosedPipe }, reason: commercial.FailObjectStore, transient: true},

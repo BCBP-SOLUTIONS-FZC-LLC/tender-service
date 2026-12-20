@@ -18,6 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 func TestSourceGetReadsTheVersionRow(t *testing.T) {
@@ -40,7 +41,7 @@ func TestSourceOpen(t *testing.T) {
 	tenant := uuid.New()
 	tender := uuid.New()
 	plain := []byte("bill of quantities")
-	key := bytes.Repeat([]byte{7}, 32)
+	key := datakey.New(t)
 	sealed, err := envelope.SealAll(key, plain)
 	require.NoError(t, err)
 	wrapped, objectVersion := "wrapped-key", "obj-v1"
@@ -126,9 +127,9 @@ func TestSourceOpen(t *testing.T) {
 		_, err := d.Source().Open(context.Background(), tenant, encrypted)
 		assert.ErrorIs(t, err, down)
 	})
-	t.Run("a data key of the wrong length is refused before any byte is read", func(t *testing.T) {
+	t.Run("a missing data key is refused before any byte is read", func(t *testing.T) {
 		d, _, keys := newDocs(t)
-		keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return([]byte("short"), nil)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return(nil, nil)
 		_, err := d.Source().Open(context.Background(), tenant, encrypted)
 		e, ok := errcode.As(err)
 		require.True(t, ok)

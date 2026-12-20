@@ -74,7 +74,11 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		return 0, err
 	}
 	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	gen, tx, crypto, steps := cfg.Peers["LLM_GENERATION"], postgres.NewTransactor(pool), storage.Transit(cfg, m), engine.Client(cfg, m)
+	gen, tx, steps := cfg.Peers["LLM_GENERATION"], postgres.NewTransactor(pool), engine.Client(cfg, m)
+	crypto, err := storage.Encryption(cfg, m, lcStore)
+	if err != nil {
+		return 0, err
+	}
 	svc := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Evidence: evidence,
 		Outbox: postgres.NewOutbox(), Cache: cache, Log: log,

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -36,11 +37,12 @@ import (
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-var subDownloadKey = bytes.Repeat([]byte{9}, 32)
-
 type subDownloadRig struct {
+	// key seals the one object a test builds (a key seals one content per part number, LLD §7.2.19).
+	key     *libenv.DataKey
 	svc     *svcseal.Submissions
 	sealed  *mocks.MockSealedObjects
 	keys    *mocks.MockKeyService
@@ -61,7 +63,7 @@ func newSubDownloadRig(t *testing.T) *subDownloadRig {
 		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockKeyService(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
 		id:    identity.Identity{TenantID: tenant, UserID: uuid.New()},
 		rec:   sealing.Submission{ID: uuid.New(), TenantID: tenant, TenderID: tender, SealedObjectKey: "tenants/t/submissions/s/record.json", SealedHash: hex.EncodeToString(sum[:])},
-		plain: plain,
+		plain: plain, key: datakey.New(t),
 	}
 	store := sealingmocks.NewMockSubmissionStore(ctrl)
 	store.EXPECT().Submission(gomock.Any(), tenant, r.rec.ID).Return(r.rec, nil)
@@ -73,7 +75,7 @@ func newSubDownloadRig(t *testing.T) *subDownloadRig {
 
 func (r *subDownloadRig) ciphertext(t *testing.T, plain []byte) []byte {
 	t.Helper()
-	sealed, err := envelope.SealAll(subDownloadKey, plain)
+	sealed, err := envelope.SealAll(r.key, plain)
 	require.NoError(t, err)
 	return sealed
 }
@@ -119,11 +121,11 @@ func TestSubmissionsContent_SealedCopyFailsItsIntegrityCheck_AnswersEvidenceInte
 		}},
 		{"the ciphertext fails authentication", "mismatch", func(t *testing.T, r *subDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), r.rec.SealedObjectKey).Return(flipped(r.ciphertext(t, r.plain)), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(subDownloadKey, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(r.key, nil)
 		}},
 		{"the opened record differs from the hash the row keeps", "mismatch", func(t *testing.T, r *subDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), r.rec.SealedObjectKey).Return(r.ciphertext(t, []byte("another record")), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(subDownloadKey, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(r.key, nil)
 		}},
 	}
 	for _, tc := range cases {
@@ -153,9 +155,9 @@ func TestSubmissionsContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t *te
 			r.sealed.EXPECT().GetSealed(gomock.Any(), r.rec.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
 			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
 		}, errcode.EncryptionUnavailable},
-		{"the key service answers a data key of the wrong length", func(t *testing.T, r *subDownloadRig) {
+		{"the key service answers no data key", func(t *testing.T, r *subDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), r.rec.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return([]byte{1, 2, 3}, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(nil, nil)
 		}, errcode.EncryptionUnavailable},
 	}
 	for _, tc := range cases {
@@ -271,7 +273,7 @@ func TestSubmissionsCheckReturnables_PeerFails_AnswersTheFailure(t *testing.T) {
 func TestSubmissionsContent_IntactSealedCopy_StreamsTheRecord(t *testing.T) {
 	r := newSubDownloadRig(t)
 	r.sealed.EXPECT().GetSealed(gomock.Any(), r.rec.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(subDownloadKey, nil)
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.rec.TenantID, sealing.TableSubmission, r.rec.ID, "w").Return(r.key, nil)
 
 	got, err := r.svc.Content(context.Background(), r.id, r.rec.TenderID, r.rec.ID)
 	require.NoError(t, err)
@@ -280,27 +282,27 @@ func TestSubmissionsContent_IntactSealedCopy_StreamsTheRecord(t *testing.T) {
 	assert.Equal(t, r.plain, body)
 }
 
-var subPkgKey = bytes.Repeat([]byte{5}, 32)
-
 // subPkgRig is Submissions over mocks, with a reader of submission packages unless built without one (phase 1). Reads
 // answer in any number; the seal, the object puts and the package locks are recorded so a refusal can show that none ran.
 type subPkgRig struct {
-	svc       *svcseal.Submissions
-	store     *sealingmocks.MockSubmissionStore
-	reader    *commercialmocks.MockPackageReader
-	objects   *mocks.MockPackageObjects
-	id        identity.Identity
-	tender    lifecycle.Tender
-	artifact  uuid.UUID
-	also      uuid.UUID // a second sealed artifact of the Tender, when a test names one
-	proof     uuid.UUID
-	sentAt    time.Time
-	role      string
-	info      documents.KeyInformation
-	infoErr   error
-	known     map[uuid.UUID]sealing.Submission
-	inserted  []sealing.Submission
-	putBody   []byte
+	svc      *svcseal.Submissions
+	store    *sealingmocks.MockSubmissionStore
+	reader   *commercialmocks.MockPackageReader
+	objects  *mocks.MockPackageObjects
+	id       identity.Identity
+	tender   lifecycle.Tender
+	artifact uuid.UUID
+	also     uuid.UUID // a second sealed artifact of the Tender, when a test names one
+	proof    uuid.UUID
+	sentAt   time.Time
+	role     string
+	info     documents.KeyInformation
+	infoErr  error
+	known    map[uuid.UUID]sealing.Submission
+	inserted []sealing.Submission
+	putBody  []byte
+	// open opens the data key the latest record was sealed under, as a later reader does.
+	open      func() *libenv.DataKey
 	putRetain time.Time
 	locked    []string
 	lockedAt  []time.Time
@@ -391,7 +393,14 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 			Token: []byte("token"), TSAProfile: "platform", SealedAt: r.sentAt}, nil
 	}).AnyTimes()
 	dataKeys := mocks.NewMockKeyService(ctrl)
-	dataKeys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(subPkgKey, "wrapped", 1, nil).AnyTimes()
+	// Every record is sealed under a key of its own: a key seals one content per part number (LLD §7.2.19).
+	src := datakey.NewSource(t)
+	dataKeys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+			key := src.Key(row)
+			r.open = func() *libenv.DataKey { return src.Unwrap(row, key.Wrapped()) }
+			return key, nil
+		}).AnyTimes()
 	sealed := mocks.NewMockSealedObjects(ctrl)
 	sealed.EXPECT().PutSealed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ string, body []byte, retain time.Time, _ map[string]string) error {
@@ -463,7 +472,7 @@ func (r *subPkgRig) correct(of sealing.Submission, body sealing.SubmissionBody) 
 func (r *subPkgRig) sealedRecord(t *testing.T) map[string]any {
 	t.Helper()
 	require.NotEmpty(t, r.putBody, "a record was sealed")
-	plain, err := envelope.OpenPart(subPkgKey, 1, r.putBody)
+	plain, err := envelope.OpenPart(r.open(), 1, r.putBody)
 	require.NoError(t, err)
 	var obj struct {
 		Record map[string]any `json:"record"`

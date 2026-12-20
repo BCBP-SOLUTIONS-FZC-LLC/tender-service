@@ -17,7 +17,7 @@ func (wireNopLog) Warn(string, map[string]any)  {}
 func (wireNopLog) Error(string, map[string]any) {}
 
 func TestModuleEventHandlersKeepTheCompanyRecordsCopy(t *testing.T) {
-	hs := moduleEventHandlers(&config.Config{}, nil, nil, port.NopMetrics{}, wireNopLog{})["companyrecords"]
+	hs := moduleEventHandlers(&config.Config{}, nil, nil, nil, port.NopMetrics{}, wireNopLog{})["companyrecords"]
 
 	for _, eventType := range []string{"CompanyClientChanged", "CompanyVendorChanged", "CompanyLibraryItemVersioned"} {
 		assert.Len(t, hs[eventType], 1, "%s keeps the copy current (§6.3.3)", eventType)

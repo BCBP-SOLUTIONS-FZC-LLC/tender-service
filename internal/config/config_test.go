@@ -31,7 +31,8 @@ func apiEnv() map[string]string {
 		"OBJECT_STORE_SIGNATURE_HOST":    "sig.example",
 		"OPENBAO_ADDR":                   "http://openbao:8200",
 		"TRANSIT_MOUNT":                  "transit",
-		"TRANSIT_ERASURE_KEY_TEMPLATE":   "tender-erasure-{tenant}",
+		"TRANSIT_ERASURE_KEY_TEMPLATE":   "tender-erasure-{tenant_id}",
+		"TRANSIT_DOCUMENT_KEY_TEMPLATE":  "tender-document-{tenant_id}",
 		"CALLER_GATEWAY":                 "gateway/gw",
 		"CALLER_DELEGATION":              "iam/delegation",
 		"CALLER_NOTIFICATION_ROUTER":     "notify/router",
@@ -99,6 +100,45 @@ func TestLoadNamesEveryMissingVariable(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrInvalid))
 	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TRANSIT_ERASURE_KEY_TEMPLATE", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
 		assert.Contains(t, err.Error(), name)
+	}
+}
+
+func TestLoadReadsTheEncryptionSettings(t *testing.T) {
+	cfg, err := Load(API, MapSource(apiEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "tender-document-{tenant_id}", cfg.Storage.DocumentKeyTemplate)
+	assert.Equal(t, time.Second, cfg.Storage.EncryptionTimeout, "LLD §17.7 default")
+	assert.Equal(t, 1, cfg.Storage.EncryptionRetries, "LLD §17.7 default")
+	assert.Empty(t, cfg.Storage.OpenBaoCAFile)
+
+	env := apiEnv()
+	env["ENCRYPTION_TRANSIT_TIMEOUT"] = "2s"
+	env["ENCRYPTION_TRANSIT_RETRIES"] = "3"
+	cfg, err = Load(API, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Second, cfg.Storage.EncryptionTimeout)
+	assert.Equal(t, 3, cfg.Storage.EncryptionRetries)
+}
+
+func TestLoadRefusesAKeyTemplateThatDoesNotNameTheTenantOnceOrNamesTheOtherKey(t *testing.T) {
+	for name, set := range map[string]map[string]string{
+		"no tenant":         {"TRANSIT_DOCUMENT_KEY_TEMPLATE": "tender-document"},
+		"the tenant twice":  {"TRANSIT_ERASURE_KEY_TEMPLATE": "{tenant_id}-{tenant_id}"},
+		"the old spelling":  {"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant}"},
+		"one key for both":  {"TRANSIT_DOCUMENT_KEY_TEMPLATE": "tender-erasure-{tenant_id}"},
+		"a missing doc key": {"TRANSIT_DOCUMENT_KEY_TEMPLATE": ""},
+	} {
+		env := apiEnv()
+		for k, v := range set {
+			if v == "" {
+				delete(env, k)
+			} else {
+				env[k] = v
+			}
+		}
+		_, err := Load(API, MapSource(env))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "_KEY_TEMPLATE", name)
 	}
 }
 

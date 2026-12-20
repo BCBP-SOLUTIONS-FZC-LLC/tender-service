@@ -16,6 +16,7 @@ import (
 	reflect "reflect"
 	time "time"
 
+	envelope "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	port "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
@@ -100,14 +101,12 @@ func (m *MockKeyService) EXPECT() *MockKeyServiceMockRecorder {
 }
 
 // DataKey mocks base method.
-func (m *MockKeyService) DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) ([]byte, string, int, error) {
+func (m *MockKeyService) DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "DataKey", ctx, tenantID, table, rowID)
-	ret0, _ := ret[0].([]byte)
-	ret1, _ := ret[1].(string)
-	ret2, _ := ret[2].(int)
-	ret3, _ := ret[3].(error)
-	return ret0, ret1, ret2, ret3
+	ret0, _ := ret[0].(*envelope.DataKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // DataKey indicates an expected call of DataKey.
@@ -116,11 +115,27 @@ func (mr *MockKeyServiceMockRecorder) DataKey(ctx, tenantID, table, rowID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DataKey", reflect.TypeOf((*MockKeyService)(nil).DataKey), ctx, tenantID, table, rowID)
 }
 
+// Rebind mocks base method.
+func (m *MockKeyService) Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string, fromRow uuid.UUID, toTable string, toRow uuid.UUID, wrapped string) (string, int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Rebind", ctx, tenantID, fromTable, fromRow, toTable, toRow, wrapped)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Rebind indicates an expected call of Rebind.
+func (mr *MockKeyServiceMockRecorder) Rebind(ctx, tenantID, fromTable, fromRow, toTable, toRow, wrapped any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rebind", reflect.TypeOf((*MockKeyService)(nil).Rebind), ctx, tenantID, fromTable, fromRow, toTable, toRow, wrapped)
+}
+
 // UnwrapDataKey mocks base method.
-func (m *MockKeyService) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error) {
+func (m *MockKeyService) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "UnwrapDataKey", ctx, tenantID, table, rowID, wrapped)
-	ret0, _ := ret[0].([]byte)
+	ret0, _ := ret[0].(*envelope.DataKey)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -129,22 +144,6 @@ func (m *MockKeyService) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, 
 func (mr *MockKeyServiceMockRecorder) UnwrapDataKey(ctx, tenantID, table, rowID, wrapped any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapDataKey", reflect.TypeOf((*MockKeyService)(nil).UnwrapDataKey), ctx, tenantID, table, rowID, wrapped)
-}
-
-// WrapDataKey mocks base method.
-func (m *MockKeyService) WrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (string, int, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "WrapDataKey", ctx, tenantID, table, rowID, plain)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(int)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// WrapDataKey indicates an expected call of WrapDataKey.
-func (mr *MockKeyServiceMockRecorder) WrapDataKey(ctx, tenantID, table, rowID, plain any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WrapDataKey", reflect.TypeOf((*MockKeyService)(nil).WrapDataKey), ctx, tenantID, table, rowID, plain)
 }
 
 // MockSigningKeys is a mock of SigningKeys interface.

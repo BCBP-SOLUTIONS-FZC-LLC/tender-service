@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,15 +29,15 @@ import (
 
 // flakyDataKeys fails the data key request while down is set.
 type flakyDataKeys struct {
-	subDataKeys
+	*keyBook
 	down atomic.Bool
 }
 
-func (k *flakyDataKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) ([]byte, string, int, error) {
+func (k *flakyDataKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
 	if k.down.Load() {
-		return nil, "", 0, errors.New("key service down")
+		return nil, errors.New("key service down")
 	}
-	return k.subDataKeys.DataKey(ctx, tenant, table, row)
+	return k.keyBook.DataKey(ctx, tenant, table, row)
 }
 
 type connectorEnv struct {
@@ -55,7 +56,7 @@ func newConnectorEnv(t *testing.T) *connectorEnv {
 	require.NoError(t, err)
 	tx := postgres.NewTransactor(app)
 	recorder := svclc.NewRecorder(pglc.NewStore(app), pgevidence.NewLog(), "test")
-	c := &connectorEnv{subEnv: e, keys: &flakyDataKeys{}, principal: uuid.New()}
+	c := &connectorEnv{subEnv: e, keys: &flakyDataKeys{keyBook: e.dataKeys}, principal: uuid.New()}
 	c.intake = svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{Idem: pgidem.NewStore(), Profiles: fixedProfile{prof}, Crypto: openCrypto{}, Failures: recorder})
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: tx, Store: pgseal.NewStore(app), Tenders: e.lock, Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: c.keys, Sealed: e.sealed,

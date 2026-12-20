@@ -34,6 +34,61 @@ func departureWork(t *testing.T, store *pglc.Store, tenant uuid.UUID) lifecycle.
 	return d
 }
 
+func TestTheEncryptionWriteGateClosesWhenTheDestructionStartsForEveryRole(t *testing.T) {
+	ctx := context.Background()
+	purge := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant, other := uuid.New(), uuid.New()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	readers := map[string]*pglc.Store{}
+	for _, role := range []string{postgres.RoleApp, postgres.RoleLoop, postgres.RolePurge, postgres.RoleSystem} {
+		readers[role] = pglc.NewStore(tenantPool(t, role))
+	}
+	closed := func() map[string]bool {
+		out := map[string]bool{}
+		for role, s := range readers {
+			c, err := s.EncryptionClosed(ctx, tenant)
+			require.NoError(t, err, role)
+			out[role] = c
+		}
+		return out
+	}
+	every := func(want bool) map[string]bool {
+		out := map[string]bool{}
+		for role := range readers {
+			out[role] = want
+		}
+		return out
+	}
+
+	assert.Equal(t, every(false), closed(), "a tenant with no departure encrypts (LLD §3.10)")
+	require.NoError(t, purge.InsertDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at}))
+	assert.Equal(t, every(false), closed(), "an open window still encrypts")
+	ok, err := purge.MoveDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, portlc.DepartureTimes{ChangedAt: &at})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(false), closed(), "a closed departure still encrypts")
+
+	purged := uuid.Must(uuid.NewV7())
+	ok, err = purge.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(true), closed(), "from TenantMembershipsPurged no new encryption (LLD §3.10)")
+	for step := 1; step <= 7; step++ {
+		ok, err = purge.SetDestructionStep(ctx, tenant, step)
+		require.NoError(t, err)
+		require.True(t, ok, "step %d", step)
+	}
+	ok, err = purge.MarkDestroyed(ctx, tenant, at)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(true), closed(), "a destroyed tenant stays closed")
+
+	c, err := readers[postgres.RoleApp].EncryptionClosed(ctx, other)
+	require.NoError(t, err)
+	assert.False(t, c, "the gate is per tenant")
+}
+
 func TestDepartureStateMachine(t *testing.T) {
 	ctx := context.Background()
 	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))

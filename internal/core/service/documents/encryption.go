@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -117,6 +119,7 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 	if err != nil {
 		return err
 	}
+	defer key.Close()
 	staged, err := e.objects.Get(ctx, documents.StagingKey(v.TenantID, v.ID), "")
 	if err != nil {
 		return err
@@ -171,22 +174,24 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 
 // dataKey returns the plain data key and the upload to continue: a new key and
 // upload for a version not started, else the pending key unwrapped (§7.2.19 steps 2 and 4).
-func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key []byte, wrapped, uploadID string, next int, err error) {
+func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key *libenv.DataKey, wrapped, uploadID string, next int, err error) {
 	if v.UploadID != nil && v.PendingKey != nil && v.NextPart != nil {
 		key, err = e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
 		return key, *v.PendingKey, *v.UploadID, *v.NextPart, err
 	}
-	key, wrapped, keyVersion, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
+	key, err = e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
 	if err != nil {
 		return nil, "", "", 0, err
 	}
+	wrapped = string(key.Wrapped())
 	uploadID, err = e.objects.StartUpload(ctx, v.ObjectKey, map[string]string{
-		"wrapped-data-key": wrapped, "data-key-version": strconv.Itoa(keyVersion),
+		"wrapped-data-key": wrapped, "data-key-version": strconv.Itoa(key.Version()),
 	})
-	if err != nil {
-		return nil, "", "", 0, err
+	if err == nil {
+		err = e.store.StartEncryption(ctx, v.TenantID, v.ID, uploadID, wrapped)
 	}
-	if err := e.store.StartEncryption(ctx, v.TenantID, v.ID, uploadID, wrapped); err != nil {
+	if err != nil {
+		key.Close()
 		return nil, "", "", 0, err
 	}
 	return key, wrapped, uploadID, 1, nil

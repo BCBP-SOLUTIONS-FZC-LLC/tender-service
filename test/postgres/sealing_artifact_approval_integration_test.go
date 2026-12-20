@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,21 +85,6 @@ func (m *memSealed) HeadSealed(_ context.Context, key string) (port.SealedInfo, 
 	return port.SealedInfo{Compliance: true, RetainUntil: o.retain, Metadata: o.meta}, nil
 }
 
-// dataKeys issues one fixed data key.
-type dataKeys struct{}
-
-func (dataKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) ([]byte, string, int, error) {
-	return bytes.Repeat([]byte{9}, 32), "vault:v2:" + row.String(), 2, nil
-}
-
-func (dataKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, string) ([]byte, error) {
-	return bytes.Repeat([]byte{9}, 32), nil
-}
-
-func (dataKeys) WrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, _ []byte) (string, int, error) {
-	return "vault:v2:" + row.String(), 2, nil
-}
-
 // signatureImage answers one image, or the error a test sets.
 type signatureImage struct{ err error }
 
@@ -146,13 +132,15 @@ type approvalEnv struct {
 	*artifactEnv
 	sealed *memSealed
 	signed *marker
+	// keys issues a data key of its own for every object the approval seals (LLD §7.2.19).
+	keys *keyBook
 }
 
 func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	a := newArtifactEnv(t)
-	e := &approvalEnv{artifactEnv: a, sealed: &memSealed{objects: map[string]sealedObject{}}, signed: &marker{}}
-	e.deps.Sealed, e.deps.Keys, e.deps.Signatures, e.deps.PDF = e.sealed, dataKeys{}, signatureImage{}, e.signed
+	e := &approvalEnv{artifactEnv: a, sealed: &memSealed{objects: map[string]sealedObject{}}, signed: &marker{}, keys: newKeyBook(t)}
+	e.deps.Sealed, e.deps.Keys, e.deps.Signatures, e.deps.PDF = e.sealed, e.keys, signatureImage{}, e.signed
 	e.deps.Idempotency = pgidem.NewStore()
 	e.deps.Returnables = returnables{}
 	e.svc = svcseal.NewArtifactService(e.deps)
@@ -340,9 +328,10 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	assert.True(t, bytes.HasSuffix(body, []byte("%SEALED")), "the content route serves the decrypted sealed PDF")
 	sealedObject := e.sealed.objects[sealing.SealedKey(e.id.TenantID, e.artifact)]
 	assert.NotContains(t, string(sealedObject.body), "%PDF", "the stored object is encrypted (§7.4.13 step 14)")
-	plain, err := sealenv.SealAll(bytes.Repeat([]byte{9}, 32), body)
+	key := e.keys.src.Unwrap(e.artifact, libkeys.WrappedKey(sealedObject.meta["wrapped-data-key"]))
+	opened, err := io.ReadAll(sealenv.NewDecryptReader(key, bytes.NewReader(sealedObject.body)))
 	require.NoError(t, err)
-	assert.Equal(t, plain, sealedObject.body)
+	assert.Equal(t, body, opened, "the stored object opens under the data key its metadata wraps")
 	assert.Equal(t, e.signer().UserID.String(), sealedObject.meta["approver"])
 	assert.True(t, sealedObject.retain.Equal(markerSealedAt.AddDate(10, 0, 0)), "locked for ARTIFACT_LOCK_YEARS after the seal")
 }
@@ -591,6 +580,9 @@ func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
 		assert.Equal(t, hex.EncodeToString(stored[:]), o.meta["stored-hash"], "each object carries the hash of its own stored bytes (TS-Q60)")
 	}
 	assert.Equal(t, 2, e.sealed.puts)
+	assert.NotEmpty(t, locked.meta["wrapped-data-key"])
+	assert.NotEqual(t, wrapper.meta["wrapped-data-key"], locked.meta["wrapped-data-key"],
+		"the embedded file is sealed under its own data key: a key seals one content per part number (LLD §7.2.19)")
 }
 
 func TestDeliverableApprovalReturnsEveryStoreAndPeerFailure(t *testing.T) {
@@ -639,13 +631,6 @@ func (h sealingStepsHook) CompleteTask(ctx context.Context, caller identity.Iden
 		h.before()
 	}
 	return h.fakeEngine.CompleteTask(ctx, caller, task, outputs, key)
-}
-
-// sealingShortKeys issues a data key the envelope cipher refuses.
-type sealingShortKeys struct{ dataKeys }
-
-func (sealingShortKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) ([]byte, string, int, error) {
-	return []byte("short"), "vault:v2:" + row.String(), 2, nil
 }
 
 // sealingNoSystemDepartments names a Tender BD department no caller belongs to, so only a grant opens a restricted Tender.
@@ -877,7 +862,7 @@ func TestApproval_EnvelopeEncryptionFails_Returns503(t *testing.T) {
 			if tc.native {
 				useNativeFile(t, e)
 			}
-			e.deps.Keys = sealingShortKeys{}
+			e.deps.Keys = closedKeys{e.keys}
 			e.svc = svcseal.NewArtifactService(e.deps)
 
 			_, _, err := e.approve(e.signer(), "encrypt")

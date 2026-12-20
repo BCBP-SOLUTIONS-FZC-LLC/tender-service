@@ -3,6 +3,8 @@ package envelope
 import (
 	"errors"
 	"io"
+
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 )
 
 // SealedSize is the stored length of plain bytes sealed as the consecutive parts SealAll writes: each part of PartSize
@@ -13,7 +15,7 @@ func SealedSize(plain int64) int64 {
 }
 
 type encryptReader struct {
-	key  []byte
+	key  *libenv.DataKey
 	r    io.Reader
 	buf  []byte
 	part uint64
@@ -24,9 +26,9 @@ type encryptReader struct {
 
 // NewEncryptReader seals r part by part in the layout SealAll writes and NewDecryptReader opens, so an object of any size
 // is sealed with one part in memory.
-func NewEncryptReader(key []byte, r io.Reader) io.Reader {
+func NewEncryptReader(key *libenv.DataKey, r io.Reader) io.Reader {
 	e := &encryptReader{key: key, r: r, buf: make([]byte, PartSize)}
-	if _, err := newGCM(key); err != nil {
+	if err := CheckKey(key); err != nil {
 		e.err = err
 	}
 	return e

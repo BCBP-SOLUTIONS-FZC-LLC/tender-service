@@ -1,8 +1,14 @@
 # The run's tenants: their transit keys in OpenBao (the erasure key encrypts a
-# Tender's fields, the sealing key signs sealed decisions) and their workflow
-# bindings. Fresh tenants per run keep every count and list to this run.
+# Tender's fields, the document key wraps the data keys of stored objects, the
+# sealing key signs sealed decisions) and their workflow bindings. Fresh
+# tenants per run keep every count and list to this run.
 
 POST {{openbao_url}}/v1/transit/keys/tender-erasure-{{tenant}}
+X-Vault-Token: {{openbao_token}}
+{"type": "aes256-gcm96", "derived": true}
+HTTP 200
+
+POST {{openbao_url}}/v1/transit/keys/tender-document-{{tenant}}
 X-Vault-Token: {{openbao_token}}
 {"type": "aes256-gcm96", "derived": true}
 HTTP 200
@@ -53,6 +59,11 @@ jsonpath "$.limits" count == 0
 # The steps tenant binds the workflow whose instances hold an open step, which
 # the stubs hand to the step holder (lifecycle/steps.hurl).
 POST {{openbao_url}}/v1/transit/keys/tender-erasure-{{steps_tenant}}
+X-Vault-Token: {{openbao_token}}
+{"type": "aes256-gcm96", "derived": true}
+HTTP 200
+
+POST {{openbao_url}}/v1/transit/keys/tender-document-{{steps_tenant}}
 X-Vault-Token: {{openbao_token}}
 {"type": "aes256-gcm96", "derived": true}
 HTTP 200

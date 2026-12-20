@@ -41,8 +41,8 @@ func envWith(extra map[string]string) config.Source {
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": "/x",
 		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
-		"TRANSIT_ERASURE_KEY_TEMPLATE": "x",
-		"CONVERTER_BASE_URL":           "http://x", "RENDERER_BASE_URL": "http://x",
+		"TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-{tenant_id}", "TRANSIT_DOCUMENT_KEY_TEMPLATE": "document-{tenant_id}",
+		"CONVERTER_BASE_URL": "http://x", "RENDERER_BASE_URL": "http://x",
 	}
 	for k, v := range extra {
 		m[k] = v

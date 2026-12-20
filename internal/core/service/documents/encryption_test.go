@@ -21,6 +21,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // encryptionResults runs the job over one claimed version that the store returns as v, and gives the items it
@@ -56,7 +57,7 @@ func TestEncryptionReportsItsItemResults(t *testing.T) {
 	purged := time.Now()
 	unencrypted := documents.Version{ID: uuid.New(), TenantID: uuid.New()}
 	failDataKey := func(keys *mocks.MockKeyService, _ *docmocks.MockEncryptionStore, _ *lifecyclemocks.MockFailureRecorder) {
-		keys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, "", 0, assert.AnError)
+		keys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
 	}
 
 	t.Run("a version that is gone is skipped", func(t *testing.T) {
@@ -167,12 +168,10 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 }
 
 func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) {
-	tenant, at, wrapped := uuid.New(), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), "vault:v1:k"
+	tenant, at := uuid.New(), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 	plain := []byte("library item")
 	sum := sha256.Sum256(plain)
 	version := documents.Version{ID: uuid.New(), TenantID: tenant, TenantLevel: true, ObjectKey: "final/key", ContentHash: hex.EncodeToString(sum[:])}
-	purged := version
-	purged.WrappedDataKey, purged.DeletedAt, purged.PurgedAt = &wrapped, &at, &at
 	live, gone := documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at}, documents.Version{ID: uuid.New(), TenantID: tenant, DeletedAt: &at, PurgedAt: &at}
 
 	tests := []struct {
@@ -193,7 +192,11 @@ func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) 
 			objects, log := mocks.NewMockObjectStore(ctrl), mocks.NewMockLogger(ctrl)
 			tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
 				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
-			keys.EXPECT().DataKey(gomock.Any(), tenant, versionTable, version.ID).Return(bytes.Repeat([]byte{7}, 32), wrapped, 1, nil)
+			key := datakey.New(t)
+			wrapped := string(key.Wrapped())
+			purged := version
+			purged.WrappedDataKey, purged.DeletedAt, purged.PurgedAt = &wrapped, &at, &at
+			keys.EXPECT().DataKey(gomock.Any(), tenant, versionTable, version.ID).Return(key, nil)
 			objects.EXPECT().StartUpload(gomock.Any(), "final/key", gomock.Any()).Return("up", nil)
 			store.EXPECT().StartEncryption(gomock.Any(), tenant, version.ID, "up", wrapped).Return(nil)
 			staging := documents.StagingKey(tenant, version.ID)
@@ -201,7 +204,7 @@ func TestEncryptionOfAVersionPurgedMeanwhileDeletesTheFinalObject(t *testing.T) 
 			objects.EXPECT().UploadPart(gomock.Any(), "final/key", "up", int32(1), gomock.Any()).Return(nil)
 			store.EXPECT().AdvanceEncryption(gomock.Any(), tenant, version.ID, "up", 2).Return(nil)
 			objects.EXPECT().CompleteUpload(gomock.Any(), "final/key", "up").Return("ov", nil)
-			store.EXPECT().CompleteEncryption(gomock.Any(), tenant, version.ID, "up", "ov", 1).Return(purged, tt.dups, nil)
+			store.EXPECT().CompleteEncryption(gomock.Any(), tenant, version.ID, "up", "ov", key.Version()).Return(purged, tt.dups, nil)
 			objects.EXPECT().Delete(gomock.Any(), staging, "").Return(nil)
 			if tt.wantDelete {
 				objects.EXPECT().Delete(gomock.Any(), "final/key", "ov").Return(tt.deleteErr)
