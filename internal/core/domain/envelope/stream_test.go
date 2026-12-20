@@ -3,17 +3,48 @@ package envelope
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"testing"
 	"testing/iotest"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/enctest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
+
+// The part count and sealed length agree with the library's v1 known-answer objects (LLD §7.2.19 object format).
+func TestPartsAndSealedSizeMatchTheLibrarysGoldenObjects(t *testing.T) {
+	raw, err := fs.ReadFile(enctest.GoldenFS(), "objects.json")
+	require.NoError(t, err)
+	var golden struct {
+		PartSize int64 `json:"part_size"`
+		Vectors  []struct {
+			Name          string `json:"name"`
+			PlaintextSize int64  `json:"plaintext_size"`
+			PartCount     int    `json:"part_count"`
+			Parts         []struct {
+				SealedLen int64 `json:"sealed_len"`
+			} `json:"parts"`
+		} `json:"vectors"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &golden))
+	require.Equal(t, int64(PartSize), golden.PartSize)
+	require.NotEmpty(t, golden.Vectors)
+	for _, v := range golden.Vectors {
+		var sealed int64
+		for _, p := range v.Parts {
+			sealed += p.SealedLen
+		}
+		assert.Equal(t, v.PartCount, Parts(v.PlaintextSize), v.Name)
+		assert.Equal(t, sealed, SealedSize(v.PlaintextSize), v.Name)
+	}
+}
 
 func TestEncryptReaderMatchesSealAll(t *testing.T) {
 	source := datakey.NewSource(t)
