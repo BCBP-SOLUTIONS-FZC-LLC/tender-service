@@ -224,7 +224,7 @@ func (r *ebRig) object(t *testing.T, name string) []byte {
 	require.True(t, ok, "object %s was written", name)
 	n := binary.BigEndian.Uint32(raw)
 	key := r.src.Unwrap(r.export, libkeys.WrappedKey(raw[4:4+n]))
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(raw[4+n:])))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(raw[4+n:]))), bytes.NewReader(raw[4+n:])))
 	require.NoError(t, err)
 	return plain
 }
@@ -813,6 +813,18 @@ func TestExportBuilderCountsATamperedObjectOnce(t *testing.T) {
 	})
 }
 
+func TestExportBuilderRefusesADocumentObjectThatLostItsTrailingParts(t *testing.T) {
+	r := newEBRig(t, 0)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().DecryptFailure("tampered").Times(1)
+	d := r.b.d
+	d.Metrics = m
+	d.Reader = ebpDocSize{ExportReader: d.Reader, size: 2 * envelope.PartSize}
+	_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+	require.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+	assert.Empty(t, r.store.open(), "a refused build leaves no incomplete upload")
+}
+
 type ebpKeyDown struct{ port.KeyService }
 
 func (ebpKeyDown) DataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
@@ -833,6 +845,20 @@ type ebpBadPublic struct{ port.SigningKeys }
 
 func (ebpBadPublic) PublicKey(context.Context, uuid.UUID, int) (crypto.PublicKey, error) {
 	return "not a key", nil
+}
+
+// ebpDocSize records every document with one plain size.
+type ebpDocSize struct {
+	portlc.ExportReader
+	size int64
+}
+
+func (r ebpDocSize) DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]portlc.ExportDocument, error) {
+	docs, err := r.ExportReader.DocumentsPage(ctx, tenantID, after, limit)
+	for i := range docs {
+		docs[i].SizeBytes = r.size
+	}
+	return docs, err
 }
 
 type ebpForeignBody struct {
@@ -863,6 +889,7 @@ func TestExportBuilderStopsWhenAPartCannotBeUploadedWhileAFileIsWritten(t *testi
 	require.NoError(t, err)
 	d := r.b.d
 	d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: big}
+	d.Reader = ebpDocSize{ExportReader: d.Reader, size: envelope.PartSize + 1}
 	d.Keys = ebpOpensWith{KeyService: d.Keys, key: bigKey}
 	r.b = NewExportBuilder(d)
 	r.store.failPutOn = "part-0001.zip"

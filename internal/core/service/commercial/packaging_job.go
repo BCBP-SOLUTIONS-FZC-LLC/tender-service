@@ -289,7 +289,7 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		if err != nil {
 			return nil, transient(commercial.FailObjectStore, err)
 		}
-		plain, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
+		plain, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 		if errors.Is(err, envelope.ErrTampered) {
 			_ = port.CountTampered(j.d.Metrics, err)
 			return nil, terminal(commercial.FailSourceUnread, err)

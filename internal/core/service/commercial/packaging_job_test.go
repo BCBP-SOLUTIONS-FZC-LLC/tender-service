@@ -200,7 +200,7 @@ func (r *pjRig) archive(t *testing.T, key string) map[string]string {
 	obj, ok := r.objects.objs[key]
 	require.True(t, ok, "archive stored")
 	dataKey := r.crypto.src.Unwrap(r.p.ID, keys.WrappedKey(obj.meta[metaWrappedKey]))
-	plain, err := io.ReadAll(envelope.NewDecryptReader(dataKey, bytes.NewReader(obj.data)))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(dataKey, envelope.PlainSize(int64(len(obj.data))), bytes.NewReader(obj.data)))
 	require.NoError(t, err)
 	assert.Equal(t, pkgHex(plain), obj.meta[metaPlainHash])
 	zr, err := zip.NewReader(bytes.NewReader(plain), int64(len(plain)))

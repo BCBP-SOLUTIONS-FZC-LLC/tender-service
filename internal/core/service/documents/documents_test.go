@@ -46,7 +46,7 @@ func TestSourceOpen(t *testing.T) {
 	require.NoError(t, err)
 	wrapped, objectVersion := "wrapped-key", "obj-v1"
 	encrypted := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, ObjectKey: "tenants/x/doc", ObjectVersionID: &objectVersion,
-		WrappedDataKey: &wrapped}
+		WrappedDataKey: &wrapped, SizeBytes: int64(len(plain))}
 	staged := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender}
 	original := uuid.New()
 	duplicate := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, DuplicateOfID: &original}
@@ -90,6 +90,20 @@ func TestSourceOpen(t *testing.T) {
 		objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil)
 		body, err = d.Source().Open(context.Background(), tenant, encrypted)
 		assert.Equal(t, string(plain), read(t, body, err))
+	})
+	t.Run("an object shorter than its row's size is counted as tampered", func(t *testing.T) {
+		d, objects, keys := newDocs(t)
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		d.metrics = m
+		longer := encrypted
+		longer.SizeBytes += envelope.PartSize
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return(key, nil)
+		objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+		body, err := d.Source().Open(context.Background(), tenant, longer)
+		require.NoError(t, err)
+		_, err = io.ReadAll(body)
+		assert.ErrorIs(t, err, envelope.ErrTampered, "an object that lost its trailing parts is not complete (LLD §7.2.19)")
 	})
 	t.Run("a version not yet encrypted is read from its staging key", func(t *testing.T) {
 		d, objects, _ := newDocs(t)

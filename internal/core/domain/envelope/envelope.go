@@ -64,17 +64,22 @@ func SealAll(key *libenv.DataKey, plain []byte) ([]byte, error) {
 }
 
 type decryptReader struct {
-	key  *libenv.DataKey
-	r    io.Reader
-	buf  []byte
-	part uint64
-	out  []byte
-	done bool
-	err  error
+	key   *libenv.DataKey
+	r     io.Reader
+	buf   []byte
+	part  uint64
+	out   []byte
+	size  int64
+	total int64
+	done  bool
+	err   error
 }
 
-func NewDecryptReader(key *libenv.DataKey, r io.Reader) io.Reader {
-	d := &decryptReader{key: key, r: r, buf: make([]byte, PartSize+tagSize)}
+// NewDecryptReader opens the parts of r until it ends. Nothing in the object format marks the last part, so an object
+// cut between two parts reads as complete; size is the plain size recorded for the object, and a stream that opens to
+// more or fewer bytes is ErrTampered (LLD §7.2.19).
+func NewDecryptReader(key *libenv.DataKey, size int64, r io.Reader) io.Reader {
+	d := &decryptReader{key: key, r: r, size: size, buf: make([]byte, PartSize+tagSize)}
 	if err := CheckKey(key); err != nil {
 		d.err = err
 	}
@@ -107,6 +112,7 @@ func (d *decryptReader) fill() {
 		return
 	}
 	if n == 0 && d.part > 0 {
+		d.checkSize()
 		return
 	}
 	d.part++
@@ -115,7 +121,19 @@ func (d *decryptReader) fill() {
 		d.err = openErr
 		return
 	}
+	d.total += int64(len(plain))
+	if d.total > d.size {
+		d.err = ErrTampered
+		return
+	}
 	d.out = plain
+	d.checkSize()
+}
+
+func (d *decryptReader) checkSize() {
+	if d.done && d.total != d.size {
+		d.err = ErrTampered
+	}
 }
 
 // RangeFunc reads length bytes of the sealed object from offset.

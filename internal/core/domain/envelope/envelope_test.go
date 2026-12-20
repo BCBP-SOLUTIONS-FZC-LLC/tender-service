@@ -28,7 +28,7 @@ func TestRoundTrip(t *testing.T) {
 		plain := make([]byte, size)
 		_, _ = rand.Read(plain)
 		sealed := sealAll(t, key, plain)
-		got, err := io.ReadAll(NewDecryptReader(key, bytes.NewReader(sealed)))
+		got, err := io.ReadAll(NewDecryptReader(key, int64(size), bytes.NewReader(sealed)))
 		require.NoError(t, err, "size %d", size)
 		assert.True(t, bytes.Equal(plain, got), "size %d", size)
 	}
@@ -46,7 +46,7 @@ func TestTheLayoutIsTheLibrarysObjectFormat(t *testing.T) {
 	require.NoError(t, w.Close())
 
 	assert.Equal(t, written, sealAll(t, key, plain), "the parts are the library's object format v1 (LLD §7.2.19)")
-	got, err := io.ReadAll(NewDecryptReader(key, bytes.NewReader(written)))
+	got, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), bytes.NewReader(written)))
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(plain, got))
 }
@@ -98,9 +98,39 @@ func TestTamperedStreams(t *testing.T) {
 		"short stream":   sealed[:5],
 	}
 	for name, in := range cases {
-		_, err := io.ReadAll(NewDecryptReader(key, bytes.NewReader(in)))
+		_, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), bytes.NewReader(in)))
 		assert.ErrorIs(t, err, ErrTampered, name)
 	}
+}
+
+func TestTheStreamMustHoldTheExpectedPlainSize(t *testing.T) {
+	key := datakey.New(t)
+	plain := make([]byte, 2*PartSize+7)
+	sealed := sealAll(t, key, plain)
+	whole := PartSize + tagSize
+	size := int64(len(plain))
+
+	got, err := io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed)))
+	require.NoError(t, err, "the exact size passes")
+	assert.Len(t, got, len(plain))
+
+	_, err = io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed[:2*whole])))
+	assert.ErrorIs(t, err, ErrTampered, "an object cut between two parts reads short (LLD §7.2.19)")
+	_, err = io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed[:whole])))
+	assert.ErrorIs(t, err, ErrTampered, "two lost parts")
+
+	_, err = io.ReadAll(NewDecryptReader(key, size-1, bytes.NewReader(sealed)))
+	assert.ErrorIs(t, err, ErrTampered, "a stream longer than the size")
+	_, err = io.ReadAll(NewDecryptReader(key, 2*PartSize, bytes.NewReader(sealed)))
+	assert.ErrorIs(t, err, ErrTampered, "a whole extra part past the size")
+
+	key = datakey.New(t)
+	empty := sealAll(t, key, []byte{})
+	got, err = io.ReadAll(NewDecryptReader(key, 0, bytes.NewReader(empty)))
+	require.NoError(t, err, "an empty object is one empty sealed part")
+	assert.Empty(t, got)
+	_, err = io.ReadAll(NewDecryptReader(key, 1, bytes.NewReader(empty)))
+	assert.ErrorIs(t, err, ErrTampered, "an empty object where bytes are expected")
 }
 
 func TestAMissingOrClosedKeyIsRefused(t *testing.T) {
@@ -108,7 +138,7 @@ func TestAMissingOrClosedKeyIsRefused(t *testing.T) {
 	assert.Error(t, err)
 	_, err = OpenPart(nil, 1, make([]byte, 16))
 	assert.Error(t, err)
-	_, err = io.ReadAll(NewDecryptReader(nil, bytes.NewReader(nil)))
+	_, err = io.ReadAll(NewDecryptReader(nil, 0, bytes.NewReader(nil)))
 	assert.Error(t, err)
 	assert.Error(t, CheckKey(nil))
 
@@ -135,14 +165,14 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestReaderSourceError(t *testing.T) {
-	_, err := io.ReadAll(NewDecryptReader(datakey.New(t), failingReader{}))
+	_, err := io.ReadAll(NewDecryptReader(datakey.New(t), 0, failingReader{}))
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func TestReaderSmallReads(t *testing.T) {
 	key := datakey.New(t)
 	sealed := sealAll(t, key, []byte("abcdef"))
-	r := NewDecryptReader(key, bytes.NewReader(sealed))
+	r := NewDecryptReader(key, 6, bytes.NewReader(sealed))
 	b := make([]byte, 4)
 	n, err := r.Read(b)
 	require.NoError(t, err)

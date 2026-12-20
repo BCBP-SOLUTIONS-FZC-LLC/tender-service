@@ -574,7 +574,7 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 	if err != nil {
 		return nil, errcode.New(errcode.EncryptionUnavailable, "")
 	}
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(sealed)))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(sealed))), bytes.NewReader(sealed)))
 	if err != nil {
 		_ = port.CountTampered(e.d.Metrics, err)
 		return nil, fmt.Errorf("subject access export: %w", err)

@@ -649,7 +649,7 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 	if err != nil {
 		return nil, objectGone(s.log, v, err)
 	}
-	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, object)), Closer: object}, nil
+	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, v.SizeBytes, object)), Closer: object}, nil
 }
 
 // stagedKey is the staging object that holds the bytes of a version not yet encrypted: a duplicate's are its original's.

@@ -422,7 +422,7 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 		if err != nil {
 			return Download{}, s.objectFailure(p, err)
 		}
-		src, closer = port.TamperCounting(s.d.Metrics, envelope.NewDecryptReader(key, obj)), obj
+		src, closer = port.TamperCounting(s.d.Metrics, envelope.NewDecryptReader(key, size, obj)), obj
 	} else {
 		at := port.TamperCountingAt(s.d.Metrics, envelope.NewReaderAt(key, size, func(off, n int64) ([]byte, error) { return s.d.Objects.ReadRange(ctx, *p.ObjectKey, off, n) }))
 		src = io.NewSectionReader(at, start, length)

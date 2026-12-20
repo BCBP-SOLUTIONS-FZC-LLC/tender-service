@@ -271,7 +271,7 @@ func (r *sarRig) export(t *testing.T) map[string]any {
 	wrapped := string(body[4 : 4+n])
 	plain, err := r.job.d.Keys.UnwrapDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
 	require.NoError(t, err)
-	got, err := io.ReadAll(envelope.NewDecryptReader(plain, bytes.NewReader(body[4+n:])))
+	got, err := io.ReadAll(envelope.NewDecryptReader(plain, envelope.PlainSize(int64(len(body[4+n:]))), bytes.NewReader(body[4+n:])))
 	require.NoError(t, err)
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(got, &doc))

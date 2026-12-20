@@ -13,6 +13,12 @@ func SealedSize(plain int64) int64 {
 	return plain + int64(Parts(plain))*tagSize
 }
 
+// PlainSize is the plain length of a stored object of sealed bytes, the inverse of SealedSize. It is the size of an
+// object read whole whose record keeps no plain size; the length it gives cannot reveal lost trailing parts (§7.2.19).
+func PlainSize(sealed int64) int64 {
+	return max(sealed-((sealed+PartSize+tagSize-1)/(PartSize+tagSize))*tagSize, 0)
+}
+
 // Parts is the number of parts plain bytes are sealed as (§7.2.19 step 5).
 func Parts(plain int64) int {
 	return int(max((plain+PartSize-1)/PartSize, 1))

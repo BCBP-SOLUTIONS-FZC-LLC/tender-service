@@ -219,7 +219,7 @@ func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body 
 	if err != nil {
 		return nil, "the data key of the object cannot be opened: " + err.Error()
 	}
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 	if err != nil {
 		_ = port.CountTampered(r.d.Metrics, err)
 		return nil, "the object cannot be decrypted: " + err.Error()

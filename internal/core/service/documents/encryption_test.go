@@ -415,7 +415,7 @@ func (r *encryptionRun) opened(t *testing.T) []byte {
 	t.Helper()
 	require.NotNil(t, r.store.done, "the version is recorded as encrypted")
 	key := r.keys.src.Unwrap(r.store.v.ID, pekeys.WrappedKey(*r.store.done.WrappedDataKey))
-	got, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(r.bucket.final)))
+	got, err := io.ReadAll(envelope.NewDecryptReader(key, r.store.v.SizeBytes, bytes.NewReader(r.bucket.final)))
 	require.NoError(t, err)
 	return got
 }

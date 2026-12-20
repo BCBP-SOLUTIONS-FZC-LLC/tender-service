@@ -515,7 +515,7 @@ func (w *exportWriter) document(d portlc.ExportDocument) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, envelope.NewDecryptReader(key, body))); err != nil {
+	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, envelope.NewDecryptReader(key, d.SizeBytes, body))); err != nil {
 		return fmt.Errorf("decrypt document %s: %w", d.ID, err)
 	}
 	e.end()
@@ -541,7 +541,7 @@ func (w *exportWriter) sealed(kind string) error {
 				if err != nil {
 					return fmt.Errorf("unwrap sealed key: %w", err)
 				}
-				if body, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body))); err != nil {
+				if body, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body))); err != nil {
 					_ = port.CountTampered(w.b.d.Metrics, err)
 					return fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
 				}

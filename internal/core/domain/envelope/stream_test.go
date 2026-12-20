@@ -70,6 +70,13 @@ func TestPartsCountsOneEmptyPartForAnEmptyObject(t *testing.T) {
 	}
 }
 
+func TestPlainSizeOfASealedLength(t *testing.T) {
+	for _, plain := range []int64{0, 1, PartSize - 1, PartSize, PartSize + 1, 3*PartSize + 9} {
+		assert.Equal(t, plain, PlainSize(SealedSize(plain)), "plain size %d", plain)
+	}
+	assert.Equal(t, int64(0), PlainSize(3), "a length shorter than one tag has no plain bytes")
+}
+
 func TestEncryptReaderFailures(t *testing.T) {
 	_, err := io.ReadAll(NewEncryptReader(nil, bytes.NewReader([]byte("x"))))
 	assert.Error(t, err, "a missing key is refused")
@@ -81,7 +88,7 @@ func TestEncryptReaderFailures(t *testing.T) {
 
 	got, err := io.ReadAll(iotest.OneByteReader(NewEncryptReader(key, bytes.NewReader([]byte("abc")))))
 	require.NoError(t, err)
-	plain, err := io.ReadAll(NewDecryptReader(key, bytes.NewReader(got)))
+	plain, err := io.ReadAll(NewDecryptReader(key, 3, bytes.NewReader(got)))
 	require.NoError(t, err)
 	assert.Equal(t, "abc", string(plain), "small reads give the same stream")
 }

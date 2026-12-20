@@ -329,7 +329,7 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	sealedObject := e.sealed.objects[sealing.SealedKey(e.id.TenantID, e.artifact)]
 	assert.NotContains(t, string(sealedObject.body), "%PDF", "the stored object is encrypted (§7.4.13 step 14)")
 	key := e.keys.src.Unwrap(e.artifact, libkeys.WrappedKey(sealedObject.meta["wrapped-data-key"]))
-	opened, err := io.ReadAll(sealenv.NewDecryptReader(key, bytes.NewReader(sealedObject.body)))
+	opened, err := io.ReadAll(sealenv.NewDecryptReader(key, int64(len(body)), bytes.NewReader(sealedObject.body)))
 	require.NoError(t, err)
 	assert.Equal(t, body, opened, "the stored object opens under the data key its metadata wraps")
 	assert.Equal(t, e.signer().UserID.String(), sealedObject.meta["approver"])

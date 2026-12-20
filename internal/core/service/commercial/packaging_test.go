@@ -845,6 +845,19 @@ func TestPackagingOpenCountsATamperedArchiveOnce(t *testing.T) {
 	}
 }
 
+func TestPackagingOpenRefusesAnArchiveThatLostItsTrailingParts(t *testing.T) {
+	r := newPkgRig(t)
+	r.storeArchive(t, bytes.Repeat([]byte("0123456789"), 10))
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().DecryptFailure("tampered").Times(1)
+	r.svc.d.Metrics = m
+	*r.held.SizeBytes += envelope.PartSize
+	got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
+	require.NoError(t, err)
+	_, err = io.ReadAll(got.Body)
+	assert.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+}
+
 func TestPackagingOpen_FailedOpenClosesTheObject(t *testing.T) {
 	r := newPkgRig(t)
 	r.storeArchive(t, []byte("short"))

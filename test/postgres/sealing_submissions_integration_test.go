@@ -218,7 +218,7 @@ func (e *subEnv) open(t *testing.T, r sealing.Submission) map[string]any {
 	stored := sha256.Sum256(raw)
 	assert.Equal(t, hex.EncodeToString(stored[:]), meta["stored-hash"], "the object carries the hash of its stored bytes")
 	key := e.dataKeys.src.Unwrap(r.ID, libkeys.WrappedKey(meta["wrapped-data-key"]))
-	plain, err := io.ReadAll(domenvelope.NewDecryptReader(key, bytes.NewReader(raw)))
+	plain, err := io.ReadAll(domenvelope.NewDecryptReader(key, domenvelope.PlainSize(int64(len(raw))), bytes.NewReader(raw)))
 	require.NoError(t, err)
 	sum := sha256.Sum256(plain)
 	assert.Equal(t, hex.EncodeToString(sum[:]), r.SealedHash, "the hash is that of the unencrypted record (TS-Q60)")
