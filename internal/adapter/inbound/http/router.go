@@ -86,6 +86,12 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	// codes of §12.4; the platform's protected chain then builds its request
 	// context for logging and propagation.
 	internalChain := func(rt Route) []gin.HandlerFunc {
+		if rt.CrossTenant {
+			// The platform's protected chain requires x-tenant-id, which a route of no tenant neither requires nor reads,
+			// so it is left out as on a public route; the observability chain still runs (§5.2.1.12.8).
+			chain := []gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), CrossTenantSystemIdentity(rt.SystemUser(), rt.Callers...)}
+			return append(chain, rt.Handlers...)
+		}
 		chain := []gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), SystemIdentity(rt.SystemUser(), rt.Callers...), PathTenant("tenant_id", cfg.Log)}
 		chain = append(chain, protected...)
 		return append(chain, rt.Handlers...)

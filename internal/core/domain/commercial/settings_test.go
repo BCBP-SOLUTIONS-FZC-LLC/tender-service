@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
@@ -441,6 +442,28 @@ func TestSettingsPatchCheckRefusesAReasonOutsideASwitchOff(t *testing.T) {
 }
 
 func waiverInt(n int) *int { return &n }
+
+func TestExchangeRatesChangedEventCarriesTheRatesWithoutTheirSource(t *testing.T) {
+	base := "AED"
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	rates := []ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-19", Source: "Finance, daily table"}}
+	got := ExchangeRatesChangedEvent(&base, rates, 7, at)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"base_currency":"AED","rates":[{"currency":"USD","rate":"3.6725","as_of":"2026-12-19"}],
+		"settings_version":7,"changed_at":"2026-12-20T09:00:00Z"}`, string(raw), "the source text is never carried (§6.2.1.37)")
+
+	none, err := json.Marshal(ExchangeRatesChangedEvent(nil, nil, 2, at))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"base_currency":null,"rates":[],"settings_version":2,"changed_at":"2026-12-20T09:00:00Z"}`, string(none),
+		"no base currency is null and no rates an empty list")
+}
+
+func TestExchangeRatesChangedIsAnAsyncAPIMessage(t *testing.T) {
+	messages, err := apispec.Messages()
+	require.NoError(t, err)
+	assert.True(t, messages[EventExchangeRatesChanged], "%s is not a message of api/asyncapi.yaml", EventExchangeRatesChanged)
+}
 
 func TestSettingChangedFactsFitTheirShape(t *testing.T) {
 	d := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Now(), EntryType: EntrySettingChanged,

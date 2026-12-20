@@ -50,13 +50,27 @@ func TestDepartureHandlersStartDestructionOnTenantMembershipsPurged(t *testing.T
 	h, store, log := departureHandlers(t)
 	tenant := uuid.New()
 	store.EXPECT().LockDeparture(gomock.Any(), tenant).Return(domlc.Departure{TenantID: tenant, State: domlc.DepartureClosed}, nil)
-	store.EXPECT().MoveDeparture(gomock.Any(), tenant, domlc.DepartureClosed, domlc.DepartureDestroying, gomock.Any()).Return(true, nil)
-	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
-
 	purged := testEvent("TenantMembershipsPurged", tenant, `{"tenant_id":"`+tenant.String()+`","actor_id":"`+uuid.NewString()+`"}`)
 	purged.Time = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	store.EXPECT().MoveDeparture(gomock.Any(), tenant, domlc.DepartureClosed, domlc.DepartureDestroying, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _, _ string, tm portlc.DepartureTimes) (bool, error) {
+			require.NotNil(t, tm.PurgedEventID)
+			assert.Equal(t, purged.ID, tm.PurgedEventID.String(), "the envelope id authorises the key destruction (§19.6 step 1)")
+			return true, nil
+		})
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+
 	_, err := h["TenantMembershipsPurged"][0].Apply(context.Background(), purged, nil)
 	require.NoError(t, err, "the Organization Service's purge payload carries no time, so the envelope's time stands for it")
+}
+
+func TestDepartureHandlersRefuseAPurgeWhoseEnvelopeIdIsNoUUID(t *testing.T) {
+	h, _, _ := departureHandlers(t)
+	tenant := uuid.New()
+	purged := testEvent("TenantMembershipsPurged", tenant, `{"tenant_id":"`+tenant.String()+`"}`)
+	purged.Time, purged.ID = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), "not-a-uuid"
+	_, err := h["TenantMembershipsPurged"][0].Apply(context.Background(), purged, nil)
+	assert.ErrorIs(t, err, ErrPoison, "a destruction is authorised only by an event the register can name")
 }
 
 func TestDepartureHandlersRefuseWhatTheyCannotRead(t *testing.T) {

@@ -690,7 +690,9 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 }
 
 const getLimitSettings = `-- name: GetLimitSettings :one
-SELECT approval_limits, base_currency, exchange_rates, single_senior_approver FROM tenant_settings WHERE tenant_id = $1
+SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+FROM (SELECT $1::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id
 `
 
 type GetLimitSettingsRow struct {
@@ -701,7 +703,8 @@ type GetLimitSettingsRow struct {
 }
 
 // The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
-// read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
+// read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
+// currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
 func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
 	var i GetLimitSettingsRow

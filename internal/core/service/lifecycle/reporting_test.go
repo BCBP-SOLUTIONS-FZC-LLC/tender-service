@@ -146,6 +146,33 @@ func TestReportingPageOfNoRowsIsEmptyWithNoCursor(t *testing.T) {
 	assert.Nil(t, page.Next)
 }
 
+func TestReportingPageOfExchangeRatesIsOneItemWithNoCursor(t *testing.T) {
+	e := newReportingEnv(t)
+	want := portcomm.ExportExchangeRates{BaseCurrency: new("AED"), SettingsVersion: 4,
+		Rates: []commercial.ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-19"}}}
+	e.commercial.EXPECT().ExportExchangeRates(gomock.Any(), e.id.TenantID).DoAndReturn(
+		func(context.Context, uuid.UUID) (portcomm.ExportExchangeRates, error) {
+			assert.True(t, *e.inSnapshot, "the settings row is read inside the snapshot transaction")
+			return want, nil
+		})
+	after := uuid.New()
+	page, err := e.svc.Page(context.Background(), e.id, ExportExchangeRates, &after, 1)
+	require.NoError(t, err)
+	assert.Equal(t, ExportExchangeRates, page.Kind)
+	require.NotNil(t, page.ExchangeRates, "always one page of one item, whatever the cursor and limit (§7.6.13 item 2)")
+	assert.Equal(t, want, *page.ExchangeRates)
+	assert.Nil(t, page.Next)
+	assert.Equal(t, e.asOf, page.AsOf)
+}
+
+func TestReportingPageOfExchangeRatesAnswersAStoreFailure(t *testing.T) {
+	e := newReportingEnv(t)
+	boom := errors.New("boom")
+	e.commercial.EXPECT().ExportExchangeRates(gomock.Any(), e.id.TenantID).Return(portcomm.ExportExchangeRates{}, boom)
+	_, err := e.svc.Page(context.Background(), e.id, ExportExchangeRates, nil, 10)
+	require.ErrorIs(t, err, boom)
+}
+
 func TestReportingPageAnswersAStoreFailure(t *testing.T) {
 	e := newReportingEnv(t)
 	boom := errors.New("boom")

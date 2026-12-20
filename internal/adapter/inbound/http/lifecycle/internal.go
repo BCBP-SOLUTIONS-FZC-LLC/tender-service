@@ -22,11 +22,13 @@ type Callers struct {
 	NotificationRouter     string
 	NotificationDispatcher string
 	TenderReporting        string
+	CompanyRecords         string
 }
 
 type internalHandlers struct {
 	Internal  *svclc.Internal
 	Reporting *svclc.Reporting
+	Register  *svclc.Register
 }
 
 func (h *internalHandlers) routes(callers Callers) []web.Route {
@@ -39,7 +41,62 @@ func (h *internalHandlers) routes(callers Callers) []web.Route {
 			Callers: []string{callers.Operator}, Handlers: []gin.HandlerFunc{h.republish}},
 		{Method: http.MethodGet, Path: "/tenants/:tenant_id/reporting-export", Phase: 2,
 			Callers: []string{callers.TenderReporting}, Handlers: []gin.HandlerFunc{h.reportingExport}},
+		{Method: http.MethodGet, Path: "/key-destructions", Phase: 2, CrossTenant: true,
+			Callers: []string{callers.CompanyRecords}, Handlers: []gin.HandlerFunc{h.keyDestructions}},
 	}
+}
+
+// keyDestructions is the destruction register read of the Company Records Service (§5.2.1.12.8).
+func (h *internalHandlers) keyDestructions(c *gin.Context) {
+	var bad []*errcode.FieldError
+	changedAfter, err := time.Parse(time.RFC3339Nano, c.Query("changed_after"))
+	if err != nil {
+		bad = append(bad, &errcode.FieldError{Field: "changed_after", Message: "is not an RFC 3339 date-time"})
+	}
+	limit := exportDefaultLimit
+	if raw, ok := c.GetQuery("limit"); ok {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > exportMaxLimit {
+			bad = append(bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 500"})
+		} else {
+			limit = n
+		}
+	}
+	if err := web.Fields(bad...); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	after, err := web.DecodeID(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var cursorID *uuid.UUID
+	if after != uuid.Nil {
+		cursorID = &after
+	}
+	page, err := h.Register.Page(c.Request.Context(), changedAfter, cursorID, limit)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	items := make([]gin.H, len(page.Rows))
+	for i, r := range page.Rows {
+		state := "authorized"
+		if r.DestroyedAt != nil {
+			state = "destroyed"
+		}
+		items[i] = gin.H{
+			"key_destruction_id": r.ID, "tenant_id": r.TenantID, "key_purpose": r.Purpose, "approved_at": web.Time(&r.ApprovedAt),
+			"destroyed_at": web.Time(r.DestroyedAt), "state": state,
+		}
+	}
+	var next *string
+	if page.Next != nil {
+		s := web.EncodeID(*page.Next)
+		next = &s
+	}
+	c.JSON(http.StatusOK, gin.H{"as_of": page.AsOf.UTC().Format(time.RFC3339Nano), "items": items, "next_cursor": next})
 }
 
 const (
@@ -51,9 +108,9 @@ func (h *internalHandlers) reportingExport(c *gin.Context) {
 	var bad []*errcode.FieldError
 	kind := svclc.ExportKind(c.Query("kind"))
 	switch kind {
-	case svclc.ExportTender, svclc.ExportDeliverable, svclc.ExportSection, svclc.ExportRecord, svclc.ExportOutcome:
+	case svclc.ExportTender, svclc.ExportDeliverable, svclc.ExportSection, svclc.ExportRecord, svclc.ExportOutcome, svclc.ExportExchangeRates:
 	default:
-		bad = append(bad, &errcode.FieldError{Field: "kind", Message: "is not tender, deliverable, section, record or outcome"})
+		bad = append(bad, &errcode.FieldError{Field: "kind", Message: "is not tender, deliverable, section, record, outcome or exchange_rates"})
 	}
 	limit := exportDefaultLimit
 	if raw, ok := c.GetQuery("limit"); ok {
@@ -138,6 +195,15 @@ func exportItems(p svclc.ExportPage) []any {
 			"withdrawn_by": r.WithdrawnBy, "competitors": competitors,
 			"restricted": r.Restricted, "record_version": r.RecordVersion, "chain_seq": r.ChainSeq, "occurred_at": web.Time(&r.OccurredAt),
 		})
+	}
+	if r := p.ExchangeRates; r != nil {
+		// The rates go without their source text (§7.6.13 item 2).
+		rates := make([]gin.H, 0, len(r.Rates))
+		for _, x := range r.Rates {
+			rates = append(rates, gin.H{"currency": x.Currency, "rate": x.Rate, "as_of": x.AsOf})
+		}
+		items = append(items, gin.H{"base_currency": r.BaseCurrency, "rates": rates, "settings_version": r.SettingsVersion,
+			"changed_at": web.Time(r.ChangedAt)})
 	}
 	return items
 }

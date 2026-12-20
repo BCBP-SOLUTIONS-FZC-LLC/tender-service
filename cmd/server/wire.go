@@ -56,6 +56,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	withM := peer.WithMetrics(m)
 	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
+	roles := catalog.NewRoles(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout(""), logger)
 
 	crypto := storage.Transit(cfg, m)
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
@@ -96,7 +97,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Callers: lifecyclehttp.Callers{
 			Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator,
 			NotificationRouter: cfg.Callers.NotificationRouter, NotificationDispatcher: cfg.Callers.NotificationDispatcher,
-			TenderReporting: cfg.Callers.TenderReporting,
+			TenderReporting: cfg.Callers.TenderReporting, CompanyRecords: cfg.Callers.CompanyRecords,
 		},
 	}
 	objects, err := storage.Objects(ctx, cfg)
@@ -122,6 +123,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	authStore := pgauth.NewStore(pool)
 	lifecycle.Reporting = svclc.NewReporting(tx, store, authStore, pgcomm.NewStore(pool))
+	lifecycle.Register = svclc.NewRegister(tx, store)
 	gen, tok, cr := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"], cfg.Peers["COMPANY_RECORDS"]
 	counter, _ := cache.(port.Counter)
 	lifecycle.TenantExports = svclc.NewTenantExports(svclc.TenantExportDeps{
@@ -168,6 +170,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: sealing.Records,
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
+		TenantRoles: roles, RoleHolders: departments,
 	}).WithStageTriggers(stageTriggers)
 	sealed, err := storage.Sealed(ctx, cfg)
 	if err != nil {
@@ -204,7 +207,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	settings := svccomm.NewSettings(svccomm.SettingsDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
-		Crypto: crypto,
+		Crypto: crypto, Outbox: postgres.NewOutbox(), Roles: roles,
 	})
 	serviceStages := svclc.NewServiceStages(lifecycle.Assignment,
 		token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),

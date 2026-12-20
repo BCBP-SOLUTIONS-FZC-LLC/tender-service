@@ -209,7 +209,7 @@ func (j *Departure) buckets() []port.TenantObjects {
 // leaves itself for the next run (§19.6 destruction).
 func (j *Departure) destroy(ctx context.Context, d lifecycle.Departure) error {
 	for step := d.DestructionStep + 1; step <= lifecycle.DestructionSteps; step++ {
-		wait, err := j.step(ctx, d.TenantID, step)
+		wait, err := j.step(ctx, d, step)
 		if err != nil {
 			return fmt.Errorf("destruction step %d: %w", step, err)
 		}
@@ -228,10 +228,11 @@ func (j *Departure) destroy(ctx context.Context, d lifecycle.Departure) error {
 	return nil
 }
 
-func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wait bool, err error) {
+func (j *Departure) step(ctx context.Context, d lifecycle.Departure, step int) (wait bool, err error) {
+	tenantID := d.TenantID
 	switch step {
 	case 1:
-		return false, j.register(ctx, tenantID)
+		return false, j.register(ctx, d)
 	case 2:
 		for _, del := range j.d.Deleters {
 			if err := del.DeleteTenantData(ctx, tenantID); err != nil {
@@ -253,16 +254,25 @@ func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wai
 	return false, nil
 }
 
+// errNoAuthorisingEvent is a destroying departure with no TenantMembershipsPurged envelope: no register row is written
+// and no key destroyed without the event that authorises it (§19.6 step 1).
+var errNoAuthorisingEvent = errors.New("departure: the destruction has no authorising event")
+
 // register inserts the destruction register row and, only when the insert made a row, enqueues the key event and names its
 // envelope on the row, in one transaction before anything is destroyed (§19.6 step 1, §20.4 rule 4). The key's unique row
 // is the check, so a re-run, or a run beside this one, publishes no second event.
-func (j *Departure) register(ctx context.Context, tenantID uuid.UUID) error {
+func (j *Departure) register(ctx context.Context, d lifecycle.Departure) error {
+	tenantID := d.TenantID
+	if d.PurgedEventID == nil {
+		return errNoAuthorisingEvent
+	}
 	name := j.d.Keys.KeyName(tenantID)
 	at := j.now()
 	return j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		id := j.newID()
 		inserted, err := j.d.Destruction.InsertKeyDestruction(ctx, lifecycle.KeyDestruction{
-			ID: id, TenantID: tenantID, KeyName: name, Reason: lifecycle.ReasonTenantDeparture, RecordedAt: at,
+			ID: id, TenantID: tenantID, Purpose: lifecycle.KeyPurposeRecords, KeyName: name, Reason: lifecycle.ReasonTenantDeparture,
+			AuthorizedBy: *d.PurgedEventID, ApprovedAt: at, RecordedAt: at,
 		})
 		if err != nil || !inserted {
 			return err

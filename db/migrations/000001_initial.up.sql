@@ -136,15 +136,25 @@ CREATE TABLE idempotency_key (
 CREATE TABLE key_destruction (
   id uuid PRIMARY KEY,
   departed_tenant_id uuid NOT NULL,
+  key_purpose text NOT NULL CHECK (key_purpose IN ('records', 'documents')),
   key_name text NOT NULL,
+  operation text NOT NULL DEFAULT 'destroy' CHECK (operation = 'destroy'),
   reason text NOT NULL,
+  authorized_by_event_id uuid NOT NULL,
+  approved_at timestamptz NOT NULL,
   recorded_at timestamptz NOT NULL DEFAULT now(),
+  attempts int NOT NULL DEFAULT 0,
+  last_attempt_at timestamptz,
+  last_result text CHECK (last_result IN ('confirmed', 'already_absent', 'failed')),
+  last_error_class text,
   destroyed_at timestamptz,
   audit_event_id uuid NOT NULL,
+  destroyed_event_id uuid,
   record_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (departed_tenant_id, key_name)
+  UNIQUE (departed_tenant_id, key_name),
+  UNIQUE (departed_tenant_id, key_purpose)
 );
 CREATE TABLE privacy_request (
   id uuid PRIMARY KEY,
@@ -190,6 +200,9 @@ CREATE TABLE tenant_departure (
   export_token_sha256 text,
   destruction_step smallint NOT NULL DEFAULT 0,
   destruction_started_at timestamptz,
+  -- The envelope id of the TenantMembershipsPurged that started the destruction: the authorising event of each
+  -- destruction register row (LLD §19.6 step 1). Set with destruction_started_at.
+  purged_event_id uuid,
   destroyed_at timestamptz,
   protected text,
   record_version bigint NOT NULL DEFAULT 1,
@@ -1198,11 +1211,21 @@ CREATE TABLE two_person_rule_waiver (
   CHECK (switched_on_at IS NULL OR switched_on_at >= switched_off_at)
 );
 CREATE UNIQUE INDEX two_person_rule_waiver_open_idx ON two_person_rule_waiver (tenant_id) WHERE switched_on_at IS NULL;
+-- The business's default approval limits of a new tenant, the one source of them for the column default and for the
+-- decision read of a tenant with no settings row (LLD §2.18.9 item 15, §7.6.14 step 1).
+CREATE FUNCTION default_approval_limits() RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$ SELECT '[
+  {"decision_kind":"bid","min_value":"5000000.00","approver_role":"director"},
+  {"decision_kind":"bid","min_value":"20000000.00","approver_role":"managing_director"},
+  {"decision_kind":"bid","min_risk_score":40,"approver_role":"director"},
+  {"decision_kind":"bid","min_risk_score":60,"approver_role":"managing_director"},
+  {"decision_kind":"contract_acceptance","min_value":"5000000.00","approver_role":"director"},
+  {"decision_kind":"contract_acceptance","min_value":"20000000.00","approver_role":"managing_director"}
+]'::jsonb $$;
 CREATE TABLE tenant_settings (
   tenant_id uuid NOT NULL,
   two_person_rule boolean NOT NULL DEFAULT true,
   two_person_rule_waiver_id uuid,
-  approval_limits jsonb NOT NULL DEFAULT '[]',
+  approval_limits jsonb NOT NULL DEFAULT default_approval_limits(),
   contract_positions jsonb NOT NULL DEFAULT '[]',
   handover_hold_days int NOT NULL DEFAULT 14,
   deleted_document_retention_days int NOT NULL DEFAULT 30,
@@ -2327,6 +2350,9 @@ GRANT SELECT ON state_transition TO tender_app, tender_loop, tender_system, tend
 GRANT SELECT, INSERT, UPDATE ON tenant_departure TO tender_app, tender_loop, tender_purge;
 GRANT SELECT, INSERT, UPDATE ON key_destruction TO tender_purge;
 GRANT SELECT ON tenant_departure, key_destruction TO tender_system;
+-- The destruction register read answers these columns only; the application role reads no key name, reason or attempt
+-- (LLD §5.2.1.12.8).
+GRANT SELECT (id, departed_tenant_id, key_purpose, approved_at, destroyed_at) ON key_destruction TO tender_app;
 -- The events library's tables, when its migrations ran first (§3.12): a request or loop enqueues into the
 -- outbox in its own transaction, and the worker's inbox records and prunes processed events. The platform
 -- grants the outbox relay's role.
@@ -3111,3 +3137,7 @@ CREATE FUNCTION schema_version() RETURNS TABLE (version bigint, dirty boolean) L
 SET search_path = public, pg_temp AS $$ SELECT version, dirty FROM pgcommon_migrations $$;
 REVOKE EXECUTE ON FUNCTION schema_version() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION schema_version() TO tender_app, tender_loop;
+
+-- Every role that inserts a settings row or reads the limits with a decision reads the default limits (LLD §7.6.14
+-- step 1).
+GRANT EXECUTE ON FUNCTION default_approval_limits() TO tender_app, tender_loop, tender_system, tender_purge;

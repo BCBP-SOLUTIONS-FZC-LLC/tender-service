@@ -52,7 +52,8 @@ func (d *DepartureEvents) StateChanged(ctx context.Context, tenantID uuid.UUID, 
 }
 
 // MembershipsPurged starts the destruction of a tenant whose memberships the Organization Service has purged (§19.6).
-func (d *DepartureEvents) MembershipsPurged(ctx context.Context, tenantID uuid.UUID, changedAt time.Time) error {
+// eventID is the envelope id, kept as the authorising event of the key destruction (§19.6 step 1).
+func (d *DepartureEvents) MembershipsPurged(ctx context.Context, tenantID uuid.UUID, changedAt time.Time, eventID uuid.UUID) error {
 	current, _, err := d.current(ctx, tenantID)
 	if err != nil {
 		return err
@@ -62,7 +63,7 @@ func (d *DepartureEvents) MembershipsPurged(ctx context.Context, tenantID uuid.U
 		return nil
 	}
 	return d.move(ctx, tenantID, current, to, lifecycle.CauseMembershipsPurge,
-		portlc.DepartureTimes{ChangedAt: &changedAt, DestructionStartedAt: &changedAt})
+		portlc.DepartureTimes{ChangedAt: &changedAt, DestructionStartedAt: &changedAt, PurgedEventID: &eventID})
 }
 
 // current reads the state and the time of the last move under a row lock, so a concurrent event waits and then reads the

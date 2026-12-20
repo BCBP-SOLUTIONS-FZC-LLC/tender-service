@@ -29,7 +29,10 @@ type settingsRig struct {
 	tenders  *lifecyclemocks.MockTenderAccess
 	profiles *mocks.MockProfileSource
 	log      *mocks.MockEvidenceLog
+	outbox   *mocks.MockOutbox
 	admin    identity.Identity
+	// events are the events the service enqueued, in order.
+	events []port.Event
 }
 
 func newSettingsRig(t *testing.T) *settingsRig {
@@ -40,10 +43,14 @@ func newSettingsRig(t *testing.T) *settingsRig {
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	r := &settingsRig{
 		store: commercialmocks.NewMockSettingsStore(ctrl), tenders: lifecyclemocks.NewMockTenderAccess(ctrl),
-		profiles: mocks.NewMockProfileSource(ctrl), log: mocks.NewMockEvidenceLog(ctrl),
+		profiles: mocks.NewMockProfileSource(ctrl), log: mocks.NewMockEvidenceLog(ctrl), outbox: mocks.NewMockOutbox(ctrl),
 		admin: identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}},
 	}
-	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log})
+	r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, events ...port.Event) error {
+		r.events = append(r.events, events...)
+		return nil
+	}).AnyTimes()
+	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log, Outbox: r.outbox})
 	return r
 }
 
@@ -282,14 +289,86 @@ func TestSettingsPutPositions_ListAgainstTheStoredList(t *testing.T) {
 type putLimitsRig struct {
 	*settingsRig
 	depts *mocks.MockDepartmentDirectory
+	roles *mocks.MockTenantRoles
 }
 
 func newPutLimitsRig(t *testing.T) *putLimitsRig {
 	t.Helper()
 	r := newSettingsRig(t)
-	depts := mocks.NewMockDepartmentDirectory(gomock.NewController(t))
-	r.svc.d.Departments = depts
-	return &putLimitsRig{settingsRig: r, depts: depts}
+	ctrl := gomock.NewController(t)
+	depts, roles := mocks.NewMockDepartmentDirectory(ctrl), mocks.NewMockTenantRoles(ctrl)
+	r.svc.d.Departments, r.svc.d.Roles = depts, roles
+	return &putLimitsRig{settingsRig: r, depts: depts, roles: roles}
+}
+
+// tenantRoles has the Catalog serve the tenant's roles by these codes.
+func (r *putLimitsRig) tenantRoles(codes ...string) {
+	m := map[string]uuid.UUID{}
+	for _, c := range codes {
+		m[c] = uuid.New()
+	}
+	r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(m, true, nil)
+}
+
+func TestSettingsPutLimits_RoleChecks(t *testing.T) {
+	down := errcode.New(errcode.DepartmentsUnavailable, "")
+	director := commercial.ApprovalLimit{DecisionKind: "bid", MinValue: new("1000"), ApproverRole: new("director")}
+	madeUp := commercial.ApprovalLimit{DecisionKind: "bid", MinRiskScore: new(50.0), ApproverRole: new("chief_wizard")}
+	dept := uuid.New()
+	byDepartment := commercial.ApprovalLimit{DecisionKind: "price", MinValue: new("1"), ApproverDepartmentID: &dept, ApproverRoleLevel: new("approver")}
+
+	t.Run("a role the tenant does not hold is refused on its entry", func(t *testing.T) {
+		r := newPutLimitsRig(t)
+		r.tenantRoles("director", "managing_director")
+		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{director, madeUp})
+		assertCode(t, err, errcode.ApprovalLimitInvalid)
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 1)
+		assert.Equal(t, "limits[1].approver_role", e.Fields[0].Field, "§7.6.14 step 8")
+	})
+	t.Run("a role is accepted on its form while the Catalog does not serve the read", func(t *testing.T) {
+		r := newPutLimitsRig(t)
+		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, false, nil)
+		put := []commercial.ApprovalLimit{madeUp}
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2}, nil)
+		r.store.EXPECT().ReplaceLimits(gomock.Any(), r.admin.TenantID, int64(2), put).Return(commercial.Settings{RecordVersion: 3, ApprovalLimits: put}, nil)
+		r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+		got, err := r.svc.PutLimits(context.Background(), r.admin, 2, put)
+		require.NoError(t, err, "§16.7 rule 8, open item B25")
+		assert.EqualValues(t, 3, got.RecordVersion)
+	})
+	t.Run("an outage of the read refuses the list", func(t *testing.T) {
+		r := newPutLimitsRig(t)
+		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, false, down)
+		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{director})
+		assertCode(t, err, errcode.DepartmentsUnavailable)
+	})
+	t.Run("a list that names no tenant role reads no roles", func(t *testing.T) {
+		r := newPutLimitsRig(t)
+		r.depts.EXPECT().Active(gomock.Any(), r.admin.TenantID).Return(map[uuid.UUID]string{dept: "Finance"}, nil)
+		put := []commercial.ApprovalLimit{byDepartment}
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2}, nil)
+		r.store.EXPECT().ReplaceLimits(gomock.Any(), r.admin.TenantID, int64(2), put).Return(commercial.Settings{RecordVersion: 3, ApprovalLimits: put}, nil)
+		r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+		// The roles mock has no expectation, so a read fails the test.
+		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, put)
+		require.NoError(t, err)
+	})
+	t.Run("an unknown department and an unknown role are both named", func(t *testing.T) {
+		r := newPutLimitsRig(t)
+		r.depts.EXPECT().Active(gomock.Any(), r.admin.TenantID).Return(map[uuid.UUID]string{}, nil)
+		r.tenantRoles("director")
+		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{byDepartment, madeUp})
+		assertCode(t, err, errcode.ApprovalLimitInvalid)
+		e, _ := errcode.As(err)
+		var fields []string
+		for _, f := range e.Fields {
+			fields = append(fields, f.Field)
+		}
+		assert.Equal(t, []string{"limits[0].approver_department_id", "limits[1].approver_role"}, fields)
+	})
 }
 
 func TestSettingsPutLimits_ListAgainstTheStoredList(t *testing.T) {
@@ -307,6 +386,7 @@ func TestSettingsPutLimits_ListAgainstTheStoredList(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPutLimitsRig(t)
+			r.tenantRoles("cfo", "board")
 			r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
 			r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, ApprovalLimits: tc.stored}, nil)
 			wantVersion := int64(2)
@@ -326,6 +406,81 @@ func TestSettingsPutLimits_ListAgainstTheStoredList(t *testing.T) {
 			assert.Equal(t, wantVersion, got.RecordVersion)
 		})
 	}
+}
+
+func TestSettingsRatesChangeEnqueuesTheRatesEvent(t *testing.T) {
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	usd := commercial.ExchangeRate{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-19", Source: "Finance"}
+	expectChange := func(r *settingsRig) {
+		r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil).AnyTimes()
+	}
+
+	t.Run("a rates replacement", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.svc.now = func() time.Time { return at }
+		expectChange(r)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, BaseCurrency: new("AED")}, nil)
+		r.store.EXPECT().ReplaceRates(gomock.Any(), r.admin.TenantID, int64(2), []commercial.ExchangeRate{usd}).
+			Return(commercial.Settings{RecordVersion: 3, BaseCurrency: new("AED"), ExchangeRates: []commercial.ExchangeRate{usd}}, nil)
+		_, err := r.svc.PutRates(context.Background(), r.admin, 2, []commercial.ExchangeRate{usd})
+		require.NoError(t, err)
+		require.Len(t, r.events, 1, "one event per update (§7.6.14 step 20)")
+		e := r.events[0]
+		assert.Equal(t, commercial.EventExchangeRatesChanged, e.Type)
+		assert.Equal(t, r.admin.TenantID, e.TenantID)
+		assert.Equal(t, r.admin.TenantID, e.OrderingKey, "ordered by the tenant")
+		assert.Equal(t, r.admin.TenantID.String(), e.Subject, "the subject is the tenant")
+		assert.Equal(t, commercial.ExchangeRatesChangedEvent(new("AED"), []commercial.ExchangeRate{usd}, 3, at), e.Payload)
+	})
+	t.Run("a base currency change, which empties the rates", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.svc.now = func() time.Time { return at }
+		expectChange(r)
+		patch := commercial.SettingsPatch{BaseCurrency: new("USD")}
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).
+			Return(commercial.Settings{RecordVersion: 3, BaseCurrency: new("AED"), ExchangeRates: []commercial.ExchangeRate{usd}}, nil)
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(commercial.Settings{RecordVersion: 4, BaseCurrency: new("USD")}, nil)
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+		require.NoError(t, err)
+		require.Len(t, r.events, 1)
+		assert.Equal(t, commercial.ExchangeRatesChangedEvent(new("USD"), nil, 4, at), r.events[0].Payload)
+	})
+	t.Run("a change of another setting", func(t *testing.T) {
+		r := newSettingsRig(t)
+		expectChange(r)
+		patch := commercial.SettingsPatch{HandoverHoldDays: new(30)}
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 3, BaseCurrency: new("AED")}, nil)
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(commercial.Settings{RecordVersion: 4, HandoverHoldDays: 30}, nil)
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+		require.NoError(t, err)
+		assert.Empty(t, r.events, "a change of neither the base currency nor the rates enqueues none")
+	})
+	t.Run("a rates list equal to the stored one", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).
+			Return(commercial.Settings{RecordVersion: 2, BaseCurrency: new("AED"), ExchangeRates: []commercial.ExchangeRate{usd}}, nil)
+		_, err := r.svc.PutRates(context.Background(), r.admin, 2, []commercial.ExchangeRate{usd})
+		require.NoError(t, err)
+		assert.Empty(t, r.events, "an update that changes nothing enqueues nothing")
+	})
+	t.Run("the enqueue fails", func(t *testing.T) {
+		down := errors.New("outbox down")
+		r := newSettingsRig(t)
+		ctrl := gomock.NewController(t)
+		failing := mocks.NewMockOutbox(ctrl)
+		failing.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(down)
+		r.svc.d.Outbox = failing
+		expectChange(r)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, BaseCurrency: new("AED")}, nil)
+		r.store.EXPECT().ReplaceRates(gomock.Any(), r.admin.TenantID, int64(2), gomock.Any()).Return(commercial.Settings{RecordVersion: 3}, nil)
+		_, err := r.svc.PutRates(context.Background(), r.admin, 2, []commercial.ExchangeRate{usd})
+		assert.ErrorIs(t, err, down, "the change, its entry and its event commit together or not at all")
+	})
 }
 
 func TestSettingsPutRates_AreJudgedAgainstTheLockedRow(t *testing.T) {
@@ -399,6 +554,7 @@ func TestSettingsPutLimits_DepartmentChecks(t *testing.T) {
 			r := newPutLimitsRig(t)
 			if tc.readsDepts {
 				r.depts.EXPECT().Active(gomock.Any(), r.admin.TenantID).Return(map[uuid.UUID]string{known: "Finance"}, nil)
+				r.tenantRoles("cfo")
 			}
 			// Neither the store nor the evidence log has an expectation: a refused list is not written.
 			_, err := r.svc.PutLimits(context.Background(), r.admin, 2, tc.limits)
@@ -498,7 +654,7 @@ func newWaiverRig(t *testing.T) *waiverRig {
 			}
 			return err
 		}).AnyTimes()
-	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log, Crypto: w.crypto})
+	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log, Crypto: w.crypto, Outbox: r.outbox})
 	r.svc.now, r.svc.newID = func() time.Time { return w.at }, func() uuid.UUID { return w.waiverID }
 	return w
 }

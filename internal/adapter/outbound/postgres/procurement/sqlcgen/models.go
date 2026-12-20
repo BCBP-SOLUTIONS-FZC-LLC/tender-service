@@ -2599,16 +2599,25 @@ type Invitation struct {
 }
 
 type KeyDestruction struct {
-	ID               uuid.UUID          `db:"id"`
-	DepartedTenantID uuid.UUID          `db:"departed_tenant_id"`
-	KeyName          string             `db:"key_name"`
-	Reason           string             `db:"reason"`
-	RecordedAt       time.Time          `db:"recorded_at"`
-	DestroyedAt      pgtype.Timestamptz `db:"destroyed_at"`
-	AuditEventID     uuid.UUID          `db:"audit_event_id"`
-	RecordVersion    int64              `db:"record_version"`
-	CreatedAt        time.Time          `db:"created_at"`
-	UpdatedAt        time.Time          `db:"updated_at"`
+	ID                  uuid.UUID          `db:"id"`
+	DepartedTenantID    uuid.UUID          `db:"departed_tenant_id"`
+	KeyPurpose          string             `db:"key_purpose"`
+	KeyName             string             `db:"key_name"`
+	Operation           string             `db:"operation"`
+	Reason              string             `db:"reason"`
+	AuthorizedByEventID uuid.UUID          `db:"authorized_by_event_id"`
+	ApprovedAt          time.Time          `db:"approved_at"`
+	RecordedAt          time.Time          `db:"recorded_at"`
+	Attempts            int32              `db:"attempts"`
+	LastAttemptAt       pgtype.Timestamptz `db:"last_attempt_at"`
+	LastResult          pgtype.Text        `db:"last_result"`
+	LastErrorClass      pgtype.Text        `db:"last_error_class"`
+	DestroyedAt         pgtype.Timestamptz `db:"destroyed_at"`
+	AuditEventID        uuid.UUID          `db:"audit_event_id"`
+	DestroyedEventID    pgtype.UUID        `db:"destroyed_event_id"`
+	RecordVersion       int64              `db:"record_version"`
+	CreatedAt           time.Time          `db:"created_at"`
+	UpdatedAt           time.Time          `db:"updated_at"`
 }
 
 type KtiVersion struct {
@@ -2940,6 +2949,7 @@ type TenantDeparture struct {
 	ExportTokenSha256    pgtype.Text          `db:"export_token_sha256"`
 	DestructionStep      int16                `db:"destruction_step"`
 	DestructionStartedAt pgtype.Timestamptz   `db:"destruction_started_at"`
+	PurgedEventID        pgtype.UUID          `db:"purged_event_id"`
 	DestroyedAt          pgtype.Timestamptz   `db:"destroyed_at"`
 	Protected            pgtype.Text          `db:"protected"`
 	RecordVersion        int64                `db:"record_version"`

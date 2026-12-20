@@ -174,9 +174,7 @@ func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.
 		row, err = q.GetLimitSettings(ctx, tenantID)
 		return err
 	})
-	if errors.Is(err, sealing.ErrNotFound) {
-		return sealing.LimitSettings{}, nil
-	}
+	// The read always answers one row: a tenant with no settings row has the defaults (§7.6.14 step 1).
 	if err != nil {
 		return sealing.LimitSettings{}, err
 	}

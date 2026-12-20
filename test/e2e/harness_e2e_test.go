@@ -554,6 +554,11 @@ func e2eNewTenant(t *testing.T, profileJSON string) *e2eTenant {
 	fake := e2eSuite.fakes.register(tenant, profileJSON)
 	tn := &e2eTenant{t: t, id: tenant, fake: fake}
 	tn.admin = tn.user([]string{"tender_admin", "tenant_admin"}, nil)
+	// A new tenant has six default approval limits in a base currency it has not set, so a bid would answer 422
+	// CURRENCY_RATE_UNAVAILABLE (LLD §7.6.14 step 1). The flows here take their decisions with no limit.
+	limits := tn.call(tn.admin, http.MethodGet, "/api/v1/approval-limits", nil).ok(t, http.StatusOK).JSON(t)
+	tn.call(tn.admin, http.MethodPut, "/api/v1/approval-limits", map[string]any{"record_version": limits["record_version"], "limits": []any{}}).
+		ok(t, http.StatusOK)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("server log for tenant %s:\n%s", tenant, e2eTail(e2eSuite.server.log, 60, tenant.String()))

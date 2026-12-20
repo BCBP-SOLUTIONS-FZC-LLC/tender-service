@@ -567,7 +567,15 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: "A tenant erasure key is missing from the transit engine"
+          summary: "A tenant erasure key or document key is missing from the transit engine"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+      - alert: TenderEncryptionTampered
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_decrypt_failures_total{service="tender-service",reason="tampered"}[10m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A decrypt, unwrap or object read failed its integrity check; check the binding, the stored value and the key purpose"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
       - alert: TenderErasureKeyFoundAfterDestruction
         expr: |
@@ -575,7 +583,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: "The destruction reconciler found a destroyed erasure key present again"
+          summary: "The destruction reconciler found a destroyed tenant key present again"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
       - alert: TenderApprovalOrphanSealedObjects
         expr: |

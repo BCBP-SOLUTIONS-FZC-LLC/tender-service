@@ -100,8 +100,11 @@ type Departure struct {
 	ExportTokenSHA256  string
 	DestructionStep    int
 	DestructionStarted *time.Time
-	DestroyedAt        *time.Time
-	Protected          string
+	// PurgedEventID is the envelope id of the TenantMembershipsPurged that started the destruction, the authorising
+	// event of the destruction register rows (§19.6 step 1).
+	PurgedEventID *uuid.UUID
+	DestroyedAt   *time.Time
+	Protected     string
 	// ExportLinkProtected is the emailed link's token under the tenant's key, kept only for a replayed link request.
 	ExportLinkProtected string
 }
@@ -281,14 +284,25 @@ func KeyDestroyedEvent(keyName, reason string, recordedAt time.Time) map[string]
 
 // KeyDestruction is a row of the destruction register (§3.9 key_destruction).
 type KeyDestruction struct {
-	ID          uuid.UUID
-	TenantID    uuid.UUID
-	KeyName     string
-	Reason      string
-	RecordedAt  time.Time
-	DestroyedAt *time.Time
-	AuditEvent  uuid.UUID
+	ID       uuid.UUID
+	TenantID uuid.UUID
+	// Purpose is KeyPurposeRecords for the erasure key or KeyPurposeDocuments for the document key.
+	Purpose string
+	KeyName string
+	Reason  string
+	// AuthorizedBy is the envelope id of the TenantMembershipsPurged that authorised the destruction.
+	AuthorizedBy uuid.UUID
+	ApprovedAt   time.Time
+	RecordedAt   time.Time
+	DestroyedAt  *time.Time
+	AuditEvent   uuid.UUID
 }
+
+// The purposes of a tenant's two keys in the destruction register (§3.9 key_destruction, §16.16 rule 1).
+const (
+	KeyPurposeRecords   = "records"
+	KeyPurposeDocuments = "documents"
+)
 
 // NextState is the state a TenantStateChanged moves a departure to, with the cause, and whether it moves at all. A row
 // of state "" is a tenant with no record. Statuses other than the three the machine names move nothing (§19.6).

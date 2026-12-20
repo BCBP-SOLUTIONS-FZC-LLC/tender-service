@@ -776,3 +776,57 @@ func (mr *MockExportReaderMockRecorder) SealedPage(ctx, kind, tenantID, after, l
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealedPage", reflect.TypeOf((*MockExportReader)(nil).SealedPage), ctx, kind, tenantID, after, limit)
 }
+
+// MockKeyDestructionRegister is a mock of KeyDestructionRegister interface.
+type MockKeyDestructionRegister struct {
+	ctrl     *gomock.Controller
+	recorder *MockKeyDestructionRegisterMockRecorder
+	isgomock struct{}
+}
+
+// MockKeyDestructionRegisterMockRecorder is the mock recorder for MockKeyDestructionRegister.
+type MockKeyDestructionRegisterMockRecorder struct {
+	mock *MockKeyDestructionRegister
+}
+
+// NewMockKeyDestructionRegister creates a new mock instance.
+func NewMockKeyDestructionRegister(ctrl *gomock.Controller) *MockKeyDestructionRegister {
+	mock := &MockKeyDestructionRegister{ctrl: ctrl}
+	mock.recorder = &MockKeyDestructionRegisterMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockKeyDestructionRegister) EXPECT() *MockKeyDestructionRegisterMockRecorder {
+	return m.recorder
+}
+
+// RegisterPage mocks base method.
+func (m *MockKeyDestructionRegister) RegisterPage(ctx context.Context, changedAfter time.Time, after *uuid.UUID, limit int) ([]lifecycle0.RegisterRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RegisterPage", ctx, changedAfter, after, limit)
+	ret0, _ := ret[0].([]lifecycle0.RegisterRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RegisterPage indicates an expected call of RegisterPage.
+func (mr *MockKeyDestructionRegisterMockRecorder) RegisterPage(ctx, changedAfter, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegisterPage", reflect.TypeOf((*MockKeyDestructionRegister)(nil).RegisterPage), ctx, changedAfter, after, limit)
+}
+
+// SnapshotTime mocks base method.
+func (m *MockKeyDestructionRegister) SnapshotTime(ctx context.Context) (time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SnapshotTime", ctx)
+	ret0, _ := ret[0].(time.Time)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SnapshotTime indicates an expected call of SnapshotTime.
+func (mr *MockKeyDestructionRegisterMockRecorder) SnapshotTime(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SnapshotTime", reflect.TypeOf((*MockKeyDestructionRegister)(nil).SnapshotTime), ctx)
+}

@@ -524,6 +524,13 @@ WHERE (sqlc.narg(cursor_id)::uuid IS NULL OR r.id > sqlc.narg(cursor_id)::uuid)
 ORDER BY r.id
 LIMIT sqlc.arg(page_size);
 
+-- name: ExportExchangeRates :one
+-- Reporting export, the tenant's base currency and rates; a tenant with no settings row answers no base currency, no
+-- rates, version 0 and no change time (LLD §7.6.13 item 2).
+SELECT ts.base_currency, COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates,
+  COALESCE(ts.record_version, 0)::bigint AS settings_version, ts.updated_at AS changed_at
+FROM (SELECT sqlc.arg(tenant_id)::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id;
+
 -- name: ExportTenderOutcomes :many
 -- Reporting export, outcome records, each with the chain_seq stored when it was last written.
 SELECT o.*

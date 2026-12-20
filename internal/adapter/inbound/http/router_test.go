@@ -181,6 +181,34 @@ func TestRestoreHoldRefusesEveryRouteButTheProbes(t *testing.T) {
 	assert.NotEqual(t, http.StatusServiceUnavailable, serve(free, http.MethodGet, userPath).Code, "without the hold the route is served by its chain")
 }
 
+func TestACrossTenantInternalRouteIsServedWithoutATenant(t *testing.T) {
+	const principal = "cluster.local/ns/company-records/sa/company-records"
+	served := 0
+	ok := func(c *gin.Context) { served++; c.Status(http.StatusNoContent) }
+	routes := Routes{Internal: []Route{
+		{Method: http.MethodGet, Path: "/key-destructions", Phase: 2, CrossTenant: true, Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}},
+	}}
+	r, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 2, DB: okPing(), Routes: routes})
+	require.NoError(t, err)
+	call := func(headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, InternalPrefix+"/key-destructions", nil)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	system := map[string]string{
+		"x-user-id": "iam-system", "x-tenant-roles": "iam-system", "x-forwarded-client-cert": "URI=spiffe://" + principal,
+	}
+	assert.Equal(t, http.StatusNoContent, call(system).Code, "the route has no tenant, so x-tenant-id is not required (§5.2.1.12.8)")
+	assert.Equal(t, 1, served)
+	w := call(map[string]string{"x-tenant-roles": "iam-system", "x-forwarded-client-cert": "URI=spiffe://" + principal})
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Contains(t, w.Body.String(), "IDENTITY_MISSING", "the system caller is still required")
+}
+
 func TestUnknownRouteIsAProblem(t *testing.T) {
 	r := newTestRouter(t, okPing(), Routes{}, nil)
 	w := serve(r, http.MethodGet, "/api/v1/nowhere")

@@ -115,7 +115,7 @@ func waiverSettingsWithKeyDown(t *testing.T) *svccomm.Settings {
 	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	return svccomm.NewSettings(svccomm.SettingsDeps{Tx: postgres.NewTransactor(pool), Store: pgcomm.NewStore(pool),
-		Evidence: pgevidence.NewLog(), Crypto: waiverKeyDown{}})
+		Evidence: pgevidence.NewLog(), Crypto: waiverKeyDown{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{&settingsEnv{}}})
 }
 
 func TestTwoPersonRuleSwitchOffIsStoredAndAnsweredWhileTheKeyServiceCannotOpenReasons(t *testing.T) {

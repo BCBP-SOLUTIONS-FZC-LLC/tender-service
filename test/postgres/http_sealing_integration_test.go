@@ -58,7 +58,7 @@ func (e *decisionsHTTP) twoSlotBidOver(t *testing.T) map[string]any {
 
 func (e *decisionsHTTP) twoSlotBidWith(t *testing.T, key string) map[string]any {
 	t.Helper()
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
 	require.NoError(t, err)
 	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")

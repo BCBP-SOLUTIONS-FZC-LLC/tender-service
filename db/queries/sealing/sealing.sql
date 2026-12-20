@@ -185,8 +185,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ki
 
 -- name: GetLimitSettings :one
 -- The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
--- read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
-SELECT approval_limits, base_currency, exchange_rates, single_senior_approver FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+-- read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
+-- currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
+SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+FROM (SELECT sqlc.arg(tenant_id)::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id;
 
 -- name: GetFavourableAwardValue :one
 -- The contract value of the Tender's current award when it is favourable, for a contract acceptance (§2.12.2).

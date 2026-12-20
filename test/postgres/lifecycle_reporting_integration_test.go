@@ -331,6 +331,32 @@ func TestRxExportOfATenantWithNoRowsIsAnEmptyLastPage(t *testing.T) {
 	}
 }
 
+func TestRxExportExchangeRatesIsTheOneItemOfTheSettingsRow(t *testing.T) {
+	a := rxAPI(t)
+	tenant := uuid.New()
+
+	none := rxGet(a, tenant, "kind=exchange_rates").ok(t, http.StatusOK)
+	require.Len(t, none.Items(t), 1, "a tenant with no settings row still answers its one item (§7.6.13 item 2)")
+	assert.Equal(t, map[string]any{"base_currency": nil, "rates": []any{}, "settings_version": float64(0), "changed_at": nil}, none.Items(t)[0])
+	none.lastPage(t)
+
+	rxAdmin(t, `INSERT INTO tenant_settings (tenant_id, base_currency, exchange_rates, record_version) VALUES ($1, 'AED',
+		'[{"currency":"USD","rate":"3.6725","as_of":"2026-12-19","source":"Finance"}]', 5)`, tenant)
+	var changed time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT updated_at FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&changed))
+
+	set := rxGet(a, tenant, "kind=exchange_rates&limit=1&cursor="+web.EncodeID(uuid.New())).ok(t, http.StatusOK)
+	items := set.Items(t)
+	require.Len(t, items, 1, "the cursor and the limit change nothing")
+	assert.Equal(t, "AED", items[0]["base_currency"])
+	assert.Equal(t, []any{map[string]any{"currency": "USD", "rate": "3.6725", "as_of": "2026-12-19"}}, items[0]["rates"], "no source text")
+	assert.Equal(t, float64(5), items[0]["settings_version"])
+	got, err := time.Parse(time.RFC3339Nano, items[0]["changed_at"].(string))
+	require.NoError(t, err)
+	assert.True(t, changed.Equal(got), "changed_at is the row's own update time: %s against %s", got, changed)
+	set.lastPage(t)
+}
+
 func TestRxExportRefusals(t *testing.T) {
 	a := rxAPI(t)
 	tenant := uuid.New()

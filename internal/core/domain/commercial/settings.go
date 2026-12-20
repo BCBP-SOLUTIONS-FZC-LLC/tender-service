@@ -55,6 +55,19 @@ const FieldTwoPersonRuleOffReason = "two_person_rule_off_reason"
 // EntrySettingChanged is the tenant-chain entry of a changed setting.
 const EntrySettingChanged = "TenantSettingChanged"
 
+// EventExchangeRatesChanged tells the Tender Reporting Service the tenant's base currency and rates (§6.2.1.37).
+const EventExchangeRatesChanged = "TenderTenantExchangeRatesChanged"
+
+// ExchangeRatesChangedEvent is the payload of TenderTenantExchangeRatesChanged: the base currency, the rates in force
+// without their source text, the settings row's version after the update and the time of the change (§6.2.1.37).
+func ExchangeRatesChangedEvent(base *string, rates []ExchangeRate, version int64, at time.Time) map[string]any {
+	out := make([]map[string]string, 0, len(rates))
+	for _, r := range rates {
+		out = append(out, map[string]string{"currency": r.Currency, "rate": r.Rate, "as_of": r.AsOf})
+	}
+	return map[string]any{"base_currency": base, "rates": out, "settings_version": version, "changed_at": at.UTC()}
+}
+
 func init() {
 	evidence.RegisterShape(EntrySettingChanged, "setting", "record_version", "value_sha256")
 }

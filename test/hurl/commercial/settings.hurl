@@ -30,7 +30,13 @@ jsonpath "$.won_review_days" == 30
 jsonpath "$.single_senior_approver" == false
 jsonpath "$.returnables_hard_stop" == false
 jsonpath "$.deadline_warning_days" count == 3
-jsonpath "$.approval_limits" count == 0
+jsonpath "$.approval_limits" count == 6
+jsonpath "$.approval_limits[0].decision_kind" == "bid"
+jsonpath "$.approval_limits[0].min_value" == "5000000.00"
+jsonpath "$.approval_limits[0].approver_role" == "director"
+jsonpath "$.approval_limits[3].min_risk_score" == 60
+jsonpath "$.approval_limits[3].approver_role" == "managing_director"
+jsonpath "$.approval_limits[5].decision_kind" == "contract_acceptance"
 jsonpath "$.contract_positions" count == 0
 jsonpath "$.record_version" == 1
 
@@ -117,7 +123,7 @@ x-tenant-roles: tender_admin
 x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
-jsonpath "$.limits" count == 0
+jsonpath "$.limits" count == 6
 jsonpath "$.record_version" == 2
 
 GET {{base_url}}/api/v1/approval-limits

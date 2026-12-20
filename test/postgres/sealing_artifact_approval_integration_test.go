@@ -448,7 +448,7 @@ func TestApproval_CompletionNotYetAppliedByTheEngine_AnswersUnavailableAndKeepsT
 
 func TestPriceDecisionRuleBlocksTheApprovalOfACompiledOffer(t *testing.T) {
 	e := newApprovalEnv(t)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 		`[{"decision_kind":"price","min_value":"1","approver_role":"cfo"}]`)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 500, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)

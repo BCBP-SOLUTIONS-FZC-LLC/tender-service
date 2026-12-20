@@ -24,6 +24,8 @@ const (
 	ExportSection     ExportKind = "section"
 	ExportRecord      ExportKind = "record"
 	ExportOutcome     ExportKind = "outcome"
+	// ExportExchangeRates is always one page of one item, whatever the cursor and limit (§7.6.13 item 2).
+	ExportExchangeRates ExportKind = "exchange_rates"
 )
 
 // ExportPage is one page of the reporting export. Only the slice of its Kind is set. Next is the id the next page
@@ -36,7 +38,9 @@ type ExportPage struct {
 	Sections     []portauth.ExportSection
 	Records      []portcomm.ExportRecord
 	Outcomes     []commercial.Outcome
-	Next         *uuid.UUID
+	// ExchangeRates is the one item of the exchange_rates kind.
+	ExchangeRates *portcomm.ExportExchangeRates
+	Next          *uuid.UUID
 }
 
 // Reporting answers the reporting export of the Tender Reporting Service (§7.6.13).
@@ -88,6 +92,11 @@ func (s *Reporting) Page(ctx context.Context, id identity.Identity, kind ExportK
 			var rows []commercial.Outcome
 			if rows, err = s.commercial.ExportOutcomes(ctx, id.TenantID, after, probe); err == nil {
 				page.Outcomes, page.Next = cut(rows, limit, func(r commercial.Outcome) uuid.UUID { return r.ID })
+			}
+		case ExportExchangeRates:
+			var item portcomm.ExportExchangeRates
+			if item, err = s.commercial.ExportExchangeRates(ctx, id.TenantID); err == nil {
+				page.ExchangeRates = &item
 			}
 		default:
 			err = errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "kind", Message: "is not a record kind"})

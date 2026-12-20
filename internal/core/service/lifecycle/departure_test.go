@@ -188,8 +188,31 @@ func (r *djRig) destruction() {
 	}).AnyTimes()
 }
 
+// djPurgedEvent is the envelope id of the TenantMembershipsPurged that started each destruction of these tests.
+var djPurgedEvent = uuid.MustParse("01900000-0000-7000-8000-000000000031")
+
 func destroying(tenant uuid.UUID, step int) lifecycle.Departure {
-	return lifecycle.Departure{TenantID: tenant, State: lifecycle.DepartureDestroying, DestructionStep: step}
+	purged := djPurgedEvent
+	return lifecycle.Departure{TenantID: tenant, State: lifecycle.DepartureDestroying, DestructionStep: step, PurgedEventID: &purged}
+}
+
+func TestDepartureRegisterRowNamesItsPurposeAuthorisingEventAndApproval(t *testing.T) {
+	r := newDJRig(t)
+	r.destruction()
+	_, err := r.job.step(context.Background(), destroying(r.tenant, 0), 1)
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.KeyPurposeRecords, r.row.Purpose, "the erasure key's row (§19.6 step 1)")
+	assert.Equal(t, djPurgedEvent, r.row.AuthorizedBy, "the TenantMembershipsPurged that started the destruction authorises it")
+	assert.True(t, r.row.ApprovedAt.Equal(r.job.now()), "approved when the job writes the row")
+}
+
+func TestDepartureWithNoAuthorisingEventDestroysNothing(t *testing.T) {
+	r := newDJRig(t)
+	d := destroying(r.tenant, 0)
+	d.PurgedEventID = nil
+	// The register mock has no expectation, so a write fails the test.
+	_, err := r.job.step(context.Background(), d, 1)
+	assert.ErrorIs(t, err, errNoAuthorisingEvent, "no register row is written without the event that authorises it")
 }
 
 func TestDepartureDestroysATenantInTheStepOrderOfTheLLD(t *testing.T) {
@@ -244,7 +267,7 @@ func TestDepartureDoesNotEnqueueAPurgeEventTwice(t *testing.T) {
 		return nil, nil
 	})
 	r.destr.EXPECT().UnpublishedPurgeEvents(gomock.Any(), r.tenant).Return(0, nil)
-	wait, err := r.job.step(context.Background(), r.tenant, 3)
+	wait, err := r.job.step(context.Background(), destroying(r.tenant, 2), 3)
 	require.NoError(t, err)
 	assert.False(t, wait)
 	assert.Empty(t, r.events, "Tenders that already have an event get no second one")
@@ -254,7 +277,7 @@ func TestDepartureDoesNotEnqueueAPurgeEventTwice(t *testing.T) {
 func TestDepartureAnswersAnErrorWhenThePurgeEventsCannotBeListedOrLocked(t *testing.T) {
 	r := newDJRig(t)
 	r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).Return(nil, errors.New("db down"))
-	_, err := r.job.step(context.Background(), r.tenant, 3)
+	_, err := r.job.step(context.Background(), destroying(r.tenant, 2), 3)
 	require.Error(t, err)
 }
 
@@ -277,7 +300,7 @@ func TestDepartureRegistersTheKeyOnceWhateverTheReruns(t *testing.T) {
 	r := newDJRig(t)
 	r.destruction()
 	for range 3 {
-		wait, err := r.job.step(context.Background(), r.tenant, 1)
+		wait, err := r.job.step(context.Background(), destroying(r.tenant, 0), 1)
 		require.NoError(t, err)
 		assert.False(t, wait)
 	}
@@ -303,7 +326,7 @@ func TestDepartureAnswersAnErrorWhenTheRegisterCannotBeWritten(t *testing.T) {
 			r.destr.EXPECT().InsertKeyDestruction(gomock.Any(), gomock.Any()).Return(true, nil)
 			r.destr.EXPECT().LastOutboxEvent(gomock.Any(), r.tenant, gomock.Any()).Return(uuid.Nil, errors.New("db down"))
 		}
-		_, err := r.job.step(context.Background(), r.tenant, 1)
+		_, err := r.job.step(context.Background(), destroying(r.tenant, 0), 1)
 		require.Error(t, err, failAt)
 	}
 }
@@ -572,7 +595,7 @@ func TestDepartureAnswersAFailureOfEachDestructionCall(t *testing.T) {
 		r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
 		r.job.d.Store = r.store
 		r.store.EXPECT().LockDeparture(gomock.Any(), r.tenant).Return(lifecycle.Departure{}, down)
-		_, err := r.job.step(ctx, r.tenant, 3)
+		_, err := r.job.step(ctx, destroying(r.tenant, 2), 3)
 		require.ErrorIs(t, err, down)
 	})
 	t.Run("a purge event cannot be queued", func(t *testing.T) {
@@ -581,7 +604,7 @@ func TestDepartureAnswersAFailureOfEachDestructionCall(t *testing.T) {
 		outbox := mocks.NewMockOutbox(gomock.NewController(t))
 		outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(down)
 		r.job.d.Outbox = outbox
-		_, err := r.job.step(ctx, r.tenant, 3)
+		_, err := r.job.step(ctx, destroying(r.tenant, 2), 3)
 		require.ErrorIs(t, err, down)
 	})
 	t.Run("the key register row cannot be read or is missing", func(t *testing.T) {

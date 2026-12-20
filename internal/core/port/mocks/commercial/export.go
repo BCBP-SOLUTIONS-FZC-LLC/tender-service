@@ -43,6 +43,21 @@ func (m *MockExportStore) EXPECT() *MockExportStoreMockRecorder {
 	return m.recorder
 }
 
+// ExportExchangeRates mocks base method.
+func (m *MockExportStore) ExportExchangeRates(ctx context.Context, tenantID uuid.UUID) (commercial0.ExportExchangeRates, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExportExchangeRates", ctx, tenantID)
+	ret0, _ := ret[0].(commercial0.ExportExchangeRates)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ExportExchangeRates indicates an expected call of ExportExchangeRates.
+func (mr *MockExportStoreMockRecorder) ExportExchangeRates(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExportExchangeRates", reflect.TypeOf((*MockExportStore)(nil).ExportExchangeRates), ctx, tenantID)
+}
+
 // ExportOutcomes mocks base method.
 func (m *MockExportStore) ExportOutcomes(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.Outcome, error) {
 	m.ctrl.T.Helper()

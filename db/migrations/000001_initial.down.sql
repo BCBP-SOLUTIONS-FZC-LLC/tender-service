@@ -111,6 +111,7 @@ DROP FUNCTION IF EXISTS tender_move() CASCADE;
 -- 000001_schema: reverses the up migration.
 
 DROP TABLE IF EXISTS tenant_settings CASCADE;
+DROP FUNCTION IF EXISTS default_approval_limits();
 DROP TABLE IF EXISTS two_person_rule_waiver CASCADE;
 DROP TABLE IF EXISTS company_copy_state CASCADE;
 DROP TABLE IF EXISTS bid_cost_item CASCADE;

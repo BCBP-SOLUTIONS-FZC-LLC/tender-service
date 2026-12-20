@@ -27,6 +27,10 @@ type SettingsDeps struct {
 	Evidence    port.EvidenceLog
 	// Crypto seals and opens the reason of a waiver (§3.10).
 	Crypto port.Encrypter
+	// Outbox carries TenderTenantExchangeRatesChanged in the update's transaction (§7.6.14 step 20).
+	Outbox port.Outbox
+	// Roles is the Catalog roles read a limit's tenant role is checked against (§7.6.14 step 8).
+	Roles port.TenantRoles
 }
 
 // Settings reads and changes the tenant's settings row, its approval limits and its contract positions (§7.6.14).
@@ -178,6 +182,11 @@ func (s *Settings) PutLimits(ctx context.Context, id identity.Identity, version 
 		if bad, err = s.unknownDepartments(ctx, id.TenantID, limits); err != nil {
 			return commercial.Settings{}, err
 		}
+		roles, err := s.unknownRoles(ctx, id.TenantID, limits)
+		if err != nil {
+			return commercial.Settings{}, err
+		}
+		bad = append(bad, roles...)
 	}
 	if len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.ApprovalLimitInvalid, "").WithFields(bad...)
@@ -275,6 +284,29 @@ func (s *Settings) unknownDepartments(ctx context.Context, tenantID uuid.UUID, l
 	return bad, nil
 }
 
+// unknownRoles names the limits whose tenant role is not a role of the tenant in the Catalog roles read. While the
+// Catalog does not serve the read a role is accepted on its form; an outage answers DEPARTMENTS_UNAVAILABLE (§7.6.14
+// step 8, §16.7 rule 8).
+func (s *Settings) unknownRoles(ctx context.Context, tenantID uuid.UUID, limits []commercial.ApprovalLimit) ([]errcode.FieldError, error) {
+	if !slices.ContainsFunc(limits, func(l commercial.ApprovalLimit) bool { return l.ApproverRole != nil }) {
+		return nil, nil
+	}
+	roles, served, err := s.d.Roles.Roles(ctx, tenantID)
+	if err != nil || !served {
+		return nil, err
+	}
+	var bad []errcode.FieldError
+	for i, l := range limits {
+		if l.ApproverRole == nil {
+			continue
+		}
+		if _, ok := roles[*l.ApproverRole]; !ok {
+			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("limits", i, "approver_role"), Message: "is not a role of the tenant"})
+		}
+	}
+	return bad, nil
+}
+
 // positionsWithoutRisk names the positions whose field no factor of the tenant's profile names.
 func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID, positions []commercial.ContractPosition) ([]errcode.FieldError, error) {
 	if len(positions) == 0 {
@@ -359,6 +391,15 @@ func (s *Settings) change(ctx context.Context, id identity.Identity, version int
 				ID: s.newID(), TenantID: id.TenantID, ChainKey: id.TenantID, OccurredAt: at, EntryType: commercial.EntrySettingChanged,
 				Actor:   evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
 				Payload: commercial.ChangedFacts(setting, updated.RecordVersion, hash), TraceID: id.RequestID,
+			}); err != nil {
+				return err
+			}
+		}
+		if slices.Contains(changed, commercial.SettingBaseCurrency) || slices.Contains(changed, commercial.SettingExchangeRates) {
+			// The Tender Reporting Service converts with the company's own rates (§7.6.14 step 20, §6.2.1.37).
+			if err := s.d.Outbox.Enqueue(ctx, port.Event{
+				Type: commercial.EventExchangeRatesChanged, TenantID: id.TenantID, OrderingKey: id.TenantID, Subject: id.TenantID.String(),
+				Payload: commercial.ExchangeRatesChangedEvent(updated.BaseCurrency, updated.ExchangeRates, updated.RecordVersion, at),
 			}); err != nil {
 				return err
 			}

@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderTenantExchangeRatesChangedPayload",
+  "type": "object",
+  "required": [
+    "base_currency",
+    "rates",
+    "settings_version",
+    "changed_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "base_currency": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Z]{3}$"
+    },
+    "rates": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/components/schemas/ExchangeRateEntry"
+      }
+    },
+    "settings_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "changed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

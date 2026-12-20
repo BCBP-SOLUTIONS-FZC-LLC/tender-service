@@ -112,6 +112,85 @@ func (mr *MockSystemDepartmentsMockRecorder) Resolve(ctx, tenantID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolve", reflect.TypeOf((*MockSystemDepartments)(nil).Resolve), ctx, tenantID)
 }
 
+// MockTenantRoles is a mock of TenantRoles interface.
+type MockTenantRoles struct {
+	ctrl     *gomock.Controller
+	recorder *MockTenantRolesMockRecorder
+	isgomock struct{}
+}
+
+// MockTenantRolesMockRecorder is the mock recorder for MockTenantRoles.
+type MockTenantRolesMockRecorder struct {
+	mock *MockTenantRoles
+}
+
+// NewMockTenantRoles creates a new mock instance.
+func NewMockTenantRoles(ctrl *gomock.Controller) *MockTenantRoles {
+	mock := &MockTenantRoles{ctrl: ctrl}
+	mock.recorder = &MockTenantRolesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTenantRoles) EXPECT() *MockTenantRolesMockRecorder {
+	return m.recorder
+}
+
+// Roles mocks base method.
+func (m *MockTenantRoles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]uuid.UUID, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Roles", ctx, tenantID)
+	ret0, _ := ret[0].(map[string]uuid.UUID)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Roles indicates an expected call of Roles.
+func (mr *MockTenantRolesMockRecorder) Roles(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Roles", reflect.TypeOf((*MockTenantRoles)(nil).Roles), ctx, tenantID)
+}
+
+// MockRoleHolders is a mock of RoleHolders interface.
+type MockRoleHolders struct {
+	ctrl     *gomock.Controller
+	recorder *MockRoleHoldersMockRecorder
+	isgomock struct{}
+}
+
+// MockRoleHoldersMockRecorder is the mock recorder for MockRoleHolders.
+type MockRoleHoldersMockRecorder struct {
+	mock *MockRoleHolders
+}
+
+// NewMockRoleHolders creates a new mock instance.
+func NewMockRoleHolders(ctrl *gomock.Controller) *MockRoleHolders {
+	mock := &MockRoleHolders{ctrl: ctrl}
+	mock.recorder = &MockRoleHoldersMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRoleHolders) EXPECT() *MockRoleHoldersMockRecorder {
+	return m.recorder
+}
+
+// Holders mocks base method.
+func (m *MockRoleHolders) Holders(ctx context.Context, tenantID, roleID uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Holders", ctx, tenantID, roleID)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Holders indicates an expected call of Holders.
+func (mr *MockRoleHoldersMockRecorder) Holders(ctx, tenantID, roleID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Holders", reflect.TypeOf((*MockRoleHolders)(nil).Holders), ctx, tenantID, roleID)
+}
+
 // MockDepartmentDirectory is a mock of DepartmentDirectory interface.
 type MockDepartmentDirectory struct {
 	ctrl     *gomock.Controller

@@ -60,23 +60,46 @@ func UserIdentity() gin.HandlerFunc {
 func SystemIdentity(system string, admitted ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, err := single(c, headerTenantID)
-		users := c.Request.Header.Values(headerUserID)
-		if err != nil || len(users) != 1 || users[0] != system || !withinBounds(c) {
+		if err != nil {
 			AbortWithError(c, errcode.New(errcode.IdentityMissing, ""))
 			return
 		}
-		if !callerAdmitted(c.GetHeader(headerClientCert), admitted) {
-			AbortWithError(c, errcode.New(errcode.CallerNotAdmitted, ""))
-			return
+		if id, ok := systemCaller(c, tenant, system, admitted); ok {
+			attach(c, id)
 		}
-		id := readIdentity(c, tenant)
-		if !id.HasRole(system) {
-			AbortWithError(c, errcode.New(errcode.RoleInsufficient, ""))
-			return
-		}
-		id.System = true
-		attach(c, id)
 	}
+}
+
+// CrossTenantSystemIdentity admits a system caller on a route that belongs to no tenant: x-tenant-id is neither required
+// nor read, and no tenant setting reaches the database (§5.2.1.12.8).
+func CrossTenantSystemIdentity(system string, admitted ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if id, ok := systemCaller(c, uuid.Nil, system, admitted); ok {
+			c.Request = c.Request.WithContext(identity.With(c.Request.Context(), id))
+			c.Next()
+		}
+	}
+}
+
+// systemCaller checks the system user, the mesh principal and the system role of §12.9, aborting the request on a
+// refusal.
+func systemCaller(c *gin.Context, tenant uuid.UUID, system string, admitted []string) (identity.Identity, bool) {
+	users := c.Request.Header.Values(headerUserID)
+	if len(users) != 1 || users[0] != system || !withinBounds(c) {
+		AbortWithError(c, errcode.New(errcode.IdentityMissing, ""))
+		return identity.Identity{}, false
+	}
+	if !callerAdmitted(c.GetHeader(headerClientCert), admitted) {
+		AbortWithError(c, errcode.New(errcode.CallerNotAdmitted, ""))
+		return identity.Identity{}, false
+	}
+	id := readIdentity(c, tenant)
+	if !id.HasRole(system) {
+		AbortWithError(c, errcode.New(errcode.RoleInsufficient, ""))
+		return identity.Identity{}, false
+	}
+	id.System = true
+	return id, true
 }
 
 // PathTenant refuses a path tenant that differs from x-tenant-id and logs the

@@ -19,6 +19,9 @@ type Route struct {
 	Callers   []string
 	// System is the system user an internal route admits; empty admits iam-system.
 	System string
+	// CrossTenant marks an internal route that belongs to no tenant: it has no tenant in its path and reads no
+	// x-tenant-id (§5.2.1.12.8).
+	CrossTenant bool
 }
 
 // SystemUser is the system user an internal route admits (§12.9).

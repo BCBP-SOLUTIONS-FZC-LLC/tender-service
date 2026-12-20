@@ -37,6 +37,7 @@ const (
 	router     = "cluster.local/ns/notification/sa/notification-router"
 	dispatcher = "cluster.local/ns/notification/sa/notification-dispatcher"
 	reporting  = "cluster.local/ns/tender-app/sa/tender-reporting"
+	records    = "cluster.local/ns/tender-app/sa/company-records"
 )
 
 func internalAPI(t *testing.T) (*lifecyclemocks.MockStore, *mocks.MockOutbox, http.Handler) {
@@ -360,6 +361,14 @@ func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
 			"bid_cost_amount":"5000.25","bid_cost_currency":"AED","bid_cost_by_category":{"travel":"5000.25"},"withdrawn_by":null,
 			"competitors":[],"restricted":false,"record_version":2,
 			"chain_seq":8,"occurred_at":"2026-12-01T09:30:00Z"}`},
+		{"exchange_rates", func(st exportStores) {
+			base := "AED"
+			st.commercial.EXPECT().ExportExchangeRates(gomock.Any(), gomock.Any()).Return(portcomm.ExportExchangeRates{
+				BaseCurrency: &base, SettingsVersion: 4, ChangedAt: &at,
+				Rates: []commercial.ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-11-30", Source: "Finance"}},
+			}, nil)
+		}, `{"base_currency":"AED","rates":[{"currency":"USD","rate":"3.6725","as_of":"2026-11-30"}],"settings_version":4,
+			"changed_at":"2026-12-01T09:30:00Z"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.kind, func(t *testing.T) {
@@ -382,6 +391,21 @@ func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
 			assert.JSONEq(t, tt.want, string(body.Items[0]))
 		})
 	}
+}
+
+func TestReportingExportOfExchangeRatesWithNoSettingsRowIsOneEmptyItem(t *testing.T) {
+	st, h := exportAPI(t, 2)
+	st.commercial.EXPECT().ExportExchangeRates(gomock.Any(), gomock.Any()).Return(portcomm.ExportExchangeRates{}, nil)
+	w := callExport(h, uuid.New(), "?kind=exchange_rates&limit=1", reporting)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Items      []json.RawMessage `json:"items"`
+		NextCursor *string           `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Items, 1, "a tenant with no settings row still answers its one item (§7.6.13 item 2)")
+	assert.JSONEq(t, `{"base_currency":null,"rates":[],"settings_version":0,"changed_at":null}`, string(body.Items[0]))
+	assert.Nil(t, body.NextCursor)
 }
 
 func TestReportingExportPagesByTheCursorItAnswers(t *testing.T) {
@@ -470,5 +494,122 @@ func TestReportingExportAnswersAStoreFailureAsAServerError(t *testing.T) {
 	st, h := exportAPI(t, 2)
 	st.tenders.EXPECT().ExportTenders(gomock.Any(), gomock.Any(), nil, 501).Return(nil, errors.New("database down"))
 	w := callExport(h, uuid.New(), "?kind=tender", reporting)
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+}
+
+var registerAsOf = time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+
+// registerAPI is the router at the given phase with the destruction register read of the Company Records Service.
+func registerAPI(t *testing.T, phase int) (*lifecyclemocks.MockKeyDestructionRegister, http.Handler) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockKeyDestructionRegister(ctrl)
+	tx := mocks.NewMockSnapshotRunner(ctrl)
+	tx.EXPECT().RunSnapshot(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store.EXPECT().SnapshotTime(gomock.Any()).Return(registerAsOf, nil).AnyTimes()
+	r, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Register: svclc.NewRegister(tx, store), Callers: Callers{CompanyRecords: records}}),
+	})
+	require.NoError(t, err)
+	return store, r
+}
+
+// callRegister calls the register read as the system user with no x-tenant-id; the route belongs to no tenant.
+func callRegister(h http.Handler, query, principal string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/key-destructions"+query, nil)
+	req.Header.Set("x-user-id", "iam-system")
+	req.Header.Set("x-tenant-roles", "iam-system")
+	req.Header.Set("x-forwarded-client-cert", `By=spiffe://cluster.local/ns/tender/sa/tender;URI=spiffe://`+principal)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func TestKeyDestructionRegisterReadAnswersAPageOfTheRegister(t *testing.T) {
+	store, h := registerAPI(t, 2)
+	changedAfter := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	first, second := uuid.MustParse("01900000-0000-7000-8000-000000000001"), uuid.MustParse("01900000-0000-7000-8000-000000000002")
+	tenant := uuid.New()
+	destroyed := registerAsOf.Add(-time.Minute)
+	store.EXPECT().RegisterPage(gomock.Any(), changedAfter, (*uuid.UUID)(nil), 2).Return([]portlc.RegisterRow{
+		{ID: first, TenantID: tenant, Purpose: "records", ApprovedAt: registerAsOf.Add(-time.Hour), DestroyedAt: &destroyed},
+		{ID: second, TenantID: tenant, Purpose: "documents", ApprovedAt: registerAsOf.Add(-time.Hour)},
+	}, nil)
+
+	w := callRegister(h, "?changed_after=2027-02-01T00:00:00Z&limit=1", records)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{
+		"as_of": "2027-03-01T12:00:00Z",
+		"items": [{"key_destruction_id": "`+first.String()+`", "tenant_id": "`+tenant.String()+`", "key_purpose": "records",
+			"approved_at": "2027-03-01T11:00:00Z", "destroyed_at": "2027-03-01T11:59:00Z", "state": "destroyed"}],
+		"next_cursor": "`+web.EncodeID(first)+`"
+	}`, w.Body.String())
+}
+
+func TestKeyDestructionRegisterReadStartsAfterTheCursorAndMarksAnUndestroyedRowAuthorized(t *testing.T) {
+	store, h := registerAPI(t, 2)
+	after := uuid.MustParse("01900000-0000-7000-8000-000000000001")
+	row := uuid.MustParse("01900000-0000-7000-8000-000000000002")
+	store.EXPECT().RegisterPage(gomock.Any(), gomock.Any(), &after, 501).Return([]portlc.RegisterRow{
+		{ID: row, TenantID: uuid.New(), Purpose: "documents", ApprovedAt: registerAsOf},
+	}, nil)
+
+	w := callRegister(h, "?changed_after=2027-02-01T00:00:00%2B04:00&cursor="+web.EncodeID(after), records)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var page map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	items := page["items"].([]any)
+	require.Len(t, items, 1)
+	item := items[0].(map[string]any)
+	assert.Equal(t, "authorized", item["state"], "a key that may still exist is authorised, not destroyed")
+	assert.Nil(t, item["destroyed_at"])
+	assert.Nil(t, page["next_cursor"], "the last page has no cursor")
+}
+
+func TestKeyDestructionRegisterReadRefusals(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		principal string
+		status    int
+		code      string
+	}{
+		{"no changed_after", "", records, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a changed_after that is no time", "?changed_after=yesterday", records, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a limit of zero", "?changed_after=2027-02-01T00:00:00Z&limit=0", records, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a limit over 500", "?changed_after=2027-02-01T00:00:00Z&limit=501", records, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a cursor that is no id", "?changed_after=2027-02-01T00:00:00Z&cursor=!!", records, http.StatusBadRequest, "INVALID_CURSOR"},
+		{"another workload", "?changed_after=2027-02-01T00:00:00Z", reporting, http.StatusForbidden, "CALLER_NOT_ADMITTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, h := registerAPI(t, 2)
+			w := callRegister(h, tt.query, tt.principal)
+			require.Equal(t, tt.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tt.code)
+		})
+	}
+	t.Run("both fields are named", func(t *testing.T) {
+		_, h := registerAPI(t, 2)
+		w := callRegister(h, "?limit=0", records)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "changed_after")
+		assert.Contains(t, w.Body.String(), "limit")
+	})
+}
+
+func TestKeyDestructionRegisterReadIsNotServedBeforeReleasePhaseTwo(t *testing.T) {
+	_, h := registerAPI(t, 1)
+	w := callRegister(h, "?changed_after=2027-02-01T00:00:00Z", records)
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestKeyDestructionRegisterReadAnswersAStoreFailureAsAServerError(t *testing.T) {
+	store, h := registerAPI(t, 2)
+	store.EXPECT().RegisterPage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("database down"))
+	w := callRegister(h, "?changed_after=2027-02-01T00:00:00Z", records)
 	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 }

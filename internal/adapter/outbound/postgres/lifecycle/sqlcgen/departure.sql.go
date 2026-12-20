@@ -233,7 +233,7 @@ func (q *Queries) DeleteTenantWorkflowBindings(ctx context.Context, tenantID uui
 }
 
 const getKeyDestruction = `-- name: GetKeyDestruction :one
-SELECT id, departed_tenant_id, key_name, reason, recorded_at, destroyed_at, audit_event_id, record_version, created_at, updated_at FROM key_destruction WHERE departed_tenant_id = $1 AND key_name = $2
+SELECT id, departed_tenant_id, key_purpose, key_name, operation, reason, authorized_by_event_id, approved_at, recorded_at, attempts, last_attempt_at, last_result, last_error_class, destroyed_at, audit_event_id, destroyed_event_id, record_version, created_at, updated_at FROM key_destruction WHERE departed_tenant_id = $1 AND key_name = $2
 `
 
 type GetKeyDestructionParams struct {
@@ -247,11 +247,20 @@ func (q *Queries) GetKeyDestruction(ctx context.Context, arg GetKeyDestructionPa
 	err := row.Scan(
 		&i.ID,
 		&i.DepartedTenantID,
+		&i.KeyPurpose,
 		&i.KeyName,
+		&i.Operation,
 		&i.Reason,
+		&i.AuthorizedByEventID,
+		&i.ApprovedAt,
 		&i.RecordedAt,
+		&i.Attempts,
+		&i.LastAttemptAt,
+		&i.LastResult,
+		&i.LastErrorClass,
 		&i.DestroyedAt,
 		&i.AuditEventID,
+		&i.DestroyedEventID,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -261,7 +270,7 @@ func (q *Queries) GetKeyDestruction(ctx context.Context, arg GetKeyDestructionPa
 
 const getTenantDeparture = `-- name: GetTenantDeparture :one
 
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, purged_event_id, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1
 `
 
 // Tenant departure queries (LLD sections 3.9, 19.6). tenant_departure and key_destruction have no row-level security. The
@@ -280,6 +289,7 @@ func (q *Queries) GetTenantDeparture(ctx context.Context, tenantID uuid.UUID) (T
 		&i.ExportTokenSha256,
 		&i.DestructionStep,
 		&i.DestructionStartedAt,
+		&i.PurgedEventID,
 		&i.DestroyedAt,
 		&i.Protected,
 		&i.RecordVersion,
@@ -294,7 +304,7 @@ func (q *Queries) GetTenantDeparture(ctx context.Context, tenantID uuid.UUID) (T
 }
 
 const getTenantDepartureByExport = `-- name: GetTenantDepartureByExport :one
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE export_id = $1
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, purged_event_id, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE export_id = $1
 `
 
 func (q *Queries) GetTenantDepartureByExport(ctx context.Context, exportID pgtype.UUID) (TenantDeparture, error) {
@@ -310,6 +320,7 @@ func (q *Queries) GetTenantDepartureByExport(ctx context.Context, exportID pgtyp
 		&i.ExportTokenSha256,
 		&i.DestructionStep,
 		&i.DestructionStartedAt,
+		&i.PurgedEventID,
 		&i.DestroyedAt,
 		&i.Protected,
 		&i.RecordVersion,
@@ -324,26 +335,34 @@ func (q *Queries) GetTenantDepartureByExport(ctx context.Context, exportID pgtyp
 }
 
 const insertKeyDestruction = `-- name: InsertKeyDestruction :execrows
-INSERT INTO key_destruction (id, departed_tenant_id, key_name, reason, recorded_at, audit_event_id)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO key_destruction (id, departed_tenant_id, key_purpose, key_name, reason, authorized_by_event_id, approved_at, recorded_at,
+  audit_event_id)
+VALUES ($1, $2, $3, $4, $5, $6,
+  $7, $8, $9)
 ON CONFLICT (departed_tenant_id, key_name) DO NOTHING
 `
 
 type InsertKeyDestructionParams struct {
-	ID           uuid.UUID `db:"id"`
-	TenantID     uuid.UUID `db:"tenant_id"`
-	KeyName      string    `db:"key_name"`
-	Reason       string    `db:"reason"`
-	RecordedAt   time.Time `db:"recorded_at"`
-	AuditEventID uuid.UUID `db:"audit_event_id"`
+	ID                  uuid.UUID `db:"id"`
+	TenantID            uuid.UUID `db:"tenant_id"`
+	KeyPurpose          string    `db:"key_purpose"`
+	KeyName             string    `db:"key_name"`
+	Reason              string    `db:"reason"`
+	AuthorizedByEventID uuid.UUID `db:"authorized_by_event_id"`
+	ApprovedAt          time.Time `db:"approved_at"`
+	RecordedAt          time.Time `db:"recorded_at"`
+	AuditEventID        uuid.UUID `db:"audit_event_id"`
 }
 
 func (q *Queries) InsertKeyDestruction(ctx context.Context, arg InsertKeyDestructionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertKeyDestruction,
 		arg.ID,
 		arg.TenantID,
+		arg.KeyPurpose,
 		arg.KeyName,
 		arg.Reason,
+		arg.AuthorizedByEventID,
+		arg.ApprovedAt,
 		arg.RecordedAt,
 		arg.AuditEventID,
 	)
@@ -354,8 +373,9 @@ func (q *Queries) InsertKeyDestruction(ctx context.Context, arg InsertKeyDestruc
 }
 
 const insertTenantDeparture = `-- name: InsertTenantDeparture :exec
-INSERT INTO tenant_departure (departing_tenant_id, state, last_state_changed_at, window_opened_at, destruction_started_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO tenant_departure (departing_tenant_id, state, last_state_changed_at, window_opened_at, destruction_started_at, purged_event_id)
+VALUES ($1, $2, $3, $4, $5,
+  $6)
 ON CONFLICT (departing_tenant_id) DO NOTHING
 `
 
@@ -365,6 +385,7 @@ type InsertTenantDepartureParams struct {
 	ChangedAt            pgtype.Timestamptz   `db:"changed_at"`
 	WindowOpenedAt       pgtype.Timestamptz   `db:"window_opened_at"`
 	DestructionStartedAt pgtype.Timestamptz   `db:"destruction_started_at"`
+	PurgedEventID        pgtype.UUID          `db:"purged_event_id"`
 }
 
 func (q *Queries) InsertTenantDeparture(ctx context.Context, arg InsertTenantDepartureParams) error {
@@ -374,6 +395,7 @@ func (q *Queries) InsertTenantDeparture(ctx context.Context, arg InsertTenantDep
 		arg.ChangedAt,
 		arg.WindowOpenedAt,
 		arg.DestructionStartedAt,
+		arg.PurgedEventID,
 	)
 	return err
 }
@@ -409,7 +431,7 @@ func (q *Queries) ListDepartureTenderIDs(ctx context.Context, arg ListDepartureT
 }
 
 const listDeparturesWithWork = `-- name: ListDeparturesWithWork :many
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, purged_event_id, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure
 WHERE state IN ('window_open', 'destroying') OR (state = 'closed' AND export_id IS NOT NULL)
 ORDER BY (state = 'destroying') DESC, last_attempt_at NULLS FIRST, departing_tenant_id
 LIMIT $1::int
@@ -437,6 +459,7 @@ func (q *Queries) ListDeparturesWithWork(ctx context.Context, batch int32) ([]Te
 			&i.ExportTokenSha256,
 			&i.DestructionStep,
 			&i.DestructionStartedAt,
+			&i.PurgedEventID,
 			&i.DestroyedAt,
 			&i.Protected,
 			&i.RecordVersion,
@@ -458,7 +481,7 @@ func (q *Queries) ListDeparturesWithWork(ctx context.Context, batch int32) ([]Te
 }
 
 const listKeyDestructions = `-- name: ListKeyDestructions :many
-SELECT id, departed_tenant_id, key_name, reason, recorded_at, destroyed_at, audit_event_id, record_version, created_at, updated_at FROM key_destruction
+SELECT id, departed_tenant_id, key_purpose, key_name, operation, reason, authorized_by_event_id, approved_at, recorded_at, attempts, last_attempt_at, last_result, last_error_class, destroyed_at, audit_event_id, destroyed_event_id, record_version, created_at, updated_at FROM key_destruction
 WHERE id > $1
 ORDER BY id
 LIMIT $2::int
@@ -481,11 +504,20 @@ func (q *Queries) ListKeyDestructions(ctx context.Context, arg ListKeyDestructio
 		if err := rows.Scan(
 			&i.ID,
 			&i.DepartedTenantID,
+			&i.KeyPurpose,
 			&i.KeyName,
+			&i.Operation,
 			&i.Reason,
+			&i.AuthorizedByEventID,
+			&i.ApprovedAt,
 			&i.RecordedAt,
+			&i.Attempts,
+			&i.LastAttemptAt,
+			&i.LastResult,
+			&i.LastErrorClass,
 			&i.DestroyedAt,
 			&i.AuditEventID,
+			&i.DestroyedEventID,
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -501,7 +533,7 @@ func (q *Queries) ListKeyDestructions(ctx context.Context, arg ListKeyDestructio
 }
 
 const lockTenantDeparture = `-- name: LockTenantDeparture :one
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1 FOR UPDATE
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, purged_event_id, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1 FOR UPDATE
 `
 
 // The row locked for the rest of the transaction, so a concurrent move or run waits for it.
@@ -518,6 +550,7 @@ func (q *Queries) LockTenantDeparture(ctx context.Context, tenantID uuid.UUID) (
 		&i.ExportTokenSha256,
 		&i.DestructionStep,
 		&i.DestructionStartedAt,
+		&i.PurgedEventID,
 		&i.DestroyedAt,
 		&i.Protected,
 		&i.RecordVersion,
@@ -615,8 +648,9 @@ UPDATE tenant_departure
 SET state = $1,
     last_state_changed_at = COALESCE($2, last_state_changed_at),
     window_opened_at = COALESCE($3, window_opened_at),
-    destruction_started_at = COALESCE($4, destruction_started_at)
-WHERE departing_tenant_id = $5 AND state = $6
+    destruction_started_at = COALESCE($4, destruction_started_at),
+    purged_event_id = COALESCE($5, purged_event_id)
+WHERE departing_tenant_id = $6 AND state = $7
 `
 
 type MoveTenantDepartureParams struct {
@@ -624,6 +658,7 @@ type MoveTenantDepartureParams struct {
 	ChangedAt            pgtype.Timestamptz   `db:"changed_at"`
 	WindowOpenedAt       pgtype.Timestamptz   `db:"window_opened_at"`
 	DestructionStartedAt pgtype.Timestamptz   `db:"destruction_started_at"`
+	PurgedEventID        pgtype.UUID          `db:"purged_event_id"`
 	TenantID             uuid.UUID            `db:"tenant_id"`
 	FromState            TenantDepartureState `db:"from_state"`
 }
@@ -635,6 +670,7 @@ func (q *Queries) MoveTenantDeparture(ctx context.Context, arg MoveTenantDepartu
 		arg.ChangedAt,
 		arg.WindowOpenedAt,
 		arg.DestructionStartedAt,
+		arg.PurgedEventID,
 		arg.TenantID,
 		arg.FromState,
 	)
@@ -703,6 +739,57 @@ func (q *Queries) OldestDepartureWork(ctx context.Context) ([]OldestDepartureWor
 	for rows.Next() {
 		var i OldestDepartureWorkRow
 		if err := rows.Scan(&i.Step, &i.AgeSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pageKeyDestructions = `-- name: PageKeyDestructions :many
+SELECT id, departed_tenant_id, key_purpose, approved_at, destroyed_at
+FROM key_destruction
+WHERE (approved_at > $1::timestamptz OR destroyed_at > $1::timestamptz)
+  AND ($2::uuid IS NULL OR id > $2::uuid)
+ORDER BY id
+LIMIT $3::int
+`
+
+type PageKeyDestructionsParams struct {
+	ChangedAfter time.Time   `db:"changed_after"`
+	CursorID     pgtype.UUID `db:"cursor_id"`
+	PageSize     int32       `db:"page_size"`
+}
+
+type PageKeyDestructionsRow struct {
+	ID               uuid.UUID          `db:"id"`
+	DepartedTenantID uuid.UUID          `db:"departed_tenant_id"`
+	KeyPurpose       string             `db:"key_purpose"`
+	ApprovedAt       time.Time          `db:"approved_at"`
+	DestroyedAt      pgtype.Timestamptz `db:"destroyed_at"`
+}
+
+// The destruction register read of the Company Records Service: rows approved or destroyed after changed_after, by id
+// after the cursor (LLD §5.2.1.12.8). It names only the columns the application role may read.
+func (q *Queries) PageKeyDestructions(ctx context.Context, arg PageKeyDestructionsParams) ([]PageKeyDestructionsRow, error) {
+	rows, err := q.db.Query(ctx, pageKeyDestructions, arg.ChangedAfter, arg.CursorID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PageKeyDestructionsRow{}
+	for rows.Next() {
+		var i PageKeyDestructionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DepartedTenantID,
+			&i.KeyPurpose,
+			&i.ApprovedAt,
+			&i.DestroyedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

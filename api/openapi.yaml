@@ -883,7 +883,9 @@ components:
         approver_role:
           type: string
           maxLength: 64
-          description: A tenant role code. Set for a role approver.
+          example: director
+          description: A tenant role code from the Catalog's roles, such as `director` or `managing_director`.
+            Set for a role approver.
         approver_department_id:
           type: string
           format: uuid
@@ -899,7 +901,7 @@ components:
       required:
       - decision_kind
       description: A tenant setting that names a further approver for one decision kind above a value
-        or risk threshold.
+        or risk threshold. A new tenant starts with the default limits of LLD §2.18.9 item 15.
     ApprovalLimits:
       type: object
       properties:
@@ -7193,6 +7195,7 @@ components:
           - outcome
           - section
           - record
+          - exchange_rates
           description: The kind of record.
         as_of:
           type: string
@@ -7209,11 +7212,123 @@ components:
             - $ref: '#/components/schemas/ReportingExportOutcomeItem'
             - $ref: '#/components/schemas/ReportingExportSectionItem'
             - $ref: '#/components/schemas/ReportingExportRecordItem'
+            - $ref: '#/components/schemas/ReportingExportExchangeRatesItem'
         next_cursor:
           type: string
           nullable: true
           description: Cursor of the next page; null on the last page.
       description: Response of `GET /api/v1/internal/tenants/{tenant_id}/reporting-export`.
+    KeyDestructionPage:
+      type: object
+      required:
+      - as_of
+      - items
+      properties:
+        as_of:
+          type: string
+          format: date-time
+          description: Time the page was read, on the Tender database's clock.
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/KeyDestructionItem'
+          description: Register rows authorised or destroyed after `changed_after`, ordered by id.
+        next_cursor:
+          type: string
+          nullable: true
+          description: Cursor of the next page; null on the last page.
+      description: Response of `GET /api/v1/internal/key-destructions`.
+    KeyDestructionItem:
+      type: object
+      required:
+      - key_destruction_id
+      - tenant_id
+      - key_purpose
+      - approved_at
+      - destroyed_at
+      - state
+      properties:
+        key_destruction_id:
+          type: string
+          format: uuid
+          description: The register row, a UUIDv7.
+        tenant_id:
+          type: string
+          format: uuid
+          description: The departed tenant.
+        key_purpose:
+          type: string
+          enum:
+          - records
+          - documents
+          description: '`records` for the erasure key, `documents` for the document key.'
+        approved_at:
+          type: string
+          format: date-time
+          description: When the destruction was authorised.
+        destroyed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the key store confirmed the key absent; null while the key may still exist.
+        state:
+          type: string
+          enum:
+          - authorized
+          - destroyed
+          description: '`destroyed` once `destroyed_at` is set.'
+      description: One row of the destruction register, without its key name, reason or attempts.
+    ReportingExportExchangeRatesItem:
+      type: object
+      required:
+      - base_currency
+      - rates
+      - settings_version
+      - changed_at
+      properties:
+        base_currency:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{3}$'
+          description: The tenant's base currency, or null when not set.
+        rates:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ReportingExchangeRate'
+          description: The rates in force at the snapshot; empty when there are none.
+        settings_version:
+          type: integer
+          minimum: 0
+          description: The settings row's version at the snapshot, 0 when the tenant has no settings row.
+            Orders the item against `TenderTenantExchangeRatesChanged`.
+        changed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the settings row was last written; null when there is none.
+      description: The tenant's base currency and exchange rates, the one item of the `exchange_rates` kind
+        (LLD §7.6.13 item 2).
+    ReportingExchangeRate:
+      type: object
+      required:
+      - currency
+      - rate
+      - as_of
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: The ISO 4217 currency the rate converts from.
+        rate:
+          type: string
+          description: How much of the base currency one unit of `currency` is worth.
+        as_of:
+          type: string
+          format: date
+          description: The date of the rate.
+      description: One exchange rate as the export carries it, without its source text.
     ReportingExportRecordItem:
       type: object
       required:
@@ -22034,6 +22149,8 @@ paths:
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - APPROVAL_LIMIT_INVALID
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -22067,6 +22184,8 @@ paths:
           $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/exchange-rates:
     get:
       tags:
@@ -22477,6 +22596,55 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/internal/key-destructions:
+    get:
+      tags:
+      - Internal routes
+      summary: Key destruction register read
+      description: Lists the destruction register across tenants, so the Company Records Service finds
+        the tenants that left after its restore point and deletes their records again (LLD §5.2.1.12.8).
+        The route belongs to no tenant; `x-tenant-id` is not read.
+      operationId: listKeyDestructions
+      x-error-codes:
+        '400':
+        - INVALID_CURSOR
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - CALLER_NOT_ADMITTED
+        - ROLE_INSUFFICIENT
+      security:
+      - InternalServiceAuth: []
+      parameters:
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - name: changed_after
+        in: query
+        required: true
+        description: Lists the rows authorised or destroyed after this time.
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/CursorQuery'
+      - $ref: '#/components/parameters/LimitUpTo500Query'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyDestructionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/internal/tenants/{tenant_id}/reporting-export:
     get:
       tags:
@@ -22515,6 +22683,7 @@ paths:
           - outcome
           - section
           - record
+          - exchange_rates
       - $ref: '#/components/parameters/CursorQuery'
       - $ref: '#/components/parameters/LimitUpTo500Query'
       responses:

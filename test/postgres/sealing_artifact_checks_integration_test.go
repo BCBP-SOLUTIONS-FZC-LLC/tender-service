@@ -70,7 +70,7 @@ func TestApprovalChecksListWhatTheApproverMustSee(t *testing.T) {
 
 func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	e := newArtifactEnv(t)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert, e.id.TenantID,
 		`[{"decision_kind":"price","min_value":"1000000","approver_role":"cfo"}]`)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
@@ -164,7 +164,7 @@ func TestApprovalChecksListAnAddendumUntilItIsAcknowledged(t *testing.T) {
 func TestApprovalChecksReturnEveryStoreFailure(t *testing.T) {
 	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 		e := newArtifactEnv(t)
-		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 			`[{"decision_kind":"price","min_value":"1000000","approver_role":"cfo"}]`)
 		require.NoError(t, err)
 		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)

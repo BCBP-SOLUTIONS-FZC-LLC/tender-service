@@ -448,13 +448,30 @@ func TestLifecycleDepartureStoreListsKeyDestructionsAndTendersWithoutPurgeEvent(
 	require.NoError(t, err)
 	assert.False(t, found, "no register row for the key")
 	var want []uuid.UUID
-	for _, name := range []string{"erasure-a", "erasure-b"} {
-		r := lifecycle.KeyDestruction{ID: uuid.New(), TenantID: tenant, KeyName: name, Reason: "departure", RecordedAt: at, AuditEvent: uuid.New()}
+	authorizedBy := uuid.New()
+	for i, name := range []string{"erasure-a", "erasure-b"} {
+		purpose := []string{lifecycle.KeyPurposeRecords, lifecycle.KeyPurposeDocuments}[i]
+		r := lifecycle.KeyDestruction{
+			ID: uuid.New(), TenantID: tenant, Purpose: purpose, KeyName: name, Reason: "departure", AuthorizedBy: authorizedBy,
+			ApprovedAt: at, RecordedAt: at, AuditEvent: uuid.New(),
+		}
 		ok, err := store.InsertKeyDestruction(ctx, r)
 		require.NoError(t, err)
 		require.True(t, ok)
 		want = append(want, r.ID)
+		got, found, err := store.KeyDestruction(ctx, tenant, name)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, purpose, got.Purpose, "the register row keeps its key's purpose (§3.9)")
+		assert.Equal(t, authorizedBy, got.AuthorizedBy)
+		assert.True(t, got.ApprovedAt.Equal(at))
 	}
+	again := lifecycle.KeyDestruction{
+		ID: uuid.New(), TenantID: tenant, Purpose: lifecycle.KeyPurposeRecords, KeyName: "erasure-c", Reason: "departure",
+		AuthorizedBy: authorizedBy, ApprovedAt: at, RecordedAt: at, AuditEvent: uuid.New(),
+	}
+	_, err = store.InsertKeyDestruction(ctx, again)
+	require.Error(t, err, "a tenant has one register row per key purpose (§3.9 key_destruction)")
 	var got []uuid.UUID
 	after := uuid.Nil
 	for range 1000 {

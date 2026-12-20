@@ -406,6 +406,33 @@ func (q *Queries) ExpireSecurity(ctx context.Context, arg ExpireSecurityParams) 
 	return id, err
 }
 
+const exportExchangeRates = `-- name: ExportExchangeRates :one
+SELECT ts.base_currency, COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates,
+  COALESCE(ts.record_version, 0)::bigint AS settings_version, ts.updated_at AS changed_at
+FROM (SELECT $1::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id
+`
+
+type ExportExchangeRatesRow struct {
+	BaseCurrency    pgtype.Text        `db:"base_currency"`
+	ExchangeRates   json.RawMessage    `db:"exchange_rates"`
+	SettingsVersion int64              `db:"settings_version"`
+	ChangedAt       pgtype.Timestamptz `db:"changed_at"`
+}
+
+// Reporting export, the tenant's base currency and rates; a tenant with no settings row answers no base currency, no
+// rates, version 0 and no change time (LLD §7.6.13 item 2).
+func (q *Queries) ExportExchangeRates(ctx context.Context, tenantID uuid.UUID) (ExportExchangeRatesRow, error) {
+	row := q.db.QueryRow(ctx, exportExchangeRates, tenantID)
+	var i ExportExchangeRatesRow
+	err := row.Scan(
+		&i.BaseCurrency,
+		&i.ExchangeRates,
+		&i.SettingsVersion,
+		&i.ChangedAt,
+	)
+	return i, err
+}
+
 const exportTenderOutcomes = `-- name: ExportTenderOutcomes :many
 SELECT o.id, o.tenant_id, o.tender_id, o.chain_seq, o.client_id, o.sector, o.region, o.final_state, o.submitted_at, o.closed_on, o.reason_category, o.estimated_value, o.awarded_value, o.currency, o.bid_cost_hours, o.bid_cost_amount, o.competitors, o.restricted, o.record_version, o.created_at, o.updated_at, o.bid_cost_currency, o.bid_cost_by_category, o.withdrawn_by
 FROM tender_outcome o

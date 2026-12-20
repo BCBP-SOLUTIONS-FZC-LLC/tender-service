@@ -84,6 +84,21 @@ HTTP 200
 [Asserts]
 jsonpath "$.kind" == "outcome"
 
+# The exchange_rates kind is always one page of one item (LLD §7.6.13 item 2).
+# Other files set the tenant's settings, so the item is judged by its shape.
+GET {{base_url}}/api/v1/internal/tenants/{{tenant}}/reporting-export?kind=exchange_rates&limit=5
+x-tenant-id: {{tenant}}
+x-user-id: iam-system
+x-tenant-roles: iam-system
+x-forwarded-client-cert: By=spiffe://tender/tender-service;URI=spiffe://tender-app/tender-reporting
+HTTP 200
+[Asserts]
+jsonpath "$.kind" == "exchange_rates"
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].rates" isCollection
+jsonpath "$.items[0].settings_version" isInteger
+jsonpath "$.next_cursor" == null
+
 # A page of one names its last item in next_cursor; the cursor opens the page after it.
 GET {{base_url}}/api/v1/internal/tenants/{{tenant}}/reporting-export?kind=tender&limit=1
 x-tenant-id: {{tenant}}

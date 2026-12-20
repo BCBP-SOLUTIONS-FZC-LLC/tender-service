@@ -93,9 +93,13 @@ func TestDepartureStateMachine(t *testing.T) {
 	assert.True(t, ok)
 	assert.Nil(t, departureWork(t, store, tenant).ExportID)
 
-	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at})
+	purged := uuid.Must(uuid.NewV7())
+	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged})
 	require.NoError(t, err, "closed to destroying is a listed transition")
 	assert.True(t, ok)
+	require.NotNil(t, departureWork(t, store, tenant).PurgedEventID)
+	assert.Equal(t, purged, *departureWork(t, store, tenant).PurgedEventID, "the purge that authorises the destruction is kept (§19.6 step 1)")
 	for step := 1; step <= 7; step++ {
 		ok, err = store.SetDestructionStep(ctx, tenant, step)
 		require.NoError(t, err)
@@ -398,7 +402,9 @@ func TestFullDestructionLeavesNoRowOfTheTenant(t *testing.T) {
 	pool := tenantPool(t, postgres.RolePurge)
 	store := pglc.NewStore(pool)
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	require.NoError(t, store.InsertDeparture(ctx, tenant, lifecycle.DepartureDestroying, portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at}))
+	purged := uuid.Must(uuid.NewV7())
+	require.NoError(t, store.InsertDeparture(ctx, tenant, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged}))
 
 	peers := &ddPeers{}
 	job := svclc.NewDeparture(svclc.DepartureDeps{
@@ -513,7 +519,7 @@ func TestDepartureEventsDoNotLoseAMoveToAConcurrentEvent(t *testing.T) {
 			defer wg.Done()
 			purge := svclc.NewDepartureEvents(store, pgevidence.NewLog())
 			purgeErr = tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
-				return purge.MembershipsPurged(ctx, tenant, at.Add(2*time.Hour))
+				return purge.MembershipsPurged(ctx, tenant, at.Add(2*time.Hour), uuid.Must(uuid.NewV7()))
 			})
 		}()
 		require.Eventually(t, func() bool { return deLockWaiters(t, probe) == 1 }, 30*time.Second, 5*time.Millisecond,

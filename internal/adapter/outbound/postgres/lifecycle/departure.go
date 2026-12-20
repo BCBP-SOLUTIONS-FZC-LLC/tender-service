@@ -26,6 +26,7 @@ func departure(r sqlcgen.TenantDeparture) (lifecycle.Departure, error) {
 		TenantID: r.DepartingTenantID, State: string(r.State), LastStateChangedAt: pg.FromTimestamp(r.LastStateChangedAt),
 		WindowOpenedAt: pg.FromTimestamp(r.WindowOpenedAt), ExportID: pg.FromUUID(r.ExportID), ExportReadyAt: pg.FromTimestamp(r.ExportReadyAt),
 		DestructionStep: int(r.DestructionStep), DestructionStarted: pg.FromTimestamp(r.DestructionStartedAt), DestroyedAt: pg.FromTimestamp(r.DestroyedAt),
+		PurgedEventID: pg.FromUUID(r.PurgedEventID),
 	}
 	if s := pg.FromText(r.ExportTokenSha256); s != nil {
 		d.ExportTokenSHA256 = *s
@@ -92,6 +93,7 @@ func (s *Store) InsertDeparture(ctx context.Context, tenantID uuid.UUID, state s
 		return q.InsertTenantDeparture(ctx, sqlcgen.InsertTenantDepartureParams{
 			TenantID: tenantID, State: sqlcgen.TenantDepartureState(state), ChangedAt: pg.Timestamp(t.ChangedAt),
 			WindowOpenedAt: pg.Timestamp(t.WindowOpenedAt), DestructionStartedAt: pg.Timestamp(t.DestructionStartedAt),
+			PurgedEventID: pg.UUID(t.PurgedEventID),
 		})
 	})
 }
@@ -112,6 +114,7 @@ func (s *Store) MoveDeparture(ctx context.Context, tenantID uuid.UUID, from, to 
 		return q.MoveTenantDeparture(ctx, sqlcgen.MoveTenantDepartureParams{
 			ToState: sqlcgen.TenantDepartureState(to), FromState: sqlcgen.TenantDepartureState(from), TenantID: tenantID,
 			ChangedAt: pg.Timestamp(t.ChangedAt), WindowOpenedAt: pg.Timestamp(t.WindowOpenedAt), DestructionStartedAt: pg.Timestamp(t.DestructionStartedAt),
+			PurgedEventID: pg.UUID(t.PurgedEventID),
 		})
 	})
 }
@@ -216,7 +219,8 @@ func (s *Store) WorkAges(ctx context.Context) (map[string]time.Duration, error) 
 
 func keyDestruction(r sqlcgen.KeyDestruction) lifecycle.KeyDestruction {
 	return lifecycle.KeyDestruction{
-		ID: r.ID, TenantID: r.DepartedTenantID, KeyName: r.KeyName, Reason: r.Reason, RecordedAt: r.RecordedAt,
+		ID: r.ID, TenantID: r.DepartedTenantID, Purpose: r.KeyPurpose, KeyName: r.KeyName, Reason: r.Reason,
+		AuthorizedBy: r.AuthorizedByEventID, ApprovedAt: r.ApprovedAt, RecordedAt: r.RecordedAt,
 		DestroyedAt: pg.FromTimestamp(r.DestroyedAt), AuditEvent: r.AuditEventID,
 	}
 }
@@ -237,7 +241,8 @@ func (s *Store) KeyDestruction(ctx context.Context, tenantID uuid.UUID, keyName 
 func (s *Store) InsertKeyDestruction(ctx context.Context, r lifecycle.KeyDestruction) (bool, error) {
 	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
 		return q.InsertKeyDestruction(ctx, sqlcgen.InsertKeyDestructionParams{
-			ID: r.ID, TenantID: r.TenantID, KeyName: r.KeyName, Reason: r.Reason, RecordedAt: r.RecordedAt, AuditEventID: r.AuditEvent,
+			ID: r.ID, TenantID: r.TenantID, KeyPurpose: r.Purpose, KeyName: r.KeyName, Reason: r.Reason, AuthorizedByEventID: r.AuthorizedBy,
+			ApprovedAt: r.ApprovedAt, RecordedAt: r.RecordedAt, AuditEventID: r.AuditEvent,
 		})
 	})
 }
@@ -265,6 +270,26 @@ func (s *Store) KeyDestructions(ctx context.Context, after uuid.UUID, limit int)
 	out := make([]lifecycle.KeyDestruction, len(rows))
 	for i, r := range rows {
 		out[i] = keyDestruction(r)
+	}
+	return out, err
+}
+
+// RegisterPage reads the destruction register under the application role, which may read only the columns the
+// register read answers (LLD §5.2.1.12.8).
+func (s *Store) RegisterPage(ctx context.Context, changedAfter time.Time, after *uuid.UUID, limit int) ([]portlc.RegisterRow, error) {
+	var rows []sqlcgen.PageKeyDestructionsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.PageKeyDestructions(ctx, sqlcgen.PageKeyDestructionsParams{
+			ChangedAfter: changedAfter, CursorID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // at most 501
+		})
+		return e
+	})
+	out := make([]portlc.RegisterRow, len(rows))
+	for i, r := range rows {
+		out[i] = portlc.RegisterRow{
+			ID: r.ID, TenantID: r.DepartedTenantID, Purpose: r.KeyPurpose, ApprovedAt: r.ApprovedAt, DestroyedAt: pg.FromTimestamp(r.DestroyedAt),
+		}
 	}
 	return out, err
 }
