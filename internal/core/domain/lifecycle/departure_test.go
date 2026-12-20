@@ -158,5 +158,31 @@ func TestDepartureFactsAndEvents(t *testing.T) {
 	assert.NotContains(t, ready, "link")
 	assert.NotContains(t, ready, "token")
 	assert.Equal(t, map[string]any{"export_id": id, "part_name": "p", "channel": ChannelInterface, "range_start": int64(5), "range_end": int64(9)}, ExportDownloadedEvent(id, "p", ChannelInterface, 5, 9))
-	assert.Equal(t, map[string]any{"key_name": "k", "reason": ReasonTenantDeparture, "recorded_at": at.UTC()}, KeyDestroyedEvent("k", ReasonTenantDeparture, at))
+	row := KeyDestruction{ID: id, Purpose: KeyPurposeDocuments, KeyName: "k", Reason: ReasonTenantDeparture, AuthorizedBy: id, ApprovedAt: at}
+	assert.Equal(t, map[string]any{"key_destruction_id": id, "key_purpose": KeyPurposeDocuments, "key_name": "k", "reason": ReasonTenantDeparture,
+		"authorized_by_event_id": id, "approved_at": at.UTC()}, KeyDestructionAuthorizedEvent(row))
+	assert.Equal(t, map[string]any{"key_destruction_id": id, "key_purpose": KeyPurposeDocuments, "key_name": "k", "reason": ReasonTenantDeparture,
+		"authorized_by_event_id": id, "destroyed_at": at.UTC()}, KeyDestroyedRowEvent(row, at))
+}
+
+func TestKeyOutcomeNamesTheRegisterResult(t *testing.T) {
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := map[string]struct {
+		o       KeyOutcome
+		reached bool
+		result  string
+	}{
+		"a key confirmed absent":       {KeyOutcome{ConfirmedAt: at}, true, KeyResultConfirmed},
+		"a key that was already gone":  {KeyOutcome{ConfirmedAt: at, AlreadyAbsent: true}, true, KeyResultAlreadyAbsent},
+		"a key whose attempt failed":   {KeyOutcome{Err: assert.AnError}, true, KeyResultFailed},
+		"a key the call did not reach": {KeyOutcome{}, false, KeyResultConfirmed},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, c.reached, c.o.Reached())
+			if c.reached {
+				assert.Equal(t, c.result, c.o.Result())
+			}
+		})
+	}
 }

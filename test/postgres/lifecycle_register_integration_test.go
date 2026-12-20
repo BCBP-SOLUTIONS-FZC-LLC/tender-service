@@ -105,9 +105,7 @@ func TestRegisterReadListsTheRowsApprovedOrDestroyedAfterTheTimeByIdAcrossPages(
 	documents := regRow(t, store, gone, lifecycle.KeyPurposeDocuments, cut.Add(time.Hour))
 	old := regRow(t, store, earlier, lifecycle.KeyPurposeRecords, cut.Add(-time.Hour))
 	regRow(t, store, earlier, lifecycle.KeyPurposeDocuments, cut.Add(-time.Hour))
-	ok, err := store.MarkKeyDestroyed(ctx, old, cut.Add(2*time.Hour))
-	require.NoError(t, err)
-	require.True(t, ok)
+	require.NoError(t, store.RecordKeyAttempt(ctx, old, cut.Add(2*time.Hour), lifecycle.KeyResultConfirmed, ""))
 
 	items := regMine(t, regAPI(t), cut, 1, gone, earlier)
 	require.Len(t, items, 3, "the rows approved after the time and the row destroyed after it; the other is before it")

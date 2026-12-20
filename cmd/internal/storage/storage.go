@@ -3,9 +3,7 @@ package storage
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/platformsealing"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/userprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -60,19 +57,19 @@ func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, e
 // sealedPutTimeout is the sealed object put ceiling of the approval's time budget (§7.4.13).
 const sealedPutTimeout = 1200 * time.Millisecond
 
-// Transit reaches the key service for the erasure keys. The sealing keys are the platform-sealing library's (Sealing).
-// OPENBAO_CA_FILE, when set, is the root the key service's certificate chains to, as for the library.
-func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
-	var rt http.RoundTripper
-	if cfg.Storage.OpenBaoRootCAs != nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.TLSClientConfig = &tls.Config{RootCAs: cfg.Storage.OpenBaoRootCAs, MinVersion: tls.VersionTLS12}
-		rt = t
+// Destroyer builds the library's key destroyer for the departure job and the destruction reconciler, the only workloads
+// that destroy a tenant key (LLD §19.6 step 4, §20.4 rule 6). A setting the library refuses stops the job at start-up.
+func Destroyer(cfg *config.Config) (*encryption.Destroyer, error) {
+	st := cfg.Storage
+	d, err := encryption.NewDestroyer(encryption.Config{
+		Addr: st.OpenBaoAddr, CAFile: st.OpenBaoCAFile, Mount: st.TransitMount, ErasureKeyTemplate: st.ErasureKeyTemplate,
+		DocumentKeyTemplate: st.DocumentKeyTemplate, AuthRole: st.OpenBaoAuthRole, TokenFile: string(st.OpenBaoTokenFile),
+		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("platform-encryption: %w", err)
 	}
-	return transit.New(peer.New("openbao", cfg.Storage.OpenBaoAddr, rt, peer.WithMetrics(m)), transit.Config{
-		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
-		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
-	}).WithMetrics(m)
+	return d, nil
 }
 
 // Encryption builds the platform-encryption adapter for protected columns and document data keys, with the departure

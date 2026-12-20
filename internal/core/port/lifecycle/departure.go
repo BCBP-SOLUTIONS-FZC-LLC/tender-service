@@ -67,7 +67,12 @@ type DestructionStore interface {
 	InsertKeyDestruction(ctx context.Context, row lifecycle.KeyDestruction) (bool, error)
 	// SetKeyDestructionAudit sets the envelope id of the event the row's registration enqueued.
 	SetKeyDestructionAudit(ctx context.Context, id, auditEventID uuid.UUID) error
-	MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
+	// TenantKeyDestructions reads both register rows of a departing tenant, the erasure key first.
+	TenantKeyDestructions(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.KeyDestruction, error)
+	// RecordKeyAttempt records one attempt on a row and sets destroyed_at once the key is confirmed absent.
+	RecordKeyAttempt(ctx context.Context, id uuid.UUID, at time.Time, result, errClass string) error
+	// SetKeyDestroyedEvent names the TenderTenantKeyDestroyed envelope on the row; false when it already has one.
+	SetKeyDestroyedEvent(ctx context.Context, id, eventID uuid.UUID) (bool, error)
 	// KeyDestructions lists register rows in id order after a cursor.
 	KeyDestructions(ctx context.Context, after uuid.UUID, limit int) ([]lifecycle.KeyDestruction, error)
 	// LastOutboxEvent is the envelope id of the newest outbox row of the type for the tenant, read in the transaction that
@@ -98,13 +103,16 @@ type TenantDeleter interface {
 	DeleteTenantData(ctx context.Context, tenantID uuid.UUID) error
 }
 
-// ErasureKeys destroys and reads the tenant's erasure key in the transit engine under the departure role (§16.16, §20.4).
-type ErasureKeys interface {
-	KeyName(tenantID uuid.UUID) string
-	// Delete enables deletion on the key and deletes it; an absent key counts as deleted.
-	Delete(ctx context.Context, tenantID uuid.UUID) error
-	// Exists reports whether the key is present.
-	Exists(ctx context.Context, tenantID uuid.UUID) (bool, error)
+// KeyDestroyer destroys a departing tenant's erasure and document keys through platform-encryption (§16.16, §19.6, §20.4).
+type KeyDestroyer interface {
+	// KeyNames answers the key name of each purpose (records, documents) for the tenant.
+	KeyNames(tenantID uuid.UUID) map[string]string
+	// Destroy deletes the tenant's keys in purpose order, records first, confirming each absent before the next; an absent
+	// key counts as deleted. It refuses the whole call and deletes nothing when the rows are not one valid row per purpose.
+	// It answers one outcome per row; a key not reached has a zero ConfirmedAt and a nil Err.
+	Destroy(ctx context.Context, tenantID uuid.UUID, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error)
+	// Reapply deletes again every confirmed key that the key store holds, as after a restore of the key store.
+	Reapply(ctx context.Context, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error)
 }
 
 // DepartureMetrics exports what the departure jobs observe (§13.4).

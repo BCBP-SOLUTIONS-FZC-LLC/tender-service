@@ -95,8 +95,22 @@ UPDATE key_destruction SET audit_event_id = sqlc.arg(audit_event_id) WHERE id = 
 -- name: GetKeyDestruction :one
 SELECT * FROM key_destruction WHERE departed_tenant_id = sqlc.arg(tenant_id) AND key_name = sqlc.arg(key_name);
 
--- name: MarkKeyDestroyed :execrows
-UPDATE key_destruction SET destroyed_at = sqlc.arg(destroyed_at) WHERE id = sqlc.arg(id) AND destroyed_at IS NULL;
+-- name: ListTenantKeyDestructions :many
+-- Both register rows of a departing tenant, the erasure key first (LLD §19.6 step 4).
+SELECT * FROM key_destruction WHERE departed_tenant_id = sqlc.arg(tenant_id) ORDER BY key_purpose DESC;
+
+-- name: RecordKeyAttempt :execrows
+-- One destruction attempt on a row; a confirmed or already absent key sets destroyed_at once (LLD §19.6 step 4).
+UPDATE key_destruction SET attempts = attempts + 1, last_attempt_at = sqlc.arg(attempted_at), last_result = sqlc.arg(result),
+  last_error_class = sqlc.narg(error_class),
+  destroyed_at = CASE WHEN sqlc.arg(result)::text IN ('confirmed', 'already_absent') THEN coalesce(destroyed_at, sqlc.arg(attempted_at))
+    ELSE destroyed_at END,
+  updated_at = now(), record_version = record_version + 1
+WHERE id = sqlc.arg(id);
+
+-- name: SetKeyDestroyedEvent :execrows
+UPDATE key_destruction SET destroyed_event_id = sqlc.arg(destroyed_event_id), updated_at = now(), record_version = record_version + 1
+WHERE id = sqlc.arg(id) AND destroyed_event_id IS NULL;
 
 -- name: ListKeyDestructions :many
 SELECT * FROM key_destruction

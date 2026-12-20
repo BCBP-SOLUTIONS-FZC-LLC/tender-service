@@ -237,7 +237,7 @@ func keyDestruction(r sqlcgen.KeyDestruction) lifecycle.KeyDestruction {
 	return lifecycle.KeyDestruction{
 		ID: r.ID, TenantID: r.DepartedTenantID, Purpose: r.KeyPurpose, KeyName: r.KeyName, Reason: r.Reason,
 		AuthorizedBy: r.AuthorizedByEventID, ApprovedAt: r.ApprovedAt, RecordedAt: r.RecordedAt,
-		DestroyedAt: pg.FromTimestamp(r.DestroyedAt), AuditEvent: r.AuditEventID,
+		DestroyedAt: pg.FromTimestamp(r.DestroyedAt), AuditEvent: r.AuditEventID, DestroyedEvent: pg.FromUUID(r.DestroyedEventID),
 	}
 }
 
@@ -270,9 +270,36 @@ func (s *Store) SetKeyDestructionAudit(ctx context.Context, id, auditEventID uui
 	return err
 }
 
-func (s *Store) MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+func (s *Store) TenantKeyDestructions(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.KeyDestruction, error) {
+	var rows []sqlcgen.KeyDestruction
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListTenantKeyDestructions(ctx, tenantID)
+		return e
+	})
+	out := make([]lifecycle.KeyDestruction, len(rows))
+	for i, r := range rows {
+		out[i] = keyDestruction(r)
+	}
+	return out, err
+}
+
+func (s *Store) RecordKeyAttempt(ctx context.Context, id uuid.UUID, at time.Time, result, errClass string) error {
+	var class *string
+	if errClass != "" {
+		class = &errClass
+	}
+	_, err := s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
+		return q.RecordKeyAttempt(ctx, sqlcgen.RecordKeyAttemptParams{
+			ID: id, AttemptedAt: pg.Timestamp(&at), Result: pg.Text(&result), ErrorClass: pg.Text(class),
+		})
+	})
+	return err
+}
+
+func (s *Store) SetKeyDestroyedEvent(ctx context.Context, id, eventID uuid.UUID) (bool, error) {
 	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
-		return q.MarkKeyDestroyed(ctx, sqlcgen.MarkKeyDestroyedParams{ID: id, DestroyedAt: pg.Timestamp(&at)})
+		return q.SetKeyDestroyedEvent(ctx, sqlcgen.SetKeyDestroyedEventParams{ID: id, DestroyedEventID: pg.UUID(&eventID)})
 	})
 }
 
@@ -314,7 +341,7 @@ func (s *Store) RegisterPage(ctx context.Context, changedAfter time.Time, after 
 func (s *Store) LastOutboxEvent(ctx context.Context, tenantID uuid.UUID, eventType string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := pg.Exec(ctx, s.pool, func(db pg.DBTX) error {
-		return db.QueryRow(ctx, `SELECT id FROM outbox_events WHERE tenant_id = $1 AND event_type = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		return db.QueryRow(ctx, `SELECT id FROM outbox_events WHERE tenant_id = $1 AND event_type = $2 ORDER BY ordering_seq DESC NULLS LAST, created_at DESC, id DESC LIMIT 1`,
 			tenantID.String(), eventType).Scan(&id)
 	})
 	return id, err

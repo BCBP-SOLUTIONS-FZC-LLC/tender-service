@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
@@ -20,12 +21,12 @@ const (
 // does after a restore of the key store (§20.4 rule 6). It writes nothing to the database.
 type DestructionReconciler struct {
 	store   portlc.DestructionStore
-	keys    portlc.ErasureKeys
+	keys    portlc.KeyDestroyer
 	metrics portlc.DepartureMetrics
 	log     port.Logger
 }
 
-func NewDestructionReconciler(store portlc.DestructionStore, keys portlc.ErasureKeys, metrics portlc.DepartureMetrics, log port.Logger) *DestructionReconciler {
+func NewDestructionReconciler(store portlc.DestructionStore, keys portlc.KeyDestroyer, metrics portlc.DepartureMetrics, log port.Logger) *DestructionReconciler {
 	return &DestructionReconciler{store: store, keys: keys, metrics: metrics, log: log}
 }
 
@@ -40,19 +41,29 @@ func (r *DestructionReconciler) Run(ctx context.Context) (int, error) {
 		if err != nil {
 			return found, fmt.Errorf("destruction register: %w", err)
 		}
+		confirmed := make([]lifecycle.KeyDestruction, 0, len(page))
+		names := map[uuid.UUID]lifecycle.KeyDestruction{}
 		for _, row := range page {
-			if row.DestroyedAt == nil {
-				continue
+			if row.DestroyedAt != nil {
+				confirmed = append(confirmed, row)
+				names[row.ID] = row
 			}
-			present, err := r.keys.Exists(ctx, row.TenantID)
-			if err == nil && present {
-				r.metrics.DestroyedKeyFound()
-				r.log.Error("destroyed erasure key found present", map[string]any{"cronjob": destructionReconcilerJob, "tenant_id": row.TenantID.String(), "key_name": row.KeyName})
-				found++
-				err = r.keys.Delete(ctx, row.TenantID)
+		}
+		if len(confirmed) > 0 {
+			got, err := r.keys.Reapply(ctx, confirmed)
+			for _, o := range got {
+				row := names[o.RowID]
+				if o.FoundPresent {
+					r.metrics.DestroyedKeyFound()
+					r.log.Error("destroyed tenant key found present", map[string]any{"cronjob": destructionReconcilerJob, "tenant_id": row.TenantID.String(), "key_name": row.KeyName, "key_purpose": row.Purpose})
+					found++
+				}
+				if o.Err != nil {
+					errs = append(errs, fmt.Errorf("key %s: %w", row.KeyName, o.Err))
+				}
 			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("key %s: %w", row.KeyName, err))
+			if err != nil && len(got) == 0 {
+				errs = append(errs, err)
 			}
 		}
 		if len(page) < reconcilerPage {

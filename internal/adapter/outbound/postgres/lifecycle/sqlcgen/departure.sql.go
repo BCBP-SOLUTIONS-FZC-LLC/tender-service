@@ -547,6 +547,51 @@ func (q *Queries) ListKeyDestructions(ctx context.Context, arg ListKeyDestructio
 	return items, nil
 }
 
+const listTenantKeyDestructions = `-- name: ListTenantKeyDestructions :many
+SELECT id, departed_tenant_id, key_purpose, key_name, operation, reason, authorized_by_event_id, approved_at, recorded_at, attempts, last_attempt_at, last_result, last_error_class, destroyed_at, audit_event_id, destroyed_event_id, record_version, created_at, updated_at FROM key_destruction WHERE departed_tenant_id = $1 ORDER BY key_purpose DESC
+`
+
+// Both register rows of a departing tenant, the erasure key first (LLD §19.6 step 4).
+func (q *Queries) ListTenantKeyDestructions(ctx context.Context, tenantID uuid.UUID) ([]KeyDestruction, error) {
+	rows, err := q.db.Query(ctx, listTenantKeyDestructions, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []KeyDestruction{}
+	for rows.Next() {
+		var i KeyDestruction
+		if err := rows.Scan(
+			&i.ID,
+			&i.DepartedTenantID,
+			&i.KeyPurpose,
+			&i.KeyName,
+			&i.Operation,
+			&i.Reason,
+			&i.AuthorizedByEventID,
+			&i.ApprovedAt,
+			&i.RecordedAt,
+			&i.Attempts,
+			&i.LastAttemptAt,
+			&i.LastResult,
+			&i.LastErrorClass,
+			&i.DestroyedAt,
+			&i.AuditEventID,
+			&i.DestroyedEventID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockTenantDeparture = `-- name: LockTenantDeparture :one
 SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, purged_event_id, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1 FOR UPDATE
 `
@@ -635,23 +680,6 @@ func (q *Queries) MarkDepartureExportReady(ctx context.Context, arg MarkDepartur
 		arg.TenantID,
 		arg.ExportID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const markKeyDestroyed = `-- name: MarkKeyDestroyed :execrows
-UPDATE key_destruction SET destroyed_at = $1 WHERE id = $2 AND destroyed_at IS NULL
-`
-
-type MarkKeyDestroyedParams struct {
-	DestroyedAt pgtype.Timestamptz `db:"destroyed_at"`
-	ID          uuid.UUID          `db:"id"`
-}
-
-func (q *Queries) MarkKeyDestroyed(ctx context.Context, arg MarkKeyDestroyedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markKeyDestroyed, arg.DestroyedAt, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -815,6 +843,36 @@ func (q *Queries) PageKeyDestructions(ctx context.Context, arg PageKeyDestructio
 	return items, nil
 }
 
+const recordKeyAttempt = `-- name: RecordKeyAttempt :execrows
+UPDATE key_destruction SET attempts = attempts + 1, last_attempt_at = $1, last_result = $2,
+  last_error_class = $3,
+  destroyed_at = CASE WHEN $2::text IN ('confirmed', 'already_absent') THEN coalesce(destroyed_at, $1)
+    ELSE destroyed_at END,
+  updated_at = now(), record_version = record_version + 1
+WHERE id = $4
+`
+
+type RecordKeyAttemptParams struct {
+	AttemptedAt pgtype.Timestamptz `db:"attempted_at"`
+	Result      pgtype.Text        `db:"result"`
+	ErrorClass  pgtype.Text        `db:"error_class"`
+	ID          uuid.UUID          `db:"id"`
+}
+
+// One destruction attempt on a row; a confirmed or already absent key sets destroyed_at once (LLD §19.6 step 4).
+func (q *Queries) RecordKeyAttempt(ctx context.Context, arg RecordKeyAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordKeyAttempt,
+		arg.AttemptedAt,
+		arg.Result,
+		arg.ErrorClass,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setDepartureContact = `-- name: SetDepartureContact :execrows
 UPDATE tenant_departure SET protected = $1
 WHERE departing_tenant_id = $2 AND protected IS NULL
@@ -870,6 +928,24 @@ type SetDestructionStepParams struct {
 
 func (q *Queries) SetDestructionStep(ctx context.Context, arg SetDestructionStepParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setDestructionStep, arg.Step, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setKeyDestroyedEvent = `-- name: SetKeyDestroyedEvent :execrows
+UPDATE key_destruction SET destroyed_event_id = $1, updated_at = now(), record_version = record_version + 1
+WHERE id = $2 AND destroyed_event_id IS NULL
+`
+
+type SetKeyDestroyedEventParams struct {
+	DestroyedEventID pgtype.UUID `db:"destroyed_event_id"`
+	ID               uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) SetKeyDestroyedEvent(ctx context.Context, arg SetKeyDestroyedEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setKeyDestroyedEvent, arg.DestroyedEventID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

@@ -182,11 +182,22 @@ func (p *ddPeers) note(call string) error {
 func (p *ddPeers) DeleteTenantData(_ context.Context, tenant uuid.UUID) error {
 	return p.note("peer " + tenant.String())
 }
-func (p *ddPeers) KeyName(tenant uuid.UUID) string { return "erasure-" + tenant.String() }
-func (p *ddPeers) Delete(_ context.Context, tenant uuid.UUID) error {
-	return p.note("key " + tenant.String())
+func (p *ddPeers) KeyNames(tenant uuid.UUID) map[string]string {
+	return map[string]string{lifecycle.KeyPurposeRecords: "erasure-" + tenant.String(), lifecycle.KeyPurposeDocuments: "document-" + tenant.String()}
 }
-func (p *ddPeers) Exists(context.Context, uuid.UUID) (bool, error) { return false, nil }
+
+// Destroy confirms every row's key absent at a fixed time, as the library does once the key store answers.
+func (p *ddPeers) Destroy(_ context.Context, tenant uuid.UUID, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
+	out := make([]lifecycle.KeyOutcome, len(rows))
+	for i, r := range rows {
+		out[i] = lifecycle.KeyOutcome{RowID: r.ID, ConfirmedAt: time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)}
+	}
+	return out, p.note("keys " + tenant.String())
+}
+
+func (p *ddPeers) Reapply(context.Context, []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
+	return nil, nil
+}
 func (p *ddPeers) DeleteDocumentPrefix(_ context.Context, prefix string) error {
 	return p.note("documents " + prefix)
 }
@@ -487,9 +498,9 @@ func TestFullDestructionLeavesNoRowOfTheTenant(t *testing.T) {
 	}
 	slices.Sort(left)
 	assert.Empty(t, left, "rows the destruction left of the tenant")
-	var destroyed bool
-	require.NoError(t, db.QueryRow(ctx, `SELECT destroyed_at IS NOT NULL FROM key_destruction WHERE departed_tenant_id = $1`, tenant).Scan(&destroyed))
-	assert.True(t, destroyed, "the register row stays, marked destroyed")
+	var rows, destroyed, announced int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*), count(destroyed_at), count(destroyed_event_id) FROM key_destruction WHERE departed_tenant_id = $1`, tenant).Scan(&rows, &destroyed, &announced))
+	assert.Equal(t, []int{2, 2, 2}, []int{rows, destroyed, announced}, "both register rows stay, marked destroyed, each naming its TenderTenantKeyDestroyed")
 }
 
 // ddDropChecks drops the CHECK constraints of the tables, so a row of placeholder values can stand for a table's data, and
