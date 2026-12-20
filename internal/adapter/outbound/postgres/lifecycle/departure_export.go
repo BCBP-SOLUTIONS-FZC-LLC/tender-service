@@ -181,13 +181,13 @@ func (s *Store) SealedPage(ctx context.Context, kind string, tenantID, after uui
 		case lifecycle.SealedArtifact:
 			rows, err := q.ExportSealedArtifacts(ctx, sqlcgen.ExportSealedArtifactsParams{TenantID: tenantID, AfterID: after, Batch: n})
 			for _, r := range rows {
-				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey})
+				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey, SealedHash: r.SealedHash})
 			}
 			return err
 		case lifecycle.SealedSubmission:
 			rows, err := q.ExportSealedSubmissions(ctx, sqlcgen.ExportSealedSubmissionsParams{TenantID: tenantID, AfterID: after, Batch: n})
 			for _, r := range rows {
-				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey})
+				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey, SealedHash: r.SealedHash})
 			}
 			return err
 		}

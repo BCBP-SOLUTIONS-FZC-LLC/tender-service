@@ -207,7 +207,7 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 	reader.EXPECT().DocumentsPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
 		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: wrappedDoc, KeyRowID: docRow, SizeBytes: 14},
 	}, nil).AnyTimes()
-	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{{ID: artifact, ObjectKey: "art-object"}}, nil).AnyTimes()
+	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{{ID: artifact, ObjectKey: "art-object", SealedHash: sealedPDFHash}}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedSubmission, r.tenant, uuid.Nil, gomock.Any()).Return(nil, nil).AnyTimes()
 
 	r.b = NewExportBuilder(ExportBuilderDeps{
@@ -823,6 +823,35 @@ func TestExportBuilderRefusesADocumentObjectThatLostItsTrailingParts(t *testing.
 	_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
 	require.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
 	assert.Empty(t, r.store.open(), "a refused build leaves no incomplete upload")
+}
+
+func TestExportBuilderRefusesASealedObjectThatDiffersFromTheHashOfItsRow(t *testing.T) {
+	r := newEBRig(t, 0)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().DecryptFailure("tampered").Times(1)
+	d := r.b.d
+	d.Metrics = m
+	d.Reader = ebpSealedHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)}
+	_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+	require.ErrorIs(t, err, envelope.ErrTampered, "the plain bytes differ from the hash the row keeps (LLD §7.2.19)")
+	assert.Empty(t, r.store.open(), "a refused build leaves no incomplete upload")
+}
+
+// sealedPDFHash is the SHA-256 the rig's artifact row keeps for its plain bytes.
+var sealedPDFHash = func() string { s := sha256.Sum256([]byte("signed pdf")); return hex.EncodeToString(s[:]) }()
+
+// ebpSealedHash records every sealed object with one plain hash.
+type ebpSealedHash struct {
+	portlc.ExportReader
+	hash string
+}
+
+func (r ebpSealedHash) SealedPage(ctx context.Context, kind string, tenant, after uuid.UUID, limit int) ([]portlc.ExportSealed, error) {
+	rows, err := r.ExportReader.SealedPage(ctx, kind, tenant, after, limit)
+	for i := range rows {
+		rows[i].SealedHash = r.hash
+	}
+	return rows, err
 }
 
 type ebpKeyDown struct{ port.KeyService }

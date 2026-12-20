@@ -60,11 +60,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND purged_at 
 ORDER BY id LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportSealedArtifacts :many
-SELECT id, sealed_object_key::text AS object_key FROM artifact
+SELECT id, sealed_object_key::text AS object_key, COALESCE(sealed_hash, '')::text AS sealed_hash FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND sealed_object_key IS NOT NULL
 ORDER BY id LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportSealedSubmissions :many
-SELECT id, sealed_object_key AS object_key FROM submission_record
+SELECT id, sealed_object_key AS object_key, sealed_hash FROM submission_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id)
 ORDER BY id LIMIT sqlc.arg(batch)::int;

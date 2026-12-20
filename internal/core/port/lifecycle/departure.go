@@ -187,6 +187,8 @@ type ExportDocument struct {
 type ExportSealed struct {
 	ID        uuid.UUID
 	ObjectKey string
+	// SealedHash is the SHA-256 of the plain bytes, kept by the row (LLD §7.2.19).
+	SealedHash string
 }
 
 // ExportReader reads the tenant's data for its export in keyset pages, under the retention purge role (§19.6 export).

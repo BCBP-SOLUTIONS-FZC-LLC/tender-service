@@ -54,7 +54,7 @@ func dxpSeed(t *testing.T) *dxpTenant {
 		`UPDATE integrity_check SET kind = 'chain_verification', first_bad_seq = 3, chain_count = 2,
 			result = (SELECT enumlabel FROM pg_enum WHERE enumtypid = 'verification_result'::regtype ORDER BY enumsortorder LIMIT 1)::verification_result
 			WHERE tenant_id = $1`,
-		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id WHERE tenant_id = $1`,
+		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id, sealed_hash = 'hash-' || id WHERE tenant_id = $1`,
 		`UPDATE document_version SET wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
 		`UPDATE evidence_log SET chain_key = (SELECT chain_key FROM evidence_log WHERE tenant_id = $1 ORDER BY id LIMIT 1) WHERE tenant_id = $1`,
 		`UPDATE evidence_log e SET seq = r.rn FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM evidence_log WHERE tenant_id = $1) r WHERE e.id = r.id`,
@@ -206,6 +206,7 @@ func TestLifecycleExportReadsPageThroughATenantsRows(t *testing.T) {
 		assert.Equal(t, d.ids(t, query, d.tenant), sealedIDs, kind)
 		for _, s := range sealed {
 			assert.NotEmpty(t, s.ObjectKey, kind)
+			assert.NotEmpty(t, s.SealedHash, kind)
 		}
 	}
 	_, err = store.SealedPage(ctx, "no_such_kind", d.tenant, uuid.Nil, 1)

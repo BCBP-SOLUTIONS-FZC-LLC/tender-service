@@ -545,6 +545,11 @@ func (w *exportWriter) sealed(kind string) error {
 					_ = port.CountTampered(w.b.d.Metrics, err)
 					return fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
 				}
+				if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != s.SealedHash {
+					err := fmt.Errorf("sealed object %s differs from the hash its row keeps: %w", s.ID, envelope.ErrTampered)
+					_ = port.CountTampered(w.b.d.Metrics, err)
+					return err
+				}
 			}
 			if err := w.bytes(dir+s.ID.String(), body); err != nil {
 				return err
