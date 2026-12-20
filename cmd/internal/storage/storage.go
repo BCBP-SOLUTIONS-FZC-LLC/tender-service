@@ -26,7 +26,7 @@ func Objects(ctx context.Context, cfg *config.Config) (*objectstore.Store, error
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.AppEnv == config.EnvDev })
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.IsDev() })
 	return objectstore.New(client, objectstore.Config{
 		DocumentBucket: cfg.Storage.DocumentBucket,
 		CallTimeout:    cfg.Rules.ObjectPartTimeout, CopyTimeout: 30 * time.Second,
@@ -39,7 +39,7 @@ func Sealed(ctx context.Context, cfg *config.Config) (*objectstore.Sealed, error
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.AppEnv == config.EnvDev })
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.IsDev() })
 	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, sealedPutTimeout), nil
 }
 
@@ -50,7 +50,7 @@ func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, e
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
-	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.AppEnv == config.EnvDev })
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.IsDev() })
 	return objectstore.NewPackages(client, cfg.Storage.ArtifactBucket, cfg.Rules.ObjectPartTimeout), nil
 }
 

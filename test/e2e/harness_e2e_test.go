@@ -65,7 +65,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		}
 	}
 	env := map[string]string{
-		"APP_ENV": "dev", "LOG_LEVEL": "info", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_TRACES_EXPORTER": "none",
+		"APP_ENV": "local", "LOG_LEVEL": "info", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_TRACES_EXPORTER": "none",
 		"DATABASE_URL_FILE": path("database_url"), "LOOP_DATABASE_URL_FILE": path("loop_database_url"),
 		"SYSTEM_DATABASE_URL_FILE": path("system_database_url"), "PURGE_DATABASE_URL_FILE": path("purge_database_url"),
 		"OUTBOX_RELAY_DATABASE_URL_FILE": path("relay_database_url"), "MIGRATION_DATABASE_URL_FILE": path("migration_database_url"),
@@ -115,7 +115,7 @@ func e2eRoleDSN(infra *e2eInfra, role string) string {
 func e2eMigrate(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, e2eSuite.bins["migrate"])
 	cmd.Env = e2eEnvList(map[string]string{
-		"APP_ENV": "dev", "MIGRATION_DATABASE_URL_FILE": e2eSuite.env["MIGRATION_DATABASE_URL_FILE"],
+		"APP_ENV": "local", "MIGRATION_DATABASE_URL_FILE": e2eSuite.env["MIGRATION_DATABASE_URL_FILE"],
 	})
 	if out, err := e2eRunGuarded(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, out)

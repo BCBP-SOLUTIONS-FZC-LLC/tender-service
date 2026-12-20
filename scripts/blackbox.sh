@@ -74,7 +74,7 @@ write_env() {
   local secrets="$DIR/secrets" wm="http://localhost:$WIREMOCK_PORT" floci="http://localhost:$FLOCI_PORT"
   local q="$floci/000000000000"
   cat > "$DIR/env" <<EOF
-APP_ENV=dev
+APP_ENV=local
 SERVICE_NAME=tender-service
 OBSERVABILITY_DOMAIN=tender_management
 LOG_LEVEL=info

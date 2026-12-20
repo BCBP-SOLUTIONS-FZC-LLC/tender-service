@@ -185,6 +185,16 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 	assert.Equal(t, SecretFile("/m"), cfg.Database.MigrationURLFile)
 }
 
+// A local stack runs as local: the dev allowances hold, and platform-encryption takes its plain-HTTP key store and
+// token file (LLD §16.16).
+func TestLocalEnvironmentIsALocalStack(t *testing.T) {
+	cfg, err := Load(Migrate, MapSource(map[string]string{"APP_ENV": "local", "MIGRATION_DATABASE_URL_FILE": "/m"}))
+	require.NoError(t, err)
+	assert.Equal(t, EnvLocal, cfg.Process.AppEnv)
+	assert.True(t, cfg.Process.IsDev())
+	assert.Equal(t, 1.0, cfg.Process.TraceSampleRatio)
+}
+
 func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
@@ -230,7 +240,7 @@ func TestLoadRefusals(t *testing.T) {
 		want string
 	}{
 		"debug in production": {map[string]string{"APP_ENV": "prod", "LOG_LEVEL": "debug"}, "debug is refused"},
-		"unknown env":         {map[string]string{"APP_ENV": "production"}, "APP_ENV (dev, staging or prod)"},
+		"unknown env":         {map[string]string{"APP_ENV": "production"}, "APP_ENV (local, dev, staging or prod)"},
 		"bad level":           {map[string]string{"LOG_LEVEL": "trace"}, "LOG_LEVEL (debug"},
 		"bad duration":        {map[string]string{"REQUEST_DEADLINE": "soon"}, "REQUEST_DEADLINE"},
 		"negative duration":   {map[string]string{"CACHE_TIMEOUT": "-1s"}, "CACHE_TIMEOUT"},

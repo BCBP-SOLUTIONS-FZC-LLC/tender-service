@@ -22,6 +22,9 @@ const (
 )
 
 const (
+	// EnvLocal is a stack on a developer's machine or in a test run: dev's allowances, and the key store over plain HTTP
+	// with a token file, which platform-encryption takes only in a local environment (LLD §16.16).
+	EnvLocal   = "local"
 	EnvDev     = "dev"
 	EnvStaging = "staging"
 	EnvProd    = "prod"
@@ -61,7 +64,7 @@ type Process struct {
 	RestoreHold            bool
 }
 
-func (p Process) IsDev() bool { return p.AppEnv == EnvDev }
+func (p Process) IsDev() bool { return p.AppEnv == EnvDev || p.AppEnv == EnvLocal }
 
 type Database struct {
 	URLFile           SecretFile
@@ -251,9 +254,9 @@ func loadProcess(r *reader, w Workload) Process {
 		RestoreHold:            r.boolean("RESTORE_HOLD", false),
 	}
 	switch p.AppEnv {
-	case "", EnvDev, EnvStaging, EnvProd:
+	case "", EnvLocal, EnvDev, EnvStaging, EnvProd:
 	default:
-		r.invalid = append(r.invalid, "APP_ENV (dev, staging or prod)")
+		r.invalid = append(r.invalid, "APP_ENV (local, dev, staging or prod)")
 	}
 	switch p.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -264,7 +267,7 @@ func loadProcess(r *reader, w Workload) Process {
 		r.invalid = append(r.invalid, "LOG_LEVEL (debug is refused in staging and production)")
 	}
 	sampleDefault := 0.1
-	if p.AppEnv == EnvDev {
+	if p.IsDev() {
 		sampleDefault = 1.0
 	}
 	p.TraceSampleRatio = r.float("OTEL_TRACES_SAMPLER_ARG", sampleDefault)
@@ -274,7 +277,7 @@ func loadProcess(r *reader, w Workload) Process {
 	if p.SealingRequestDeadline > p.ShutdownGrace {
 		r.invalid = append(r.invalid, "SHUTDOWN_GRACE (must cover SEALING_REQUEST_DEADLINE)")
 	}
-	if w == Reconciler && p.PushgatewayURL == "" && p.AppEnv != EnvDev && p.AppEnv != "" {
+	if w == Reconciler && p.PushgatewayURL == "" && !p.IsDev() && p.AppEnv != "" {
 		r.warnings = append(r.warnings, "PROMETHEUS_PUSHGATEWAY_URL is unset: CronJob run metrics are not pushed")
 	}
 	return p
