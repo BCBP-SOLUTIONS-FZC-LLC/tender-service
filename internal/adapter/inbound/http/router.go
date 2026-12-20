@@ -48,8 +48,10 @@ type Config struct {
 	Metrics port.Metrics
 }
 
+func ginDebug(env string) bool { return env == "dev" || env == "local" }
+
 func NewRouter(cfg Config) (*gin.Engine, error) {
-	if cfg.AppEnv != "dev" {
+	if !ginDebug(cfg.AppEnv) {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
@@ -147,7 +149,7 @@ func restoreHold(held bool) gin.HandlerFunc {
 }
 
 func NewWorkerRouter(cfg Config, beats []Heartbeat, maxAge time.Duration) *gin.Engine {
-	if cfg.AppEnv != "dev" {
+	if !ginDebug(cfg.AppEnv) {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()

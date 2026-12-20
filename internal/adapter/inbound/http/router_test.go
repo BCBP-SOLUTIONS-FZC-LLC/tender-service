@@ -298,6 +298,13 @@ func TestRegisterSkipsLaterPhaseAndRefusesUnknownRoute(t *testing.T) {
 	assert.Equal(t, []string{"GET /api/v1/tenders"}, appRoutes(r))
 }
 
+// A local or dev process prints its routes, which the Schemathesis run reads; the others run in release mode.
+func TestOnlyALocalOrDevProcessRunsGinInDebugMode(t *testing.T) {
+	for env, debug := range map[string]bool{"local": true, "dev": true, "staging": false, "prod": false, "": false} {
+		assert.Equal(t, debug, ginDebug(env), env)
+	}
+}
+
 func TestRoutersRefuseAnInternalRouteOutsideTheSpecAndRunInProductionMode(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	stray := Route{Method: http.MethodGet, Path: "/tenants/:tenant_id/packages", Phase: 1, Callers: []string{"a/b"}, Handlers: []gin.HandlerFunc{ok}}
