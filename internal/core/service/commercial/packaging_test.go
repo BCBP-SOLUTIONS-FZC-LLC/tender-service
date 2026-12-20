@@ -750,6 +750,7 @@ func TestPackagingOpen(t *testing.T) {
 		{name: "no size", setup: func(r *pkgRig) { r.held.SizeBytes = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no hash", setup: func(r *pkgRig) { r.held.PackageHash = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no such package", setup: func(r *pkgRig) { r.getErr = commercial.ErrPackageNotFound }, wantCode: errcode.SubmissionPackageNotFound},
+		{name: "tender access check refuses", setup: func(r *pkgRig) { r.loadErr = errcode.New(errcode.TenderNotFound, "") }, wantCode: errcode.TenderNotFound},
 		{name: "object missing at head", setup: func(r *pkgRig) { r.objects.headErr = port.ErrObjectMissing }, wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "object store down at head", setup: func(r *pkgRig) { r.objects.headErr = io.ErrClosedPipe }, wantCode: errcode.ObjectStoreUnavailable},
 		{name: "key service refuses", setup: func(r *pkgRig) { r.crypto.unwrapErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},

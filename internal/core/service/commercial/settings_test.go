@@ -595,6 +595,17 @@ func TestSettingsConflictsCarryTheCurrentVersion(t *testing.T) {
 		e, _ := errcode.As(err)
 		assert.Equal(t, int64(3), e.Extensions["current_record_version"])
 	})
+	t.Run("a stale version with a body that changes nothing", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 7}, nil)
+
+		_, err := r.svc.Update(context.Background(), r.admin, 3, commercial.SettingsPatch{})
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(7), e.Extensions["current_record_version"])
+	})
 }
 
 func TestSettingsGetHidesTheApprovalLimitsFromAContractsMember(t *testing.T) {

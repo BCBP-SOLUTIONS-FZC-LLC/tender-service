@@ -454,6 +454,16 @@ func TestReportingExportRefusals(t *testing.T) {
 			assert.Contains(t, w.Body.String(), tt.code)
 		})
 	}
+	t.Run("a bad kind and limit beside a bad cursor name kind and limit, not the cursor", func(t *testing.T) {
+		_, h := exportAPI(t, 2)
+		w := callExport(h, tenant, "?kind=vendor&limit=0&cursor=!!", reporting)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		body := w.Body.String()
+		assert.Contains(t, body, "VALIDATION_FAILED")
+		assert.Contains(t, body, `"kind"`)
+		assert.Contains(t, body, `"limit"`)
+		assert.NotContains(t, body, "INVALID_CURSOR")
+	})
 	t.Run("a caller that is not the system user", func(t *testing.T) {
 		_, h := exportAPI(t, 2)
 		path := "/api/v1/internal/tenants/" + tenant.String() + "/reporting-export?kind=tender"

@@ -22,6 +22,7 @@ import (
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // sealingDecisionEnv wires the reference checks of a decision over strict fakes.
@@ -339,4 +340,70 @@ func TestDecisionsRoleHoldersAreReadForTheOpenTenantRoleSlots(t *testing.T) {
 		assert.Empty(t, s.roleHolders(context.Background(), tenant, true, slots), "the mocks have no expectation, so a read fails the test")
 		assert.Empty(t, (&Decisions{}).roleHolders(context.Background(), tenant, false, slots))
 	})
+}
+
+// rejectRig wires the rejection of a Received Tender over strict fakes: a call no test expects fails the test.
+type rejectRig struct {
+	svc    *Decisions
+	store  *sealingmocks.MockDecisionStore
+	crypto *portmocks.MockEncrypter
+	idem   *portmocks.MockIdempotencyStore
+	sealer *sealingmocks.MockRecordSealer
+	caller identity.Identity
+	tender lifecycle.Tender
+}
+
+func newRejectRig(t *testing.T) *rejectRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := &rejectRig{
+		store: sealingmocks.NewMockDecisionStore(ctrl), crypto: portmocks.NewMockEncrypter(ctrl), idem: portmocks.NewMockIdempotencyStore(ctrl),
+		sealer: sealingmocks.NewMockRecordSealer(ctrl),
+		caller: identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{roleTenderAdmin}, AuthTime: "2026-03-01T10:00:00Z"},
+	}
+	r.tender = lifecycle.Tender{ID: uuid.New(), TenantID: r.caller.TenantID, State: lifecycle.StateReceived}
+	tx := portmocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), r.caller, r.tender.ID, gomock.Any(), gomock.Any()).Return(r.tender, nil)
+	tenders.EXPECT().Holders(gomock.Any(), r.tender, r.caller.UserID).Return(nil)
+	tenders.EXPECT().Lock(gomock.Any(), r.caller.TenantID, r.tender.ID).Return(r.tender, nil).AnyTimes()
+	profiles := portmocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), r.caller.TenantID).Return(profile.Profile{}, nil)
+	r.idem.EXPECT().Lookup(gomock.Any(), r.caller.TenantID, "k1").Return(nil, nil)
+	r.svc = NewDecisions(DecisionDeps{Tx: tx, Store: r.store, Tenders: tenders, Profiles: profiles, Crypto: r.crypto, Sealer: r.sealer,
+		Writes: write.NewRunner(tx, r.idem), Lease: time.Minute})
+	return r
+}
+
+func (r *rejectRig) reject() error {
+	return r.svc.Reject(context.Background(), r.caller, &write.Key{Value: "k1", Fingerprint: "fp"}, r.tender.ID, "out of scope", nil)
+}
+
+func TestDecisionsReject_RationaleEncryptionFails_AnswersTheFailureBeforeAnyKeyOrDecisionIsWritten(t *testing.T) {
+	t.Parallel()
+	r := newRejectRig(t)
+	unavailable := errcode.New(errcode.EncryptionUnavailable, "")
+	r.crypto.EXPECT().Encrypt(gomock.Any(), r.caller.TenantID, tableDecision, gomock.Any(), []byte("out of scope")).Return("", unavailable)
+	// No Claim, InsertDecision or Release is expected: a key row or decision written here fails the test.
+
+	err := r.reject()
+
+	assert.ErrorIs(t, err, unavailable)
+}
+
+func TestDecisionsReject_StoreReportsADecisionAlreadyTaken_AnswersItAndReleasesTheKey(t *testing.T) {
+	t.Parallel()
+	r := newRejectRig(t)
+	r.crypto.EXPECT().Encrypt(gomock.Any(), r.caller.TenantID, tableDecision, gomock.Any(), gomock.Any()).Return("enc:rationale", nil)
+	r.idem.EXPECT().Claim(gomock.Any(), r.caller.TenantID, "k1", "fp", gomock.Any()).Return(nil, nil).Times(2)
+	r.sealer.EXPECT().Record(gomock.Any(), r.caller.TenantID, gomock.Any()).Return(sealing.Seal{Version: 1, Hash: "h", SealedAt: time.Unix(1, 0).UTC()}, nil)
+	r.store.EXPECT().InsertDecision(gomock.Any(), gomock.Any()).Return(sealing.Decision{}, sealing.ErrDecisionTaken)
+	r.idem.EXPECT().Release(gomock.Any(), r.caller.TenantID, "k1").Return(nil)
+	// Complete is not expected: the refused request records no result.
+
+	err := r.reject()
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errcode.New(errcode.DecisionAlreadyTaken, ""))
 }

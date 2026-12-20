@@ -543,8 +543,18 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 		reqID   uuid.UUID
 		want    errcode.Code
 		plain   string
+		// tenant, when set, is the caller's tenant in place of the request's own.
+		tenant uuid.UUID
+		// storeErr, when set, is what the store answers for the request read.
+		storeErr error
 	}{
 		{name: "an unknown request", reqID: uuid.New(), want: errcode.PrivacyRequestNotFound},
+		{name: "another tenant's request", reqID: r.req.ID, tenant: uuid.New(), want: errcode.PrivacyRequestNotFound, objects: func() port.ObjectStore {
+			return mocks.NewMockObjectStore(ctrl)
+		}},
+		{name: "a request row the store cannot read", reqID: r.req.ID, storeErr: errors.New("store down"), plain: "store down", objects: func() port.ObjectStore {
+			return mocks.NewMockObjectStore(ctrl)
+		}},
 		{name: "a bucket that fails", reqID: r.req.ID, want: errcode.ObjectStoreUnavailable, objects: func() port.ObjectStore {
 			o := mocks.NewMockObjectStore(ctrl)
 			o.EXPECT().Get(gomock.Any(), key, "").Return(nil, errors.New("bucket down"))
@@ -581,9 +591,33 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 				objects = c.objects()
 			}
 
-			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects}).Download(context.Background(), id, c.reqID)
+			var st portlc.PrivacyStore = store
+			caller, tx := id, tx
+			if c.tenant != uuid.Nil {
+				caller.TenantID = c.tenant
+				other := mocks.NewMockTransactor(ctrl)
+				other.EXPECT().RunInTenantTx(gomock.Any(), c.tenant, gomock.Any()).DoAndReturn(
+					func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+				tx = other
+				elsewhere := lifecyclemocks.NewMockPrivacyStore(ctrl)
+				elsewhere.EXPECT().PrivacyRequest(gomock.Any(), c.tenant, c.reqID).Return(lifecycle.PrivacyRequest{}, lifecycle.ErrNotFound)
+				st = elsewhere
+			}
+			if c.storeErr != nil {
+				failing := lifecyclemocks.NewMockPrivacyStore(ctrl)
+				failing.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, c.reqID).Return(lifecycle.PrivacyRequest{}, c.storeErr)
+				st = failing
+			}
+
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: st, Keys: keys, Objects: objects}).Download(context.Background(), caller, c.reqID)
 
 			require.Error(t, err)
+			if c.storeErr != nil {
+				assert.ErrorIs(t, err, c.storeErr, "the store error is returned unchanged")
+				_, isCode := errcode.As(err)
+				assert.False(t, isCode)
+				return
+			}
 			if c.want != (errcode.Code{}) {
 				e, ok := errcode.As(err)
 				require.True(t, ok, "%v", err)

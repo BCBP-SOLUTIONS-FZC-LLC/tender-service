@@ -309,6 +309,9 @@ type subPkgRig struct {
 	putRetain time.Time
 	locked    []string
 	lockedAt  []time.Time
+	// dataKeyErr is what the key service answers for a data key; closedKey hands out a key that cannot seal.
+	dataKeyErr error
+	closedKey  bool
 }
 
 func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
@@ -400,7 +403,13 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 	src := datakey.NewSource(t)
 	dataKeys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+			if r.dataKeyErr != nil {
+				return nil, r.dataKeyErr
+			}
 			key := src.Key(row)
+			if r.closedKey {
+				key.Close()
+			}
 			r.open = func() *libenv.DataKey { return src.Unwrap(row, key.Wrapped()) }
 			return key, nil
 		}).AnyTimes()
@@ -743,6 +752,39 @@ func TestSubmissionsCorrect_NamingNoPackage_KeepsThePackageOfTheCorrectedRecordW
 			assert.Equal(t, moved.Hash, *r.inserted[0].SubmissionPackageHash)
 			assert.Equal(t, old.SubmissionPackageID.String(), r.sealedRecord(t)["submission_package_id"])
 			assert.Empty(t, r.locked, "the objects stay locked by the corrected record")
+		})
+	}
+}
+
+func TestSubmissionsCorrect_KeyServiceOrSealFailure_StoresNothing(t *testing.T) {
+	down := errors.New("key service down")
+	tests := []struct {
+		name     string
+		setup    func(r *subPkgRig)
+		wantCode errcode.Code
+		wantIs   error
+	}{
+		{name: "the key service gives no data key", setup: func(r *subPkgRig) { r.dataKeyErr = down }, wantIs: down},
+		{name: "a data key that cannot seal", setup: func(r *subPkgRig) { r.closedKey = true }, wantCode: errcode.EncryptionUnavailable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSubPkgRig(t, true)
+			tc.setup(r)
+			old := subPkgOld(r, uuid.New())
+			r.reads(r.pkg(func(p *portcomm.OfferPackage) { p.ID = *old.SubmissionPackageID }), 1)
+
+			_, err := r.correct(old, r.offer(nil))
+
+			if tc.wantIs != nil {
+				require.ErrorIs(t, err, tc.wantIs)
+				_, coded := errcode.As(err)
+				assert.False(t, coded, "the key service's error comes back as it gave it")
+			} else {
+				requireCode(t, err, tc.wantCode)
+			}
+			assert.Empty(t, r.putBody, "no object was put")
+			assert.Empty(t, r.inserted, "no record was stored")
 		})
 	}
 }
