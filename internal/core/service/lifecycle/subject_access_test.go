@@ -241,13 +241,15 @@ func newSarRig(t *testing.T) *sarRig {
 			}
 			return out, nil
 		}).AnyTimes()
-	r.store.EXPECT().CompleteExport(gomock.Any(), r.tenant, r.req.ID, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _, _ uuid.UUID, key string, days int) (lifecycle.PrivacyRequest, bool, error) {
+	r.store.EXPECT().CompleteExport(gomock.Any(), r.tenant, r.req.ID, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, key string, size int64, hash string, days int) (lifecycle.PrivacyRequest, bool, error) {
 			if err := r.fail["complete"]; err != nil {
 				return lifecycle.PrivacyRequest{}, false, err
 			}
 			r.completed++
 			r.days = append(r.days, days)
+			// The request row the download reads keeps the size and hash the job recorded.
+			r.req.ExportPlainSize, r.req.ExportPlainHash = &size, &hash
 			done := r.req
 			at := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
 			done.ExportObjectKey, done.ExportExpiresAt, done.State = &key, &at, lifecycle.PrivacyCompleted
@@ -654,11 +656,47 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.ErrorIs(t, err, envelope.ErrTampered)
 	})
+	t.Run("an export that lost its trailing parts is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		cut := *r.req.ExportPlainSize + envelope.PartSize
+		row := r.req
+		row.ExportPlainSize = &cut
+		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
+		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+	})
+	t.Run("an export that differs from the hash of its row is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		other := strings.Repeat("0", 64)
+		row := r.req
+		row.ExportPlainHash = &other
+		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
+		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered)
+	})
 	t.Run("a clean export is not counted", func(t *testing.T) {
 		m := mocks.NewMockMetrics(gomock.NewController(t))
 		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.NoError(t, err)
 	})
+}
+
+func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	row := r.req
+	row.State, row.ExportObjectKey, row.ExportPlainSize, row.ExportPlainHash = lifecycle.PrivacyCompleted, &key, nil, nil
+	st := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
+	st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	_, err = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
+	assert.ErrorContains(t, err, "keeps no size or hash")
 }
 
 func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {

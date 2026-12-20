@@ -174,6 +174,8 @@ CREATE TABLE privacy_request (
   requested_by_subject_id uuid NOT NULL,
   row_counts jsonb,
   export_object_key text,
+  export_plain_size bigint,
+  export_plain_hash text,
   export_expires_at timestamptz,
   completed_at timestamptz,
   job_lease_until timestamptz,
@@ -187,6 +189,7 @@ CREATE TABLE privacy_request (
   CHECK ((subject_kind = 'document_version') = (legal_determination_ref IS NOT NULL) AND (document_version_id IS NULL OR subject_kind = 'document_version') AND (tender_id IS NULL OR subject_kind = 'document_version')),
   CHECK ((state = 'pending') = (completed_at IS NULL)),
   CHECK ((export_object_key IS NULL) = (export_expires_at IS NULL)),
+  CHECK ((export_object_key IS NULL) = (export_plain_size IS NULL) AND (export_object_key IS NULL) = (export_plain_hash IS NULL)),
   CHECK (export_object_key IS NULL OR kind = 'subject_access'),
   CHECK (char_length(reference) BETWEEN 1 AND 100)
 );

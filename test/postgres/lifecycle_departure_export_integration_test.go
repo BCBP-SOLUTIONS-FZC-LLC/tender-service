@@ -337,7 +337,7 @@ func TestLifecycleStoreReadsReportACanceledContext(t *testing.T) {
 			return err
 		},
 		"CompleteExport": func(ctx context.Context) error {
-			_, _, err := store.CompleteExport(ctx, tenant, id, "k", 1)
+			_, _, err := store.CompleteExport(ctx, tenant, id, "k", 1, "h", 1)
 			return err
 		},
 		"ExpireExport": func(ctx context.Context) error { _, err := store.ExpireExport(ctx, tenant, id); return err },
@@ -738,7 +738,7 @@ func TestLifecyclePrivacyReadsFindAuthoredTextAndRefuseUnknownTables(t *testing.
 		_, ok, err := store.Complete(ctx, d.tenant, uuid.New(), map[string]int64{"comment": 1})
 		require.NoError(t, err)
 		assert.False(t, ok, "no pending erasure request has the id")
-		_, ok, err = store.CompleteExport(ctx, d.tenant, uuid.New(), "key", 1)
+		_, ok, err = store.CompleteExport(ctx, d.tenant, uuid.New(), "key", 1, "h", 1)
 		require.NoError(t, err)
 		assert.False(t, ok)
 		ok, err = store.ExpireExport(ctx, d.tenant, uuid.New())

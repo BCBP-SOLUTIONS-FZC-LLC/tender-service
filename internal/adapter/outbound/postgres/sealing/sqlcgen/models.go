@@ -2748,6 +2748,8 @@ type PrivacyRequest struct {
 	RequestedBySubjectID  uuid.UUID               `db:"requested_by_subject_id"`
 	RowCounts             json.RawMessage         `db:"row_counts"`
 	ExportObjectKey       pgtype.Text             `db:"export_object_key"`
+	ExportPlainSize       pgtype.Int8             `db:"export_plain_size"`
+	ExportPlainHash       pgtype.Text             `db:"export_plain_hash"`
 	ExportExpiresAt       pgtype.Timestamptz      `db:"export_expires_at"`
 	CompletedAt           pgtype.Timestamptz      `db:"completed_at"`
 	JobLeaseUntil         pgtype.Timestamptz      `db:"job_lease_until"`
