@@ -2313,21 +2313,23 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 
 func TestSubmissionContent_SealedCopyFails_Answers502CountsAndWritesNoBytes(t *testing.T) {
 	tests := []struct {
-		name   string
-		reason string
-		damage func(e *subEnv, rec sealing.Submission)
+		name     string
+		reason   string
+		tampered int
+		damage   func(e *subEnv, rec sealing.Submission)
 	}{
-		{"the sealed object is gone", "missing", func(e *subEnv, rec sealing.Submission) {
+		{"the sealed object is gone", "missing", 0, func(e *subEnv, rec sealing.Submission) {
 			e.sealed.mu.Lock()
 			delete(e.sealed.objects, rec.SealedObjectKey)
 			e.sealed.mu.Unlock()
 		}},
-		{"the sealed object has no wrapped-key metadata", "missing", func(e *subEnv, rec sealing.Submission) {
+		{"the sealed object has no wrapped-key metadata", "missing", 0, func(e *subEnv, rec sealing.Submission) {
 			e.sealed.mu.Lock()
 			delete(e.sealed.meta[rec.SealedObjectKey], "wrapped-data-key")
 			e.sealed.mu.Unlock()
 		}},
-		{"the ciphertext of the sealed object fails authentication", "mismatch", func(e *subEnv, rec sealing.Submission) {
+		// A part that fails authentication also counts as a tampered decrypt (LLD §16.16 rule 5).
+		{"the ciphertext of the sealed object fails authentication", "mismatch", 1, func(e *subEnv, rec sealing.Submission) {
 			e.sealed.mu.Lock()
 			e.sealed.objects[rec.SealedObjectKey] = append([]byte(nil), e.sealed.objects[rec.SealedObjectKey]...)
 			e.sealed.objects[rec.SealedObjectKey][0] ^= 1
@@ -2342,6 +2344,7 @@ func TestSubmissionContent_SealedCopyFails_Answers502CountsAndWritesNoBytes(t *t
 			tt.damage(e, rec)
 			metrics := mocks.NewMockMetrics(gomock.NewController(t))
 			metrics.EXPECT().EvidenceIntegrityFailure("submission", tt.reason).Times(1)
+			metrics.EXPECT().DecryptFailure("tampered").Times(tt.tampered)
 			svc := sealingSubmissions(t, e, func(d *svcseal.SubmissionDeps) { d.Metrics = metrics })
 			api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Submissions: svc}))
 

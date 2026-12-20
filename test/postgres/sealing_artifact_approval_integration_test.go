@@ -361,12 +361,14 @@ func TestDeliverableApprovalWithTheTwoPersonRuleOffShowsTheReason(t *testing.T) 
 
 func TestSealedArtifactContent_CopyGoneOrTampered_AnswersEvidenceIntegrityFailedAndCounts(t *testing.T) {
 	tests := []struct {
-		name   string
-		reason string
-		damage func(o sealedObject, key string, e *approvalEnv)
+		name     string
+		reason   string
+		tampered int
+		damage   func(o sealedObject, key string, e *approvalEnv)
 	}{
-		{"the sealed object is gone", "missing", func(_ sealedObject, key string, e *approvalEnv) { delete(e.sealed.objects, key) }},
-		{"the stored bytes fail authentication", "mismatch", func(o sealedObject, key string, e *approvalEnv) {
+		{"the sealed object is gone", "missing", 0, func(_ sealedObject, key string, e *approvalEnv) { delete(e.sealed.objects, key) }},
+		// A part that fails authentication also counts as a tampered decrypt (LLD §16.16 rule 5).
+		{"the stored bytes fail authentication", "mismatch", 1, func(o sealedObject, key string, e *approvalEnv) {
 			body := append([]byte(nil), o.body...)
 			body[0] ^= 1
 			e.sealed.objects[key] = sealedObject{body: body, meta: o.meta, retain: o.retain}
@@ -383,6 +385,7 @@ func TestSealedArtifactContent_CopyGoneOrTampered_AnswersEvidenceIntegrityFailed
 			e.sealed.mu.Unlock()
 			metrics := mocks.NewMockMetrics(gomock.NewController(t))
 			metrics.EXPECT().EvidenceIntegrityFailure("artifact", tt.reason).Times(1)
+			metrics.EXPECT().DecryptFailure("tampered").Times(tt.tampered)
 			e.deps.Metrics = metrics
 			svc := svcseal.NewArtifactService(e.deps)
 
