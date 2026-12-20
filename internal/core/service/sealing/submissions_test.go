@@ -133,6 +133,9 @@ func TestSubmissionsContent_SealedCopyFailsItsIntegrityCheck_AnswersEvidenceInte
 			r := newSubDownloadRig(t)
 			tc.setup(t, r)
 			r.metrics.EXPECT().EvidenceIntegrityFailure("submission", tc.reason)
+			if tc.name == "the ciphertext fails authentication" {
+				r.metrics.EXPECT().DecryptFailure("tampered").Times(1)
+			}
 			r.logged(t)
 
 			err := r.content(t)

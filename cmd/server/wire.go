@@ -107,14 +107,14 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
-	lifecycle.Exports = svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: crypto, Objects: objects})
+	lifecycle.Exports = svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: crypto, Objects: objects, Metrics: m})
 	ing := cfg.Peers["INGESTION"]
 	docStore := pgdoc.NewStore(pool)
 	docs := documentshttp.Services{
 		Documents: svcdoc.New(
 			svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
-		).WithKeys(crypto).WithLogger(logger),
+		).WithKeys(crypto).WithLogger(logger).WithMetrics(m),
 		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
 			WithExtractions(trigger).WithKeys(crypto).WithLogger(logger).WithMetrics(m),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
@@ -132,7 +132,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	lifecycle.TenantExports = svclc.NewTenantExports(svclc.TenantExportDeps{
 		Tx: tx, Store: store, Objects: objects, Keys: crypto, Crypto: crypto, Outbox: postgres.NewOutbox(),
 		Limiter: ratelimit.New(counter).WithMetrics(m), PerMinute: cfg.Limits.ExportDownloadPerExport,
-		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow, Writes: writes,
+		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow, Writes: writes, Metrics: m,
 	})
 	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log).WithTemplates(rendering.Templates(cfg, pool, cache, m))
 	stages.WithArtifacts(artifacts)
@@ -276,7 +276,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		submissionDeps.PackageReader, submissionDeps.PackageObjects = packageStore, packageObjects
 		packageDeps = &svccomm.PackagingDeps{
 			Tx: tx, Store: packageStore, Tenders: svclc.NewGate(tenders), Keys: docs.Keys, Profiles: profiles, Objects: packageObjects,
-			Crypto: crypto, Evidence: log, Writes: writes, Log: logger, MaxFiles: int(cfg.Rules.PackageMaxFiles), MaxBytes: cfg.Rules.PackageMaxBytes,
+			Crypto: crypto, Evidence: log, Writes: writes, Log: logger, MaxFiles: int(cfg.Rules.PackageMaxFiles), MaxBytes: cfg.Rules.PackageMaxBytes, Metrics: m,
 		}
 	}
 	submissions := svcseal.NewSubmissions(submissionDeps)

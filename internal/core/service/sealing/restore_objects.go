@@ -38,6 +38,8 @@ type RestoreDeps struct {
 	Listing     port.SealedListing
 	Keys        port.KeyService
 	Evidence    port.EvidenceLog
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // RestoreObjects finds the sealed objects of a tenant written after the restore point that have no row. It recreates a
@@ -53,6 +55,9 @@ type RestoreObjects struct {
 var _ portlc.SealedRecoverer = (*RestoreObjects)(nil)
 
 func NewRestoreObjects(d RestoreDeps) *RestoreObjects {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &RestoreObjects{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }, listCap: restoreListed}
 }
 
@@ -216,6 +221,7 @@ func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body 
 	}
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
 	if err != nil {
+		_ = port.CountTampered(r.d.Metrics, err)
 		return nil, "the object cannot be decrypted: " + err.Error()
 	}
 	sum := sha256.Sum256(plain)

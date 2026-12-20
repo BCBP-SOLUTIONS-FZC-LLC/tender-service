@@ -189,9 +189,9 @@ func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, 
 	if err != nil {
 		return nil, err
 	}
-	ra := envelope.NewReaderAt(key, v.SizeBytes, func(off, n int64) ([]byte, error) {
+	ra := port.TamperCountingAt(a.metrics, envelope.NewReaderAt(key, v.SizeBytes, func(off, n int64) ([]byte, error) {
 		return a.docs.objects.GetRange(ctx, v.ObjectKey, *v.ObjectVersionID, off, n)
-	})
+	}))
 	return zip.NewReader(ra, v.SizeBytes)
 }
 

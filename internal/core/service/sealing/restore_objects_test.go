@@ -115,6 +115,7 @@ func (r *restoreObjectsRig) record(id, tender uuid.UUID, kind string) map[string
 
 func TestRestoreObjectsRecreatesASubmissionRecordFromItsSealedRecord(t *testing.T) {
 	r := newRestoreObjectsRig(t)
+	r.job.d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
 	id, tender, corrected := uuid.New(), uuid.New(), uuid.New()
 	rec := r.record(id, tender, "clarification")
 	rec["corrects_submission_id"] = corrected
@@ -276,6 +277,27 @@ func TestRestoreObjectsListsAtMostTheCapButCountsEveryObject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, got.NotRecreated)
 	assert.Len(t, got.Listed, 2)
+}
+
+func TestRestoreObjectsCountsATamperedObjectOnce(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().DecryptFailure("tampered").Times(1)
+	r.job.d.Metrics = m
+	id := uuid.New()
+	key := r.src.Key(id)
+	stored, err := envelope.SealAll(key, []byte("a sealed record"))
+	require.NoError(t, err)
+	stored[len(stored)-1] ^= 1
+	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, map[string]string{metaWrappedKey: "w"}, nil)
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(key, nil)
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.NotRecreated)
 }
 
 func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {

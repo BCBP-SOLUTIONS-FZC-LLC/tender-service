@@ -57,6 +57,7 @@ func openSealedCopy(ctx context.Context, keys port.KeyService, m port.Metrics, l
 	}
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
 	if errors.Is(err, envelope.ErrTampered) {
+		_ = port.CountTampered(m, err)
 		return nil, integrityFailure(m, log, c.kind, integrityMismatch, c.rowID, err)
 	}
 	if err != nil {

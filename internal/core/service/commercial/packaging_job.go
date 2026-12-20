@@ -48,6 +48,8 @@ type PackagingJobDeps struct {
 	Lease time.Duration
 	// TempDir holds the archive while it is written; empty uses the system's.
 	TempDir string
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // PackagingJob assembles the submission packages in assembling (§7.4.26).
@@ -56,7 +58,12 @@ type PackagingJob struct {
 	now func() time.Time
 }
 
-func NewPackagingJob(d PackagingJobDeps) *PackagingJob { return &PackagingJob{d: d, now: time.Now} }
+func NewPackagingJob(d PackagingJobDeps) *PackagingJob {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
+	return &PackagingJob{d: d, now: time.Now}
+}
 
 // packageFailure ends an attempt. A transient one is a peer that did not answer and is tried again after the backoff; the
 // others end the package.
@@ -284,6 +291,7 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		}
 		plain, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
 		if errors.Is(err, envelope.ErrTampered) {
+			_ = port.CountTampered(j.d.Metrics, err)
 			return nil, terminal(commercial.FailSourceUnread, err)
 		}
 		if err != nil {

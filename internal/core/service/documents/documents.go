@@ -59,6 +59,7 @@ type Documents struct {
 	offers   portdoc.OfferArrivals
 	partners portdoc.PartnerCheck
 	log      port.Logger
+	metrics  port.Metrics
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -67,7 +68,13 @@ func New(cfg Config, tenders portlc.TenderAccess, store portdoc.Store, objects p
 	log port.EvidenceLog, out port.Outbox, writes *write.Runner,
 ) *Documents {
 	return &Documents{cfg: cfg, tenders: tenders, store: store, objects: objects, profiles: profiles, evidence: log, outbox: out,
-		writes: writes, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+		writes: writes, metrics: port.NopMetrics{}, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// WithMetrics counts a document object read that fails its integrity check (§16.16 rule 5).
+func (s *Documents) WithMetrics(m port.Metrics) *Documents {
+	s.metrics = m
+	return s
 }
 
 func (s *Documents) WithKeys(k port.KeyService) *Documents {
@@ -642,7 +649,7 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 	if err != nil {
 		return nil, objectGone(s.log, v, err)
 	}
-	return decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, object)), Closer: object}, nil
 }
 
 // stagedKey is the staging object that holds the bytes of a version not yet encrypted: a duplicate's are its original's.

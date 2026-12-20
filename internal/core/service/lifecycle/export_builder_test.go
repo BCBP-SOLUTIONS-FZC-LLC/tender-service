@@ -781,6 +781,38 @@ func TestExportBuilderRefusesWhatItCannotOpen(t *testing.T) {
 	}
 }
 
+func TestExportBuilderCountsATamperedObjectOnce(t *testing.T) {
+	foreign, err := envelope.SealAll(datakey.New(t), []byte("sealed under another key"))
+	require.NoError(t, err)
+	cases := map[string]func(r *ebRig, d *ExportBuilderDeps){
+		"a tampered document body": func(_ *ebRig, d *ExportBuilderDeps) {
+			d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: foreign}
+		},
+		"a tampered sealed object": func(r *ebRig, d *ExportBuilderDeps) {
+			d.Sealed = ebpForeignSealed{SealedObjects: d.Sealed, body: foreign, wrapped: r.artWrapped}
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newEBRig(t, 0)
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			m.EXPECT().DecryptFailure("tampered").Times(1)
+			d := r.b.d
+			d.Metrics = m
+			change(r, &d)
+			_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+			require.ErrorIs(t, err, envelope.ErrTampered)
+		})
+	}
+	t.Run("a clean build counts nothing", func(t *testing.T) {
+		r := newEBRig(t, 0)
+		d := r.b.d
+		d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+		require.NoError(t, err)
+	})
+}
+
 type ebpKeyDown struct{ port.KeyService }
 
 func (ebpKeyDown) DataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {

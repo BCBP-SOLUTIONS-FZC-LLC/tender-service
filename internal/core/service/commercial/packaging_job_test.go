@@ -390,6 +390,27 @@ func TestPackagingJob_RunOnce_AttemptFailures(t *testing.T) {
 	}
 }
 
+func TestPackagingJob_RunOnce_CountsATamperedSourceOnce(t *testing.T) {
+	t.Run("a tampered sealed object is counted once", func(t *testing.T) {
+		r := newPJRig(t)
+		raw := bytes.Clone(r.sealedRaw)
+		raw[0] ^= 1
+		r.sealedRaw = raw
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		r.job.d.Metrics = m
+		_, _ = r.run(context.Background())
+		require.Len(t, r.fails, 1)
+	})
+	t.Run("clean sources count nothing", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		done, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, 1, done)
+	})
+}
+
 func TestPackagingJob_RunOnce_RetriesAnOccupiedKey(t *testing.T) {
 	tests := []struct {
 		name        string

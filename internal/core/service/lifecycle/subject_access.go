@@ -508,6 +508,8 @@ type SubjectExportDeps struct {
 	Objects port.ObjectStore
 	// Now is the clock of the expiry check; zero reads the host clock.
 	Now func() time.Time
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // SubjectExports streams the decrypted export of a completed subject access request (§5.2.1.13.5).
@@ -516,6 +518,9 @@ type SubjectExports struct{ d SubjectExportDeps }
 func NewSubjectExports(d SubjectExportDeps) *SubjectExports {
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
 	}
 	return &SubjectExports{d: d}
 }
@@ -571,6 +576,7 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 	}
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(sealed)))
 	if err != nil {
+		_ = port.CountTampered(e.d.Metrics, err)
 		return nil, fmt.Errorf("subject access export: %w", err)
 	}
 	return plain, nil

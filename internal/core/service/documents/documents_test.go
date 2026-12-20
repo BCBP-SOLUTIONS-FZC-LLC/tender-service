@@ -72,6 +72,25 @@ func TestSourceOpen(t *testing.T) {
 		body, err := d.Source().Open(context.Background(), tenant, encrypted)
 		assert.Equal(t, string(plain), read(t, body, err))
 	})
+	t.Run("a tampered object is counted once while it streams, and a clean one is not", func(t *testing.T) {
+		d, objects, keys := newDocs(t)
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		d.metrics = m
+		flipped := bytes.Clone(sealed)
+		flipped[len(flipped)-1] ^= 1
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return(key, nil).Times(2)
+		objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(flipped)), nil)
+		body, err := d.Source().Open(context.Background(), tenant, encrypted)
+		require.NoError(t, err)
+		_, err = io.ReadAll(body)
+		require.ErrorIs(t, err, envelope.ErrTampered)
+
+		d.metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+		body, err = d.Source().Open(context.Background(), tenant, encrypted)
+		assert.Equal(t, string(plain), read(t, body, err))
+	})
 	t.Run("a version not yet encrypted is read from its staging key", func(t *testing.T) {
 		d, objects, _ := newDocs(t)
 		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(io.NopCloser(bytes.NewReader(plain)), nil)

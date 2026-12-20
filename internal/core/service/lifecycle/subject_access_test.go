@@ -599,6 +599,34 @@ type brokenReader struct{}
 
 func (*brokenReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
+func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
+	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
+	store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
+
+	t.Run("a tampered export is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		keys := mocks.NewMockKeyService(ctrl)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered)
+	})
+	t.Run("a clean export is not counted", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.NoError(t, err)
+	})
+}
+
 func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
 	cases := []struct {
 		table, plain, want string

@@ -1,7 +1,10 @@
 package documents
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -18,7 +21,54 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
+
+func TestArchivesCountATamperedObjectOnce(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	w, err := zw.Create("a.txt")
+	require.NoError(t, err)
+	_, err = w.Write([]byte("hello"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	key := datakey.New(t)
+	sealed, err := envelope.SealAll(key, zipped.Bytes())
+	require.NoError(t, err)
+	wrapped, objectVersion := "wrapped", "v1"
+	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), ObjectKey: "tenants/x/archive.zip", ObjectVersionID: &objectVersion,
+		WrappedDataKey: &wrapped, SizeBytes: int64(zipped.Len())}
+	for _, tamper := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a tampered archive is counted once", false: "a clean archive counts nothing"}[tamper], func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			body := bytes.Clone(sealed)
+			m := mocks.NewMockMetrics(ctrl)
+			if tamper {
+				body[len(body)-1] ^= 1
+				m.EXPECT().DecryptFailure("tampered").Times(1)
+			}
+			keys, objects := mocks.NewMockKeyService(ctrl), mocks.NewMockObjectStore(ctrl)
+			keys.EXPECT().UnwrapDataKey(gomock.Any(), v.TenantID, versionTable, gomock.Any(), wrapped).Return(key, nil)
+			objects.EXPECT().GetRange(gomock.Any(), v.ObjectKey, objectVersion, gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _, _ string, off, n int64) ([]byte, error) {
+					return body[off:min(off+n, int64(len(body)))], nil
+				}).AnyTimes()
+			a := NewArchives(ArchiveConfig{}, nil, nil, &Documents{keys: keys, objects: objects}, nil, nil).WithMetrics(m)
+
+			zr, err := a.open(context.Background(), v)
+
+			if tamper {
+				require.ErrorIs(t, err, envelope.ErrTampered)
+				return
+			}
+			require.NoError(t, err)
+			rc, err := zr.File[0].Open()
+			require.NoError(t, err)
+			_, err = io.ReadAll(rc)
+			require.NoError(t, err)
+		})
+	}
+}
 
 func TestArchivesReportTheirItemResults(t *testing.T) {
 	tender, wrapped, objectVersion := uuid.New(), "vault:v1:k", "v1"

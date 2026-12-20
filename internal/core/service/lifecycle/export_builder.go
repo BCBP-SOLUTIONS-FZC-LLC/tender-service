@@ -45,6 +45,8 @@ type ExportBuilderDeps struct {
 	// PartSize is the most plain bytes of a part; zero is lifecycle.ExportPartSize.
 	PartSize int64
 	Now      func() time.Time
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // ExportBuilder writes a tenant's export to the document bucket (§19.6 export).
@@ -56,6 +58,9 @@ func NewExportBuilder(d ExportBuilderDeps) *ExportBuilder {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
 	}
 	return &ExportBuilder{d: d}
 }
@@ -510,7 +515,7 @@ func (w *exportWriter) document(d portlc.ExportDocument) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(e, envelope.NewDecryptReader(key, body)); err != nil {
+	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, envelope.NewDecryptReader(key, body))); err != nil {
 		return fmt.Errorf("decrypt document %s: %w", d.ID, err)
 	}
 	e.end()
@@ -537,6 +542,7 @@ func (w *exportWriter) sealed(kind string) error {
 					return fmt.Errorf("unwrap sealed key: %w", err)
 				}
 				if body, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body))); err != nil {
+					_ = port.CountTampered(w.b.d.Metrics, err)
 					return fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
 				}
 			}

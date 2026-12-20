@@ -170,6 +170,45 @@ func TestTenantExportsStreamADecryptedPart(t *testing.T) {
 	assert.Equal(t, errcode.RoleInsufficient, teCode(t, err))
 }
 
+// teFlipBody changes the first byte of every body range, so each sealed part fails its tag.
+type teFlipBody struct {
+	port.ObjectStore
+	bodyFrom int64
+}
+
+func (o teFlipBody) GetRange(ctx context.Context, key, version string, off, n int64) ([]byte, error) {
+	b, err := o.ObjectStore.GetRange(ctx, key, version, off, n)
+	if err != nil || off < o.bodyFrom {
+		return b, err
+	}
+	out := append([]byte{}, b...)
+	out[0] ^= 0xff
+	return out, nil
+}
+
+func TestTenantExportsCountATamperedPartOnce(t *testing.T) {
+	t.Run("a tampered part is counted once however many ranges fail", func(t *testing.T) {
+		r := newTERig(t)
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		r.svc.d.Metrics = m
+		r.svc.d.Objects = teFlipBody{ObjectStore: r.objects, bodyFrom: int64(4 + len(r.wrapped))}
+		c, err := r.svc.Part(context.Background(), r.admin(), "part-0001.zip")
+		require.NoError(t, err)
+		for range 2 {
+			_, err = io.ReadAll(io.NewSectionReader(c.Content, 0, c.Size))
+			require.ErrorIs(t, err, envelope.ErrTampered)
+		}
+	})
+	t.Run("a clean part is not counted", func(t *testing.T) {
+		r := newTERig(t)
+		r.svc.d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		c, err := r.svc.Part(context.Background(), r.admin(), "part-0001.zip")
+		require.NoError(t, err)
+		assert.Equal(t, r.plain, readAll(t, c))
+	})
+}
+
 func TestTenantExportsCheckThePartNameBeforeAnObjectKeyIsBuilt(t *testing.T) {
 	r := newTERig(t)
 	for _, name := range []string{"../part-0001.zip", "part-0002.zip", "part-1.zip", "", "part-0001.zip/../x", "manifest.json"} {

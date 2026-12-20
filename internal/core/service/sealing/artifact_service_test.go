@@ -181,6 +181,9 @@ func TestArtifactServiceContent_SealedCopyFailsItsIntegrityCheck_AnswersEvidence
 			r := newArtDownloadRig(t)
 			tc.setup(t, r)
 			r.metrics.EXPECT().EvidenceIntegrityFailure("artifact", tc.reason)
+			if tc.name == "the ciphertext fails authentication" {
+				r.metrics.EXPECT().DecryptFailure("tampered").Times(1)
+			}
 			r.log.EXPECT().Error(gomock.Any(), gomock.Any()).Do(func(_ string, fields map[string]any) {
 				assert.Equal(t, r.artifact.ID, fields["record_id"])
 			})

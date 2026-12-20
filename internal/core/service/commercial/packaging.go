@@ -55,6 +55,8 @@ type PackagingDeps struct {
 	// MaxFiles and MaxBytes are PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES.
 	MaxFiles int
 	MaxBytes int64
+	// Metrics counts a tampered archive read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // Packaging serves the packaging rules and the submission packages (§7.4.24, §7.4.25, §7.4.27).
@@ -65,6 +67,9 @@ type Packaging struct {
 }
 
 func NewPackaging(d PackagingDeps) *Packaging {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &Packaging{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
@@ -417,9 +422,9 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 		if err != nil {
 			return Download{}, s.objectFailure(p, err)
 		}
-		src, closer = envelope.NewDecryptReader(key, obj), obj
+		src, closer = port.TamperCounting(s.d.Metrics, envelope.NewDecryptReader(key, obj)), obj
 	} else {
-		at := envelope.NewReaderAt(key, size, func(off, n int64) ([]byte, error) { return s.d.Objects.ReadRange(ctx, *p.ObjectKey, off, n) })
+		at := port.TamperCountingAt(s.d.Metrics, envelope.NewReaderAt(key, size, func(off, n int64) ([]byte, error) { return s.d.Objects.ReadRange(ctx, *p.ObjectKey, off, n) }))
 		src = io.NewSectionReader(at, start, length)
 	}
 	body := &checkedBody{src: bufio.NewReader(src), closer: closer, want: *p.PackageHash, hash: sha256.New(), whole: start == 0 && length == size,

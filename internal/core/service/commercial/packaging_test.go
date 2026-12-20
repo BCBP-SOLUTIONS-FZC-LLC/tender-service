@@ -809,6 +809,41 @@ func TestPackagingOpen(t *testing.T) {
 	}
 }
 
+func TestPackagingOpenCountsATamperedArchiveOnce(t *testing.T) {
+	plain := bytes.Repeat([]byte("0123456789"), 10)
+	tests := []struct {
+		name     string
+		rng      *ByteRange
+		tamper   bool
+		wantCode errcode.Code
+	}{
+		{name: "whole archive tampered", tamper: true, wantCode: errcode.PackageIntegrityFailed},
+		{name: "ranged archive tampered", rng: &ByteRange{Start: 10, Length: 10}, tamper: true, wantCode: errcode.PackageIntegrityFailed},
+		{name: "whole archive clean"},
+		{name: "ranged archive clean", rng: &ByteRange{Start: 10, Length: 10}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPkgRig(t)
+			r.storeArchive(t, plain)
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.tamper {
+				r.objects.objs[*r.held.ObjectKey].data[0] ^= 1
+				m.EXPECT().DecryptFailure("tampered").Times(1)
+			}
+			r.svc.d.Metrics = m
+			got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, tt.rng)
+			if tt.wantCode != (errcode.Code{}) {
+				assertCode(t, err, tt.wantCode)
+				return
+			}
+			require.NoError(t, err)
+			_, err = io.ReadAll(got.Body)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestPackagingOpen_FailedOpenClosesTheObject(t *testing.T) {
 	r := newPkgRig(t)
 	r.storeArchive(t, []byte("short"))
