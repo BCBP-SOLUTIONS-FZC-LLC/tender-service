@@ -571,6 +571,59 @@ func TestPackagingJob_RunOnce_DeletesTheObjectsOfAPackageSupersededWhileItWorked
 	})
 }
 
+func TestPackagingJob_RunOnce_DeletesTheObjectsOfAFailedAttempt(t *testing.T) {
+	converted := func(r *pjRig) string { return commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1) }
+	// breakSecondRead serves the native file whole to the first read and breaks the second, which the archive step makes after
+	// the artifact's converted copy is stored.
+	breakSecondRead := func(r *pjRig) {
+		reads := 0
+		r.nativeBody = func() io.ReadCloser {
+			reads++
+			if reads == 1 {
+				return io.NopCloser(bytes.NewReader([]byte(pjNativePlain)))
+			}
+			return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+		}
+	}
+	t.Run("a terminal failure deletes the converted copy", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.MaxBytes = 1
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		require.Len(t, r.fails, 1)
+		assert.True(t, r.fails[0].giveUp)
+		assert.NotContains(t, r.objects.objs, converted(r), "no row names the copy, so the Tender's purge could not find it (LLD §7.4.26 step 11)")
+		assert.Len(t, r.objects.deleted, 1)
+	})
+	t.Run("a transient failure deletes it too, because the retry converts again", func(t *testing.T) {
+		r := newPJRig(t)
+		breakSecondRead(r)
+		_, err := r.run(context.Background())
+		var f *packageFailure
+		require.ErrorAs(t, err, &f)
+		require.Len(t, r.fails, 1)
+		assert.False(t, r.fails[0].giveUp)
+		assert.NotContains(t, r.objects.objs, converted(r))
+	})
+	t.Run("a failure that stored nothing deletes nothing", func(t *testing.T) {
+		r := newPJRig(t)
+		r.art.SealedHash = pkgHex([]byte("other"))
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, r.objects.deleted)
+	})
+	t.Run("a delete that fails is logged after the failure and the run still ends as the failure says", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.MaxBytes = 1
+		r.objects.deleteEr = io.ErrUnexpectedEOF
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		require.Len(t, r.log.lines, 2)
+		assert.Equal(t, "package attempt failed", r.log.lines[0].msg)
+		assert.Equal(t, converted(r), r.log.lines[1].fields["key"])
+	})
+}
+
 // pjRerunTx runs a transaction function twice, as the transactor does after a deadlock, and calls between after the first
 // run that reached RecordAssembled.
 type pjRerunTx struct {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,11 +114,11 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 	if err != nil || p.State != commercial.PackageAssembling {
 		return false, err
 	}
-	built, err := j.build(ctx, p)
+	b, err := j.build(ctx, p)
 	if err == nil {
-		moved, err := j.record(ctx, p, built)
+		moved, err := j.record(ctx, p, b)
 		if err == nil && !moved {
-			j.discard(ctx, p, built)
+			j.discard(ctx, p, b)
 		}
 		return moved, err
 	}
@@ -125,25 +126,28 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 	if !errors.As(err, &f) || ctx.Err() != nil {
 		return false, err
 	}
-	return false, j.fail(ctx, p, f)
+	err = j.fail(ctx, p, f)
+	j.delete(ctx, p, "failed package attempt object left behind", b)
+	return false, err
 }
 
 // discard deletes the objects written for a package superseded while the job worked: no row names them, so the Tender's
-// purge could not find them (§7.4.26 step 11). An object left behind is logged and not retried.
+// purge could not find them (§7.4.26 step 11).
 func (j *PackagingJob) discard(ctx context.Context, p commercial.SubmissionPackage, b built) {
-	keys := []string{b.assembled.ObjectKey}
-	for _, e := range b.assembled.Manifest {
-		if e.ConvertedKey != "" {
-			keys = append(keys, e.ConvertedKey)
-		}
-	}
-	for _, key := range keys {
+	j.delete(ctx, p, "superseded package object left behind", b)
+}
+
+// delete removes the objects of a built package or a failed attempt. A failed attempt deletes them whether it retries or
+// gives up, because the retry converts and stores again and may keep fewer copies than this attempt did. An object left
+// behind is logged and not retried.
+func (j *PackagingJob) delete(ctx context.Context, p commercial.SubmissionPackage, msg string, b built) {
+	for _, key := range b.storedKeys() {
 		info, err := j.d.Objects.Head(ctx, key)
 		if err == nil {
 			err = j.d.Objects.DeleteVersion(ctx, key, info.VersionID)
 		}
 		if err != nil && !errors.Is(err, port.ErrObjectMissing) {
-			j.log("superseded package object left behind", p, map[string]any{"key": key, "error": err.Error()})
+			j.log(msg, p, map[string]any{"key": key, "error": err.Error()})
 		}
 	}
 }
@@ -179,6 +183,8 @@ func (j *PackagingJob) log(msg string, p commercial.SubmissionPackage, f map[str
 
 type built struct {
 	assembled portcomm.Assembled
+	// stored names the objects the attempt wrote, kept when the attempt fails so that they can be deleted.
+	stored []string
 }
 
 // source is one file of the request, read from its row.
@@ -235,6 +241,20 @@ func (j *PackagingJob) build(ctx context.Context, p commercial.SubmissionPackage
 	}
 	placed := rules.Place(files, commercial.NameValues{TenderReference: p.TenderID.String(), ClientReference: clientRef})
 	return j.archive(ctx, p, rules, sources, placed)
+}
+
+// storedKeys lists the objects a built package, or a failed attempt, holds: the archive and the converted copies.
+func (b built) storedKeys() []string {
+	keys := slices.Clone(b.stored)
+	if b.assembled.ObjectKey != "" {
+		keys = append(keys, b.assembled.ObjectKey)
+	}
+	for _, e := range b.assembled.Manifest {
+		if e.ConvertedKey != "" {
+			keys = append(keys, e.ConvertedKey)
+		}
+	}
+	return keys
 }
 
 func (j *PackagingJob) sources(ctx context.Context, p commercial.SubmissionPackage) ([]source, error) {
@@ -323,7 +343,13 @@ func objectFailure(err error) *packageFailure {
 }
 
 // archive converts, checks and writes the files in manifest order, then stores the archive (§7.4.26 steps 3 to 7).
-func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPackage, rules commercial.PackagingRules, sources []source, placed []commercial.Placed) (built, error) {
+func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPackage, rules commercial.PackagingRules, sources []source, placed []commercial.Placed) (res built, err error) {
+	var stored []string
+	defer func() {
+		if err != nil {
+			res = built{stored: stored}
+		}
+	}()
 	tmp, err := os.CreateTemp(j.d.TempDir, "package-*.zip")
 	if err != nil {
 		return built{}, err
@@ -353,6 +379,7 @@ func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPacka
 				outcome = commercial.FileOutcome{Reason: reason}
 			default:
 				out = conv.bytes
+				stored = append(stored, conv.key)
 				entry.Converted, entry.ConvertedKey, entry.ConvertedHash = true, conv.key, conv.hash
 			}
 		}
