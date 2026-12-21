@@ -115,7 +115,7 @@ func waiverSettingsWithKeyDown(t *testing.T) *svccomm.Settings {
 	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	return svccomm.NewSettings(svccomm.SettingsDeps{Tx: postgres.NewTransactor(pool), Store: pgcomm.NewStore(pool),
-		Evidence: pgevidence.NewLog(), Crypto: waiverKeyDown{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{&settingsEnv{}}})
+		Evidence: pgevidence.NewLog(), Crypto: waiverKeyDown{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{&settingsEnv{}}, Log: nopLog{}})
 }
 
 func TestTwoPersonRuleSwitchOffIsStoredAndAnsweredWhileTheKeyServiceCannotOpenReasons(t *testing.T) {
@@ -133,7 +133,7 @@ func TestTwoPersonRuleSwitchOffIsStoredAndAnsweredWhileTheKeyServiceCannotOpenRe
 	assert.NotNil(t, open)
 }
 
-func TestTwoPersonRuleUpdateOfAnotherSettingStoresNothingWhenTheOpenReasonCannotBeOpened(t *testing.T) {
+func TestTwoPersonRuleUpdateOfAnotherSettingIsStoredAndAnsweredWithoutTheReasonWhenItCannotBeOpened(t *testing.T) {
 	e := newSettingsEnv(t)
 	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, waiverPatch(t, `{"two_person_rule":false,"two_person_rule_off_reason":"`+waiverReasonText+`"}`))
 	require.NoError(t, err)
@@ -145,15 +145,15 @@ func TestTwoPersonRuleUpdateOfAnotherSettingStoresNothingWhenTheOpenReasonCannot
 	before := version()
 	svc := waiverSettingsWithKeyDown(t)
 
-	_, err = svc.Update(e.ctx, e.tenantAdmin, before, waiverPatch(t, `{"handover_hold_days":9}`))
+	got, err := svc.Update(e.ctx, e.tenantAdmin, before, waiverPatch(t, `{"handover_hold_days":9}`))
 
-	require.ErrorIs(t, err, errWaiverKeyDown)
-	assert.Equal(t, before, version(), "the failed answer rolled the write back")
+	require.NoError(t, err, "the write is committed, so the answer is not an error")
+	assert.Equal(t, 9, got.HandoverHoldDays)
+	assert.Nil(t, got.TwoPersonRuleOffReason, "the reason is left out")
+	assert.Equal(t, before+1, version(), "the write is stored")
 	var days int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT handover_hold_days FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&days))
-	assert.NotEqual(t, 9, days)
-	_, err = e.svc.Update(e.ctx, e.tenantAdmin, before, waiverPatch(t, `{"handover_hold_days":9}`))
-	require.NoError(t, err, "the retry with the same version is not a conflict")
+	assert.Equal(t, 9, days)
 }
 
 func TestTwoPersonRuleSwitchOffThatIsRefusedOpensNoWaiver(t *testing.T) {
