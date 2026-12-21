@@ -109,6 +109,46 @@ func TestPackagesApplyOfferOfAnIssuedPackageWhosePlanFailedStartsNothingWhileIss
 	assert.Empty(t, r.inserted, "§7.5.7 an issued Package at the lock read is left to the close job")
 }
 
+func TestPackagesApplyOfferWhoseStagePlanCarriesAFaultRecordsItAndKeepsThePackage(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageOffersReceived
+	r.plan.Fault = "profile_unresolvable"
+	step, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+	require.NoError(t, err)
+
+	require.NoError(t, step(context.Background(), r.now))
+
+	require.Len(t, r.inserted, 1, "§7.1.22 the Stage's terminal failure is recorded in the transaction")
+	assert.Equal(t, "profile_unresolvable", r.inserted[0].Fault)
+	assert.NotContains(t, r.appended, procurement.EntryPackageMoved, "§7.5.7 the Package stays offers_received")
+}
+
+func TestPackagesPrepareOfferRefusesAPackageThatIsNotOfTheTender(t *testing.T) {
+	r := newPkRig(t)
+	r.getErr = procurement.ErrNotFound
+
+	step, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+
+	assert.Nil(t, step, "no step runs in the recording transaction")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.PackageNotFound, e.Code)
+}
+
+func TestPackagesPrepareOfferRefusesAVendorTheTenantDoesNotHold(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageOffersReceived
+	r.vendorErr = errcode.New(errcode.VendorNotFound, "")
+
+	step, err := r.svc.PrepareOffer(context.Background(), r.id, r.tender.ID, r.pkg.ID, uuid.New())
+
+	assert.Nil(t, step, "no step runs in the recording transaction")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.VendorNotFound, e.Code)
+	assert.Zero(t, r.stageStarts, "a refused offer plans nothing")
+}
+
 func TestPackagesPrepareOfferReturnsThePlanFailureOfAPackageThatClosed(t *testing.T) {
 	r := newPkRig(t)
 	r.pkg.State = procurement.PackageOffersReceived

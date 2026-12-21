@@ -286,6 +286,41 @@ func TestPromoteToLibraryRecordsThePromotion(t *testing.T) {
 	}
 }
 
+func TestPromoteToLibrarySendsOneValidityDate(t *testing.T) {
+	t.Parallel()
+	validUntil, reviewBy := "2027-01-31", "2026-12-31"
+	cases := []struct {
+		name                       string
+		validUntil, reviewBy       *string
+		wantValidUntil, wantReview *string
+	}{
+		{"both dates: the validity end wins and the review date is cleared", &validUntil, &reviewBy, &validUntil, nil},
+		{"a validity end alone is sent", &validUntil, nil, &validUntil, nil},
+		{"a review date alone is sent", nil, &reviewBy, nil, &reviewBy},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newPromoEnv(t)
+			e.req.ValidUntil, e.req.ReviewBy = tc.validUntil, tc.reviewBy
+			e.objects.EXPECT().Get(gomock.Any(), e.version.ObjectKey, "").Return(io.NopCloser(strings.NewReader("ciphertext")), nil)
+			var got portauth.LibraryPromotionCall
+			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ uuid.UUID, _ string, c portauth.LibraryPromotionCall) (portauth.LibraryItem, error) {
+					got = c
+					return portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil
+				})
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+
+			_, _, err := e.run(t)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantValidUntil, got.ValidUntil)
+			assert.Equal(t, tc.wantReview, got.ReviewBy)
+		})
+	}
+}
+
 func TestPromoteToLibraryAnAlreadyPromotedVersionAnswersWithoutACall(t *testing.T) {
 	t.Parallel()
 	e := newPromoEnv(t)

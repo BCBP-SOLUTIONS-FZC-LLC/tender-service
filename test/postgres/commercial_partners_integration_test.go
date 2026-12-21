@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -420,6 +421,46 @@ func TestJvDocumentsNamePartnersOfTheirOwnTender(t *testing.T) {
 	plain, err := record("jv-doc-plain", nil, "a document of the company")
 	require.NoError(t, err)
 	assert.Nil(t, plain[0].PartnerID)
+}
+
+// removeAfterCheck answers the partner check and then runs after, which is how a removal commits between the check and
+// the recording transaction.
+type removeAfterCheck struct {
+	portdoc.PartnerCheck
+	after  func()
+	checks int
+}
+
+func (c *removeAfterCheck) IsActivePartner(ctx context.Context, tenant, tender, partner uuid.UUID) (bool, error) {
+	ok, err := c.PartnerCheck.IsActivePartner(ctx, tenant, tender, partner)
+	c.checks++
+	c.after()
+	return ok, err
+}
+
+func TestJvDocumentOfAPartnerRemovedAfterTheCheckIsStillRecorded(t *testing.T) {
+	e := newJvEnv(t)
+	partner := e.add(t, jvNew("Acme", "40", true))
+	check := &removeAfterCheck{PartnerCheck: e.partners}
+	check.after = func() {
+		_, err := e.partners.Remove(e.ctx, e.id, e.tender, partner.ID, 1)
+		require.NoError(t, err)
+	}
+	e.docs.WithPartners(check)
+	b := []byte("the partner's method statement")
+	u := upload("late-removal.pdf", b)
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, e.tender, []documents.Upload{u}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), b)
+
+	got, _, err := e.docs.Record(e.ctx, e.id, &write.Key{Value: "jv-late-removal", Fingerprint: "late"}, e.tender,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: u, PartnerID: &partner.ID}})
+
+	require.NoError(t, err, "§7.6.11 step 8 the check ran before the transaction, so a removal after it does not refuse the document")
+	assert.Equal(t, 1, check.checks, "the check ran once, outside the recording transaction")
+	require.NotNil(t, e.list(t).Partners[0].RemovedAt, "the removal committed between the check and the recording")
+	require.NotNil(t, got[0].PartnerID)
+	assert.Equal(t, partner.ID, *got[0].PartnerID)
 }
 
 func TestJvSubmissionRecordNamesThePartnersAsTheyStoodWhenSealed(t *testing.T) {

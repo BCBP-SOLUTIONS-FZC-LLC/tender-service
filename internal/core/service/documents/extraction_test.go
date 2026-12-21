@@ -11,9 +11,11 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
 
@@ -65,6 +67,71 @@ func TestExtractionsReportTheirItemResults(t *testing.T) {
 		})
 		assert.Equal(t, with(port.ItemTerminal), got)
 	})
+}
+
+func TestExtractionsCountEachCallByItsResult(t *testing.T) {
+	prof, err := profile.Parse([]byte(`{"version":"1","extraction_schemas":{"tender_kti":{"fields":[{"field_key":"bid_bond","group":"returnables"}]}}}`))
+	require.NoError(t, err)
+	type rig struct {
+		requests  *lifecyclemocks.MockExtractions
+		failures  *lifecyclemocks.MockFailureRecorder
+		tenders   *lifecyclemocks.MockTenderAccess
+		keys      *docmocks.MockKeyStore
+		ent       *mocks.MockEntitlementSource
+		profiles  *mocks.MockProfileSource
+		extractor *docmocks.MockExtractor
+	}
+	tests := []struct {
+		name    string
+		tender  lifecycle.Tender
+		lockErr error
+		setup   func(r rig)
+		want    string
+	}{
+		{name: "a call the subsystem accepts", want: "extraction/accepted", setup: func(r rig) {
+			r.keys.EXPECT().IndexedVersions(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+			r.tenders.EXPECT().WorkingDepartments(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+			r.ent.EXPECT().Get(gomock.Any(), gomock.Any()).Return(port.Entitlements{}, nil)
+			r.profiles.EXPECT().Latest(gomock.Any(), gomock.Any()).Return(prof, nil)
+			r.extractor.EXPECT().StartExtraction(gomock.Any(), gomock.Any()).Return(nil)
+			r.requests.EXPECT().Called(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		}},
+		{name: "a call skipped for a closed Tender", tender: lifecycle.Tender{State: lifecycle.StateLost}, want: "extraction/" + port.ItemSkipped,
+			setup: func(r rig) { r.requests.EXPECT().Clear(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil) }},
+		{name: "a failure under its bound", lockErr: assert.AnError, want: "extraction/" + port.ItemRetry, setup: func(r rig) {
+			r.requests.EXPECT().Failed(gomock.Any(), gomock.Any(), gomock.Any(), time.Second, time.Minute).Return(1, nil)
+		}},
+		{name: "a failure at its bound", lockErr: assert.AnError, want: "extraction/" + port.ItemTerminal, setup: func(r rig) {
+			r.requests.EXPECT().Failed(gomock.Any(), gomock.Any(), gomock.Any(), time.Second, time.Minute).Return(3, nil)
+			r.failures.EXPECT().Record(gomock.Any(), gomock.Any()).Return(nil)
+			r.requests.EXPECT().Clear(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			r := rig{lifecyclemocks.NewMockExtractions(ctrl), lifecyclemocks.NewMockFailureRecorder(ctrl), lifecyclemocks.NewMockTenderAccess(ctrl),
+				docmocks.NewMockKeyStore(ctrl), mocks.NewMockEntitlementSource(ctrl), mocks.NewMockProfileSource(ctrl), docmocks.NewMockExtractor(ctrl)}
+			tx, log := mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
+			tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			log.EXPECT().Error("extraction call failed", gomock.Any()).AnyTimes()
+			r.requests.EXPECT().Unanswered(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+			r.tenders.EXPECT().Lock(gomock.Any(), gomock.Any(), gomock.Any()).Return(tt.tender, tt.lockErr)
+			claim := portlc.ExtractionClaim{TenantID: uuid.New(), TenderID: uuid.New()}
+			r.requests.EXPECT().Claim(gomock.Any(), 10, time.Minute).Return([]portlc.ExtractionClaim{claim}, nil)
+			tt.setup(r)
+			cfg := ExtractionConfig{Batch: 10, Lease: time.Minute, Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 3}}
+			m := &metricCalls{}
+			job := NewExtractions(cfg, ExtractionDeps{Tx: tx, Tenders: r.tenders, Requests: r.requests, Entitlements: r.ent, Profiles: r.profiles,
+				Keys: r.keys, Extractor: r.extractor, Failures: r.failures, Log: log}).WithMetrics(m)
+
+			_, err := job.RunOnce(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{tt.want}, m.calls)
+		})
+	}
 }
 
 func TestExtractionsReportABacklogForAFullBatch(t *testing.T) {

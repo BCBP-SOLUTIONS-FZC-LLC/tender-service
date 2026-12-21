@@ -782,6 +782,23 @@ func TestAccept(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("counts the move to Assessing once", func(t *testing.T) {
+		f := newFixture(t)
+		metrics := &movedMetrics{}
+		f.svc.WithMetrics(metrics)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Move(gomock.Any(), id.TenantID, tid, lifecycle.StateReceived, lifecycle.StateAssessing).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.appends(lifecycle.EntryTenderMoved, 2)
+		f.enqueues(t, "TenderAccepted")
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{string(lifecycle.StateAssessing)}, metrics.states)
+	})
+
 	t.Run("the note is sealed into the entry text (§7.1.5 step 4)", func(t *testing.T) {
 		f := newFixture(t)
 		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil).Times(2)

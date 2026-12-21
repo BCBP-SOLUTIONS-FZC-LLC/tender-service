@@ -174,6 +174,45 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 	}
 }
 
+func TestEncryptionFinishCountsEachRecordedVersionWithItsWaitSinceReceipt(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	wrapped := "vault:v1:k"
+	version := func(waited time.Duration) documents.Version {
+		return documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, WrappedDataKey: &wrapped, ObjectKey: "k", ReceivedAt: now.Add(-waited)}
+	}
+	done, dup := version(5*time.Second), version(9*time.Second)
+	ctrl := gomock.NewController(t)
+	store, tx, out, tenders := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockOutbox(ctrl), lifecyclemocks.NewMockTenderAccess(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+	tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{}, nil)
+	store.EXPECT().CompleteEncryption(gomock.Any(), tenant, done.ID, "up", "ov", 1).Return(done, []documents.Version{dup}, nil)
+	out.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	m := &metricCalls{}
+	e := NewEncryption(EncryptionConfig{}, tx, store, tenders, nil, nil, out, nil, nil).WithMetrics(m)
+	e.now = func() time.Time { return now }
+
+	_, err := e.finish(context.Background(), done, "up", "ov", 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"recorded/5s", "recorded/9s"}, m.calls, "§13.4 the version and its duplicate are each counted by the time since they were received")
+}
+
+func TestEncryptionCountsAStagingObjectThatDiffersFromItsRecordedHash(t *testing.T) {
+	r := newEncryptionRun(t, []byte("tender pack"))
+	r.store.v.ContentHash = hex.EncodeToString(make([]byte, sha256.Size))
+	m := &metricCalls{}
+	r.job.WithMetrics(m)
+
+	result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+
+	require.NoError(t, err)
+	assert.Equal(t, port.ItemTerminal, result)
+	assert.True(t, r.store.quarantined, "§7.2.19 the version is quarantined")
+	assert.Equal(t, []string{"mismatch"}, m.calls)
+}
+
 // bucket is the document bucket in memory: a versioned staging object, uploads under way with the SHA-256 of each
 // part, and the final object with its metadata.
 type bucket struct {

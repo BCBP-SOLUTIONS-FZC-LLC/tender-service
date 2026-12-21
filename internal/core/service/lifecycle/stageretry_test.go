@@ -283,6 +283,84 @@ func TestStageRetrySignals(t *testing.T) {
 	}
 }
 
+// engineCallMetrics records the calls the stage engine metric was counted for, as operation/result.
+type engineCallMetrics struct {
+	port.NopMetrics
+	calls []string
+}
+
+func (m *engineCallMetrics) StageEngineCall(call, result string) {
+	m.calls = append(m.calls, call+"/"+result)
+}
+
+func TestStageRetryCountsEachEngineCallByItsResult(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, f *retryFixture)
+		want  string
+	}{
+		{name: "an accepted start", want: "start/applied", setup: func(t *testing.T, f *retryFixture) {
+			f.claims()
+			f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{ID: uuid.New()}, nil)
+			f.store.EXPECT().RecordStartAccepted(gomock.Any(), f.stage.TenantID, f.stage.ID, gomock.Any(), gomock.Any()).Return(nil)
+		}},
+		{name: "a start that fails and is retried", want: "start/retry", setup: func(t *testing.T, f *retryFixture) {
+			f.claims()
+			f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+			f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(1, nil)
+		}},
+		{name: "a start the engine refuses", want: "start/refused", setup: func(t *testing.T, f *retryFixture) {
+			f.claims()
+			f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineRefused, "ASSIGNEE_INELIGIBLE"))
+			f.store.EXPECT().CancelStage(gomock.Any(), f.stage.TenantID, f.stage.ID, "in_progress").Return(nil)
+			f.entries(t, lifecycle.EntryStageCancelled, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
+			f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).Return(nil)
+			f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+			f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+		}},
+		{name: "an applied pause", want: "pause/applied", setup: func(t *testing.T, f *retryFixture) {
+			f.stage.Wanted = lifecycle.PosturePaused
+			inst := f.withInstance(lifecycle.InstanceRunning)
+			f.claims()
+			f.engine.EXPECT().Pause(gomock.Any(), gomock.Any(), inst).Return(nil)
+			f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PosturePaused).Return(nil)
+		}},
+		{name: "an applied resume", want: "resume/applied", setup: func(t *testing.T, f *retryFixture) {
+			f.stage.Wanted = lifecycle.PostureRunning
+			inst := f.withInstance(lifecycle.InstancePaused)
+			f.claims()
+			f.engine.EXPECT().Resume(gomock.Any(), gomock.Any(), inst).Return(nil)
+			f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureRunning).Return(nil)
+		}},
+		{name: "an applied cancel", want: "cancel/applied", setup: func(t *testing.T, f *retryFixture) {
+			f.stage.Wanted = lifecycle.PostureCancelled
+			inst := f.withInstance(lifecycle.InstanceRunning)
+			f.claims()
+			f.engine.EXPECT().Cancel(gomock.Any(), gomock.Any(), inst).Return(nil)
+			f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+		}},
+		{name: "a pause that fails and is retried", want: "pause/retry", setup: func(t *testing.T, f *retryFixture) {
+			f.stage.Wanted = lifecycle.PosturePaused
+			inst := f.withInstance(lifecycle.InstanceRunning)
+			f.claims()
+			f.engine.EXPECT().Pause(gomock.Any(), gomock.Any(), inst).Return(engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+			f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(1, nil)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRetryFixture(t)
+			m := &engineCallMetrics{}
+			f.job.WithMetrics(m)
+			tt.setup(t, f)
+
+			f.run(t)
+
+			assert.Equal(t, []string{tt.want}, m.calls)
+		})
+	}
+}
+
 func TestStageRetryEndedInstance(t *testing.T) {
 	f := newRetryFixture(t)
 	f.stage.Wanted = lifecycle.PosturePaused

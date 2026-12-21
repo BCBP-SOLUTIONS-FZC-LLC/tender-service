@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -15,11 +16,28 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
+
+// metricCalls records the service counters of the documents module, as name/label in call order.
+type metricCalls struct {
+	port.NopMetrics
+	calls []string
+}
+
+func (m *metricCalls) DocumentRecorded(d time.Duration) {
+	m.calls = append(m.calls, "recorded/"+d.String())
+}
+func (m *metricCalls) ArchiveExpansion(result string) { m.calls = append(m.calls, "archive/"+result) }
+func (m *metricCalls) IngestionRetry(outcome string)  { m.calls = append(m.calls, "retry/"+outcome) }
+func (m *metricCalls) ExtractionCall(result string)   { m.calls = append(m.calls, "extraction/"+result) }
+func (m *metricCalls) StagingHashMismatch()           { m.calls = append(m.calls, "mismatch") }
 
 func TestSourceGetReadsTheVersionRow(t *testing.T) {
 	ctrl := gomock.NewController(t)
@@ -177,6 +195,74 @@ func TestSourceOpen(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, errcode.DocumentVersionNotFound, e.Code)
 	})
+}
+
+func TestPrepareOffersAppliesEveryItemThatNamesAPackageAndAVendor(t *testing.T) {
+	ctx := context.Background()
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	tender, pkg, vendor := uuid.New(), uuid.New(), uuid.New()
+	received := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	items := []documents.Recording{
+		{UploadID: uuid.New()},
+		{UploadID: uuid.New(), Archive: true, PackageID: &pkg, VendorID: &vendor},
+		{UploadID: uuid.New(), PackageID: &pkg},
+		{UploadID: uuid.New(), VendorID: &vendor},
+	}
+
+	t.Run("an archive that names both counts as the vendor's offer", func(t *testing.T) {
+		var appliedAt time.Time
+		offers := documentsmocks.NewMockOfferArrivals(gomock.NewController(t))
+		offers.EXPECT().PrepareOffer(gomock.Any(), id, tender, pkg, vendor).Return(
+			func(_ context.Context, at time.Time) error { appliedAt = at; return nil }, nil).Times(1)
+
+		got, err := (&Documents{}).WithOffers(offers).prepareOffers(ctx, id, tender, items)
+
+		require.NoError(t, err)
+		require.Len(t, got, 1, "an item with no vendor or no Package is not an offer")
+		require.Contains(t, got, 1)
+		require.NoError(t, got[1](ctx, received))
+		assert.Equal(t, received, appliedAt, "the step receives the time the version was recorded")
+	})
+	t.Run("a refusal of the Package or vendor check reaches the caller", func(t *testing.T) {
+		for _, code := range []errcode.Code{errcode.PackageNotFound, errcode.VendorNotFound} {
+			offers := documentsmocks.NewMockOfferArrivals(gomock.NewController(t))
+			offers.EXPECT().PrepareOffer(gomock.Any(), id, tender, pkg, vendor).Return(nil, errcode.New(code, ""))
+
+			_, err := (&Documents{}).WithOffers(offers).prepareOffers(ctx, id, tender, items)
+
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, code, e.Code)
+		}
+	})
+	t.Run("a build with no offer service counts no offer", func(t *testing.T) {
+		got, err := (&Documents{}).prepareOffers(ctx, id, tender, items)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
+func TestRecordReplayOfAnOfferReturnsTheStoredVersionsAndMovesNothing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tenant, tender, pkg, vendor, upload := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store := documentsmocks.NewMockStore(ctrl)
+	offers := documentsmocks.NewMockOfferArrivals(ctrl) // no expected call: a replay must not reach the invitation or the Package
+	d := (&Documents{store: store, writes: write.NewRunner(tx, keys)}).WithOffers(offers)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "f",
+		Result: &idempotency.Result{Status: 201, Type: resultVersion, ID: upload}}, nil)
+	stored := documents.Version{ID: upload, TenantID: tenant, PackageID: &pkg, VendorID: &vendor}
+	store.EXPECT().Get(gomock.Any(), tenant, upload).Return(stored, nil)
+
+	got, replayed, err := d.Record(context.Background(), identity.Identity{TenantID: tenant}, &write.Key{Value: "k", Fingerprint: "f"}, tender,
+		[]documents.Recording{{UploadID: upload, PackageID: &pkg, VendorID: &vendor}})
+
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, []documents.Version{stored}, got)
 }
 
 func TestCheckPartners(t *testing.T) {

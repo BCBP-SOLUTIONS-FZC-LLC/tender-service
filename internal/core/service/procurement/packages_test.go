@@ -70,6 +70,8 @@ type pkRig struct {
 	closeErr   error
 	planErr    error
 	loadErr    error
+	getErr     error
+	vendorErr  error
 	inserted   []portlc.ServicePlan
 }
 
@@ -285,7 +287,12 @@ func (i *pkInv) CheckSelectable(context.Context, uuid.UUID, uuid.UUID, uuid.UUID
 func (i *pkInv) Select(context.Context, uuid.UUID, uuid.UUID, int, uuid.UUID, time.Time) error {
 	return i.r.step()
 }
-func (i *pkInv) CheckVendor(context.Context, uuid.UUID, uuid.UUID) error { return i.r.step() }
+func (i *pkInv) CheckVendor(context.Context, uuid.UUID, uuid.UUID) error {
+	if i.r.vendorErr != nil {
+		return i.r.vendorErr
+	}
+	return i.r.step()
+}
 func (i *pkInv) OfferArrived(context.Context, evidence.Actor, string, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) (bool, error) {
 	return i.r.offerMoved, i.r.step()
 }
@@ -305,6 +312,9 @@ func (s *pkStore) read() (procurement.Package, error) {
 	return s.r.pkg, nil
 }
 func (s *pkStore) Get(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (procurement.Package, error) {
+	if s.r.getErr != nil {
+		return procurement.Package{}, s.r.getErr
+	}
 	return s.read()
 }
 func (s *pkStore) GetForUpdate(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (procurement.Package, error) {

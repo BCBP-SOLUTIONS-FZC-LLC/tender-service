@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,6 +14,32 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 )
+
+func TestCacheDeleteTenantSweepsEveryScanPageAndLeavesOtherKeys(t *testing.T) {
+	rdb := valkey.Dial(valkeyAddr, "")
+	c := valkey.New(rdb, 10*time.Second)
+	ctx := context.Background()
+	tenant, other := uuid.New(), uuid.New()
+	const seeded = 1200
+	for i := range seeded {
+		c.Set(ctx, fmt.Sprintf("tnd:sweep:%s:%d", tenant, i), []byte("v"), time.Minute)
+	}
+	otherKey := "tnd:sweep:" + other.String()
+	outsideKey := "other:sweep:" + tenant.String()
+	c.Set(ctx, otherKey, []byte("v"), time.Minute)
+	c.Set(ctx, outsideKey, []byte("v"), time.Minute)
+	before, err := rdb.Keys(ctx, "*"+tenant.String()+"*").Result()
+	require.NoError(t, err)
+	require.Len(t, before, seeded+1, "the tenant's keys span more than one scan page of 500, and one key is outside the namespace")
+
+	require.NoError(t, c.DeleteTenant(ctx, tenant))
+
+	after, err := rdb.Keys(ctx, "*"+tenant.String()+"*").Result()
+	require.NoError(t, err)
+	assert.Equal(t, []string{outsideKey}, after, "only the key outside the tnd: namespace still carries the tenant id")
+	_, ok := c.Get(ctx, otherKey)
+	assert.True(t, ok, "another tenant's key stays")
+}
 
 func TestCacheDeleteTenantRemovesEveryKeyThatCarriesTheTenant(t *testing.T) {
 	c := valkey.New(valkey.Dial(valkeyAddr, ""), 10*time.Second)
