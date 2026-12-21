@@ -467,7 +467,12 @@ func TestDepartureBuildsTheExportAndOffersIt(t *testing.T) {
 	r.crypto.EXPECT().Encrypt(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.tenant, []byte("owner@example.com")).Return("cipher", nil)
 	r.store.EXPECT().SetContact(gomock.Any(), r.tenant, "cipher").Return(true, nil)
 	var exportID uuid.UUID
-	r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _, id uuid.UUID) (bool, error) { exportID = id; return true, nil })
+	prefix := lifecycle.ExportPrefix(r.tenant)
+	gomock.InOrder(
+		r.objects.EXPECT().DeleteDocumentPrefix(gomock.Any(), prefix).Return(nil),
+		r.replica.EXPECT().DeleteDocumentPrefix(gomock.Any(), prefix).Return(nil),
+		r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _, id uuid.UUID) (bool, error) { exportID = id; return true, nil }),
+	)
 	r.store.EXPECT().MarkExportReady(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), r.builder.parts, "manifest-sha").DoAndReturn(
 		func(_ context.Context, _, id uuid.UUID, _ time.Time, _ []lifecycle.ExportPart, _ string) (bool, error) {
 			assert.Equal(t, exportID, id)
@@ -638,14 +643,26 @@ func TestDepartureExportAnswersEachFailureBeforeTheBuild(t *testing.T) {
 		r := newDJRig(t)
 		d := windowOpen(r.tenant)
 		d.Protected = "cipher"
+		r.objects.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.ExportPrefix(r.tenant)).Return(nil)
+		r.replica.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.ExportPrefix(r.tenant)).Return(nil)
 		r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).Return(false, down)
 		require.ErrorIs(t, r.job.export(context.Background(), d), down)
 		assert.Zero(t, r.builder.calls)
+	})
+	t.Run("the objects of an earlier window cannot be deleted", func(t *testing.T) {
+		r := newDJRig(t)
+		d := windowOpen(r.tenant)
+		d.Protected = "cipher"
+		r.objects.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.ExportPrefix(r.tenant)).Return(down)
+		require.ErrorIs(t, r.job.export(context.Background(), d), down)
+		assert.Zero(t, r.builder.calls, "no export is started over objects of an earlier one (LLD §19.6)")
 	})
 	t.Run("another run started it", func(t *testing.T) {
 		r := newDJRig(t)
 		d := windowOpen(r.tenant)
 		d.Protected = "cipher"
+		r.objects.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.ExportPrefix(r.tenant)).Return(nil)
+		r.replica.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.ExportPrefix(r.tenant)).Return(nil)
 		r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).Return(false, nil)
 		require.NoError(t, r.job.export(context.Background(), d))
 		assert.Zero(t, r.builder.calls, "the run that started the export builds it")

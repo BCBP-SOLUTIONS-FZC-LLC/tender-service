@@ -688,7 +688,13 @@ func (q *Queries) MarkDepartureExportReady(ctx context.Context, arg MarkDepartur
 
 const moveTenantDeparture = `-- name: MoveTenantDeparture :execrows
 UPDATE tenant_departure
-SET state = $1,
+SET export_id = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_id END,
+    export_ready_at = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_ready_at END,
+    export_token_sha256 = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_token_sha256 END,
+    export_link_protected = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_link_protected END,
+    export_parts = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_parts END,
+    export_manifest_sha256 = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_manifest_sha256 END,
+    state = $1,
     last_state_changed_at = COALESCE($2, last_state_changed_at),
     window_opened_at = COALESCE($3, window_opened_at),
     destruction_started_at = COALESCE($4, destruction_started_at),
@@ -706,7 +712,8 @@ type MoveTenantDepartureParams struct {
 	FromState            TenantDepartureState `db:"from_state"`
 }
 
-// The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice.
+// The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice. A closed window that
+// reopens forgets the export it had, whether or not the job has cleared it yet (§19.6).
 func (q *Queries) MoveTenantDeparture(ctx context.Context, arg MoveTenantDepartureParams) (int64, error) {
 	result, err := q.db.Exec(ctx, moveTenantDeparture,
 		arg.ToState,

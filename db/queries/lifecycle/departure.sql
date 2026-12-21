@@ -15,9 +15,16 @@ VALUES (sqlc.arg(tenant_id), sqlc.arg(state), sqlc.narg(changed_at), sqlc.narg(w
 ON CONFLICT (departing_tenant_id) DO NOTHING;
 
 -- name: MoveTenantDeparture :execrows
--- The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice.
+-- The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice. A closed window that
+-- reopens forgets the export it had, whether or not the job has cleared it yet (§19.6).
 UPDATE tenant_departure
-SET state = sqlc.arg(to_state),
+SET export_id = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_id END,
+    export_ready_at = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_ready_at END,
+    export_token_sha256 = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_token_sha256 END,
+    export_link_protected = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_link_protected END,
+    export_parts = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_parts END,
+    export_manifest_sha256 = CASE WHEN state = 'closed' AND sqlc.arg(to_state)::tenant_departure_state = 'window_open' THEN NULL ELSE export_manifest_sha256 END,
+    state = sqlc.arg(to_state),
     last_state_changed_at = COALESCE(sqlc.narg(changed_at), last_state_changed_at),
     window_opened_at = COALESCE(sqlc.narg(window_opened_at), window_opened_at),
     destruction_started_at = COALESCE(sqlc.narg(destruction_started_at), destruction_started_at),

@@ -145,6 +145,11 @@ func (j *Departure) export(ctx context.Context, d lifecycle.Departure) error {
 	if d.ExportID != nil {
 		exportID = *d.ExportID
 	} else {
+		// A window reopened from a closed one starts with no export, and the objects of the earlier one may be left under the
+		// prefix: the new build names its parts by number, so a shorter export would leave the old tail beside it (§19.6).
+		if err := j.deleteExportObjects(ctx, d.TenantID); err != nil {
+			return err
+		}
 		exportID = j.newID()
 		started, err := j.d.Store.StartExport(ctx, d.TenantID, exportID)
 		if err != nil || !started {
@@ -187,14 +192,21 @@ func (j *Departure) cleanup(ctx context.Context, d lifecycle.Departure) error {
 	if d.ExportID == nil {
 		return nil
 	}
-	prefix := lifecycle.ExportPrefix(d.TenantID)
+	if err := j.deleteExportObjects(ctx, d.TenantID); err != nil {
+		return err
+	}
+	_, err := j.d.Store.ClearExport(ctx, d.TenantID)
+	return err
+}
+
+func (j *Departure) deleteExportObjects(ctx context.Context, tenantID uuid.UUID) error {
+	prefix := lifecycle.ExportPrefix(tenantID)
 	for _, objects := range j.buckets() {
 		if err := objects.DeleteDocumentPrefix(ctx, prefix); err != nil {
 			return fmt.Errorf("delete export objects: %w", err)
 		}
 	}
-	_, err := j.d.Store.ClearExport(ctx, d.TenantID)
-	return err
+	return nil
 }
 
 func (j *Departure) buckets() []port.TenantObjects {
