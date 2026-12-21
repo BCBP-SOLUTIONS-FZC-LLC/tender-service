@@ -31,6 +31,7 @@ type SettingsDeps struct {
 	Outbox port.Outbox
 	// Roles is the Catalog roles read a limit's tenant role is checked against (§7.6.14 step 8).
 	Roles port.TenantRoles
+	Log   port.Logger
 }
 
 // Settings reads and changes the tenant's settings row, its approval limits and its contract positions (§7.6.14).
@@ -161,7 +162,13 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 	if err != nil || !showReason {
 		return out, err
 	}
-	return s.withReason(ctx, id, out)
+	shown, err := s.withReason(ctx, id, out)
+	if err == nil {
+		return shown, nil
+	}
+	// The write is committed, so the answer leaves the reason out instead of failing it.
+	s.d.Log.Warn("waiver reason left out of a settings answer", map[string]any{"tenant_id": id.TenantID, "error": err.Error()})
+	return out, nil
 }
 
 // sealedWaiver is a waiver id with the reason sealed for it.

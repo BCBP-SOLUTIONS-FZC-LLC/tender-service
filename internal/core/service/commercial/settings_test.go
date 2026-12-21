@@ -645,6 +645,7 @@ func TestSettingsGetHidesTheApprovalLimitsFromAContractsMember(t *testing.T) {
 type waiverRig struct {
 	*settingsRig
 	crypto   *mocks.MockEncrypter
+	logger   *mocks.MockLogger
 	waiverID uuid.UUID
 	at       time.Time
 	// commits counts the transactions that ended without an error, which a real one commits.
@@ -689,7 +690,8 @@ func newWaiverRig(t *testing.T) *waiverRig {
 			}
 			return err
 		}).AnyTimes()
-	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log, Crypto: w.crypto, Outbox: r.outbox})
+	w.logger = mocks.NewMockLogger(ctrl)
+	r.svc = NewSettings(SettingsDeps{Tx: tx, Store: r.store, Tenders: r.tenders, Profiles: r.profiles, Evidence: r.log, Crypto: w.crypto, Outbox: r.outbox, Log: w.logger})
 	r.svc.now, r.svc.newID = func() time.Time { return w.at }, func() uuid.UUID { return w.waiverID }
 	return w
 }
@@ -1053,7 +1055,7 @@ func TestSettingsUpdateSwitchOffAnswersTheReasonItStoredWithoutDecrypting(t *tes
 	assert.Equal(t, 1, r.commits)
 }
 
-func TestSettingsUpdateOfAnotherSettingFailsWhenTheOpenWaiverReasonCannotBeDecryptedAfterTheCommit(t *testing.T) {
+func TestSettingsUpdateOfAnotherSettingAnswersWithoutTheReasonWhenItCannotBeDecryptedAfterTheCommit(t *testing.T) {
 	down := errors.New("key service down")
 	r := newWaiverRig(t)
 	open := uuid.New()
@@ -1067,9 +1069,15 @@ func TestSettingsUpdateOfAnotherSettingFailsWhenTheOpenWaiverReasonCannotBeDecry
 	r.log.EXPECT().Append(gomock.Any(), settingChangedFor(r.admin.TenantID)).Return(evidence.Entry{}, nil).AnyTimes()
 	waiverDecryptDown(r, open, down)
 
-	_, err := r.svc.Update(context.Background(), r.admin, 3, commercial.SettingsPatch{HandoverHoldDays: new(7)})
+	var warned map[string]any
+	r.logger.EXPECT().Warn(gomock.Any(), gomock.Any()).DoAndReturn(func(_ string, fields map[string]any) { warned = fields })
 
-	assert.ErrorIs(t, err, down)
+	got, err := r.svc.Update(context.Background(), r.admin, 3, commercial.SettingsPatch{HandoverHoldDays: new(7)})
+
+	require.NoError(t, err, "the write is stored, so the answer is not an error")
+	assert.Equal(t, 7, got.HandoverHoldDays)
+	assert.Nil(t, got.TwoPersonRuleOffReason, "the reason is left out")
+	assert.Equal(t, map[string]any{"tenant_id": r.admin.TenantID, "error": down.Error()}, warned, "the warning names the tenant and the error, never the reason")
 	assert.Equal(t, 1, r.commits, "the reason is read after the commit, so the stored write stands")
 }
 

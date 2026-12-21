@@ -210,7 +210,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	settings := svccomm.NewSettings(svccomm.SettingsDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
-		Crypto: crypto, Outbox: postgres.NewOutbox(), Roles: roles,
+		Crypto: crypto, Outbox: postgres.NewOutbox(), Roles: roles, Log: logger,
 	})
 	serviceStages := svclc.NewServiceStages(lifecycle.Assignment,
 		token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
