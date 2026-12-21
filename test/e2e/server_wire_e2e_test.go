@@ -72,6 +72,96 @@ func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
 	assert.Empty(t, tn.fake.unhandledCalls())
 }
 
+// reviewerWithComment drafts a Section, has the reviewer comment on it and store a drafting preference, and answers the
+// reviewer, the comment id and the flow. The evidence log then knows the reviewer, who authored one protected text.
+func (tn *e2eTenant) reviewerWithComment(body string) (e2eUser, string, e2eFlow) {
+	t := tn.t
+	t.Helper()
+	f := tn.prepared("Privacy subject Tender")
+	version := tn.drafted(f, "Scope: two stations.")
+	rev := f.team.reviewer
+	comment := tn.keyed(rev, http.MethodPost, f.path("sections", f.section, "comments"), map[string]any{
+		"content_version_id": version, "body": body,
+	}).ok(t, http.StatusCreated).JSON(t)
+	tn.call(rev, http.MethodPut, "/api/v1/drafting-preferences/offer_db", map[string]any{"automation": true}).ok(t, http.StatusOK)
+	return rev, comment["id"].(string), f
+}
+
+// TestErasureJobTombstonesTheSubjectsTextsThroughTheBuiltReconciler files the erasure of a reviewer and runs the
+// reconciler's erasure job: the reviewer's comment is replaced, the drafting preference is deleted, the request
+// completes with its row counts and ErasureApplied lands on the tenant chain (LLD §3.9, §19.4).
+func TestErasureJobTombstonesTheSubjectsTextsThroughTheBuiltReconciler(t *testing.T) {
+	tn := e2eNewTenant(t, e2eProfile)
+	rev, _, f := tn.reviewerWithComment("Name the membrane supplier.")
+
+	filed := tn.keyed(tn.admin, http.MethodPost, "/api/v1/privacy/erasure-requests", map[string]any{
+		"subject_kind": "user", "user_id": rev.id, "basis": "data_subject_request", "reference": "TICKET-ERASE-1",
+	}).ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, "pending", filed["state"])
+	id := filed["id"].(string)
+
+	out := e2eRunJob(t, "erasure", nil)
+	assert.Contains(t, out, "erasure finished")
+
+	done := tn.call(tn.admin, http.MethodGet, "/api/v1/privacy/erasure-requests/"+id, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "completed", done["state"])
+	counts, _ := done["row_counts"].(map[string]any)
+	assert.EqualValues(t, 1, counts["comment"], "the reviewer's one comment is replaced")
+	assert.EqualValues(t, 1, counts["drafting_preference"], "the reviewer's preference is deleted")
+	comments := tn.call(tn.admin, http.MethodGet, f.path("sections", f.section, "comments"), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, comments, 1)
+	assert.NotContains(t, comments[0]["body"], "membrane", "the comment text is replaced by its tombstone")
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND chain_key = $1 AND entry_type = 'ErasureApplied'`,
+		tn.id), "ErasureApplied is on the tenant chain")
+	assert.Empty(t, tn.fake.unhandledCalls())
+}
+
+// TestSubjectAccessJobBuildsAndExpiresTheExportThroughTheBuiltReconciler files the subject access request of a reviewer
+// and runs the reconciler's subject access job with its own export period: the encrypted export lands in the bucket and
+// the filing admin downloads it, and once the export is past its expiry a second run deletes the object and expires the
+// request (LLD §3.9, §19.5 steps 8 and 9).
+func TestSubjectAccessJobBuildsAndExpiresTheExportThroughTheBuiltReconciler(t *testing.T) {
+	tn := e2eNewTenant(t, e2eProfile)
+	rev, _, _ := tn.reviewerWithComment("Name the membrane supplier.")
+
+	filed := tn.keyed(tn.admin, http.MethodPost, "/api/v1/privacy/subject-access-requests", map[string]any{
+		"user_id": rev.id, "reference": "TICKET-ACCESS-1",
+	}).ok(t, http.StatusAccepted).JSON(t)
+	id := filed["id"].(string)
+
+	out := e2eRunJob(t, "subject_access", map[string]string{"SUBJECT_ACCESS_EXPORT_DAYS": "7"})
+	assert.Contains(t, out, "subject access finished")
+
+	done := tn.call(tn.admin, http.MethodGet, "/api/v1/privacy/subject-access-requests/"+id, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "completed", done["state"])
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM privacy_request WHERE tenant_id = $1 AND id = $2 AND export_expires_at - completed_at = interval '7 days'`,
+		tn.id, id), "the export period is SUBJECT_ACCESS_EXPORT_DAYS")
+	export := tn.call(tn.admin, http.MethodGet, "/api/v1/privacy/subject-access-requests/"+id+"/export", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, id, export["request_id"])
+	assert.Equal(t, rev.id.String(), export["subject_id"])
+	texts, _ := export["texts"].([]any)
+	require.Len(t, texts, 1, "the reviewer's comment is in the export")
+	assert.Equal(t, "comment", texts[0].(map[string]any)["kind"])
+	assert.Equal(t, map[string]any{"body": "Name the membrane supplier."}, texts[0].(map[string]any)["text"])
+	assert.Len(t, export["drafting_preferences"], 1)
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND chain_key = $1 AND entry_type = 'SubjectAccessCompleted'`,
+		tn.id))
+
+	var key string
+	e2eSuite.db.scan(t, `SELECT export_object_key FROM privacy_request WHERE tenant_id = $1 AND id = $2`, []any{tn.id, id}, &key)
+	_, err := e2eSuite.infra.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e2eDocuments), Key: aws.String(key)})
+	require.NoError(t, err, "the export object is in the bucket")
+
+	e2eSuite.db.exec(t, `UPDATE privacy_request SET export_expires_at = now() - interval '1 minute' WHERE tenant_id = $1 AND id = $2`, tn.id, id)
+	e2eRunJob(t, "subject_access", nil)
+	assert.Equal(t, "expired", e2eSuite.db.text(t, `SELECT state::text FROM privacy_request WHERE tenant_id = $1 AND id = $2`, tn.id, id))
+	_, err = e2eSuite.infra.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e2eDocuments), Key: aws.String(key)})
+	var refused *awshttp.ResponseError
+	require.ErrorAs(t, err, &refused, "the expiry removes the export object")
+	assert.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, refused.HTTPStatusCode())
+	assert.Empty(t, tn.fake.unhandledCalls())
+}
+
 // assembledPackage sets the Tender's packaging rules, requests the main offer's submission package and runs the
 // reconciler's packaging job until the package is assembled. The rules ask for PDF, which the sealed artifact already
 // is, so no file goes to the converter (LLD §7.4.24 to §7.4.26).
