@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Changed
+
+- LLD 0.37: the submission package download reads the archive under the package's object key (LLD §7.4.27 step 4). The end-to-end suite now runs the reconciler's erasure and subject access jobs over the built binary.
+
 ### Added
 
 - **A new company meets the business's default approval limits.** A tenant with no limits of its own needs a Director above 5,000,000 or a risk score of 40, and a Managing Director as well above 20,000,000 or a risk score of 60, for a bid; contract acceptance follows the value limits. The amounts are in the base currency, and a decision is refused with `422 CURRENCY_RATE_UNAVAILABLE` while the company has none (LLD §7.6.14).
