@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -101,6 +103,131 @@ func sqsDeliverOnce(t *testing.T, body string) *httptest.Server {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 	return srv
+}
+
+// sqsPoison is a queue whose one message has been received too often, with its dead-letter queue. It records the
+// visibility timeout of the first receive, the forward to the dead-letter queue and the delete of the original.
+type sqsPoison struct {
+	srv       *httptest.Server
+	visible   chan int32
+	forwarded chan dlqForward
+	deleted   chan string
+}
+
+type dlqForward struct {
+	QueueURL   string
+	Body       string
+	Attributes map[string]string
+}
+
+func newSQSPoison(t *testing.T, dlqName string) *sqsPoison {
+	t.Helper()
+	p := &sqsPoison{visible: make(chan int32, 1), forwarded: make(chan dlqForward, 1), deleted: make(chan string, 1)}
+	release := make(chan struct{})
+	var once sync.Once
+	body := `{"id":"0190f1f0-0000-7000-8000-000000000001","type":"InstanceCompleted","source":"execution-service","time":"2026-01-01T00:00:00Z","data":{"instance_id":"i-1"}}`
+	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		switch r.Header.Get("X-Amz-Target") {
+		case "AmazonSQS.ReceiveMessage":
+			var in struct{ VisibilityTimeout int32 }
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			first := false
+			once.Do(func() { first = true })
+			if !first {
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+				return
+			}
+			p.visible <- in.VisibilityTimeout
+			_ = json.NewEncoder(w).Encode(map[string]any{"Messages": []map[string]any{{
+				"MessageId": "m1", "ReceiptHandle": "r1", "Body": body, "Attributes": map[string]string{"ApproximateReceiveCount": "4"},
+			}}})
+		case "AmazonSQS.GetQueueAttributes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Attributes": map[string]string{
+				"RedrivePolicy": `{"deadLetterTargetArn":"arn:aws:sqs:ap-south-1:123456789012:` + dlqName + `","maxReceiveCount":5}`,
+			}})
+		case "AmazonSQS.GetQueueUrl":
+			_ = json.NewEncoder(w).Encode(map[string]string{"QueueUrl": p.srv.URL + "/123456789012/" + dlqName})
+		case "AmazonSQS.SendMessage":
+			var in struct {
+				QueueUrl          string
+				MessageBody       string
+				MessageAttributes map[string]struct{ StringValue string }
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			attrs := map[string]string{}
+			for k, v := range in.MessageAttributes {
+				attrs[k] = v.StringValue
+			}
+			p.forwarded <- dlqForward{QueueURL: in.QueueUrl, Body: in.MessageBody, Attributes: attrs}
+			sum := md5.Sum([]byte(in.MessageBody))
+			_ = json.NewEncoder(w).Encode(map[string]string{"MessageId": "d1", "MD5OfMessageBody": hex.EncodeToString(sum[:])})
+		case "AmazonSQS.DeleteMessage":
+			var in struct{ QueueUrl, ReceiptHandle string }
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			p.deleted <- in.QueueUrl + " " + in.ReceiptHandle
+			_, _ = w.Write([]byte("{}"))
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+	}))
+	t.Cleanup(p.srv.Close)
+	t.Cleanup(func() { close(release) })
+	return p
+}
+
+func TestConsumersApplyTheConfiguredLimitsAndForwardAMessageReceivedTooOften(t *testing.T) {
+	const dlqName = "wf-dlq"
+	p := newSQSPoison(t, dlqName)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_SQS", p.srv.URL)
+	queue := p.srv.URL + "/123456789012/wf-q"
+	cfg := &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events: config.Events{
+			Queues: map[string]string{"QUEUE_URL_WF_WORKFLOW": queue}, VisibilityTimeout: 90 * time.Second, MaxReceiveCount: 3,
+		},
+	}
+	// A nil inbox and cache: a message past the receive limit never reaches the handlers.
+	runs, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = runs[0](ctx) })
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	bound := time.After(30 * time.Second)
+
+	select {
+	case seconds := <-p.visible:
+		assert.Equal(t, int32(90), seconds, "the receive hides a message for the configured visibility timeout")
+	case <-bound:
+		t.Fatal("the consumer never received")
+	}
+	select {
+	case got := <-p.forwarded:
+		assert.Equal(t, p.srv.URL+"/123456789012/"+dlqName, got.QueueURL, "the message goes to the dead-letter queue of its queue")
+		assert.JSONEq(t, `{"id":"0190f1f0-0000-7000-8000-000000000001","type":"InstanceCompleted","source":"execution-service","time":"2026-01-01T00:00:00Z","data":{"instance_id":"i-1"}}`, got.Body)
+		assert.Equal(t, "receive count 4 exceeded consumer max receive count 3", got.Attributes["DLQReason"], "the configured receive limit applies")
+		assert.Equal(t, "tender-service/wf_workflow", got.Attributes["ConsumerName"], "the consumer is named by its key")
+	case <-bound:
+		t.Fatal("the message was never forwarded to the dead-letter queue")
+	}
+	select {
+	case got := <-p.deleted:
+		assert.Equal(t, queue+" r1", got, "the forwarded message leaves its queue")
+	case <-bound:
+		t.Fatal("the forwarded message was never deleted from its queue")
+	}
 }
 
 func TestConsumerOptionsDecodeAGlueFramedPayload(t *testing.T) {
@@ -293,6 +420,16 @@ func TestPublishCodecStopsTheWorkerWhenTheRegistryIsUnreachable(t *testing.T) {
 	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
 
 	assert.ErrorContains(t, err, "tender-events")
+}
+
+func TestPublishCodecStopsTheWorkerWhenTheAWSSettingsAreRefused(t *testing.T) {
+	stub := newGlueStub(t, nil, nil)
+	t.Setenv("AWS_MAX_ATTEMPTS", "many")
+
+	_, err := publishCodec(t.Context(), publishConfig("tender-events"))
+
+	assert.ErrorContains(t, err, "aws config")
+	assert.Empty(t, stub.asked, "no registry lookup is made without settings")
 }
 
 func TestPublishCodecRefusesAnEmptyRegistryName(t *testing.T) {

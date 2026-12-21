@@ -837,6 +837,16 @@ func TestSettingsUpdateRefusesAWaiverReasonThatBreaksTheRules(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateRefusesAnOutOfRangeValueBeforeComparingTheVersion(t *testing.T) {
+	r := newWaiverRig(t)
+	// No store expectation: the range check runs before the transaction opens, so the stale version 1 sent against any
+	// stored version is never compared (§7.6.14 step 3).
+	_, err := r.svc.Update(context.Background(), r.admin, 1, commercial.SettingsPatch{WonReviewDays: new(0)})
+
+	assert.Equal(t, []string{commercial.SettingWonReviewDays}, waiverFieldNames(t, err))
+	assert.Zero(t, r.commits)
+}
+
 func TestSettingsUpdateNamesTheReasonBesideAnotherFailingSetting(t *testing.T) {
 	r := newWaiverRig(t)
 	r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)

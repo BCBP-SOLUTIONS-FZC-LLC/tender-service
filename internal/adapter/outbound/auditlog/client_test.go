@@ -117,6 +117,26 @@ func TestTenantEntriesFollowsTheCursorAndAnswersOldestFirst(t *testing.T) {
 	assert.JSONEq(t, `{"request_id":"r"}`, string(got[1].Metadata), "the payload is kept as it came")
 }
 
+func TestTenantEntriesTreatsAnEmptyCursorAsTheEnd(t *testing.T) {
+	f := &fake{pages: []func(http.ResponseWriter){
+		page(ptr(""), event("e1", "2026-12-03T09:00:00Z", "tender.restricted", `{}`)),
+	}}
+	got, err := f.client(t).TenantEntries(context.Background(), uuid.New(), time.Now(), nil)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Len(t, f.seen, 1, "an empty next_cursor asks for no further page")
+}
+
+func TestTenantEntriesFollowsTheCursorOfAnEmptyPage(t *testing.T) {
+	f := &fake{pages: []func(http.ResponseWriter){page(ptr("c1")), page(ptr("c2")), page(nil)}}
+	got, err := f.client(t).TenantEntries(context.Background(), uuid.New(), time.Now(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, got, "pages with no entries give an empty list and no error")
+	require.Len(t, f.seen, 3)
+	assert.Equal(t, []string{"c1"}, f.seen[1].query["cursor"])
+	assert.Equal(t, []string{"c2"}, f.seen[2].query["cursor"])
+}
+
 func TestTenantEntriesFailsOnACursorThatRepeats(t *testing.T) {
 	f := &fake{pages: []func(http.ResponseWriter){
 		page(ptr("c1"), event("e2", "2026-12-03T09:00:00Z", "tender.restricted", `{}`)),
