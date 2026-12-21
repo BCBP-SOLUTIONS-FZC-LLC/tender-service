@@ -126,13 +126,24 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 	} else if bad := p.Check(); len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.SettingOutOfRange, "").WithFields(bad...)
 	}
-	return s.change(ctx, id, version, refuse, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
+	// The key service is a peer, so the reason is sealed before the transaction opens and opened after it commits
+	// (LLD §17.1 rule 4). A sealed value the locked row does not need is dropped.
+	var sealed *sealedWaiver
+	if p.SetsRuleOff() && len(p.Check()) == 0 && len(p.CheckReason(commercial.Settings{TwoPersonRule: true})) == 0 {
+		w, err := s.sealWaiver(ctx, id, *p.TwoPersonRuleOffReason)
+		if err != nil {
+			return commercial.Settings{}, err
+		}
+		sealed = &w
+	}
+	showReason := false
+	out, err := s.change(ctx, id, version, refuse, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
 		changed := p.Changed(cur)
 		if len(changed) == 0 {
-			shown, err := s.withReason(ctx, id, cur)
-			return shown, nil, err
+			showReason = true
+			return cur, nil, nil
 		}
-		step, err := s.waiverStep(ctx, id, cur, p, changed)
+		step, err := s.waiverStep(ctx, id, cur, p, changed, sealed)
 		if err != nil {
 			return cur, nil, err
 		}
@@ -144,26 +155,39 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 			updated.TwoPersonRuleOffReason = p.TwoPersonRuleOffReason
 			return updated, changed, nil
 		}
-		updated, err = s.withReason(ctx, id, updated)
-		return updated, changed, err
+		showReason = true
+		return updated, changed, nil
 	})
+	if err != nil || !showReason {
+		return out, err
+	}
+	return s.withReason(ctx, id, out)
+}
+
+// sealedWaiver is a waiver id with the reason sealed for it.
+type sealedWaiver struct {
+	id        uuid.UUID
+	protected string
+}
+
+func (s *Settings) sealWaiver(ctx context.Context, id identity.Identity, reason string) (sealedWaiver, error) {
+	w := sealedWaiver{id: s.newID()}
+	plain, err := commercial.SealReason(reason)
+	if err != nil {
+		return w, err
+	}
+	w.protected, err = s.d.Crypto.Encrypt(ctx, id.TenantID, commercial.TableWaiver, w.id, plain)
+	return w, err
 }
 
 // waiverStep opens a waiver when the patch switches the rule off and closes the open one when it switches the rule on,
-// in the update's transaction (§7.6.14 step 5).
-func (s *Settings) waiverStep(ctx context.Context, id identity.Identity, cur commercial.Settings, p commercial.SettingsPatch, changed []string) (commercial.SettingsPatch, error) {
+// in the update's transaction (§7.6.14 step 5). sealed carries the reason sealed before the transaction.
+func (s *Settings) waiverStep(ctx context.Context, id identity.Identity, cur commercial.Settings, p commercial.SettingsPatch, changed []string, sealed *sealedWaiver) (commercial.SettingsPatch, error) {
 	if !slices.Contains(changed, commercial.SettingTwoPersonRule) {
 		return p, nil
 	}
 	if cur.TwoPersonRule {
-		w := commercial.Waiver{ID: s.newID(), TenantID: id.TenantID, SwitchedOffAt: s.now(), SwitchedOffBy: id.UserID}
-		plain, err := commercial.SealReason(*p.TwoPersonRuleOffReason)
-		if err != nil {
-			return p, err
-		}
-		if w.Protected, err = s.d.Crypto.Encrypt(ctx, id.TenantID, commercial.TableWaiver, w.ID, plain); err != nil {
-			return p, err
-		}
+		w := commercial.Waiver{ID: sealed.id, TenantID: id.TenantID, SwitchedOffAt: s.now(), SwitchedOffBy: id.UserID, Protected: sealed.protected}
 		p.WaiverID = &w.ID
 		return p, s.d.Store.OpenWaiver(ctx, w)
 	}

@@ -649,6 +649,28 @@ type waiverRig struct {
 	at       time.Time
 	// commits counts the transactions that ended without an error, which a real one commits.
 	commits int
+	// inTx is true while a transaction function runs.
+	inTx bool
+	// cryptoInTx names the crypto calls made while a transaction function ran.
+	cryptoInTx []string
+}
+
+// watchCrypto answers the crypto calls like a key service and records the ones made inside a transaction (LLD §17.1 rule 4).
+func (w *waiverRig) watchCrypto(plain string) {
+	w.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, error) {
+			if w.inTx {
+				w.cryptoInTx = append(w.cryptoInTx, "Encrypt")
+			}
+			return "vault:v1:sealed", nil
+		}).AnyTimes()
+	w.crypto.EXPECT().Decrypt(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []port.Protected) ([][]byte, error) {
+			if w.inTx {
+				w.cryptoInTx = append(w.cryptoInTx, "Decrypt")
+			}
+			return [][]byte{[]byte(plain)}, nil
+		}).AnyTimes()
 }
 
 func newWaiverRig(t *testing.T) *waiverRig {
@@ -659,7 +681,9 @@ func newWaiverRig(t *testing.T) *waiverRig {
 	w := &waiverRig{settingsRig: r, crypto: mocks.NewMockEncrypter(ctrl), waiverID: uuid.New(), at: time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)}
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error {
+			w.inTx = true
 			err := fn(ctx)
+			w.inTx = false
 			if err == nil {
 				w.commits++
 			}
@@ -796,6 +820,8 @@ func TestSettingsUpdateRefusesAWaiverReasonThatBreaksTheRules(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWaiverRig(t)
+			// A switch-off sealed before the transaction is dropped when the locked row shows the rule already off.
+			r.watchCrypto("{}")
 			if tc.readsRow {
 				r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
 				r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 9, TwoPersonRule: tc.ruleOn}, nil)
@@ -850,12 +876,14 @@ func TestSettingsUpdateStopsWhenTheWaiverCannotBeOpened(t *testing.T) {
 	down := errors.New("database down")
 	cases := []struct {
 		name string
-		wire func(r *waiverRig)
+		// opensRow is true when the transaction is reached; a reason that cannot be sealed stops before it.
+		opensRow bool
+		wire     func(r *waiverRig)
 	}{
 		{name: "the reason cannot be sealed", wire: func(r *waiverRig) {
 			r.crypto.EXPECT().Encrypt(gomock.Any(), r.admin.TenantID, "two_person_rule_waiver", r.waiverID, []byte(`{"reason":"a reason"}`)).Return("", down)
 		}},
-		{name: "the waiver cannot be inserted", wire: func(r *waiverRig) {
+		{name: "the waiver cannot be inserted", opensRow: true, wire: func(r *waiverRig) {
 			r.crypto.EXPECT().Encrypt(gomock.Any(), r.admin.TenantID, "two_person_rule_waiver", r.waiverID, []byte(`{"reason":"a reason"}`)).
 				Return("vault:v1:sealed", nil)
 			r.store.EXPECT().OpenWaiver(gomock.Any(), commercial.Waiver{ID: r.waiverID, TenantID: r.admin.TenantID, SwitchedOffAt: r.at,
@@ -865,8 +893,10 @@ func TestSettingsUpdateStopsWhenTheWaiverCannotBeOpened(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWaiverRig(t)
-			r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
-			r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, TwoPersonRule: true}, nil)
+			if tc.opensRow {
+				r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+				r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, TwoPersonRule: true}, nil)
+			}
 			tc.wire(r)
 			// No UpdateScalars expectation: the row is not switched while its waiver is missing.
 			_, err := r.svc.Update(context.Background(), r.admin, 2, waiverPatch(false, new("a reason")))
@@ -1023,7 +1053,7 @@ func TestSettingsUpdateSwitchOffAnswersTheReasonItStoredWithoutDecrypting(t *tes
 	assert.Equal(t, 1, r.commits)
 }
 
-func TestSettingsUpdateOfAnotherSettingRollsBackWhenTheOpenWaiverReasonCannotBeDecrypted(t *testing.T) {
+func TestSettingsUpdateOfAnotherSettingFailsWhenTheOpenWaiverReasonCannotBeDecryptedAfterTheCommit(t *testing.T) {
 	down := errors.New("key service down")
 	r := newWaiverRig(t)
 	open := uuid.New()
@@ -1040,5 +1070,63 @@ func TestSettingsUpdateOfAnotherSettingRollsBackWhenTheOpenWaiverReasonCannotBeD
 	_, err := r.svc.Update(context.Background(), r.admin, 3, commercial.SettingsPatch{HandoverHoldDays: new(7)})
 
 	assert.ErrorIs(t, err, down)
-	assert.Equal(t, 0, r.commits, "the reason is read before the commit, so the failure ends the transaction with an error")
+	assert.Equal(t, 1, r.commits, "the reason is read after the commit, so the stored write stands")
+}
+
+func TestSettingsUpdateCallsTheKeyServiceOutsideTheTransaction(t *testing.T) {
+	open := uuid.New()
+	withWaiver := func(r *waiverRig) {
+		r.store.EXPECT().Waiver(gomock.Any(), r.admin.TenantID, open).Return(commercial.Waiver{ID: open, Protected: "vault:v1:sealed"}, nil)
+	}
+	cases := []struct {
+		name   string
+		stored commercial.Settings
+		patch  commercial.SettingsPatch
+		wire   func(r *waiverRig)
+		reason string
+	}{
+		{name: "a switch-off seals its reason", stored: commercial.Settings{RecordVersion: 2, TwoPersonRule: true},
+			patch: waiverPatch(false, new("on leave")), reason: "on leave", wire: func(r *waiverRig) {
+				r.store.EXPECT().OpenWaiver(gomock.Any(), gomock.Any()).Return(nil)
+				r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(2), gomock.Any()).Return(commercial.Settings{RecordVersion: 3, TwoPersonRuleWaiverID: &r.waiverID}, nil)
+			}},
+		{name: "a patch that changes nothing shows the reason", stored: commercial.Settings{RecordVersion: 2, HandoverHoldDays: 7, TwoPersonRuleWaiverID: &open},
+			patch: commercial.SettingsPatch{HandoverHoldDays: new(7)}, reason: "on leave", wire: withWaiver},
+		{name: "an ordinary change shows the reason", stored: commercial.Settings{RecordVersion: 2, HandoverHoldDays: 5, TwoPersonRuleWaiverID: &open},
+			patch: commercial.SettingsPatch{HandoverHoldDays: new(7)}, reason: "on leave", wire: func(r *waiverRig) {
+				withWaiver(r)
+				r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(2), gomock.Any()).Return(
+					commercial.Settings{RecordVersion: 3, HandoverHoldDays: 7, TwoPersonRuleWaiverID: &open}, nil)
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWaiverRig(t)
+			r.watchCrypto(`{"reason":"on leave"}`)
+			r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+			r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(tc.stored, nil)
+			r.log.EXPECT().Append(gomock.Any(), settingChangedFor(r.admin.TenantID)).Return(evidence.Entry{}, nil).AnyTimes()
+			tc.wire(r)
+
+			got, err := r.svc.Update(context.Background(), r.admin, 2, tc.patch)
+
+			require.NoError(t, err)
+			require.NotNil(t, got.TwoPersonRuleOffReason)
+			assert.Equal(t, tc.reason, *got.TwoPersonRuleOffReason)
+			assert.Empty(t, r.cryptoInTx, "no key service call runs inside the transaction")
+			assert.Equal(t, 1, r.commits)
+		})
+	}
+}
+
+func TestSettingsUpdateDropsTheSealedReasonWhenTheRuleIsAlreadyOff(t *testing.T) {
+	r := newWaiverRig(t)
+	r.watchCrypto(`{}`)
+	r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+	r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2}, nil)
+
+	_, err := r.svc.Update(context.Background(), r.admin, 2, waiverPatch(false, new("on leave")))
+
+	assert.Equal(t, []string{commercial.FieldTwoPersonRuleOffReason}, waiverFieldNames(t, err))
+	assert.Empty(t, r.cryptoInTx)
 }
