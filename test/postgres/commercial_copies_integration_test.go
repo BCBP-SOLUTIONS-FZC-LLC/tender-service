@@ -120,6 +120,27 @@ func TestCopiesFirstVendorEventWritesTheCopyAndCitesItsDocuments(t *testing.T) {
 	assert.True(t, copiesCited(t, doc), "a cited version is never purged (§6.3.3 Writes)")
 }
 
+func TestCopiesClientEventKeepsAndClearsItsSectorAndRegion(t *testing.T) {
+	e := newCopiesEnv(t)
+	client := uuid.New()
+	details := func() (sector, region *string) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT sector, region FROM client_copy WHERE id = $1`, client).Scan(&sector, &region))
+		return sector, region
+	}
+
+	first := copiesClient(client, 1, "Port Authority")
+	first.Client.Sector, first.Client.Region = new("marine"), new("AE-DU")
+	e.apply(t, 1, first)
+	sector, region := details()
+	assert.Equal(t, new("marine"), sector)
+	assert.Equal(t, new("AE-DU"), region)
+
+	e.apply(t, 1, copiesClient(client, 2, "Port Authority"))
+	sector, region = details()
+	assert.Nil(t, sector, "a client that drops its sector drops it in the copy")
+	assert.Nil(t, region)
+}
+
 func TestCopiesOlderVersionWithinTheEpochChangesNothing(t *testing.T) {
 	e := newCopiesEnv(t)
 	vendor := uuid.New()

@@ -112,8 +112,9 @@ type SubjectAccessStore interface {
 	Preferences(ctx context.Context, tenantID, userID uuid.UUID) ([]Preference, error)
 	// Restricted names which of the Tenders are restricted.
 	Restricted(ctx context.Context, tenantID uuid.UUID, tenderIDs []uuid.UUID) ([]uuid.UUID, error)
-	// CompleteExport sets a pending request completed with its export key and the expiry the given days after now.
-	CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, days int) (lifecycle.PrivacyRequest, bool, error)
+	// CompleteExport sets a pending request completed with its export key, the size and SHA-256 of the export before it is
+	// encrypted, and the expiry the given days after now.
+	CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, plainSize int64, plainHash string, days int) (lifecycle.PrivacyRequest, bool, error)
 	// ExpireExport sets a completed request whose export time has passed expired; false when it is not due.
 	ExpireExport(ctx context.Context, tenantID, id uuid.UUID) (bool, error)
 }

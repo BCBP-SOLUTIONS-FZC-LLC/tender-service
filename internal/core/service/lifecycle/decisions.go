@@ -74,7 +74,7 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 			eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "withdraw":
 		bidPrep := func(st lifecycle.LiveStage) (string, bool) { return "withdrawn", st.Type == "bid_preparation" }
-		decided["party_kind"], decided["withdrawn_from_state"] = "company", string(cur.State)
+		decided["party_kind"], decided["withdrawn_from_state"] = lifecycle.PartyCompany, string(cur.State)
 		return s.decisionClose(ctx, id, cur, lifecycle.StateWithdrawn, causeDecision, facts, cancelOthers(bidPrep), lifecycle.EventWithdrawn,
 			decided, m.ReasonCategory)
 	case m.Kind == "strategy_approval":
@@ -135,7 +135,11 @@ func (s *Tenders) decisionClose(ctx context.Context, id identity.Identity, cur l
 	facts map[string]any, stageMove func(lifecycle.LiveStage) (string, string, bool), eventType string, extra map[string]any,
 	reasonCategory *string,
 ) error {
-	after, _, err := s.close(ctx, id, cur, to, nil, lifecycle.OutcomeFacts{ReasonCategory: reasonCategory}, stageMove)
+	outcome := lifecycle.OutcomeFacts{ReasonCategory: reasonCategory}
+	if to == lifecycle.StateWithdrawn {
+		outcome.WithdrawnBy = new(lifecycle.PartyCompany)
+	}
+	after, _, err := s.close(ctx, id, cur, to, nil, outcome, stageMove)
 	if err != nil {
 		return err
 	}

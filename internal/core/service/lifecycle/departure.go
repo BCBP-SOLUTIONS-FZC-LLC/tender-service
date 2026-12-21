@@ -41,7 +41,7 @@ type DepartureDeps struct {
 	Replica port.TenantObjects
 	// Deleters are the peers' deletions of step 2, in the order they run.
 	Deleters []TenantDeleter
-	Keys     portlc.ErasureKeys
+	Keys     portlc.KeyDestroyer
 	Cache    port.TenantCache
 	Evidence port.EvidenceLog
 	Outbox   port.Outbox
@@ -145,6 +145,11 @@ func (j *Departure) export(ctx context.Context, d lifecycle.Departure) error {
 	if d.ExportID != nil {
 		exportID = *d.ExportID
 	} else {
+		// A window reopened from a closed one starts with no export, and the objects of the earlier one may be left under the
+		// prefix: the new build names its parts by number, so a shorter export would leave the old tail beside it (§19.6).
+		if err := j.deleteExportObjects(ctx, d.TenantID); err != nil {
+			return err
+		}
 		exportID = j.newID()
 		started, err := j.d.Store.StartExport(ctx, d.TenantID, exportID)
 		if err != nil || !started {
@@ -187,14 +192,21 @@ func (j *Departure) cleanup(ctx context.Context, d lifecycle.Departure) error {
 	if d.ExportID == nil {
 		return nil
 	}
-	prefix := lifecycle.ExportPrefix(d.TenantID)
+	if err := j.deleteExportObjects(ctx, d.TenantID); err != nil {
+		return err
+	}
+	_, err := j.d.Store.ClearExport(ctx, d.TenantID)
+	return err
+}
+
+func (j *Departure) deleteExportObjects(ctx context.Context, tenantID uuid.UUID) error {
+	prefix := lifecycle.ExportPrefix(tenantID)
 	for _, objects := range j.buckets() {
 		if err := objects.DeleteDocumentPrefix(ctx, prefix); err != nil {
 			return fmt.Errorf("delete export objects: %w", err)
 		}
 	}
-	_, err := j.d.Store.ClearExport(ctx, d.TenantID)
-	return err
+	return nil
 }
 
 func (j *Departure) buckets() []port.TenantObjects {
@@ -209,7 +221,7 @@ func (j *Departure) buckets() []port.TenantObjects {
 // leaves itself for the next run (§19.6 destruction).
 func (j *Departure) destroy(ctx context.Context, d lifecycle.Departure) error {
 	for step := d.DestructionStep + 1; step <= lifecycle.DestructionSteps; step++ {
-		wait, err := j.step(ctx, d.TenantID, step)
+		wait, err := j.step(ctx, d, step)
 		if err != nil {
 			return fmt.Errorf("destruction step %d: %w", step, err)
 		}
@@ -228,10 +240,11 @@ func (j *Departure) destroy(ctx context.Context, d lifecycle.Departure) error {
 	return nil
 }
 
-func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wait bool, err error) {
+func (j *Departure) step(ctx context.Context, d lifecycle.Departure, step int) (wait bool, err error) {
+	tenantID := d.TenantID
 	switch step {
 	case 1:
-		return false, j.register(ctx, tenantID)
+		return false, j.register(ctx, d)
 	case 2:
 		for _, del := range j.d.Deleters {
 			if err := del.DeleteTenantData(ctx, tenantID); err != nil {
@@ -242,7 +255,7 @@ func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wai
 	case 3:
 		return j.purgeEvents(ctx, tenantID)
 	case 4:
-		return false, j.destroyKey(ctx, tenantID)
+		return false, j.destroyKeys(ctx, d)
 	case 5:
 		return false, j.deleteObjects(ctx, tenantID)
 	case 6:
@@ -253,31 +266,51 @@ func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wai
 	return false, nil
 }
 
-// register inserts the destruction register row and, only when the insert made a row, enqueues the key event and names its
-// envelope on the row, in one transaction before anything is destroyed (§19.6 step 1, §20.4 rule 4). The key's unique row
-// is the check, so a re-run, or a run beside this one, publishes no second event.
-func (j *Departure) register(ctx context.Context, tenantID uuid.UUID) error {
-	name := j.d.Keys.KeyName(tenantID)
+// errNoAuthorisingEvent is a destroying departure with no TenantMembershipsPurged envelope: no register row is written
+// and no key destroyed without the event that authorises it (§19.6 step 1).
+var errNoAuthorisingEvent = errors.New("departure: the destruction has no authorising event")
+
+// errRegisterMismatch is a register that does not hold this departure's two rows: no key is destroyed on it (§19.6 step 4).
+var errRegisterMismatch = errors.New("departure: the destruction register does not match the departure")
+
+// register inserts one register row per key and, for each row the insert made, enqueues TenderTenantKeyDestructionAuthorized
+// and names its envelope on the row, in one transaction before anything is destroyed (§19.6 step 1, §20.4 rule 4). The
+// key's unique row is the check, so a re-run, or a run beside this one, publishes no second event.
+func (j *Departure) register(ctx context.Context, d lifecycle.Departure) error {
+	tenantID := d.TenantID
+	if d.PurgedEventID == nil {
+		return errNoAuthorisingEvent
+	}
+	names := j.d.Keys.KeyNames(tenantID)
 	at := j.now()
 	return j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
-		id := j.newID()
-		inserted, err := j.d.Destruction.InsertKeyDestruction(ctx, lifecycle.KeyDestruction{
-			ID: id, TenantID: tenantID, KeyName: name, Reason: lifecycle.ReasonTenantDeparture, RecordedAt: at,
-		})
-		if err != nil || !inserted {
-			return err
+		for _, purpose := range []string{lifecycle.KeyPurposeRecords, lifecycle.KeyPurposeDocuments} {
+			row := lifecycle.KeyDestruction{
+				ID: j.newID(), TenantID: tenantID, Purpose: purpose, KeyName: names[purpose], Reason: lifecycle.ReasonTenantDeparture,
+				AuthorizedBy: *d.PurgedEventID, ApprovedAt: at, RecordedAt: at,
+			}
+			inserted, err := j.d.Destruction.InsertKeyDestruction(ctx, row)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				continue
+			}
+			if err := j.d.Outbox.Enqueue(ctx, port.Event{
+				Type: lifecycle.EventTenantKeyDestructionAuthorized, TenantID: tenantID, OrderingKey: tenantID, Subject: row.KeyName,
+				Payload: lifecycle.KeyDestructionAuthorizedEvent(row), Job: departureJob,
+			}); err != nil {
+				return err
+			}
+			audit, err := j.d.Destruction.LastOutboxEvent(ctx, tenantID, lifecycle.EventTenantKeyDestructionAuthorized)
+			if err != nil {
+				return err
+			}
+			if err := j.d.Destruction.SetKeyDestructionAudit(ctx, row.ID, audit); err != nil {
+				return err
+			}
 		}
-		if err := j.d.Outbox.Enqueue(ctx, port.Event{
-			Type: lifecycle.EventTenantKeyDestroyed, TenantID: tenantID, OrderingKey: tenantID, Subject: name,
-			Payload: lifecycle.KeyDestroyedEvent(name, lifecycle.ReasonTenantDeparture, at), Job: departureJob,
-		}); err != nil {
-			return err
-		}
-		audit, err := j.d.Destruction.LastOutboxEvent(ctx, tenantID, lifecycle.EventTenantKeyDestroyed)
-		if err != nil {
-			return err
-		}
-		return j.d.Destruction.SetKeyDestructionAudit(ctx, id, audit)
+		return nil
 	})
 }
 
@@ -318,17 +351,72 @@ func (j *Departure) purgeEvents(ctx context.Context, tenantID uuid.UUID) (bool, 
 	return pending > 0, err
 }
 
-// destroyKey deletes the erasure key and marks the register row once the engine confirms it (§19.6 step 4).
-func (j *Departure) destroyKey(ctx context.Context, tenantID uuid.UUID) error {
-	if err := j.d.Keys.Delete(ctx, tenantID); err != nil {
+// destroyKeys destroys both keys through the library, the erasure key first, and records every attempt on its row. Only
+// when both rows are confirmed does one transaction enqueue TenderTenantKeyDestroyed per key and name it on the row
+// (§19.6 step 4). A run that stops between the keys resumes at the unconfirmed one: a key already absent counts as deleted.
+func (j *Departure) destroyKeys(ctx context.Context, d lifecycle.Departure) error {
+	tenantID := d.TenantID
+	if d.PurgedEventID == nil {
+		return errNoAuthorisingEvent
+	}
+	rows, err := j.d.Destruction.TenantKeyDestructions(ctx, tenantID)
+	if err != nil {
 		return err
 	}
-	row, found, err := j.d.Destruction.KeyDestruction(ctx, tenantID, j.d.Keys.KeyName(tenantID))
-	if err != nil || !found {
-		return err
+	if len(rows) != 2 {
+		return errRegisterMismatch
 	}
-	_, err = j.d.Destruction.MarkKeyDestroyed(ctx, row.ID, j.now())
-	return err
+	for _, r := range rows {
+		if r.TenantID != tenantID || r.AuthorizedBy != *d.PurgedEventID {
+			return errRegisterMismatch
+		}
+	}
+	got, destroyErr := j.d.Keys.Destroy(ctx, tenantID, rows)
+	for _, o := range got {
+		if !o.Reached() {
+			continue
+		}
+		at := o.ConfirmedAt
+		if at.IsZero() {
+			at = j.now()
+		}
+		if err := j.d.Destruction.RecordKeyAttempt(ctx, o.RowID, at, o.Result(), o.ErrClass); err != nil {
+			return errors.Join(destroyErr, err)
+		}
+	}
+	if destroyErr != nil {
+		return destroyErr
+	}
+	return j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		rows, err := j.d.Destruction.TenantKeyDestructions(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.DestroyedAt == nil {
+				return errRegisterMismatch
+			}
+		}
+		for _, r := range rows {
+			if r.DestroyedEvent != nil {
+				continue
+			}
+			if err := j.d.Outbox.Enqueue(ctx, port.Event{
+				Type: lifecycle.EventTenantKeyDestroyed, TenantID: tenantID, OrderingKey: tenantID, Subject: r.KeyName,
+				Payload: lifecycle.KeyDestroyedRowEvent(r, *r.DestroyedAt), Job: departureJob,
+			}); err != nil {
+				return err
+			}
+			id, err := j.d.Destruction.LastOutboxEvent(ctx, tenantID, lifecycle.EventTenantKeyDestroyed)
+			if err != nil {
+				return err
+			}
+			if _, err := j.d.Destruction.SetKeyDestroyedEvent(ctx, r.ID, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // deleteObjects deletes every version under the tenant's prefix in the primary and replica buckets. A sealed version under

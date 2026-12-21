@@ -6,13 +6,15 @@ import (
 	"io"
 	"testing"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-func testKey() []byte { return bytes.Repeat([]byte{7}, 32) }
-
-func sealAll(t *testing.T, key, plain []byte) []byte {
+func sealAll(t *testing.T, key *libenv.DataKey, plain []byte) []byte {
 	t.Helper()
 	out, err := SealAll(key, plain)
 	require.NoError(t, err)
@@ -20,42 +22,71 @@ func sealAll(t *testing.T, key, plain []byte) []byte {
 }
 
 func TestRoundTrip(t *testing.T) {
+	source := datakey.NewSource(t)
 	for _, size := range []int{0, 1, PartSize, 2*PartSize + 7} {
+		key := source.Key(uuid.New())
 		plain := make([]byte, size)
 		_, _ = rand.Read(plain)
-		sealed := sealAll(t, testKey(), plain)
-		got, err := io.ReadAll(NewDecryptReader(testKey(), bytes.NewReader(sealed)))
+		sealed := sealAll(t, key, plain)
+		got, err := io.ReadAll(NewDecryptReader(key, int64(size), bytes.NewReader(sealed)))
 		require.NoError(t, err, "size %d", size)
 		assert.True(t, bytes.Equal(plain, got), "size %d", size)
 	}
 }
 
-func TestOpenPart(t *testing.T) {
-	s, err := SealPart(testKey(), 3, []byte("hello"))
+func TestTheLayoutIsTheLibrarysObjectFormat(t *testing.T) {
+	key := datakey.New(t)
+	plain := make([]byte, 2*PartSize+7)
+	_, _ = rand.Read(plain)
+	var written []byte
+	w, err := libenv.NewWriter(key, func(_ uint64, sealed []byte) error { written = append(written, sealed...); return nil })
 	require.NoError(t, err)
-	got, err := OpenPart(testKey(), 3, s)
+	_, err = w.Write(plain)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	assert.Equal(t, written, sealAll(t, key, plain), "the parts are the library's object format v1 (LLD §7.2.19)")
+	got, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), bytes.NewReader(written)))
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(plain, got))
+}
+
+func TestOpenPart(t *testing.T) {
+	key := datakey.New(t)
+	s, err := SealPart(key, 3, []byte("hello"))
+	require.NoError(t, err)
+	got, err := OpenPart(key, 3, s)
 	require.NoError(t, err)
 	assert.Equal(t, "hello", string(got))
-	_, err = OpenPart(testKey(), 4, s)
+	_, err = OpenPart(key, 4, s)
 	assert.ErrorIs(t, err, ErrTampered)
-	_, err = OpenPart(testKey(), 0, s)
+	_, err = OpenPart(key, 0, s)
 	assert.Error(t, err)
-	_, err = SealPart(testKey(), 0, nil)
+	_, err = SealPart(key, 0, nil)
 	assert.Error(t, err)
-	_, err = OpenPart(testKey(), 3, s[:5])
+	_, err = OpenPart(key, 3, s[:5])
 	assert.ErrorIs(t, err, ErrTampered)
 }
 
+func TestAPartOpensOnlyUnderItsObjectsKey(t *testing.T) {
+	source := datakey.NewSource(t)
+	s, err := SealPart(source.Key([16]byte{1}), 1, []byte("hello"))
+	require.NoError(t, err)
+	_, err = OpenPart(source.Key([16]byte{2}), 1, s)
+	assert.ErrorIs(t, err, ErrTampered, "parts cannot move between objects (LLD §7.2.19)")
+}
+
 func TestTamperedStreams(t *testing.T) {
+	key := datakey.New(t)
 	plain := make([]byte, 2*PartSize+7)
-	sealed := sealAll(t, testKey(), plain)
+	sealed := sealAll(t, key, plain)
 	whole := PartSize + tagSize
 
 	flipped := bytes.Clone(sealed)
 	flipped[100] ^= 1
 	swapped := append(bytes.Clone(sealed[whole:2*whole]), sealed[:whole]...)
 	swapped = append(swapped, sealed[2*whole:]...)
-	extra, err := SealPart(testKey(), 4, []byte("x"))
+	extra, err := SealPart(key, 4, []byte("x"))
 	require.NoError(t, err)
 
 	cases := map[string][]byte{
@@ -67,21 +98,66 @@ func TestTamperedStreams(t *testing.T) {
 		"short stream":   sealed[:5],
 	}
 	for name, in := range cases {
-		_, err := io.ReadAll(NewDecryptReader(testKey(), bytes.NewReader(in)))
+		_, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), bytes.NewReader(in)))
 		assert.ErrorIs(t, err, ErrTampered, name)
 	}
 }
 
-func TestKeyLength(t *testing.T) {
-	_, err := SealPart([]byte("short"), 1, nil)
+func TestTheStreamMustHoldTheExpectedPlainSize(t *testing.T) {
+	key := datakey.New(t)
+	plain := make([]byte, 2*PartSize+7)
+	sealed := sealAll(t, key, plain)
+	whole := PartSize + tagSize
+	size := int64(len(plain))
+
+	got, err := io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed)))
+	require.NoError(t, err, "the exact size passes")
+	assert.Len(t, got, len(plain))
+
+	_, err = io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed[:2*whole])))
+	assert.ErrorIs(t, err, ErrTampered, "an object cut between two parts reads short (LLD §7.2.19)")
+	_, err = io.ReadAll(NewDecryptReader(key, size, bytes.NewReader(sealed[:whole])))
+	assert.ErrorIs(t, err, ErrTampered, "two lost parts")
+
+	_, err = io.ReadAll(NewDecryptReader(key, size-1, bytes.NewReader(sealed)))
+	assert.ErrorIs(t, err, ErrTampered, "a stream longer than the size")
+	_, err = io.ReadAll(NewDecryptReader(key, 2*PartSize, bytes.NewReader(sealed)))
+	assert.ErrorIs(t, err, ErrTampered, "a whole extra part past the size")
+
+	key = datakey.New(t)
+	empty := sealAll(t, key, []byte{})
+	got, err = io.ReadAll(NewDecryptReader(key, 0, bytes.NewReader(empty)))
+	require.NoError(t, err, "an empty object is one empty sealed part")
+	assert.Empty(t, got)
+	_, err = io.ReadAll(NewDecryptReader(key, 1, bytes.NewReader(empty)))
+	assert.ErrorIs(t, err, ErrTampered, "an empty object where bytes are expected")
+}
+
+func TestAMissingOrClosedKeyIsRefused(t *testing.T) {
+	_, err := SealPart(nil, 1, nil)
 	assert.Error(t, err)
-	_, err = OpenPart(make([]byte, 16), 1, make([]byte, 16))
+	_, err = OpenPart(nil, 1, make([]byte, 16))
 	assert.Error(t, err)
-	_, err = io.ReadAll(NewDecryptReader([]byte("short"), bytes.NewReader(nil)))
+	_, err = io.ReadAll(NewDecryptReader(nil, 0, bytes.NewReader(nil)))
 	assert.Error(t, err)
-	assert.NoError(t, CheckKey(testKey()))
-	assert.Error(t, CheckKey(make([]byte, 16)))
 	assert.Error(t, CheckKey(nil))
+
+	key := datakey.New(t)
+	assert.NoError(t, CheckKey(key))
+	key.Close()
+	_, err = SealPart(key, 1, []byte("x"))
+	assert.Error(t, err, "a closed key seals nothing")
+}
+
+func TestAKeySealsAPartNumberWithOneContentOnly(t *testing.T) {
+	key := datakey.New(t)
+	first, err := SealPart(key, 1, []byte("a"))
+	require.NoError(t, err)
+	again, err := SealPart(key, 1, []byte("a"))
+	require.NoError(t, err, "a resumed write may seal the same part again (LLD §7.2.19)")
+	assert.Equal(t, first, again)
+	_, err = SealPart(key, 1, []byte("b"))
+	assert.Error(t, err, "other bytes under the same nonce are refused")
 }
 
 type failingReader struct{}
@@ -89,13 +165,14 @@ type failingReader struct{}
 func (failingReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 func TestReaderSourceError(t *testing.T) {
-	_, err := io.ReadAll(NewDecryptReader(testKey(), failingReader{}))
+	_, err := io.ReadAll(NewDecryptReader(datakey.New(t), 0, failingReader{}))
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func TestReaderSmallReads(t *testing.T) {
-	sealed := sealAll(t, testKey(), []byte("abcdef"))
-	r := NewDecryptReader(testKey(), bytes.NewReader(sealed))
+	key := datakey.New(t)
+	sealed := sealAll(t, key, []byte("abcdef"))
+	r := NewDecryptReader(key, 6, bytes.NewReader(sealed))
 	b := make([]byte, 4)
 	n, err := r.Read(b)
 	require.NoError(t, err)
@@ -108,11 +185,12 @@ func TestReaderSmallReads(t *testing.T) {
 }
 
 func TestReaderAt(t *testing.T) {
+	key := datakey.New(t)
 	plain := make([]byte, 2*PartSize+100)
 	_, _ = rand.Read(plain)
-	sealed := sealAll(t, testKey(), plain)
+	sealed := sealAll(t, key, plain)
 	reads := 0
-	ra := NewReaderAt(testKey(), int64(len(plain)), func(off, n int64) ([]byte, error) {
+	ra := NewReaderAt(key, int64(len(plain)), func(off, n int64) ([]byte, error) {
 		reads++
 		return sealed[off : off+n], nil
 	})
@@ -145,6 +223,6 @@ func TestReaderAt(t *testing.T) {
 	assert.Equal(t, before, reads, "the open part is kept")
 
 	sealed[5] ^= 1
-	_, err = NewReaderAt(testKey(), int64(len(plain)), func(off, n int64) ([]byte, error) { return sealed[off : off+n], nil }).ReadAt(got, 0)
+	_, err = NewReaderAt(key, int64(len(plain)), func(off, n int64) ([]byte, error) { return sealed[off : off+n], nil }).ReadAt(got, 0)
 	assert.ErrorIs(t, err, ErrTampered)
 }

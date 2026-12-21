@@ -187,17 +187,18 @@ func (j *SubjectAccess) build(ctx context.Context, c portlc.PrivacyClaim) error 
 	if err != nil {
 		return err
 	}
-	body, err := j.seal(ctx, req, doc)
+	body, plain, err := j.seal(ctx, req, doc)
 	if err != nil {
 		return err
 	}
+	plainSum := sha256.Sum256(plain)
 	key := lifecycle.ExportObjectKeyOf(req.TenantID, req.ID)
 	if err := j.put(ctx, key, body); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(body)
 	return j.d.Tx.RunInTenantTx(ctx, c.TenantID, func(ctx context.Context) error {
-		done, ok, err := j.d.Store.CompleteExport(ctx, req.TenantID, req.ID, key, j.d.Days)
+		done, ok, err := j.d.Store.CompleteExport(ctx, req.TenantID, req.ID, key, int64(len(plain)), hex.EncodeToString(plainSum[:]), j.d.Days)
 		if err != nil || !ok {
 			return err
 		}
@@ -467,23 +468,26 @@ func (j *SubjectAccess) withhold(ctx context.Context, req lifecycle.PrivacyReque
 }
 
 // seal encrypts the document under a data key of the tenant, and writes the wrapped key ahead of the ciphertext, because
-// the bucket keeps no metadata the download can read back: a 4-byte length, the wrapped key, the sealed document.
-func (j *SubjectAccess) seal(ctx context.Context, req lifecycle.PrivacyRequest, doc exportDocument) ([]byte, error) {
-	plain, err := json.Marshal(doc)
+// the bucket keeps no metadata the download can read back: a 4-byte length, the wrapped key, the sealed document. It also
+// returns the plain document, whose size and hash the request row keeps (§7.2.19).
+func (j *SubjectAccess) seal(ctx context.Context, req lifecycle.PrivacyRequest, doc exportDocument) (body, plain []byte, err error) {
+	plain, err = json.Marshal(doc)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	key, wrapped, _, err := j.d.Keys.DataKey(ctx, req.TenantID, exportKeyTable, req.ID)
+	key, err := j.d.Keys.DataKey(ctx, req.TenantID, exportKeyTable, req.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	defer key.Close()
+	wrapped := key.Wrapped()
 	sealed, err := envelope.SealAll(key, plain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	body := binary.BigEndian.AppendUint32(nil, uint32(len(wrapped))) //nolint:gosec // a wrapped key is a few hundred bytes
+	body = binary.BigEndian.AppendUint32(nil, uint32(len(wrapped))) //nolint:gosec // a wrapped key is a few hundred bytes
 	body = append(body, wrapped...)
-	return append(body, sealed...), nil
+	return append(body, sealed...), plain, nil
 }
 
 func (j *SubjectAccess) put(ctx context.Context, key string, body []byte) error {
@@ -506,6 +510,8 @@ type SubjectExportDeps struct {
 	Objects port.ObjectStore
 	// Now is the clock of the expiry check; zero reads the host clock.
 	Now func() time.Time
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // SubjectExports streams the decrypted export of a completed subject access request (§5.2.1.13.5).
@@ -514,6 +520,9 @@ type SubjectExports struct{ d SubjectExportDeps }
 func NewSubjectExports(d SubjectExportDeps) *SubjectExports {
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
 	}
 	return &SubjectExports{d: d}
 }
@@ -567,8 +576,17 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 	if err != nil {
 		return nil, errcode.New(errcode.EncryptionUnavailable, "")
 	}
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(sealed)))
+	if req.ExportPlainSize == nil || req.ExportPlainHash == nil {
+		return nil, errors.New("subject access export: the request keeps no size or hash for its export")
+	}
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, *req.ExportPlainSize, bytes.NewReader(sealed)))
+	if err == nil {
+		if sum := sha256.Sum256(plain); hex.EncodeToString(sum[:]) != *req.ExportPlainHash {
+			err = envelope.ErrTampered
+		}
+	}
 	if err != nil {
+		_ = port.CountTampered(e.d.Metrics, err)
 		return nil, fmt.Errorf("subject access export: %w", err)
 	}
 	return plain, nil

@@ -99,6 +99,34 @@ func TestTenderRecordingNamesAnActiveClientAndAnEarlierTender(t *testing.T) {
 	assert.Equal(t, first.ID, *got.ReissuesTenderID)
 }
 
+func TestTenderTakesItsClientsSectorAndRegionOnce(t *testing.T) {
+	svc, id := tenderService(t), tenderAdmin()
+	ctx := asTenant(id.TenantID)
+	client := insertClient(t, id.TenantID, false)
+	setDetails := func(sector, region string) {
+		_, err := admin(t).Exec(context.Background(), `UPDATE client_copy SET sector = $2, region = $3 WHERE id = $1`, client, sector, region)
+		require.NoError(t, err)
+	}
+	setDetails("marine", "AE-DU")
+
+	created, _, err := svc.Create(ctx, id, &write.Key{Value: "named", Fingerprint: "1"}, lifecycle.NewTender{Title: "Quay wall", ClientID: &client})
+	require.NoError(t, err)
+	assert.Equal(t, new("marine"), created.Sector)
+	assert.Equal(t, new("AE-DU"), created.Region)
+
+	later, _, err := svc.Create(ctx, id, &write.Key{Value: "later", Fingerprint: "2"}, lifecycle.NewTender{Title: "Jetty", Region: new("AE-AZ")})
+	require.NoError(t, err)
+	later, err = svc.Edit(ctx, id, later.ID, lifecycle.Patch{RecordVersion: later.RecordVersion, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &client}})
+	require.NoError(t, err)
+	assert.Equal(t, new("marine"), later.Sector, "a client named later gives what the Tender lacks")
+	assert.Equal(t, new("AE-AZ"), later.Region, "the Tender's own region stays")
+
+	setDetails("energy", "SA-01")
+	kept, err := svc.Get(ctx, id, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, new("marine"), kept.Sector, "a later change of the client changes no Tender")
+}
+
 func TestTenderEditChangesTheNamedFieldsOfAnOpenTender(t *testing.T) {
 	svc, id := tenderService(t), tenderAdmin()
 	ctx := asTenant(id.TenantID)

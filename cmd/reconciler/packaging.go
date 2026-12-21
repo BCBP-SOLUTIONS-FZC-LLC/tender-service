@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -51,11 +52,15 @@ func packaging(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 		return 0, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	if err != nil {
+		return 0, err
+	}
 	job := svccomm.NewPackagingJob(svccomm.PackagingJobDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), Sealed: sealed, Files: objects, Objects: pkgObjects,
-		Crypto: storage.Transit(cfg, m), Profiles: extraction.Profiles(cfg, cache, m), Evidence: pgevidence.NewLog().WithMetrics(m), Log: log,
+		Crypto: crypto, Profiles: extraction.Profiles(cfg, cache, m), Evidence: pgevidence.NewLog().WithMetrics(m), Log: log,
 		Converter: converter.New(cfg.Rules.ConverterBaseURL, nil, cfg.Rules.PackageConversionMaxBytes, cfg.Rules.PackageConversionTimeout).WithMetrics(m),
-		MaxBytes:  cfg.Rules.PackageMaxBytes, Lease: packagingLease,
+		MaxBytes:  cfg.Rules.PackageMaxBytes, Lease: packagingLease, Metrics: m,
 		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 3},
 	})
 	n, err := job.RunOnce(ctx)

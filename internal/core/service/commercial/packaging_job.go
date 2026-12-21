@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,6 +49,8 @@ type PackagingJobDeps struct {
 	Lease time.Duration
 	// TempDir holds the archive while it is written; empty uses the system's.
 	TempDir string
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // PackagingJob assembles the submission packages in assembling (§7.4.26).
@@ -56,7 +59,12 @@ type PackagingJob struct {
 	now func() time.Time
 }
 
-func NewPackagingJob(d PackagingJobDeps) *PackagingJob { return &PackagingJob{d: d, now: time.Now} }
+func NewPackagingJob(d PackagingJobDeps) *PackagingJob {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
+	return &PackagingJob{d: d, now: time.Now}
+}
 
 // packageFailure ends an attempt. A transient one is a peer that did not answer and is tried again after the backoff; the
 // others end the package.
@@ -106,11 +114,11 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 	if err != nil || p.State != commercial.PackageAssembling {
 		return false, err
 	}
-	built, err := j.build(ctx, p)
+	b, err := j.build(ctx, p)
 	if err == nil {
-		moved, err := j.record(ctx, p, built)
+		moved, err := j.record(ctx, p, b)
 		if err == nil && !moved {
-			j.discard(ctx, p, built)
+			j.discard(ctx, p, b)
 		}
 		return moved, err
 	}
@@ -118,25 +126,28 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 	if !errors.As(err, &f) || ctx.Err() != nil {
 		return false, err
 	}
-	return false, j.fail(ctx, p, f)
+	err = j.fail(ctx, p, f)
+	j.delete(ctx, p, "failed package attempt object left behind", b)
+	return false, err
 }
 
 // discard deletes the objects written for a package superseded while the job worked: no row names them, so the Tender's
-// purge could not find them (§7.4.26 step 11). An object left behind is logged and not retried.
+// purge could not find them (§7.4.26 step 11).
 func (j *PackagingJob) discard(ctx context.Context, p commercial.SubmissionPackage, b built) {
-	keys := []string{b.assembled.ObjectKey}
-	for _, e := range b.assembled.Manifest {
-		if e.ConvertedKey != "" {
-			keys = append(keys, e.ConvertedKey)
-		}
-	}
-	for _, key := range keys {
+	j.delete(ctx, p, "superseded package object left behind", b)
+}
+
+// delete removes the objects of a built package or a failed attempt. A failed attempt deletes them whether it retries or
+// gives up, because the retry converts and stores again and may keep fewer copies than this attempt did. An object left
+// behind is logged and not retried.
+func (j *PackagingJob) delete(ctx context.Context, p commercial.SubmissionPackage, msg string, b built) {
+	for _, key := range b.storedKeys() {
 		info, err := j.d.Objects.Head(ctx, key)
 		if err == nil {
 			err = j.d.Objects.DeleteVersion(ctx, key, info.VersionID)
 		}
 		if err != nil && !errors.Is(err, port.ErrObjectMissing) {
-			j.log("superseded package object left behind", p, map[string]any{"key": key, "error": err.Error()})
+			j.log(msg, p, map[string]any{"key": key, "error": err.Error()})
 		}
 	}
 }
@@ -172,6 +183,8 @@ func (j *PackagingJob) log(msg string, p commercial.SubmissionPackage, f map[str
 
 type built struct {
 	assembled portcomm.Assembled
+	// stored names the objects the attempt wrote, kept when the attempt fails so that they can be deleted.
+	stored []string
 }
 
 // source is one file of the request, read from its row.
@@ -230,6 +243,20 @@ func (j *PackagingJob) build(ctx context.Context, p commercial.SubmissionPackage
 	return j.archive(ctx, p, rules, sources, placed)
 }
 
+// storedKeys lists the objects a built package, or a failed attempt, holds: the archive and the converted copies.
+func (b built) storedKeys() []string {
+	keys := slices.Clone(b.stored)
+	if b.assembled.ObjectKey != "" {
+		keys = append(keys, b.assembled.ObjectKey)
+	}
+	for _, e := range b.assembled.Manifest {
+		if e.ConvertedKey != "" {
+			keys = append(keys, e.ConvertedKey)
+		}
+	}
+	return keys
+}
+
 func (j *PackagingJob) sources(ctx context.Context, p commercial.SubmissionPackage) ([]source, error) {
 	var arts []portcomm.SourceArtifact
 	var natives []portcomm.SourceNative
@@ -282,8 +309,9 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		if err != nil {
 			return nil, transient(commercial.FailObjectStore, err)
 		}
-		plain, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
+		plain, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 		if errors.Is(err, envelope.ErrTampered) {
+			_ = port.CountTampered(j.d.Metrics, err)
 			return nil, terminal(commercial.FailSourceUnread, err)
 		}
 		if err != nil {
@@ -315,7 +343,13 @@ func objectFailure(err error) *packageFailure {
 }
 
 // archive converts, checks and writes the files in manifest order, then stores the archive (§7.4.26 steps 3 to 7).
-func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPackage, rules commercial.PackagingRules, sources []source, placed []commercial.Placed) (built, error) {
+func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPackage, rules commercial.PackagingRules, sources []source, placed []commercial.Placed) (res built, err error) {
+	var stored []string
+	defer func() {
+		if err != nil {
+			res = built{stored: stored}
+		}
+	}()
 	tmp, err := os.CreateTemp(j.d.TempDir, "package-*.zip")
 	if err != nil {
 		return built{}, err
@@ -345,6 +379,7 @@ func (j *PackagingJob) archive(ctx context.Context, p commercial.SubmissionPacka
 				outcome = commercial.FileOutcome{Reason: reason}
 			default:
 				out = conv.bytes
+				stored = append(stored, conv.key)
 				entry.Converted, entry.ConvertedKey, entry.ConvertedHash = true, conv.key, conv.hash
 			}
 		}
@@ -421,11 +456,14 @@ func (j *PackagingJob) convert(ctx context.Context, p commercial.SubmissionPacka
 // store encrypts the bytes under a data key of the tenant's erasure key and writes them with a conditional put. An object
 // an earlier attempt left under the key is removed and written again (§7.4.26 step 10).
 func (j *PackagingJob) store(ctx context.Context, p commercial.SubmissionPackage, key string, size int64, plainHash string, open func() (io.Reader, error)) error {
-	dataKey, wrapped, _, err := j.d.Crypto.DataKey(ctx, p.TenantID, TablePackage, p.ID)
+	dataKey, err := j.d.Crypto.DataKey(ctx, p.TenantID, TablePackage, p.ID)
 	if err != nil {
 		return transient(commercial.FailObjectStore, err)
 	}
-	meta := map[string]string{metaWrappedKey: wrapped, metaPlainHash: plainHash}
+	defer dataKey.Close()
+	// A rewrite after an earlier attempt seals the same bytes under the same part numbers, which the key allows
+	// (LLD §7.2.19).
+	meta := map[string]string{metaWrappedKey: string(dataKey.Wrapped()), metaPlainHash: plainHash}
 	for attempt := 0; ; attempt++ {
 		body, err := open()
 		if err != nil {

@@ -34,6 +34,61 @@ func departureWork(t *testing.T, store *pglc.Store, tenant uuid.UUID) lifecycle.
 	return d
 }
 
+func TestTheEncryptionWriteGateClosesWhenTheDestructionStartsForEveryRole(t *testing.T) {
+	ctx := context.Background()
+	purge := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant, other := uuid.New(), uuid.New()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	readers := map[string]*pglc.Store{}
+	for _, role := range []string{postgres.RoleApp, postgres.RoleLoop, postgres.RolePurge, postgres.RoleSystem} {
+		readers[role] = pglc.NewStore(tenantPool(t, role))
+	}
+	closed := func() map[string]bool {
+		out := map[string]bool{}
+		for role, s := range readers {
+			c, err := s.EncryptionClosed(ctx, tenant)
+			require.NoError(t, err, role)
+			out[role] = c
+		}
+		return out
+	}
+	every := func(want bool) map[string]bool {
+		out := map[string]bool{}
+		for role := range readers {
+			out[role] = want
+		}
+		return out
+	}
+
+	assert.Equal(t, every(false), closed(), "a tenant with no departure encrypts (LLD §3.10)")
+	require.NoError(t, purge.InsertDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at}))
+	assert.Equal(t, every(false), closed(), "an open window still encrypts")
+	ok, err := purge.MoveDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, portlc.DepartureTimes{ChangedAt: &at})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(false), closed(), "a closed departure still encrypts")
+
+	purged := uuid.Must(uuid.NewV7())
+	ok, err = purge.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(true), closed(), "from TenantMembershipsPurged no new encryption (LLD §3.10)")
+	for step := 1; step <= 7; step++ {
+		ok, err = purge.SetDestructionStep(ctx, tenant, step)
+		require.NoError(t, err)
+		require.True(t, ok, "step %d", step)
+	}
+	ok, err = purge.MarkDestroyed(ctx, tenant, at)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, every(true), closed(), "a destroyed tenant stays closed")
+
+	c, err := readers[postgres.RoleApp].EncryptionClosed(ctx, other)
+	require.NoError(t, err)
+	assert.False(t, c, "the gate is per tenant")
+}
+
 func TestDepartureStateMachine(t *testing.T) {
 	ctx := context.Background()
 	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
@@ -88,14 +143,33 @@ func TestDepartureStateMachine(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "a move from a state the row has left changes nothing")
 
+	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureWindowOpen, portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at})
+	require.NoError(t, err)
+	assert.True(t, ok)
+	reopened := departureWork(t, store, tenant)
+	assert.Equal(t, lifecycle.DepartureWindowOpen, reopened.State)
+	assert.Nil(t, reopened.ExportID, "a reopened window offers no export of the closed one (LLD §19.6)")
+	assert.Nil(t, reopened.ExportReadyAt)
+	assert.Empty(t, reopened.ExportParts)
+	assert.Empty(t, reopened.ExportManifestHash)
+	assert.Empty(t, reopened.ExportTokenSHA256)
+	assert.Empty(t, reopened.ExportLinkProtected)
+	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, times)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
 	ok, err = store.ClearExport(ctx, tenant)
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Nil(t, departureWork(t, store, tenant).ExportID)
 
-	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at})
+	purged := uuid.Must(uuid.NewV7())
+	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged})
 	require.NoError(t, err, "closed to destroying is a listed transition")
 	assert.True(t, ok)
+	require.NotNil(t, departureWork(t, store, tenant).PurgedEventID)
+	assert.Equal(t, purged, *departureWork(t, store, tenant).PurgedEventID, "the purge that authorises the destruction is kept (§19.6 step 1)")
 	for step := 1; step <= 7; step++ {
 		ok, err = store.SetDestructionStep(ctx, tenant, step)
 		require.NoError(t, err)
@@ -123,11 +197,22 @@ func (p *ddPeers) note(call string) error {
 func (p *ddPeers) DeleteTenantData(_ context.Context, tenant uuid.UUID) error {
 	return p.note("peer " + tenant.String())
 }
-func (p *ddPeers) KeyName(tenant uuid.UUID) string { return "erasure-" + tenant.String() }
-func (p *ddPeers) Delete(_ context.Context, tenant uuid.UUID) error {
-	return p.note("key " + tenant.String())
+func (p *ddPeers) KeyNames(tenant uuid.UUID) map[string]string {
+	return map[string]string{lifecycle.KeyPurposeRecords: "erasure-" + tenant.String(), lifecycle.KeyPurposeDocuments: "document-" + tenant.String()}
 }
-func (p *ddPeers) Exists(context.Context, uuid.UUID) (bool, error) { return false, nil }
+
+// Destroy confirms every row's key absent at a fixed time, as the library does once the key store answers.
+func (p *ddPeers) Destroy(_ context.Context, tenant uuid.UUID, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
+	out := make([]lifecycle.KeyOutcome, len(rows))
+	for i, r := range rows {
+		out[i] = lifecycle.KeyOutcome{RowID: r.ID, ConfirmedAt: time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)}
+	}
+	return out, p.note("keys " + tenant.String())
+}
+
+func (p *ddPeers) Reapply(context.Context, []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
+	return nil, nil
+}
 func (p *ddPeers) DeleteDocumentPrefix(_ context.Context, prefix string) error {
 	return p.note("documents " + prefix)
 }
@@ -398,7 +483,9 @@ func TestFullDestructionLeavesNoRowOfTheTenant(t *testing.T) {
 	pool := tenantPool(t, postgres.RolePurge)
 	store := pglc.NewStore(pool)
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	require.NoError(t, store.InsertDeparture(ctx, tenant, lifecycle.DepartureDestroying, portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at}))
+	purged := uuid.Must(uuid.NewV7())
+	require.NoError(t, store.InsertDeparture(ctx, tenant, lifecycle.DepartureDestroying,
+		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged}))
 
 	peers := &ddPeers{}
 	job := svclc.NewDeparture(svclc.DepartureDeps{
@@ -426,9 +513,9 @@ func TestFullDestructionLeavesNoRowOfTheTenant(t *testing.T) {
 	}
 	slices.Sort(left)
 	assert.Empty(t, left, "rows the destruction left of the tenant")
-	var destroyed bool
-	require.NoError(t, db.QueryRow(ctx, `SELECT destroyed_at IS NOT NULL FROM key_destruction WHERE departed_tenant_id = $1`, tenant).Scan(&destroyed))
-	assert.True(t, destroyed, "the register row stays, marked destroyed")
+	var rows, destroyed, announced int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*), count(destroyed_at), count(destroyed_event_id) FROM key_destruction WHERE departed_tenant_id = $1`, tenant).Scan(&rows, &destroyed, &announced))
+	assert.Equal(t, []int{2, 2, 2}, []int{rows, destroyed, announced}, "both register rows stay, marked destroyed, each naming its TenderTenantKeyDestroyed")
 }
 
 // ddDropChecks drops the CHECK constraints of the tables, so a row of placeholder values can stand for a table's data, and
@@ -513,7 +600,7 @@ func TestDepartureEventsDoNotLoseAMoveToAConcurrentEvent(t *testing.T) {
 			defer wg.Done()
 			purge := svclc.NewDepartureEvents(store, pgevidence.NewLog())
 			purgeErr = tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
-				return purge.MembershipsPurged(ctx, tenant, at.Add(2*time.Hour))
+				return purge.MembershipsPurged(ctx, tenant, at.Add(2*time.Hour), uuid.Must(uuid.NewV7()))
 			})
 		}()
 		require.Eventually(t, func() bool { return deLockWaiters(t, probe) == 1 }, 30*time.Second, 5*time.Millisecond,

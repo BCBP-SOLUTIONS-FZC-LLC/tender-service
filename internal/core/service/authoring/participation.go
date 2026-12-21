@@ -352,13 +352,17 @@ func (a *Authoring) RemovePreference(ctx context.Context, id identity.Identity, 
 	return err
 }
 
-// MembershipRevoked deletes the user's drafting preferences and removes the user from the recipients of every live
-// Automation run of the tenant, in the inbox transaction (§6.2.3.13, §6.2.1.32).
+// MembershipRevoked deletes the user's drafting preferences, removes the user from the recipients of every live
+// Automation run of the tenant and takes the user off the Deliverables they own, in the inbox transaction (§6.2.3.13,
+// §6.2.1.32).
 func (a *Authoring) MembershipRevoked(ctx context.Context, tenantID, userID uuid.UUID) error {
 	if err := a.d.Store.DeletePreferencesOfUser(ctx, tenantID, userID); err != nil {
 		return err
 	}
-	return a.d.Store.RemoveRunRecipient(ctx, tenantID, userID)
+	if err := a.d.Store.RemoveRunRecipient(ctx, tenantID, userID); err != nil {
+		return err
+	}
+	return a.clearOwner(ctx, tenantID, userID)
 }
 
 // AddendumCursor is the keyset position of the addendum queue.

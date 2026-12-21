@@ -24,6 +24,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // teCounter counts by key without its minute suffix, so a test never straddles a window.
@@ -67,8 +68,8 @@ func newTERig(t *testing.T) *teRig {
 	r := &teRig{
 		store: lifecyclemocks.NewMockDepartureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), outbox: mocks.NewMockOutbox(ctrl), tenant: uuid.New(), export: uuid.New(),
-		plain: []byte(strings.Repeat("tenant export bytes ", 1000)), wrapped: "wrapped-key",
-		now: time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
+		plain: []byte(strings.Repeat("tenant export bytes ", 1000)),
+		now:   time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
 	}
 	token, sum, err := lifecycle.NewLinkToken(make([]byte, 32))
 	require.NoError(t, err)
@@ -82,7 +83,8 @@ func newTERig(t *testing.T) *teRig {
 	r.store.EXPECT().Departure(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) { return r.row, nil }).AnyTimes()
 	r.store.EXPECT().DepartureByExport(gomock.Any(), r.export).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) { return r.row, nil }).AnyTimes()
 
-	key := make([]byte, 32)
+	key := datakey.NewSource(t).Key(r.export)
+	r.wrapped = string(key.Wrapped())
 	sealed, err := envelope.SealAll(key, r.plain)
 	require.NoError(t, err)
 	object := binary.BigEndian.AppendUint32(nil, uint32(len(r.wrapped)))
@@ -166,6 +168,45 @@ func TestTenantExportsStreamADecryptedPart(t *testing.T) {
 
 	_, err = r.svc.Part(context.Background(), identity.Identity{TenantID: r.tenant}, "part-0001.zip")
 	assert.Equal(t, errcode.RoleInsufficient, teCode(t, err))
+}
+
+// teFlipBody changes the first byte of every body range, so each sealed part fails its tag.
+type teFlipBody struct {
+	port.ObjectStore
+	bodyFrom int64
+}
+
+func (o teFlipBody) GetRange(ctx context.Context, key, version string, off, n int64) ([]byte, error) {
+	b, err := o.ObjectStore.GetRange(ctx, key, version, off, n)
+	if err != nil || off < o.bodyFrom {
+		return b, err
+	}
+	out := append([]byte{}, b...)
+	out[0] ^= 0xff
+	return out, nil
+}
+
+func TestTenantExportsCountATamperedPartOnce(t *testing.T) {
+	t.Run("a tampered part is counted once however many ranges fail", func(t *testing.T) {
+		r := newTERig(t)
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		r.svc.d.Metrics = m
+		r.svc.d.Objects = teFlipBody{ObjectStore: r.objects, bodyFrom: int64(4 + len(r.wrapped))}
+		c, err := r.svc.Part(context.Background(), r.admin(), "part-0001.zip")
+		require.NoError(t, err)
+		for range 2 {
+			_, err = io.ReadAll(io.NewSectionReader(c.Content, 0, c.Size))
+			require.ErrorIs(t, err, envelope.ErrTampered)
+		}
+	})
+	t.Run("a clean part is not counted", func(t *testing.T) {
+		r := newTERig(t)
+		r.svc.d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		c, err := r.svc.Part(context.Background(), r.admin(), "part-0001.zip")
+		require.NoError(t, err)
+		assert.Equal(t, r.plain, readAll(t, c))
+	})
 }
 
 func TestTenantExportsCheckThePartNameBeforeAnObjectKeyIsBuilt(t *testing.T) {

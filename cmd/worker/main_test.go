@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,51 @@ func TestRunRefusesMissingConfiguration(t *testing.T) {
 	var stderr bytes.Buffer
 	assert.Equal(t, 1, run(config.MapSource(map[string]string{}), &stderr, make(chan struct{})))
 	assert.Contains(t, stderr.String(), "LOOP_DATABASE_URL_FILE")
+}
+
+// startSource is the configuration of a worker whose loop pool cannot connect: every required variable is set, and the
+// database files name an address that refuses.
+func startSource(t *testing.T) config.Source {
+	t.Helper()
+	db := filepath.Join(t.TempDir(), "db")
+	require.NoError(t, os.WriteFile(db, []byte("postgres://nobody@127.0.0.1:1/none?connect_timeout=1"), 0o600))
+	fixed := map[string]string{
+		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1",
+		"LOOP_DATABASE_URL_FILE": db, "SYSTEM_DATABASE_URL_FILE": db, "OUTBOX_RELAY_DATABASE_URL_FILE": db,
+		"VALKEY_ADDR": "127.0.0.1:1", "VALKEY_PASSWORD_FILE": db,
+		"TENDER_EVENTS_TOPIC_ARN": "arn:aws:sns:ap-south-1:123456789012:tender-events",
+		"AWS_REGION":              "ap-south-1", "DOCUMENT_BUCKET": "docs", "ARTIFACT_BUCKET": "artifacts", "OBJECT_STORE_SIGNATURE_HOST": "sig.example",
+		"OPENBAO_ADDR": "http://127.0.0.1:1", "TRANSIT_MOUNT": "transit",
+		"TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-{tenant_id}", "TRANSIT_DOCUMENT_KEY_TEMPLATE": "document-{tenant_id}",
+		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example/tenant-export",
+	}
+	return func(name string) (string, bool) {
+		switch {
+		case fixed[name] != "":
+			return fixed[name], true
+		case strings.HasPrefix(name, "QUEUE_URL_"):
+			return "https://sqs.ap-south-1.amazonaws.com/123456789012/" + name, true
+		case strings.HasPrefix(name, "CALLER_"):
+			return "namespace/account", true
+		case strings.HasSuffix(name, "_BASE_URL"):
+			return "http://127.0.0.1:1", true
+		}
+		return "", false
+	}
+}
+
+func TestRunLogsAFailedBuildAndReturnsOne(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "worker.log")
+	t.Setenv("LOG_FILE", logFile)
+	var stderr bytes.Buffer
+
+	code := run(startSource(t), &stderr, make(chan struct{}))
+
+	assert.Equal(t, 1, code, "a worker that cannot be built exits 1")
+	assert.Empty(t, stderr.String(), "the configuration loaded; the failure is a log line")
+	logged, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), `"msg":"start failed"`)
 }
 
 func TestPoolSpecsFollowTheRoles(t *testing.T) {
@@ -63,7 +109,7 @@ func TestLoopsClaimNothingUnderTheRestoreHold(t *testing.T) {
 		Rules:   config.Rules{LoopInterval: time.Hour, LoopPassBudget: time.Hour},
 	}
 	m := &jobRuns{}
-	built, err := loops(context.Background(), cfg, nil, nil, m, nopLog{})
+	built, err := loops(context.Background(), cfg, nil, nil, nil, m, nopLog{})
 	require.NoError(t, err)
 	require.Len(t, built, 3, "stage_retry, document_encryption and extraction")
 
@@ -89,10 +135,20 @@ func TestConsumersDoNotStartUnderTheRestoreHold(t *testing.T) {
 	assert.Len(t, free, 2, "a consumer per queue")
 
 	cfg.Process.RestoreHold = true
-	held, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	log := &infoLog{}
+	held, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, log)
 	require.NoError(t, err)
 	assert.Empty(t, held, "no consumer starts under the hold")
+	assert.Equal(t, []string{"inbound consumers stopped under the restore hold"}, log.infos, "a log line says so")
 }
+
+// infoLog keeps the messages logged at info level.
+type infoLog struct {
+	nopLog
+	infos []string
+}
+
+func (l *infoLog) Info(msg string, _ map[string]any) { l.infos = append(l.infos, msg) }
 
 func TestHelmPeerEgressCoversTheWorkersProfileAndKeyReads(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))

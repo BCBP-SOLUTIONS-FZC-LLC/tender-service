@@ -185,6 +185,39 @@ func (s *Store) SetProfileVersion(ctx context.Context, d authoring.Deliverable, 
 	return deliverable(row), err
 }
 
+func (s *Store) Assign(ctx context.Context, d authoring.Deliverable) (authoring.Deliverable, error) {
+	var row sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.AssignDeliverable(ctx, sqlcgen.AssignDeliverableParams{
+			OwnerUserID: pg.UUID(d.OwnerUserID), DueAt: pg.Timestamp(d.DueAt), TenantID: d.TenantID, DeliverableID: d.ID,
+			RecordVersion: d.RecordVersion,
+		})
+		return e
+	})
+	return deliverable(row), err
+}
+
+func (s *Store) OpenTendersOwnedIn(ctx context.Context, tenantID, ownerID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		ids, e = q.ListOpenTendersOwnedIn(ctx, sqlcgen.ListOpenTendersOwnedInParams{TenantID: tenantID, OwnerUserID: ownerID})
+		return e
+	})
+	return ids, err
+}
+
+func (s *Store) ClearOwner(ctx context.Context, tenantID, tenderID, ownerID uuid.UUID) ([]authoring.Deliverable, error) {
+	var rows []sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClearDeliverableOwner(ctx, sqlcgen.ClearDeliverableOwnerParams{TenantID: tenantID, TenderID: tenderID, OwnerUserID: ownerID})
+		return e
+	})
+	return mapAll(rows, deliverable), err
+}
+
 func (s *Store) UpdateSectionFromProfile(ctx context.Context, sec authoring.Section, current int64) (authoring.Section, error) {
 	p := sqlcgen.UpdateSectionFromProfileParams{
 		Title: sec.Title, Mandatory: sec.Mandatory, Tiers: tiers(sec.Tiers), NewState: sqlcgen.SectionState(sec.State),
@@ -228,7 +261,8 @@ func deliverable(r sqlcgen.Deliverable) authoring.Deliverable {
 		Nodes: authoring.NodeKeys{
 			Prepare: pg.FromText(r.PrepareNodeKey), Review: pg.FromText(r.ReviewNodeKey), Approve: pg.FromText(r.ApproveNodeKey),
 		},
-		State: authoring.DeliverableState(r.State), RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		State: authoring.DeliverableState(r.State), OwnerUserID: pg.FromUUID(r.OwnerUserID), DueAt: pg.FromTimestamp(r.DueAt),
+		RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
 

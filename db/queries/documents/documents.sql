@@ -347,8 +347,15 @@ FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc
 
 -- name: StartEncryption :exec
 UPDATE document_version SET encryption_upload_id = sqlc.arg(upload_id), encryption_next_part = 1,
-                            encryption_wrapped_key_pending = sqlc.arg(wrapped_key)
+                            encryption_wrapped_key_pending = sqlc.arg(wrapped_key),
+                            encryption_staging_version = sqlc.arg(staging_version)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
+
+-- name: ClearEncryptionUpload :exec
+-- An upload that cannot be resumed is dropped, so the next attempt starts with a new data key (§7.2.19 step 4).
+UPDATE document_version SET encryption_upload_id = NULL, encryption_next_part = NULL,
+                            encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
 
 -- name: AdvanceEncryptionPart :exec
 UPDATE document_version SET encryption_next_part = sqlc.arg(next_part)
@@ -359,7 +366,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_uploa
 -- and not archives (§7.2.19 step 6).
 UPDATE document_version SET object_version_id = sqlc.arg(object_version_id), wrapped_data_key = encryption_wrapped_key_pending,
   data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
-  encryption_wrapped_key_pending = NULL, encryption_attempts = 0,
+  encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL, encryption_attempts = 0,
   announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id)
 RETURNING *;
@@ -386,7 +393,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key
 
 -- name: QuarantineStagingMismatch :one
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
-  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL
+  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+  encryption_staging_version = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL
 RETURNING *;
 

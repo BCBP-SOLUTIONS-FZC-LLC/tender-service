@@ -51,8 +51,11 @@ func departure(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 	if err != nil {
 		return 0, err
 	}
-	crypto := storage.Transit(cfg, m)
 	store := pglc.NewStore(pool)
+	crypto, err := storage.Encryption(cfg, m, store)
+	if err != nil {
+		return 0, err
+	}
 	withM := peer.WithMetrics(m)
 	org, prof := cfg.Peers["ORG_MEMBERSHIP"], cfg.Peers["USER_PROFILE"]
 	dp, cr, rep := cfg.Peers["DOMAIN_PROFILE"], cfg.Peers["COMPANY_RECORDS"], cfg.Peers["TENDER_REPORTING"]
@@ -61,12 +64,16 @@ func departure(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 		return 0, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	destroyer, err := storage.Destroyer(cfg)
+	if err != nil {
+		return 0, err
+	}
 	deps := svclc.DepartureDeps{
 		Tx: postgres.NewTransactor(pool), Store: store, Destruction: store,
 		Contacts: orgmembership.NewOwnerContacts(peer.New("org-membership", org.BaseURL, nil, withM), peer.New("user-profile", prof.BaseURL, nil, withM), org.Timeout("")),
 		Crypto:   crypto,
 		Builder: svclc.NewExportBuilder(svclc.ExportBuilderDeps{
-			Reader: store, Objects: objects, Sealed: sealed, Keys: crypto, Crypto: crypto, Signing: sealing.Keys, Stamps: sealing.Stamps,
+			Reader: store, Objects: objects, Sealed: sealed, Keys: crypto, Crypto: crypto, Signing: sealing.Keys, Stamps: sealing.Stamps, Metrics: m,
 		}),
 		Objects: removal,
 		Deleters: []svclc.TenantDeleter{
@@ -74,7 +81,7 @@ func departure(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 			tenantdelete.New(peer.New("company-records", cr.BaseURL, nil, withM), tenantdelete.CompanyRecordsRecords, cr.Timeout("DELETE"), false),
 			tenantdelete.New(peer.New("tender-reporting", rep.BaseURL, nil, withM), tenantdelete.ReportingReadModel, rep.Timeout(""), false),
 		},
-		Keys: crypto, Cache: cache, Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(), Log: log, Metrics: dm,
+		Keys: destroyer, Cache: cache, Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(), Log: log, Metrics: dm,
 		Window: cfg.Rules.ExportWindow, Batch: int(cfg.Database.ReconcilerBatch),
 	}
 	if replica != nil {
@@ -97,7 +104,11 @@ func destructionReconciler(ctx context.Context, cfg *config.Config, m port.Metri
 	if err != nil {
 		return 0, err
 	}
-	n, err := svclc.NewDestructionReconciler(pglc.NewStore(pool), storage.Transit(cfg, m), dm, log).Run(ctx)
+	destroyer, err := storage.Destroyer(cfg)
+	if err != nil {
+		return 0, err
+	}
+	n, err := svclc.NewDestructionReconciler(pglc.NewStore(pool), destroyer, dm, log).Run(ctx)
 	log.Info("destruction reconciler finished", map[string]any{"cronjob": "destruction_reconciler", "found": n})
 	return n, err
 }

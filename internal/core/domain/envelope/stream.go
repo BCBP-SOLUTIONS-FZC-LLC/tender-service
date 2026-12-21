@@ -3,17 +3,29 @@ package envelope
 import (
 	"errors"
 	"io"
+
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 )
 
 // SealedSize is the stored length of plain bytes sealed as the consecutive parts SealAll writes: each part of PartSize
 // plain bytes, the last one shorter, carries one tag, and an empty object is one empty part.
 func SealedSize(plain int64) int64 {
-	parts := max((plain+PartSize-1)/PartSize, 1)
-	return plain + parts*tagSize
+	return plain + int64(Parts(plain))*tagSize
+}
+
+// PlainSize is the plain length of a stored object of sealed bytes, the inverse of SealedSize. It is the size of an
+// object read whole whose record keeps no plain size; the length it gives cannot reveal lost trailing parts (§7.2.19).
+func PlainSize(sealed int64) int64 {
+	return max(sealed-((sealed+PartSize+tagSize-1)/(PartSize+tagSize))*tagSize, 0)
+}
+
+// Parts is the number of parts plain bytes are sealed as (§7.2.19 step 5).
+func Parts(plain int64) int {
+	return int(max((plain+PartSize-1)/PartSize, 1))
 }
 
 type encryptReader struct {
-	key  []byte
+	key  *libenv.DataKey
 	r    io.Reader
 	buf  []byte
 	part uint64
@@ -24,9 +36,9 @@ type encryptReader struct {
 
 // NewEncryptReader seals r part by part in the layout SealAll writes and NewDecryptReader opens, so an object of any size
 // is sealed with one part in memory.
-func NewEncryptReader(key []byte, r io.Reader) io.Reader {
+func NewEncryptReader(key *libenv.DataKey, r io.Reader) io.Reader {
 	e := &encryptReader{key: key, r: r, buf: make([]byte, PartSize)}
-	if _, err := newGCM(key); err != nil {
+	if err := CheckKey(key); err != nil {
 		e.err = err
 	}
 	return e

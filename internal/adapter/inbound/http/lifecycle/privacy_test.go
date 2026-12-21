@@ -3,7 +3,9 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 func TestPrivacyRouteRefusals(t *testing.T) {
@@ -199,13 +202,16 @@ func TestPrivacyRoutesStreamTheExport(t *testing.T) {
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	plain := []byte(`{"request_id":"x"}`)
+	size, sum := int64(len(plain)), sha256.Sum256(plain)
+	hash := hex.EncodeToString(sum[:])
 	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
 	store.EXPECT().PrivacyRequest(gomock.Any(), tenant, requestID).Return(lifecycle.PrivacyRequest{
 		ID: requestID, TenantID: tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyCompleted, ExportObjectKey: &key,
-		RequestedBy: user,
+		ExportPlainSize: &size, ExportPlainHash: &hash, RequestedBy: user,
 	}, nil)
-	keyData := bytes.Repeat([]byte{3}, 32)
-	sealed, err := envelope.SealAll(keyData, []byte(`{"request_id":"x"}`))
+	keyData := datakey.New(t)
+	sealed, err := envelope.SealAll(keyData, plain)
 	require.NoError(t, err)
 	body := append(binary.BigEndian.AppendUint32(nil, uint32(len("wrapped"))), append([]byte("wrapped"), sealed...)...)
 	objects := mocks.NewMockObjectStore(ctrl)

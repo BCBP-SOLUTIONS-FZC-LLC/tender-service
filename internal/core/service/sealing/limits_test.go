@@ -41,9 +41,7 @@ func TestDecisionValue_EachKindComparesItsOwnValue(t *testing.T) {
 			&PriceTerms{FinalPrice: "250000"}, nil, money("250000", "")},
 		{"a contract acceptance compares the award's value", aed, sealing.KindContractAcceptance, nil,
 			money("90000", "AED"), money("90000", "AED")},
-		{"a contract acceptance with no award value compares the estimate", aed, sealing.KindContractAcceptance, nil, nil,
-			money("100000", "AED")},
-		{"a contract acceptance with neither has no value", lifecycle.Tender{}, sealing.KindContractAcceptance, nil, nil, nil},
+		{"a contract acceptance with no award value has none, whatever the estimate", aed, sealing.KindContractAcceptance, nil, nil, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,11 +59,14 @@ func TestDecisionValue_AKindWithoutLimitsComparesNothing(t *testing.T) {
 	}
 }
 
-func TestUncomparable_AValueLimitIsNeverSkipped(t *testing.T) {
+func TestComparedValue_AValueLimitIsNeverSkipped(t *testing.T) {
 	aed := "AED"
 	min := "1000"
 	score := 50.0
-	valueLimit := sealing.LimitSettings{BaseCurrency: &aed, Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: &min}}}
+	inr := sealing.ExchangeRate{Currency: "INR", Rate: "0.044", AsOf: "2026-12-01", Source: "Finance"}
+	valueLimit := sealing.LimitSettings{BaseCurrency: &aed, Rates: []sealing.ExchangeRate{inr},
+		Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: &min}}}
+	acceptance := sealing.LimitSettings{BaseCurrency: &aed, Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindContractAcceptance, MinValue: &min}}}
 	scoreOnly := sealing.LimitSettings{Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinRiskScore: &score}}}
 	noBase := sealing.LimitSettings{Limits: valueLimit.Limits}
 	tests := []struct {
@@ -73,19 +74,24 @@ func TestUncomparable_AValueLimitIsNeverSkipped(t *testing.T) {
 		s    sealing.LimitSettings
 		kind sealing.DecisionKind
 		v    *sealing.Money
+		got  *sealing.Converted
 		want *errcode.Code
 	}{
-		{"a value in the base currency compares", valueLimit, sealing.KindBid, money("5", "AED"), nil},
-		{"no value against a value limit", valueLimit, sealing.KindBid, nil, &errcode.EstimateRequired},
-		{"a value in another currency", valueLimit, sealing.KindBid, money("5", "USD"), &errcode.CurrencyRateUnavailable},
-		{"a value with no currency", valueLimit, sealing.KindBid, money("5", ""), &errcode.CurrencyRateUnavailable},
-		{"no base currency set", noBase, sealing.KindBid, money("5", "AED"), &errcode.CurrencyRateUnavailable},
-		{"a limit of another kind", valueLimit, sealing.KindPrice, money("5", "USD"), nil},
-		{"a risk-score limit needs no value", scoreOnly, sealing.KindBid, nil, nil},
+		{"a value in the base currency compares", valueLimit, sealing.KindBid, money("5", "AED"), &sealing.Converted{Amount: "5", Currency: "AED"}, nil},
+		{"a value in another currency with a rate is converted", valueLimit, sealing.KindBid, money("50000000", "INR"),
+			&sealing.Converted{Amount: "2200000.00", Currency: "AED", Rate: &inr}, nil},
+		{"no value against a value limit", valueLimit, sealing.KindBid, nil, nil, &errcode.EstimateRequired},
+		{"a contract acceptance with no contract value", acceptance, sealing.KindContractAcceptance, nil, nil, &errcode.ContractValueRequired},
+		{"a value in another currency with no rate", valueLimit, sealing.KindBid, money("5", "USD"), nil, &errcode.CurrencyRateUnavailable},
+		{"a value with no currency", valueLimit, sealing.KindBid, money("5", ""), nil, &errcode.CurrencyRateUnavailable},
+		{"no base currency set", noBase, sealing.KindBid, money("5", "AED"), nil, &errcode.CurrencyRateUnavailable},
+		{"a limit of another kind", valueLimit, sealing.KindPrice, money("5", "USD"), nil, nil},
+		{"a risk-score limit needs no value", scoreOnly, sealing.KindBid, nil, nil, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := uncomparable(tc.s, tc.kind, tc.v)
+			got, err := comparedValue(tc.s, tc.kind, tc.v)
+			assert.Equal(t, tc.got, got)
 			if tc.want == nil {
 				assert.NoError(t, err)
 				return
@@ -135,21 +141,30 @@ func TestRiskProfileRequired_ARiskScoreLimitIsNeverSkipped(t *testing.T) {
 	}
 }
 
-func TestPriceLimitApplies_ARiskScoreLimitWithNoRiskProfileApplies(t *testing.T) {
-	score := 60.0
-	limits := sealing.LimitSettings{Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindPrice, MinRiskScore: &score}}}
-	assert.True(t, priceLimitApplies(limits, estimated("500", "AED"), nil), "no Risk Profile version (§2.18.9)")
-	assert.False(t, priceLimitApplies(limits, estimated("500", "AED"), &sealing.RiskRef{Score: "10"}), "a score below the minimum")
-}
-
-func TestPriceLimitApplies_AValueThatCannotBeComparedApplies(t *testing.T) {
-	aed, min := "AED", "1000"
-	limits := []sealing.ApprovalLimit{{DecisionKind: sealing.KindPrice, MinValue: &min}}
-	withBase := sealing.LimitSettings{BaseCurrency: &aed, Limits: limits}
-	assert.True(t, priceLimitApplies(withBase, estimated("5000", "AED"), nil), "an estimate above the limit")
-	assert.False(t, priceLimitApplies(withBase, estimated("500", "AED"), nil), "an estimate below the limit")
-	assert.True(t, priceLimitApplies(withBase, estimated("500", "USD"), nil), "an estimate in another currency (§2.12.4 step 4)")
-	assert.True(t, priceLimitApplies(sealing.LimitSettings{Limits: limits}, estimated("500", "AED"), nil), "no base currency")
-	assert.True(t, priceLimitApplies(withBase, lifecycle.Tender{}, nil), "no estimate")
-	assert.False(t, priceLimitApplies(sealing.LimitSettings{BaseCurrency: &aed}, estimated("500", "USD"), nil), "no price limit")
+func TestLimitApplies_OnlyAboveTheLimit(t *testing.T) {
+	value := sealing.ApprovalLimit{MinValue: new("5000000")}
+	score := sealing.ApprovalLimit{MinRiskScore: new(40.0)}
+	both := sealing.ApprovalLimit{MinValue: new("5000000"), MinRiskScore: new(40.0)}
+	worth := func(amount string) *sealing.Converted { return &sealing.Converted{Amount: amount, Currency: "AED"} }
+	tests := []struct {
+		name string
+		l    sealing.ApprovalLimit
+		v    *sealing.Converted
+		risk *sealing.RiskRef
+		want bool
+	}{
+		{"a value at the limit", value, worth("5000000.00"), nil, false},
+		{"a value above the limit", value, worth("5000000.01"), nil, true},
+		{"a score at the limit", score, nil, &sealing.RiskRef{Score: "40.00"}, false},
+		{"a score above the limit", score, nil, &sealing.RiskRef{Score: "40.01"}, true},
+		{"a score that is no number", score, nil, &sealing.RiskRef{Score: "high"}, false},
+		{"either is enough", both, worth("1"), &sealing.RiskRef{Score: "41"}, true},
+		{"neither is above", both, worth("5000000"), &sealing.RiskRef{Score: "40"}, false},
+		{"a limit with neither bound", sealing.ApprovalLimit{}, worth("9"), &sealing.RiskRef{Score: "99"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, limitApplies(tc.l, tc.v, tc.risk), "§2.18.9: a limit applies above its value or score")
+		})
+	}
 }

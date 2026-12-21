@@ -23,12 +23,14 @@ func DepartureHandlers(s *svclc.DepartureEvents) map[string][]Handler {
 		}
 		return in, nil
 	}
-	// TenantMembershipsPurged carries the tenant and an optional actor, no time, so the envelope's time orders it.
-	purgedAt := func(ev Event) (time.Time, error) {
-		if _, err := Decode[struct{}](ev); err != nil || ev.TenantID == uuid.Nil || ev.Time.IsZero() {
-			return time.Time{}, ErrPoison
+	// TenantMembershipsPurged carries the tenant and an optional actor, no time, so the envelope's time orders it. Its
+	// envelope id authorises the key destruction, so an id that is no UUID cannot start one (§19.6 step 1).
+	purgedAt := func(ev Event) (time.Time, uuid.UUID, error) {
+		id, idErr := uuid.Parse(ev.ID)
+		if _, err := Decode[struct{}](ev); err != nil || idErr != nil || ev.TenantID == uuid.Nil || ev.Time.IsZero() {
+			return time.Time{}, uuid.Nil, ErrPoison
 		}
-		return ev.Time, nil
+		return ev.Time, id, nil
 	}
 	return map[string][]Handler{
 		"TenantStateChanged": {{Apply: func(ctx context.Context, ev Event, _ any) ([]string, error) {
@@ -39,11 +41,11 @@ func DepartureHandlers(s *svclc.DepartureEvents) map[string][]Handler {
 			return nil, s.StateChanged(ctx, ev.TenantID, in.Status, in.ChangedAt)
 		}}},
 		"TenantMembershipsPurged": {{Apply: func(ctx context.Context, ev Event, _ any) ([]string, error) {
-			at, err := purgedAt(ev)
+			at, id, err := purgedAt(ev)
 			if err != nil {
 				return nil, err
 			}
-			return nil, s.MembershipsPurged(ctx, ev.TenantID, at)
+			return nil, s.MembershipsPurged(ctx, ev.TenantID, at, id)
 		}}},
 	}
 }

@@ -219,7 +219,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 SELECT * FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
 
 -- name: GetClientForTender :one
-SELECT id, name, archived_at FROM client_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+SELECT id, name, sector, region, archived_at FROM client_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: GetStage :one
 SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id);

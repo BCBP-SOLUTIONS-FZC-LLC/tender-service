@@ -378,7 +378,7 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 	if err := s.d.Cited.MarkCited(ctx, id.TenantID, sealed.TenderID, citedDocuments(sealed.Inputs)); err != nil {
 		return idempotency.Result{}, err
 	}
-	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now(), recordedRecipients(sealed, cur.Restricted, a.holders)))
+	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now(), recordedRecipients(sealed, cur.Restricted, a.holders, nil)))
 }
 
 // WaitingOnMe reads a page of the open slots the caller matches, keeping a restricted Tender's item only when the

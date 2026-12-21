@@ -71,6 +71,10 @@ channels:
         $ref: '#/components/messages/TenderErasureApplied'
       TenderTenantKeyDestroyed:
         $ref: '#/components/messages/TenderTenantKeyDestroyed'
+      TenderTenantKeyDestructionAuthorized:
+        $ref: '#/components/messages/TenderTenantKeyDestructionAuthorized'
+      TenderTenantExchangeRatesChanged:
+        $ref: '#/components/messages/TenderTenantExchangeRatesChanged'
       TenderTenantExportDownloaded:
         $ref: '#/components/messages/TenderTenantExportDownloaded'
       TenderActivated:
@@ -377,6 +381,8 @@ operations:
     - $ref: '#/channels/tender~1events/messages/TenderPurged'
     - $ref: '#/channels/tender~1events/messages/TenderErasureApplied'
     - $ref: '#/channels/tender~1events/messages/TenderTenantKeyDestroyed'
+    - $ref: '#/channels/tender~1events/messages/TenderTenantKeyDestructionAuthorized'
+    - $ref: '#/channels/tender~1events/messages/TenderTenantExchangeRatesChanged'
     - $ref: '#/channels/tender~1events/messages/TenderTenantExportDownloaded'
     - $ref: '#/channels/tender~1events/messages/TenderActivated'
     - $ref: '#/channels/tender~1events/messages/TenderDeclined'
@@ -922,8 +928,8 @@ components:
     TenderTenantKeyDestroyed:
       name: TenderTenantKeyDestroyed
       title: Tender tenant key destroyed
-      summary: When the departure job writes the `key_destruction` row, before it destroys the tenant's
-        erasure key (§19.6).
+      summary: Once per key, in the transaction that records the second of the tenant's two keys confirmed
+        absent, so neither event is written while either key may exist (§19.6 destruction step 4).
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -939,6 +945,47 @@ components:
       x-ordering-key: tenant_id
       x-queues:
       - tender-audit-q
+    TenderTenantKeyDestructionAuthorized:
+      name: TenderTenantKeyDestructionAuthorized
+      title: Tender tenant key destruction authorized
+      summary: Once per `key_destruction` row, in the transaction that writes the departing tenant's two
+        register rows, before either key is destroyed (§19.6 destruction step 1).
+      contentType: application/json
+      traits:
+      - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TenderTenantKeyDestructionAuthorizedPayload'
+      x-audit-entry-type: tender.tenant_key.destruction_authorized
+      x-audit-tier: compliance_7y
+      x-ordering-key: tenant_id
+      x-queues:
+      - tender-audit-q
+    TenderTenantExchangeRatesChanged:
+      name: TenderTenantExchangeRatesChanged
+      title: Tender tenant exchange rates changed
+      summary: In the transaction of a tenant settings update that changes the base currency or the exchange
+        rates (§7.6.14 step 20).
+      contentType: application/json
+      traits:
+      - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TenderTenantExchangeRatesChangedPayload'
+      x-audit-entry-type: tender.tenant.exchange_rates_changed
+      x-audit-tier: security_3y
+      x-ordering-key: tenant_id
+      x-queues:
+      - tender-audit-q
+      - tender-reporting-q
     TenderTenantExportDownloaded:
       name: TenderTenantExportDownloaded
       title: Tender tenant export downloaded
@@ -2264,6 +2311,22 @@ components:
           - owner
           - consultant
           description: The kind of record.
+        sector:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's sector. Null when the client has none. A Tender that names no sector
+            takes it.
+        region:
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 64
+          description: The client's region. Null when the client has none. A Tender that names no region
+            takes it.
         packaging_rules:
           type:
           - object
@@ -3699,6 +3762,18 @@ components:
           - string
           - 'null'
           description: Null when the skeleton omits the approval tier.
+        owner_user_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The person responsible for the whole document. Null when nobody is named.
+        due_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the document is due. Null when no date is set.
         record_version:
           type: integer
           format: int64
@@ -4757,6 +4832,20 @@ components:
           type: string
           pattern: ^[A-Z]{3}$
           description: ISO 4217 currency of `bid_cost_amount`.
+        bid_cost_by_category:
+          type: object
+          maxProperties: 27
+          additionalProperties:
+            type: string
+            pattern: ^[0-9]{1,16}(\.[0-9]{1,2})?$
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Omitted when none was set.
+        withdrawn_by:
+          type: string
+          enum:
+          - company
+          - counterparty
+          description: The party that withdrew. Present only when `final_state` is withdrawn.
         competitors:
           type: array
           maxItems: 50
@@ -5864,22 +5953,125 @@ components:
     TenderTenantKeyDestroyedPayload:
       type: object
       properties:
+        key_destruction_id:
+          type: string
+          format: uuid
+          description: The destruction register row.
+        key_purpose:
+          type: string
+          enum:
+          - records
+          - documents
+          description: '`records` for the erasure key, `documents` for the document key.'
         key_name:
           type: string
-          description: The transit key name of the tenant's erasure key.
+          description: The transit key name of the destroyed key.
         reason:
           type: string
-          description: Why the person took the action, in their own words.
-        recorded_at:
+          description: Why the key was destroyed, `tenant_departure`.
+        authorized_by_event_id:
+          type: string
+          format: uuid
+          description: The envelope id of the `TenantMembershipsPurged` that authorised the destruction.
+        destroyed_at:
           type: string
           format: date-time
-          description: When the record was recorded.
+          description: When the key store confirmed this key absent.
       required:
+      - key_destruction_id
+      - key_purpose
       - key_name
       - reason
-      - recorded_at
+      - authorized_by_event_id
+      - destroyed_at
       additionalProperties: true
       description: Payload of `TenderTenantKeyDestroyed`.
+    TenderTenantKeyDestructionAuthorizedPayload:
+      type: object
+      properties:
+        key_destruction_id:
+          type: string
+          format: uuid
+          description: The destruction register row.
+        key_purpose:
+          type: string
+          enum:
+          - records
+          - documents
+          description: '`records` for the erasure key, `documents` for the document key.'
+        key_name:
+          type: string
+          description: The transit key name of the key to destroy.
+        reason:
+          type: string
+          description: Why the key is destroyed, `tenant_departure`.
+        authorized_by_event_id:
+          type: string
+          format: uuid
+          description: The envelope id of the `TenantMembershipsPurged` that authorised the destruction.
+        approved_at:
+          type: string
+          format: date-time
+          description: When the destruction was authorised.
+      required:
+      - key_destruction_id
+      - key_purpose
+      - key_name
+      - reason
+      - authorized_by_event_id
+      - approved_at
+      additionalProperties: true
+      description: Payload of `TenderTenantKeyDestructionAuthorized`.
+    TenderTenantExchangeRatesChangedPayload:
+      type: object
+      properties:
+        base_currency:
+          type:
+          - string
+          - 'null'
+          pattern: ^[A-Z]{3}$
+          description: The tenant's base currency, an ISO 4217 code, or null when not set.
+        rates:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ExchangeRateEntry'
+          description: The rates in force after the update; empty when there are none.
+        settings_version:
+          type: integer
+          minimum: 1
+          description: The settings row's `record_version` after the update, which orders the events.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the settings row was written.
+      required:
+      - base_currency
+      - rates
+      - settings_version
+      - changed_at
+      additionalProperties: true
+      description: Payload of `TenderTenantExchangeRatesChanged`.
+    ExchangeRateEntry:
+      type: object
+      properties:
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: The currency, an ISO 4217 code other than the base currency.
+        rate:
+          type: string
+          description: How much of the base currency one unit of the currency is worth, a decimal string.
+        as_of:
+          type: string
+          format: date
+          description: The date of the rate.
+      required:
+      - currency
+      - rate
+      - as_of
+      additionalProperties: true
+      description: One exchange rate the company entered, without its source text.
     TenderWithdrawnPayload:
       type: object
       properties:

@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
-	"strconv"
 	"time"
 
 	platformseal "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/seal"
@@ -73,6 +72,10 @@ type DecisionDeps struct {
 	Outbox   port.Outbox
 	Writes   *write.Runner
 	Lease    time.Duration
+	// TenantRoles and RoleHolders name the holders of an open slot's tenant role in TenderDecisionRecorded; nil reads
+	// none (§6.2.4.1).
+	TenantRoles port.TenantRoles
+	RoleHolders port.RoleHolders
 }
 
 // Decisions takes, reads and cancels the Tender's decisions (§7.4.2 to §7.4.7, §7.4.22, §7.4.23).
@@ -195,10 +198,13 @@ type draft struct {
 	risk       *sealing.RiskRef
 	validUntil *time.Time
 	limit      *int
-	// value is what the approval limits compare (§2.12.2), recorded in the inputs.
-	value *sealing.Money
+	// value is the decision's own value (§2.12.2) and compared the same in the base currency, both recorded in the inputs.
+	value    *sealing.Money
+	compared *sealing.Converted
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
+	// roleHolders are the holders of the open slots' tenant roles, read before the transaction (§6.2.4.1).
+	roleHolders []uuid.UUID
 	// deadline and round are a revised offer's new submission deadline and the service start of its new round.
 	deadline *time.Time
 	round    *portlc.ServicePlan
@@ -342,11 +348,12 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		}
 	}
 	dr.value = decisionValue(t, in.Kind, in.PriceTerms, award)
-	slots, provenance, err := s.slots(ctx, id.TenantID, in.Kind, stageType, dr.value, dr.risk)
+	slots, provenance, err := s.slots(ctx, &dr, stageType)
 	if err != nil {
 		return draft{}, err
 	}
 	dr.rec.Slots = slots
+	dr.roleHolders = s.roleHolders(ctx, id.TenantID, t.Restricted, slots)
 	if err := s.pricingInputs(ctx, id.TenantID, tenderID, in.Kind, inputs); err != nil {
 		return draft{}, err
 	}
@@ -602,11 +609,10 @@ func (s *Decisions) stepHeld(ctx context.Context, id identity.Identity, tenderID
 }
 
 // slots makes the approval slots: the profile's approvers for the kind, narrowed by the Stage type, then one per
-// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs. A value the
-// kind's value limits cannot compare is refused, so no value limit is skipped (§2.12.2).
-func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.DecisionKind, stageType string,
-	value *sealing.Money, risk *sealing.RiskRef,
-) ([]sealing.Slot, []map[string]any, error) {
+// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft
+// takes the value the limits compared.
+func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]sealing.Slot, []map[string]any, error) {
+	tenantID, kind := dr.rec.TenantID, dr.rec.Kind
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -635,18 +641,16 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := uncomparable(settings, kind, value); err != nil {
+	compared, err := comparedValue(settings, kind, dr.value)
+	if err != nil {
 		return nil, nil, err
 	}
-	if err := riskProfileRequired(settings, kind, risk); err != nil {
+	dr.compared = compared
+	if err := riskProfileRequired(settings, kind, dr.risk); err != nil {
 		return nil, nil, err
-	}
-	var amount *string
-	if value != nil {
-		amount = &value.Amount
 	}
 	for i, l := range settings.Limits {
-		if l.DecisionKind != kind || !limitApplies(l, amount, risk) {
+		if l.DecisionKind != kind || !limitApplies(l, compared, dr.risk) {
 			continue
 		}
 		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
@@ -667,24 +671,6 @@ func approvalProvenance(prof profile.Profile, kind sealing.DecisionKind, a profi
 		p["stage_type"] = a.StageType
 	}
 	return p
-}
-
-// limitApplies holds when the decision's value reaches the minimum value or the latest score reaches the minimum risk
-// score. The caller has refused a value the limit cannot compare.
-func limitApplies(l sealing.ApprovalLimit, value *string, risk *sealing.RiskRef) bool {
-	if l.MinValue != nil && value != nil {
-		v, okV := new(big.Rat).SetString(*value)
-		m, okM := new(big.Rat).SetString(*l.MinValue)
-		if okV && okM && v.Cmp(m) >= 0 {
-			return true
-		}
-	}
-	if l.MinRiskScore != nil && risk != nil {
-		if score, err := strconv.ParseFloat(risk.Score, 64); err == nil && score >= *l.MinRiskScore {
-			return true
-		}
-	}
-	return false
 }
 
 func positive(amount string) bool {
@@ -713,6 +699,10 @@ func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr dra
 		if dr.value.Currency != nil {
 			inputs["compared_value_currency"] = *dr.value.Currency
 		}
+	}
+	if dr.compared != nil && dr.compared.Rate != nil {
+		inputs["converted_value"], inputs["converted_value_currency"] = dr.compared.Amount, dr.compared.Currency
+		inputs["exchange_rate"] = *dr.compared.Rate
 	}
 	if dr.risk != nil {
 		inputs["risk_profile_id"], inputs["risk_score"], inputs["rule_version"] = dr.risk.ID, dr.risk.Score, dr.risk.RuleVersion
@@ -822,7 +812,7 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 			return idempotency.Result{}, err
 		}
 	}
-	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now(), recordedRecipients(rec, cur.Restricted, dr.holders))); err != nil {
+	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now(), recordedRecipients(rec, cur.Restricted, dr.holders, dr.roleHolders))); err != nil {
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 201, Type: resultDecision, ID: rec.ID}, nil
@@ -870,11 +860,11 @@ func citedDocuments(inputs map[string]any) []uuid.UUID {
 	return out
 }
 
-// recordedRecipients lists who TenderDecisionRecorded tells (§6.2.3.1). A decision waiting for approval tells the
-// department of each open slot that names one, once, or on a restricted Tender the grant holders read before the
-// transaction; a slot of a tenant role adds no one. A decision in any other state names no one, since Notification
-// tells its accountable user.
-func recordedRecipients(d sealing.Decision, restricted bool, holders []uuid.UUID) []map[string]any {
+// recordedRecipients lists who TenderDecisionRecorded tells (§6.2.3.1, §6.2.4.1). A decision waiting for approval
+// tells the department of each open slot that names one, once, then, as users, the holders of the open slots' tenant
+// roles; on a restricted Tender it tells the grant holders read before the transaction and no one else. A decision in
+// any other state names no one, since Notification tells its accountable user.
+func recordedRecipients(d sealing.Decision, restricted bool, holders, roleHolders []uuid.UUID) []map[string]any {
 	if d.State != sealing.DecisionAwaiting {
 		return []map[string]any{}
 	}
@@ -884,7 +874,52 @@ func recordedRecipients(d sealing.Decision, restricted bool, holders []uuid.UUID
 			departments = append(departments, *sl.DepartmentID)
 		}
 	}
-	return lifecycle.Recipients(restricted, departments, holders)
+	out := lifecycle.Recipients(restricted, departments, holders)
+	if restricted {
+		return out
+	}
+	for _, u := range roleHolders {
+		out = append(out, map[string]any{"kind": "user", "id": u.String()})
+	}
+	return out
+}
+
+// roleHolders reads, before the transaction, the active holders of each open slot's tenant role on an ordinary Tender,
+// each once (§6.2.4.1). A failed or unserved read adds no one (§16.4 rule 3, §16.7 rule 8).
+func (s *Decisions) roleHolders(ctx context.Context, tenantID uuid.UUID, restricted bool, slots []sealing.Slot) []uuid.UUID {
+	if restricted || s.d.TenantRoles == nil || s.d.RoleHolders == nil {
+		return nil
+	}
+	var codes []string
+	for _, sl := range slots {
+		if sl.Open() && sl.ApproverRole != nil && !slices.Contains(codes, *sl.ApproverRole) {
+			codes = append(codes, *sl.ApproverRole)
+		}
+	}
+	if len(codes) == 0 {
+		return nil
+	}
+	roles, served, err := s.d.TenantRoles.Roles(ctx, tenantID)
+	if err != nil || !served {
+		return nil
+	}
+	var out []uuid.UUID
+	for _, code := range codes {
+		roleID, ok := roles[code]
+		if !ok {
+			continue
+		}
+		users, err := s.d.RoleHolders.Holders(ctx, tenantID, roleID)
+		if err != nil {
+			continue
+		}
+		for _, u := range users {
+			if !slices.Contains(out, u) {
+				out = append(out, u)
+			}
+		}
+	}
+	return out
 }
 
 // recordedEvent is TenderDecisionRecorded (§6.2.4.1).

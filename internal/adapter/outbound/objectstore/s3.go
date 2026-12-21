@@ -4,6 +4,8 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -75,6 +77,7 @@ func (s *Store) Head(ctx context.Context, key string) (port.ObjectInfo, error) {
 	}
 	return port.ObjectInfo{
 		Size: aws.ToInt64(out.ContentLength), SHA256: aws.ToString(out.ChecksumSHA256), VersionID: aws.ToString(out.VersionId),
+		Metadata: out.Metadata,
 	}, nil
 }
 
@@ -143,7 +146,7 @@ func (s *Store) StartUpload(ctx context.Context, key string, metadata map[string
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
 	out, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
-		Bucket: &s.cfg.DocumentBucket, Key: &key, Metadata: metadata,
+		Bucket: &s.cfg.DocumentBucket, Key: &key, Metadata: metadata, ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
 	})
 	if err != nil {
 		return "", classify(err)
@@ -154,10 +157,44 @@ func (s *Store) StartUpload(ctx context.Context, key string, metadata map[string
 func (s *Store) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
+	sum := sha256.Sum256(body)
+	checksum := base64.StdEncoding.EncodeToString(sum[:])
 	_, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID, PartNumber: &part, Body: bytes.NewReader(body),
+		ChecksumAlgorithm: types.ChecksumAlgorithmSha256, ChecksumSHA256: &checksum,
 	})
 	return classify(err)
+}
+
+func (s *Store) ListParts(ctx context.Context, key, uploadID string) ([]port.UploadedPart, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	parts, err := s.parts(ctx, key, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]port.UploadedPart, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, port.UploadedPart{Number: aws.ToInt32(p.PartNumber), SHA256: aws.ToString(p.ChecksumSHA256)})
+	}
+	return out, nil
+}
+
+// parts lists an upload's parts in part order.
+func (s *Store) parts(ctx context.Context, key, uploadID string) ([]types.CompletedPart, error) {
+	var parts []types.CompletedPart
+	pager := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, classify(err)
+		}
+		for _, p := range page.Parts {
+			parts = append(parts, types.CompletedPart{ETag: p.ETag, PartNumber: p.PartNumber, ChecksumSHA256: p.ChecksumSHA256})
+		}
+	}
+	sort.Slice(parts, func(i, j int) bool { return aws.ToInt32(parts[i].PartNumber) < aws.ToInt32(parts[j].PartNumber) })
+	return parts, nil
 }
 
 // CompleteUpload lists the parts already uploaded, so an upload resumed by a
@@ -165,18 +202,10 @@ func (s *Store) UploadPart(ctx context.Context, key, uploadID string, part int32
 func (s *Store) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()
-	var parts []types.CompletedPart
-	pager := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID})
-	for pager.HasMorePages() {
-		page, err := pager.NextPage(ctx)
-		if err != nil {
-			return "", classify(err)
-		}
-		for _, p := range page.Parts {
-			parts = append(parts, types.CompletedPart{ETag: p.ETag, PartNumber: p.PartNumber})
-		}
+	parts, err := s.parts(ctx, key, uploadID)
+	if err != nil {
+		return "", err
 	}
-	sort.Slice(parts, func(i, j int) bool { return aws.ToInt32(parts[i].PartNumber) < aws.ToInt32(parts[j].PartNumber) })
 	out, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 	})

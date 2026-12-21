@@ -9,6 +9,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
@@ -28,7 +29,11 @@ func privacyRequest(r sqlcgen.PrivacyRequest) lifecycle.PrivacyRequest {
 		SubjectUserID: pg.FromUUID(r.SubjectUserID), ContactOwnerID: pg.FromUUID(r.ContactOwnerID), ContactEntryID: pg.FromUUID(r.ContactEntryID),
 		TenderID: pg.FromUUID(r.TenderID), DocumentVersionID: pg.FromUUID(r.DocumentVersionID), LegalDeterminationRef: pg.FromText(r.LegalDeterminationRef),
 		Reference: r.Reference, RequestedBy: r.RequestedBySubjectID, ExportObjectKey: pg.FromText(r.ExportObjectKey),
+		ExportPlainHash: pg.FromText(r.ExportPlainHash),
 		ExportExpiresAt: pg.FromTimestamp(r.ExportExpiresAt), CompletedAt: pg.FromTimestamp(r.CompletedAt), CreatedAt: r.CreatedAt,
+	}
+	if r.ExportPlainSize.Valid {
+		out.ExportPlainSize = &r.ExportPlainSize.Int64
 	}
 	if r.ContactOwnerKind.Valid {
 		k := string(r.ContactOwnerKind.PrivacyContactOwner)
@@ -386,12 +391,13 @@ func (s *Store) Restricted(ctx context.Context, tenantID uuid.UUID, tenderIDs []
 	return ids, err
 }
 
-func (s *Store) CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, days int) (lifecycle.PrivacyRequest, bool, error) {
+func (s *Store) CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, plainSize int64, plainHash string, days int) (lifecycle.PrivacyRequest, bool, error) {
 	var row sqlcgen.PrivacyRequest
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		row, e = q.CompleteSubjectAccessRequest(ctx, sqlcgen.CompleteSubjectAccessRequestParams{
-			ExportObjectKey: pg.Text(&objectKey), ExportDays: int32(days), TenantID: tenantID, ID: id, //nolint:gosec // a configured number of days
+			ExportObjectKey: pg.Text(&objectKey), ExportPlainSize: pgtype.Int8{Int64: plainSize, Valid: true}, ExportPlainHash: pg.Text(&plainHash),
+			ExportDays: int32(days), TenantID: tenantID, ID: id, //nolint:gosec // a configured number of days
 		})
 		return e
 	})

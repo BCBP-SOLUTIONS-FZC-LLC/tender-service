@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -167,6 +168,44 @@ func TestWorkflowInstanceEventsReturnEveryStoreFailure(t *testing.T) {
 			}, nil, nil)
 		})
 	}
+}
+
+func TestFinishedWorkflowAbandonsTheOpenDeliverablesOfItsStage(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, lifecycle.StageGeneric, true)
+	open, approved := uuid.New(), uuid.New()
+	for i, id := range []uuid.UUID{open, approved} {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+			profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, $5, $5, 'v1', 'not_generatable', $6)`,
+			id, tenant, tender, stage, "item_"+strconv.Itoa(i), engDept)
+		require.NoError(t, err)
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'approved' WHERE id = $1`, approved)
+	require.NoError(t, err)
+	loop := tenantPool(t, postgres.RoleLoop)
+	lc := pglc.NewStore(loop)
+	stages := svcauth.NewStages(pgauth.NewStore(loop), svclc.NewLockGate(lc), pgevidence.NewLog(), postgres.NewOutbox())
+	svc := svclc.NewWorkflowEvents(lc, lc, pgevidence.NewLog(), &unknownTypes{}, nopLog{}).WithDeliverables(stages)
+
+	err = postgres.NewTransactor(loop).RunInTenantTx(context.Background(), tenant, func(ctx context.Context) error {
+		return svc.Instance(ctx, svclc.InstanceEvent{Type: "WorkflowInstanceFinished", TenantID: tenant, TenderID: tender, StageID: stage,
+			InstanceID: instanceOf(t, stage), At: time.Now().UTC()})
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "completed", engineOf(t, stage).State)
+	state := func(id uuid.UUID) (s string) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, id).Scan(&s))
+		return s
+	}
+	assert.Equal(t, "abandoned", state(open), "a Stage its workflow finished abandons its open Deliverables (§7.3.31)")
+	assert.Equal(t, "approved", state(approved), "an Approved Deliverable stays")
+	assert.Equal(t, []string{"DeliverableMoved", "StageMoved"}, filter(entryTypes(t, tender), "DeliverableMoved", "StageMoved"))
+	var cause string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'cause' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'StageMoved'`, tender).Scan(&cause))
+	assert.Equal(t, lifecycle.CauseWorkflowFinished, cause)
+	assert.Equal(t, []string{"TenderDeliverableAbandoned", "TenderDepartmentsChanged"}, filter(outboxTypes(t, tender.String()), "TenderDeliverableAbandoned", "TenderDepartmentsChanged"))
 }
 
 func TestWorkflowInstanceEventOfAnotherInstanceChangesNothing(t *testing.T) {

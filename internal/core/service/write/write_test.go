@@ -481,6 +481,30 @@ func TestRemoteSerializableAndRelease(t *testing.T) {
 	assert.Error(t, err, "another failure keeps the lease")
 }
 
+func TestRemoteReleasesTheKeyOfACallerThatHasGone(t *testing.T) {
+	tenant := uuid.New()
+	limit := errcode.New(errcode.TenderLimitReached, "")
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	r, keys, _ := runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, _ string) error { return ctx.Err() })
+
+	_, _, err := r.Remote(ctx, tenant, &Key{Value: "k", Fingerprint: "fp"}, Remote{
+		Lease: time.Minute,
+		Call:  func(context.Context, bool) error { return nil },
+		Effect: func(context.Context) (idempotency.Result, error) {
+			leave()
+			return idempotency.Result{}, limit
+		},
+		Release: func(error) bool { return true },
+	})
+
+	assert.Equal(t, limit, err, "the key is deleted although the request has ended, so a repeat runs at once")
+}
+
 func TestFinish(t *testing.T) {
 	tenant := uuid.New()
 	key := Key{Value: "k", Fingerprint: "fp"}

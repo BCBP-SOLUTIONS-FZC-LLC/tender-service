@@ -19,6 +19,7 @@ type Services struct {
 	Restriction   *svclc.Restriction
 	Internal      *svclc.Internal
 	Reporting     *svclc.Reporting
+	Register      *svclc.Register
 	Dashboard     *svclc.Dashboard
 	Steps         *svclc.Steps
 	Privacy       *svclc.Privacy
@@ -36,7 +37,7 @@ func Routes(s Services) web.Routes {
 	d := &departmentHandlers{Sharing: s.Sharing}
 	g := &grantHandlers{Grants: s.Grants}
 	r := &restrictionHandlers{Restriction: s.Restriction}
-	i := &internalHandlers{Internal: s.Internal, Reporting: s.Reporting}
+	i := &internalHandlers{Internal: s.Internal, Reporting: s.Reporting, Register: s.Register}
 	db := &dashboardHandlers{Dashboard: s.Dashboard}
 	st := &stepHandlers{Steps: s.Steps}
 	rj := &rejectionHandlers{tenders: s.Tenders, reject: s.Reject}

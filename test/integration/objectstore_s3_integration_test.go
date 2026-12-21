@@ -202,6 +202,32 @@ func TestMultipartUploadCopyGetAndDelete(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 }
 
+func TestUploadedPartsCarryTheirChecksumsAndTheObjectItsMetadata(t *testing.T) {
+	s, ctx := store(), context.Background()
+	key := "tenants/" + uuid.NewString() + "/tenders/" + uuid.NewString() + "/documents/" + uuid.NewString()
+	id, err := s.StartUpload(ctx, key, map[string]string{"wrapped-data-key": "vault:v1:x"})
+	require.NoError(t, err)
+	part1, part2 := bytes.Repeat([]byte("a"), 5<<20), []byte("tail")
+	require.NoError(t, s.UploadPart(ctx, key, id, 2, part2))
+	require.NoError(t, s.UploadPart(ctx, key, id, 1, part1))
+
+	parts, err := s.ListParts(ctx, key, id)
+	require.NoError(t, err)
+	assert.Equal(t, []port.UploadedPart{{Number: 1, SHA256: checksum(part1)}, {Number: 2, SHA256: checksum(part2)}}, parts,
+		"the listing is in part order with each part's SHA-256")
+
+	version, err := s.CompleteUpload(ctx, key, id)
+	require.NoError(t, err)
+	info, err := s.Head(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, version, info.VersionID)
+	assert.Equal(t, int64(len(part1)+len(part2)), info.Size)
+	assert.Equal(t, "vault:v1:x", info.Metadata["wrapped-data-key"], "the head reads the upload's metadata")
+
+	_, err = s.ListParts(ctx, key, id)
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "a completed upload has no parts to list")
+}
+
 func TestAbortUploadLeavesNoIncompleteUpload(t *testing.T) {
 	s, ctx := store(), context.Background()
 	key := "tenants/" + uuid.NewString() + "/export/part-0001.zip"
@@ -246,6 +272,7 @@ func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 		{"start upload", failEverything, func(s *objectstore.Store) error { _, err := s.StartUpload(ctx, "k", nil); return err }},
 		{"abort upload", failEverything, func(s *objectstore.Store) error { return s.AbortUpload(ctx, "k", "u") }},
 		{"upload part", failEverything, func(s *objectstore.Store) error { return s.UploadPart(ctx, "k", "u", 1, []byte("x")) }},
+		{"listing the parts", failEverything, func(s *objectstore.Store) error { _, err := s.ListParts(ctx, "k", "u"); return err }},
 		{"listing the parts to complete", failEverything, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},
 		{"completing the upload", failTheCompletion, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},
 	}

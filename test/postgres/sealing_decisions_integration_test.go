@@ -126,6 +126,20 @@ func decisionProfile(t *testing.T, approvals string) profile.Profile {
 	return prof
 }
 
+// limitsUpsert and limitsAndBaseUpsert let a test's own limits replace the empty list its env gave the tenant.
+const (
+	limitsUpsert        = ` ON CONFLICT (tenant_id) DO UPDATE SET approval_limits = EXCLUDED.approval_limits`
+	limitsAndBaseUpsert = limitsUpsert + `, base_currency = EXCLUDED.base_currency`
+)
+
+// noApprovalLimits gives the tenant a settings row with no approval limits, so a decision needs only the approvals the
+// test sets: a tenant without a row has the default limits (LLD §7.6.14 step 1).
+func noApprovalLimits(t *testing.T, tenant uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, '[]')`+limitsUpsert, tenant)
+	require.NoError(t, err)
+}
+
 func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	t.Helper()
 	return newDecisionEnvWith(t, approvals, nil)
@@ -136,6 +150,7 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	t.Helper()
 	tenant, tender := acceptedTender(t)
 	withEstimate(t, tender)
+	noApprovalLimits(t, tenant)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
@@ -382,7 +397,7 @@ func TestDecisionRefusesAnApprovalEntryWithAnUnknownRoleLevel(t *testing.T) {
 
 func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert, e.id.TenantID,
 		`[{"decision_kind":"bid","min_value":"1000000","approver_role":"board"},{"decision_kind":"price","min_value":"1","approver_role":"cfo"}]`)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
@@ -434,7 +449,7 @@ func TestBidValueLimitRefusesAValueItCannotCompare(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDecisionEnv(t, "")
-			_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, `+tc.base+`)`,
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, `+tc.base+`)`+limitsAndBaseUpsert,
 				e.id.TenantID, `[{"decision_kind":"bid","min_value":"1000000","approver_role":"board"}]`)
 			require.NoError(t, err)
 			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value_currency = $2 WHERE id = $1`, e.tender, tc.currency)
@@ -458,15 +473,15 @@ func TestContractRiskBandsAreRiskScoreLimits(t *testing.T) {
 		want  []string
 	}{
 		{"40.00", nil},
-		{"41.00", []string{"director"}},
+		{"40.01", []string{"director"}},
 		{"60.00", []string{"director"}},
-		{"61.00", []string{"director", "managing_director"}},
+		{"60.01", []string{"director", "managing_director"}},
 	}
 	for _, tc := range cases {
 		t.Run("score "+tc.score, func(t *testing.T) {
 			e := newDecisionEnv(t, "")
-			_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
-				`[{"decision_kind":"bid","min_risk_score":41,"approver_role":"director"},{"decision_kind":"bid","min_risk_score":61,"approver_role":"managing_director"}]`)
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
+				`[{"decision_kind":"bid","min_risk_score":40,"approver_role":"director"},{"decision_kind":"bid","min_risk_score":60,"approver_role":"managing_director"}]`)
 			require.NoError(t, err)
 			insertRiskProfile(t, e.id.TenantID, e.tender, tc.score)
 
@@ -476,7 +491,41 @@ func TestContractRiskBandsAreRiskScoreLimits(t *testing.T) {
 			for _, s := range got.Slots {
 				roles = append(roles, *s.ApproverRole)
 			}
-			assert.Equal(t, tc.want, roles, "40 or below acceptable, 41 to 60 a Director, above 60 the Managing Director too (§2.12.5)")
+			assert.Equal(t, tc.want, roles, "40 or below acceptable, above 40 a Director, above 60 the Managing Director too (§2.12.5)")
+		})
+	}
+}
+
+func TestBidInAnotherCurrencyIsComparedAtTheCompanysRate(t *testing.T) {
+	cases := []struct {
+		name, rate, converted string
+		slots                 int
+	}{
+		{"50 million rupees worth 2.2 million dirhams", "0.044", "2200000.00", 0},
+		{"50 million rupees worth exactly the limit", "0.1", "5000000.00", 0},
+		{"50 million rupees worth more than the limit", "0.1001", "5005000.00", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			valueLimit(t, e, "bid", "5000000")
+			_, err := admin(t).Exec(context.Background(), `UPDATE tenant_settings SET exchange_rates = $2::jsonb WHERE tenant_id = $1`, e.id.TenantID,
+				`[{"currency":"INR","rate":"`+tc.rate+`","as_of":"2026-12-01","source":"Finance"}]`)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 50000000, estimated_value_currency = 'INR' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+
+			got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err)
+			assert.Len(t, got.Slots, tc.slots, "a Director limit of AED 5,000,000 compares dirhams with dirhams (§2.12.2)")
+			assert.Equal(t, "50000000.00", got.Inputs["compared_value"])
+			assert.Equal(t, "INR", got.Inputs["compared_value_currency"])
+			assert.Equal(t, tc.converted, got.Inputs["converted_value"])
+			assert.Equal(t, "AED", got.Inputs["converted_value_currency"])
+			stored, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"currency": "INR", "rate": tc.rate, "as_of": "2026-12-01", "source": "Finance"}, stored.Inputs["exchange_rate"],
+				"the decision keeps the rate it was taken with")
 		})
 	}
 }
@@ -979,6 +1028,7 @@ func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
 		o.grants = &sealingRejectGrants{grant: access.Grant{Level: access.LevelApprove}}
 	}
 	tenant, tender := acceptedTender(t)
+	noApprovalLimits(t, tenant)
 	asReplica(t, "UPDATE tender SET state = 'received' WHERE id = '"+tender.String()+"'")
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
@@ -1539,7 +1589,7 @@ func TestCountWaitingOnMe_TwoOpenSlotsOfOneDecision_CountsBoth(t *testing.T) {
 
 func TestCountWaitingOnMe_RoleSlotAndCallerWithOnlyADepartment_IsNotCounted(t *testing.T) {
 	e := newDecisionEnv(t, "")
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
 	require.NoError(t, err)
 	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
@@ -1611,6 +1661,22 @@ func TestSealingStoreRefusesAResponseItCannotEncode(t *testing.T) {
 	}
 	_, err := store.InsertRisk(ctx, sealing.RiskProfile{Score: bad})
 	assert.Error(t, err, "a risk score that is not a number")
+}
+
+func TestLimitSettingsOfATenantWithNoSettingsRowAreTheDefaults(t *testing.T) {
+	tenant := uuid.New()
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+	got, err := store.LimitSettings(asTenant(tenant), tenant)
+	require.NoError(t, err)
+	assert.Len(t, got.Limits, 6, "a decision before the first settings read meets the default limits (§2.18.9 item 15)")
+	assert.Nil(t, got.BaseCurrency)
+	assert.Empty(t, got.Rates)
+	assert.False(t, got.SingleSeniorApprover)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, tenant)
+	require.NoError(t, err)
+	stored, err := store.LimitSettings(asTenant(tenant), tenant)
+	require.NoError(t, err)
+	assert.Equal(t, got.Limits, stored.Limits, "the defaults with no row are the defaults a new row takes")
 }
 
 func TestSealingStoreAnswersADeadConnection(t *testing.T) {
@@ -1796,7 +1862,7 @@ func TestContractAcceptanceNeedsAnApprovedContractReview(t *testing.T) {
 // valueLimit gives the tenant one value limit of the kind, in AED, that adds the cfo.
 func valueLimit(t *testing.T, e *decisionEnv, kind, min string) {
 	t.Helper()
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert,
 		e.id.TenantID, `[{"decision_kind":"`+kind+`","min_value":"`+min+`","approver_role":"cfo"}]`)
 	require.NoError(t, err)
 }
@@ -1823,6 +1889,21 @@ func TestPriceDecisionComparesItsFinalPrice(t *testing.T) {
 	assert.Equal(t, "AED", got.Inputs["compared_value_currency"])
 }
 
+func TestPriceThatGrewPastTheLimitNeedsTheDirector(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 3000000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	deliverable := decisionDeliverable(t, e)
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+	valueLimit(t, e, "price", "5000000")
+
+	got, _, err := e.take("p", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
+		PriceTerms: &svcseal.PriceTerms{FinalPrice: "8000000", Currency: "AED"}})
+	require.NoError(t, err)
+	assert.Len(t, got.Slots, 1, "an estimate of 3 million that becomes a price of 8 million (§2.12.4)")
+}
+
 // acceptanceEnv is a Won Tender whose approved contract review a contract acceptance names, with a value limit of
 // 500000 AED on contract acceptance.
 func acceptanceEnv(t *testing.T) (*decisionEnv, func(key string) (svcseal.Decision, error)) {
@@ -1838,27 +1919,17 @@ func acceptanceEnv(t *testing.T) (*decisionEnv, func(key string) (svcseal.Decisi
 	}
 }
 
-func TestContractAcceptanceWithNeitherValueNeedsAnEstimate(t *testing.T) {
-	e, accept := acceptanceEnv(t)
-	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = NULL, estimated_value_currency = NULL WHERE id = $1`, e.tender)
-	require.NoError(t, err)
-	_, err = accept("c1")
-	assert.Equal(t, "ESTIMATE_REQUIRED", codeName(t, err), "neither an award value nor an estimate while a value limit exists (§2.12.2)")
-}
-
 func TestContractAcceptanceComparesTheAwardValue(t *testing.T) {
 	e, accept := acceptanceEnv(t)
 
-	got, err := accept("c1")
-	require.NoError(t, err)
-	assert.Empty(t, got.Slots, "with no award value the estimate of 100000 is compared (§2.12.2)")
-	assert.Equal(t, "100000.00", got.Inputs["compared_value"])
+	_, err := accept("c1")
+	assert.Equal(t, "CONTRACT_VALUE_REQUIRED", codeName(t, err), "the estimate never stands in for the contract value (§2.12.2)")
 
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at,
 		recorded_by_subject_id, favourable, award_kind, awarded_on, contract_value, currency)
 		VALUES ($1, $2, $3, 'award', now(), $4, true, 'letter_of_award', '2026-12-01', 750000, 'AED')`, uuid.New(), e.id.TenantID, e.tender, uuid.New())
 	require.NoError(t, err)
-	got, err = accept("c2")
+	got, err := accept("c2")
 	require.NoError(t, err)
 	require.Len(t, got.Slots, 1, "the award's contract value reaches the limit")
 	assert.Equal(t, "750000.00", got.Inputs["compared_value"])
@@ -2295,7 +2366,7 @@ func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 func TestTakingADecisionWithSlotsReturnsEveryStoreAndPeerFailure(t *testing.T) {
 	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 		e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, f)
-		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`, e.id.TenantID,
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert, e.id.TenantID,
 			`[{"decision_kind":"bid","min_value":"1000000","approver_role":"board"}]`)
 		require.NoError(t, err)
 		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)

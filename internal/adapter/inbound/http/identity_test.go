@@ -119,6 +119,47 @@ func TestSystemIdentity(t *testing.T) {
 	}
 }
 
+func TestCrossTenantSystemIdentityNeitherNeedsNorReadsATenant(t *testing.T) {
+	const principal = "cluster.local/ns/company-records/sa/company-records"
+	cert := `By=spiffe://cluster.local/ns/tender-app/sa/tender-service;URI=spiffe://` + principal
+	r := identityEngine(CrossTenantSystemIdentity(identity.SystemUser, principal))
+	system := func(extra map[string]string) map[string]string {
+		h := map[string]string{headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: cert}
+		for k, v := range extra {
+			h[k] = v
+		}
+		return h
+	}
+	tests := []struct {
+		name    string
+		headers map[string]string
+		status  int
+		code    string
+	}{
+		{name: "no x-tenant-id is required (§5.2.1.12.8)", headers: system(nil), status: 200},
+		{name: "an x-tenant-id is not read", headers: system(map[string]string{headerTenantID: uuid.NewString()}), status: 200},
+		{name: "a malformed x-tenant-id is not read", headers: system(map[string]string{headerTenantID: "x"}), status: 200},
+		{name: "no x-user-id", headers: system(map[string]string{headerUserID: ""}), status: 401, code: "IDENTITY_MISSING"},
+		{name: "a person's id is not a system caller", headers: system(map[string]string{headerUserID: uuid.NewString()}), status: 401, code: "IDENTITY_MISSING"},
+		{name: "roles over the bound", headers: system(map[string]string{headerTenantRoles: strings.Repeat("r,", 64) + "iam-system"}), status: 401, code: "IDENTITY_MISSING"},
+		{name: "another mesh principal", headers: system(map[string]string{headerClientCert: "URI=spiffe://cluster.local/ns/x/sa/y"}), status: 403, code: "CALLER_NOT_ADMITTED"},
+		{name: "without the iam-system role", headers: system(map[string]string{headerTenantRoles: "tender_admin"}), status: 403, code: "ROLE_INSUFFICIENT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := call(r, http.MethodGet, "/t/any", tt.headers)
+			assert.Equal(t, tt.status, status)
+			if tt.code != "" {
+				assert.Equal(t, tt.code, body["errorCode"])
+				return
+			}
+			assert.Equal(t, true, body["system"])
+			assert.Equal(t, uuid.Nil.String(), body["tenant"], "the request belongs to no tenant")
+			assert.Equal(t, "", body["guc"], "no tenant setting reaches the database")
+		})
+	}
+}
+
 func TestSystemIdentityAdmitsOnlyTheSystemUserOfItsRoute(t *testing.T) {
 	tenant := uuid.New().String()
 	const principal = "cluster.local/ns/notification/sa/notification-router"

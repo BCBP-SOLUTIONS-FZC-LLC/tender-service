@@ -133,3 +133,18 @@ func (mr *MockApprovalHandoffMockRecorder) TwoPersonViolation(ctx, tenantID, d, 
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TwoPersonViolation", reflect.TypeOf((*MockApprovalHandoff)(nil).TwoPersonViolation), ctx, tenantID, d, approver)
 }
+
+// WaiverReasons mocks base method.
+func (m *MockApprovalHandoff) WaiverReasons(ctx context.Context, tenantID uuid.UUID, waiverIDs []uuid.UUID) (map[uuid.UUID]*string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WaiverReasons", ctx, tenantID, waiverIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]*string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WaiverReasons indicates an expected call of WaiverReasons.
+func (mr *MockApprovalHandoffMockRecorder) WaiverReasons(ctx, tenantID, waiverIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WaiverReasons", reflect.TypeOf((*MockApprovalHandoff)(nil).WaiverReasons), ctx, tenantID, waiverIDs)
+}

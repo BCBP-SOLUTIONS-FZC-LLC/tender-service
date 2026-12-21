@@ -22,9 +22,19 @@ type ExportRecord struct {
 	ChainSeq      int64
 }
 
+// ExportExchangeRates is the one item of the exchange_rates kind (§7.6.13 item 2). A tenant with no settings row has
+// no base currency, no rates, version 0 and no ChangedAt.
+type ExportExchangeRates struct {
+	BaseCurrency    *string
+	Rates           []commercial.ExchangeRate
+	SettingsVersion int64
+	ChangedAt       *time.Time
+}
+
 // ExportStore reads the records and outcome records of the reporting export, each page ordered by id after the id when
-// given. An outcome keeps the chain sequence stored on the record.
+// given. An outcome keeps the chain sequence stored on the record. ExportExchangeRates reads the tenant's settings row.
 type ExportStore interface {
 	ExportRecords(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]ExportRecord, error)
 	ExportOutcomes(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.Outcome, error)
+	ExportExchangeRates(ctx context.Context, tenantID uuid.UUID) (ExportExchangeRates, error)
 }

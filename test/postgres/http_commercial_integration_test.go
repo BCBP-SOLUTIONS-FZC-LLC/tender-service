@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -193,7 +194,7 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	assert.Equal(t, false, got["single_senior_approver"], "one person fills one slot by default")
 	assert.Equal(t, false, got["returnables_hard_stop"], "an outstanding returnable refuses nothing by default")
 	assert.Equal(t, []any{float64(7), float64(3), float64(1)}, got["deadline_warning_days"])
-	assert.Equal(t, []any{}, got["approval_limits"], "no limits answer an empty list, not null")
+	assert.Equal(t, defaultLimitSummaries, limitSummaries(t, got["approval_limits"]), "a new tenant has the six default limits (§7.6.14 step 1)")
 	assert.Equal(t, []any{}, got["contract_positions"])
 	assert.EqualValues(t, 1, got["record_version"])
 	e.api.do(e.nobody, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
@@ -295,9 +296,9 @@ func TestApprovalLimitRoutes(t *testing.T) {
 	dept := uuid.New()
 	e.active[dept] = "Finance"
 
-	empty := e.api.do(e.tenderAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
-	assert.Equal(t, []any{}, empty["limits"])
-	assert.EqualValues(t, 1, empty["record_version"])
+	fresh := e.api.do(e.tenderAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, defaultLimitSummaries, limitSummaries(t, fresh["limits"]), "a new tenant has the six default limits (§7.6.14 step 1)")
+	assert.EqualValues(t, 1, fresh["record_version"])
 	e.api.do(e.approver, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 
 	body := map[string]any{"record_version": 1, "limits": []any{
@@ -327,6 +328,25 @@ func TestApprovalLimitRoutes(t *testing.T) {
 	cleared := e.api.do(e.owner, http.MethodPut, path, map[string]any{"record_version": 2, "limits": []any{}}).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, []any{}, cleared["limits"], "an empty list removes every limit")
 	assert.EqualValues(t, 3, cleared["record_version"])
+}
+
+func TestApprovalLimitRoutes_PutChecksEachRoleAgainstTheTenantsRoles(t *testing.T) {
+	e := newSettingsHTTP(t)
+	const path = "/api/v1/approval-limits"
+	e.roles = []string{"director", "managing_director"}
+	e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	body := func(role string) map[string]any {
+		return map[string]any{"record_version": 1, "limits": []any{map[string]any{"decision_kind": "bid", "min_value": "1000.00", "approver_role": role}}}
+	}
+
+	p := e.api.do(e.tenantAdmin, http.MethodPut, path, body("chief_wizard"))
+	p.refused(t, http.StatusUnprocessableEntity, "APPROVAL_LIMIT_INVALID")
+	assert.Contains(t, string(p.Body), "limits[0].approver_role", "the entry's role is named (§7.6.14 step 8)")
+	e.down = true
+	e.api.do(e.tenantAdmin, http.MethodPut, path, body("director")).refused(t, http.StatusServiceUnavailable, "DEPARTMENTS_UNAVAILABLE")
+	e.down = false
+	put := e.api.do(e.tenantAdmin, http.MethodPut, path, body("director")).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, put["record_version"])
 }
 
 func TestApprovalLimitRoutes_PutChangesOnlyTheCallersTenantRow(t *testing.T) {
@@ -376,14 +396,38 @@ func TestApprovalLimitRoutes_ReadAnswersOnlyTheCallersTenantLimits(t *testing.T)
 	require.Len(t, own["limits"], 1)
 	assert.EqualValues(t, 2, own["record_version"])
 	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
-	assert.Equal(t, []any{}, other["limits"], "the other tenant reads none of tenant A's limits")
+	assert.Equal(t, defaultLimitSummaries, limitSummaries(t, other["limits"]), "the other tenant reads its own defaults, none of tenant A's limits")
 	assert.EqualValues(t, 1, other["record_version"])
+}
+
+// defaultLimitSummaries are the six default limits of §2.18.9 item 15 as limitSummaries writes them.
+var defaultLimitSummaries = []string{
+	"bid value 5000000.00 director", "bid value 20000000.00 managing_director", "bid score 40 director", "bid score 60 managing_director",
+	"contract_acceptance value 5000000.00 director", "contract_acceptance value 20000000.00 managing_director",
+}
+
+// limitSummaries writes each limit of an answer as its kind, its threshold and its approver role.
+func limitSummaries(t *testing.T, raw any) []string {
+	t.Helper()
+	list, ok := raw.([]any)
+	require.True(t, ok, "the limits are a list: %v", raw)
+	out := make([]string, 0, len(list))
+	for _, x := range list {
+		l := x.(map[string]any)
+		threshold := fmt.Sprintf("value %v", l["min_value"])
+		if score, ok := l["min_risk_score"].(float64); ok {
+			threshold = fmt.Sprintf("score %v", score)
+		}
+		out = append(out, fmt.Sprintf("%v %s %v", l["decision_kind"], threshold, l["approver_role"]))
+	}
+	return out
 }
 
 func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.T) {
 	cases := []struct{ name, column string }{
 		{"approval limits", "approval_limits"},
 		{"contract positions", "contract_positions"},
+		{"exchange rates", "exchange_rates"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

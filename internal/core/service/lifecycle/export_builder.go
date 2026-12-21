@@ -16,6 +16,7 @@ import (
 	"io"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -44,6 +45,8 @@ type ExportBuilderDeps struct {
 	// PartSize is the most plain bytes of a part; zero is lifecycle.ExportPartSize.
 	PartSize int64
 	Now      func() time.Time
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // ExportBuilder writes a tenant's export to the document bucket (§19.6 export).
@@ -55,6 +58,9 @@ func NewExportBuilder(d ExportBuilderDeps) *ExportBuilder {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
 	}
 	return &ExportBuilder{d: d}
 }
@@ -219,6 +225,7 @@ func (w *exportWriter) newSink(name string) (*partSink, error) {
 func (w *exportWriter) abortOpen() {
 	ctx := context.WithoutCancel(w.ctx)
 	for _, s := range w.sinks {
+		s.dataKey.Close()
 		if !s.completed {
 			_ = w.b.d.Objects.AbortUpload(ctx, s.key, s.uploadID)
 		}
@@ -508,7 +515,7 @@ func (w *exportWriter) document(d portlc.ExportDocument) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(e, envelope.NewDecryptReader(key, body)); err != nil {
+	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, envelope.NewDecryptReader(key, d.SizeBytes, body))); err != nil {
 		return fmt.Errorf("decrypt document %s: %w", d.ID, err)
 	}
 	e.end()
@@ -534,8 +541,14 @@ func (w *exportWriter) sealed(kind string) error {
 				if err != nil {
 					return fmt.Errorf("unwrap sealed key: %w", err)
 				}
-				if body, err = io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body))); err != nil {
+				if body, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body))); err != nil {
+					_ = port.CountTampered(w.b.d.Metrics, err)
 					return fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
+				}
+				if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != s.SealedHash {
+					err := fmt.Errorf("sealed object %s differs from the hash its row keeps: %w", s.ID, envelope.ErrTampered)
+					_ = port.CountTampered(w.b.d.Metrics, err)
+					return err
 				}
 			}
 			if err := w.bytes(dir+s.ID.String(), body); err != nil {
@@ -590,28 +603,28 @@ type partSink struct {
 	name     string
 	key      string
 	uploadID string
-	dataKey  []byte
-	header   []byte
-	buf      []byte
-	envPart  uint64
-	s3Part   int32
-	sum      hash.Hash
-	size     int64
+	// dataKey seals this part's object only; close releases it.
+	dataKey *libenv.DataKey
+	header  []byte
+	buf     []byte
+	envPart uint64
+	s3Part  int32
+	sum     hash.Hash
+	size    int64
 	// completed is true once the upload is complete, which a failed build leaves alone.
 	completed bool
 }
 
 func (b *ExportBuilder) newSink(ctx context.Context, tenantID, exportID uuid.UUID, name string) (*partSink, error) {
-	plain, wrapped, _, err := b.d.Keys.DataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
+	plain, err := b.d.Keys.DataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
 	if err != nil {
 		return nil, fmt.Errorf("export data key: %w", err)
 	}
-	if err := envelope.CheckKey(plain); err != nil {
-		return nil, err
-	}
+	wrapped := string(plain.Wrapped())
 	key := lifecycle.ExportObjectKey(tenantID, name)
 	upload, err := b.d.Objects.StartUpload(ctx, key, map[string]string{})
 	if err != nil {
+		plain.Close()
 		return nil, fmt.Errorf("start export upload: %w", err)
 	}
 	header := binary.BigEndian.AppendUint32(nil, uint32(len(wrapped))) //nolint:gosec // a wrapped key is short
@@ -651,6 +664,7 @@ func (s *partSink) flush(plain []byte) error {
 
 // close writes the last part, which holds what is left or, for an empty object, one empty part, and completes the upload.
 func (s *partSink) close() (lifecycle.ExportPart, error) {
+	defer s.dataKey.Close()
 	if len(s.buf) > 0 || s.s3Part == 0 {
 		if err := s.flush(s.buf); err != nil {
 			return lifecycle.ExportPart{}, err

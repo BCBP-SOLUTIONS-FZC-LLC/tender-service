@@ -151,7 +151,7 @@ tests:
         environment: prod
         severity: page
       exp_annotations:
-        summary: A tenant erasure key is missing from the transit engine
+        summary: A tenant erasure key or document key is missing from the transit engine
         runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
 - interval: 1m
   input_series:
@@ -159,6 +159,26 @@ tests:
       environment="prod", reason="context_mismatch"}
     values: 0 1 2
   alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderErasureKeyMissing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_decrypt_failures_total{domain="tender_management", service="tender-service",
+      environment="prod", reason="tampered"}
+    values: 0 1 1
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderEncryptionTampered
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: A decrypt, unwrap or object read failed its integrity check; check the binding, the stored value and the key purpose
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
   - eval_time: 2m
     alertname: TenderErasureKeyMissing
     exp_alerts: []
@@ -177,7 +197,7 @@ tests:
         environment: prod
         severity: page
       exp_annotations:
-        summary: The destruction reconciler found a destroyed erasure key present again
+        summary: The destruction reconciler found a destroyed tenant key present again
         runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
 - interval: 1m
   input_series:

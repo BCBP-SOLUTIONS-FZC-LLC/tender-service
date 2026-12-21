@@ -1,19 +1,30 @@
 {{- /*
-Converter of Client Packaging (LLD §7.4.26 step 4, §12.11 rule 11): a Gotenberg Deployment and Service that converts a
-file to PDF or PDF/A for the packaging job. Non-root, read-only root file system with an emptyDir for /tmp, no service
-account token. Its NetworkPolicy admits ingress from the packaging job's pods on the Gotenberg port only and allows no
-egress.
+Gotenberg Deployments that turn a file into PDF, each with a Service and a NetworkPolicy (LLD §12.11 rules 11 and 12):
+tender-converter converts the files of Client Packaging for the packaging job (§7.4.26 step 4), and tender-renderer
+renders the artifacts for the API and the authoring runs job (§7.4.10 step 4). They are apart because the first opens
+uploaded files. Non-root, read-only root file system with an emptyDir for /tmp, no service account token, no egress.
 */ -}}
+{{- $instances := list }}
 {{- if .Values.cronjobs.packaging.enabled }}
-{{- $c := .Values.converter }}
-{{- $selector := dict "app.kubernetes.io/name" "tender-converter" "app.kubernetes.io/instance" .Release.Name }}
+{{- $instances = append $instances (dict "name" "tender-converter" "values" .Values.converter "callers" (list
+      (dict "app.kubernetes.io/component" "job" "tender.bcbp-solutions.com/job" "packaging"))) }}
+{{- end }}
+{{- $instances = append $instances (dict "name" "tender-renderer" "values" .Values.renderer "callers" (list
+      (include "tender.apiSelector" . | fromYaml)
+      (dict "app.kubernetes.io/component" "job" "tender.bcbp-solutions.com/job" "authoring-runs"))) }}
+{{- range $i, $instance := $instances }}
+{{- $c := $instance.values }}
+{{- $selector := dict "app.kubernetes.io/name" $instance.name "app.kubernetes.io/instance" $.Release.Name }}
+{{- if $i }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: tender-converter
+  name: {{ $instance.name }}
   labels:
-    {{- include "tender.commonLabels" . | nindent 4 }}
-    app.kubernetes.io/name: tender-converter
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $instance.name }}
 spec:
   replicas: {{ $c.replicas }}
   revisionHistoryLimit: 5
@@ -23,11 +34,11 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "tender.commonLabels" . | nindent 8 }}
-        app.kubernetes.io/name: tender-converter
+        {{- include "tender.commonLabels" $ | nindent 8 }}
+        app.kubernetes.io/name: {{ $instance.name }}
     spec:
       automountServiceAccountToken: false
-      {{- with .Values.imagePullSecrets }}
+      {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -40,19 +51,22 @@ spec:
           type: RuntimeDefault
       containers:
         - name: converter
-          image: {{ printf "%s:%s@%s" $c.image.repository $c.image.tag $c.image.digest | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ printf "%s:%s@%s" $.Values.converter.image.repository $.Values.converter.image.tag $.Values.converter.image.digest | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args:
             - gotenberg
             - --api-timeout={{ $c.apiTimeout }}
             - --chromium-disable-routes=true
             - --api-disable-health-check-route-telemetry=true
+            {{- if $c.autoStart }}
+            - --libreoffice-auto-start=true
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ $c.port }}
               protocol: TCP
           securityContext:
-            {{- include "tender.containerSecurityContext" . | nindent 12 }}
+            {{- include "tender.containerSecurityContext" $ | nindent 12 }}
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
@@ -72,10 +86,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: tender-converter
+  name: {{ $instance.name }}
   labels:
-    {{- include "tender.commonLabels" . | nindent 4 }}
-    app.kubernetes.io/name: tender-converter
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $instance.name }}
 spec:
   type: ClusterIP
   selector:
@@ -89,9 +103,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: tender-converter
+  name: {{ $instance.name }}
   labels:
-    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.commonLabels" $ | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
@@ -99,10 +113,11 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        {{- range $instance.callers }}
         - podSelector:
             matchLabels:
-              app.kubernetes.io/component: job
-              tender.bcbp-solutions.com/job: packaging
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
       ports:
         - { port: {{ $c.port }}, protocol: TCP }
   egress: []

@@ -30,6 +30,7 @@ func TestClassify(t *testing.T) {
 		{name: "chain race lost every attempt (§10.5 rule 8)", err: serialization, want: &errcode.InternalError},
 		{name: "deadlock exhausted (§8.3 rule 5)", err: deadlock, want: &errcode.TenderUnavailable},
 		{name: "lock timeout (§8.3 rule 6)", err: lock, want: &errcode.TenderUnavailable},
+		{name: "statement timeout (§9.4)", err: &pgconn.PgError{Code: "57014"}, want: &errcode.TenderUnavailable},
 		{name: "a coded error passes unchanged", err: coded, want: &errcode.ValidationFailed},
 	}
 	for _, tt := range tests {

@@ -779,6 +779,14 @@ func TestListClarificationsRoute_TenderNotReadable_Returns404AndNoItems(t *testi
 	}
 }
 
+func TestExportClarificationsRoute_TenderOfAnotherTenant_Returns404(t *testing.T) {
+	e := newAuthHTTP(t)
+	_, tender := acceptedTender(t)
+
+	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+tender.String()+"/clarifications/export", nil).
+		refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
 func TestListClarificationsRoute_ReadFails_AnswersItsCodeAndNoItems(t *testing.T) {
 	down := errors.New("dependency down")
 	cases := []struct {

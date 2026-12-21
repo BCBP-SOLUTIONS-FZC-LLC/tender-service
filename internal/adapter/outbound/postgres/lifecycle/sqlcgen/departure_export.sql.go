@@ -421,7 +421,7 @@ func (q *Queries) ExportIntegrityChecks(ctx context.Context, arg ExportIntegrity
 }
 
 const exportSealedArtifacts = `-- name: ExportSealedArtifacts :many
-SELECT id, sealed_object_key::text AS object_key FROM artifact
+SELECT id, sealed_object_key::text AS object_key, COALESCE(sealed_hash, '')::text AS sealed_hash FROM artifact
 WHERE tenant_id = $1 AND id > $2 AND sealed_object_key IS NOT NULL
 ORDER BY id LIMIT $3::int
 `
@@ -433,8 +433,9 @@ type ExportSealedArtifactsParams struct {
 }
 
 type ExportSealedArtifactsRow struct {
-	ID        uuid.UUID `db:"id"`
-	ObjectKey string    `db:"object_key"`
+	ID         uuid.UUID `db:"id"`
+	ObjectKey  string    `db:"object_key"`
+	SealedHash string    `db:"sealed_hash"`
 }
 
 func (q *Queries) ExportSealedArtifacts(ctx context.Context, arg ExportSealedArtifactsParams) ([]ExportSealedArtifactsRow, error) {
@@ -446,7 +447,7 @@ func (q *Queries) ExportSealedArtifacts(ctx context.Context, arg ExportSealedArt
 	items := []ExportSealedArtifactsRow{}
 	for rows.Next() {
 		var i ExportSealedArtifactsRow
-		if err := rows.Scan(&i.ID, &i.ObjectKey); err != nil {
+		if err := rows.Scan(&i.ID, &i.ObjectKey, &i.SealedHash); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -458,7 +459,7 @@ func (q *Queries) ExportSealedArtifacts(ctx context.Context, arg ExportSealedArt
 }
 
 const exportSealedSubmissions = `-- name: ExportSealedSubmissions :many
-SELECT id, sealed_object_key AS object_key FROM submission_record
+SELECT id, sealed_object_key AS object_key, sealed_hash FROM submission_record
 WHERE tenant_id = $1 AND id > $2
 ORDER BY id LIMIT $3::int
 `
@@ -470,8 +471,9 @@ type ExportSealedSubmissionsParams struct {
 }
 
 type ExportSealedSubmissionsRow struct {
-	ID        uuid.UUID `db:"id"`
-	ObjectKey string    `db:"object_key"`
+	ID         uuid.UUID `db:"id"`
+	ObjectKey  string    `db:"object_key"`
+	SealedHash string    `db:"sealed_hash"`
 }
 
 func (q *Queries) ExportSealedSubmissions(ctx context.Context, arg ExportSealedSubmissionsParams) ([]ExportSealedSubmissionsRow, error) {
@@ -483,7 +485,7 @@ func (q *Queries) ExportSealedSubmissions(ctx context.Context, arg ExportSealedS
 	items := []ExportSealedSubmissionsRow{}
 	for rows.Next() {
 		var i ExportSealedSubmissionsRow
-		if err := rows.Scan(&i.ID, &i.ObjectKey); err != nil {
+		if err := rows.Scan(&i.ID, &i.ObjectKey, &i.SealedHash); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

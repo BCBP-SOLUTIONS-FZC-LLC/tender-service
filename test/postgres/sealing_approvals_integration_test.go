@@ -34,7 +34,7 @@ func twoSlotBid(t *testing.T) (*decisionEnv, svcseal.Decision) {
 func twoSlotBidWith(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
 	t.Helper()
 	e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`, f)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
 	require.NoError(t, err)
 	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")

@@ -65,6 +65,7 @@ const (
 	maxRequiredForms   = 50
 	maxFolderLevels    = 8
 	maxFolderLevelRune = 100
+	maxFolderRunes     = 800
 	maxTemplateRunes   = 150
 )
 
@@ -209,6 +210,9 @@ func hasForbidden(s string) bool {
 }
 
 func folderProblem(folder string) string {
+	if utf8.RuneCountInString(folder) > maxFolderRunes {
+		return "is longer than 800 characters"
+	}
 	if strings.HasPrefix(folder, "/") {
 		return "starts with a slash"
 	}

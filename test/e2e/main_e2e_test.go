@@ -706,6 +706,64 @@ func TestWorkerExitCodeTellsAStopFromAFailure(t *testing.T) {
 	assert.Contains(t, string(out), "a workload component failed; stopping")
 }
 
+// TestWorkerThatCannotBeBuiltLogsTheFailureAndExitsOne starts a worker that fails after its pools are open, at the cache
+// password, the loops and event delivery in turn. Each exits 1 with a "start failed" log line naming the cause (LLD §17.2).
+func TestWorkerThatCannotBeBuiltLogsTheFailureAndExitsOne(t *testing.T) {
+	missing := filepath.Join(e2eSuite.dir, "no-such-valkey-password")
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"the cache password", map[string]string{"VALKEY_PASSWORD_FILE": missing}, "no-such-valkey-password"},
+		{"the loops", map[string]string{"AWS_MAX_ATTEMPTS": "many"}, "aws config"},
+		{"event delivery", map[string]string{"AWS_ENDPOINT_URL_GLUE": "http://127.0.0.1:1"}, "tender-events"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := maps.Clone(e2eSuite.env)
+			maps.Copy(env, tc.env)
+			env["RESTORE_HOLD"] = "true"
+			p, err := e2eSpawn("worker", "worker-build-fails-"+strconv.Itoa(i)+".log", env)
+			require.NoError(t, err)
+			defer p.stop()
+			select {
+			case <-p.done:
+			case <-time.After(90 * time.Second):
+				t.Fatal("the worker kept running although it could not be built")
+			}
+			var exit *exec.ExitError
+			require.ErrorAs(t, p.err, &exit)
+			assert.Equal(t, 1, exit.ExitCode())
+			out, err := os.ReadFile(p.log)
+			require.NoError(t, err)
+			assert.Contains(t, string(out), "start failed")
+			assert.Contains(t, string(out), tc.want)
+		})
+	}
+}
+
+// TestHeldWorkerReadsTheHoldOnItsMetricsAndSaysSoInItsLog starts a worker under RESTORE_HOLD: the hold gauge reads 1 and
+// the log says the consumers do not start (LLD §20.3).
+func TestHeldWorkerReadsTheHoldOnItsMetricsAndSaysSoInItsLog(t *testing.T) {
+	p, _ := infraStartHeldWorker(t, "1h", "1h")
+	defer p.stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+"/metrics", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Regexp(t, `(?m)^tender_management_tender_service_restore_hold(\{[^}]*\})? 1$`, string(body))
+
+	out, err := os.ReadFile(p.log)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "inbound consumers stopped under the restore hold")
+}
+
 // infraStartHeldWorker starts one more worker under RESTORE_HOLD with the given loop timings on its own metrics port
 // and returns it with that port. Under the hold it consumes and claims nothing, so it leaves the suite's data alone.
 func infraStartHeldWorker(t *testing.T, interval, budget string) (*e2eProcess, string) {

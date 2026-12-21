@@ -31,6 +31,8 @@ func TestEvidenceChainVerificationAndCheckpointThroughTheReconciler(t *testing.T
 
 	e2eRunJob(t, "tenant_checkpoint", nil)
 	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM integrity_check WHERE tenant_id = $1 AND kind = 'tenant_checkpoint'
-		AND heads_hash IS NOT NULL AND chain_count = 2 AND length(anchor_token) > 0`, tn.id), "one checkpoint anchors both chain heads")
+		AND heads_hash IS NOT NULL AND length(anchor_token) > 0
+		AND chain_count = (SELECT count(*) FROM chain_head WHERE tenant_id = $1)`, tn.id),
+		"one checkpoint anchors every chain head of the tenant, its own chain and both Tenders'")
 	assert.Empty(t, tn.fake.unhandledCalls())
 }

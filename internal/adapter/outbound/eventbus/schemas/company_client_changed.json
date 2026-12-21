@@ -33,6 +33,22 @@
         "consultant"
       ]
     },
+    "sector": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "region": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 64
+    },
     "packaging_rules": {
       "type": [
         "object",

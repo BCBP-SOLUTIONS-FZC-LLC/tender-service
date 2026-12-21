@@ -82,7 +82,7 @@ func (q *Queries) ClaimPrivacyRequests(ctx context.Context, arg ClaimPrivacyRequ
 const completeErasureRequest = `-- name: CompleteErasureRequest :one
 UPDATE privacy_request SET state = 'completed', completed_at = now(), row_counts = $1::jsonb
 WHERE tenant_id = $2 AND id = $3 AND kind = 'erasure' AND state = 'pending'
-RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_plain_size, export_plain_hash, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
 `
 
 type CompleteErasureRequestParams struct {
@@ -112,6 +112,8 @@ func (q *Queries) CompleteErasureRequest(ctx context.Context, arg CompleteErasur
 		&i.RequestedBySubjectID,
 		&i.RowCounts,
 		&i.ExportObjectKey,
+		&i.ExportPlainSize,
+		&i.ExportPlainHash,
 		&i.ExportExpiresAt,
 		&i.CompletedAt,
 		&i.JobLeaseUntil,
@@ -124,13 +126,16 @@ func (q *Queries) CompleteErasureRequest(ctx context.Context, arg CompleteErasur
 
 const completeSubjectAccessRequest = `-- name: CompleteSubjectAccessRequest :one
 UPDATE privacy_request SET state = 'completed', completed_at = now(), export_object_key = $1,
-                           export_expires_at = now() + make_interval(days => $2::int)
-WHERE tenant_id = $3 AND id = $4 AND kind = 'subject_access' AND state = 'pending'
-RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
+                           export_plain_size = $2, export_plain_hash = $3,
+                           export_expires_at = now() + make_interval(days => $4::int)
+WHERE tenant_id = $5 AND id = $6 AND kind = 'subject_access' AND state = 'pending'
+RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_plain_size, export_plain_hash, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
 `
 
 type CompleteSubjectAccessRequestParams struct {
 	ExportObjectKey pgtype.Text `db:"export_object_key"`
+	ExportPlainSize pgtype.Int8 `db:"export_plain_size"`
+	ExportPlainHash pgtype.Text `db:"export_plain_hash"`
 	ExportDays      int32       `db:"export_days"`
 	TenantID        uuid.UUID   `db:"tenant_id"`
 	ID              uuid.UUID   `db:"id"`
@@ -139,6 +144,8 @@ type CompleteSubjectAccessRequestParams struct {
 func (q *Queries) CompleteSubjectAccessRequest(ctx context.Context, arg CompleteSubjectAccessRequestParams) (PrivacyRequest, error) {
 	row := q.db.QueryRow(ctx, completeSubjectAccessRequest,
 		arg.ExportObjectKey,
+		arg.ExportPlainSize,
+		arg.ExportPlainHash,
 		arg.ExportDays,
 		arg.TenantID,
 		arg.ID,
@@ -162,6 +169,8 @@ func (q *Queries) CompleteSubjectAccessRequest(ctx context.Context, arg Complete
 		&i.RequestedBySubjectID,
 		&i.RowCounts,
 		&i.ExportObjectKey,
+		&i.ExportPlainSize,
+		&i.ExportPlainHash,
 		&i.ExportExpiresAt,
 		&i.CompletedAt,
 		&i.JobLeaseUntil,
@@ -213,7 +222,7 @@ const expirePrivacyExport = `-- name: ExpirePrivacyExport :one
 UPDATE privacy_request SET state = 'expired'
 WHERE tenant_id = $1 AND id = $2 AND state = 'completed' AND export_object_key IS NOT NULL
   AND export_expires_at <= now()
-RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_plain_size, export_plain_hash, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
 `
 
 type ExpirePrivacyExportParams struct {
@@ -242,6 +251,8 @@ func (q *Queries) ExpirePrivacyExport(ctx context.Context, arg ExpirePrivacyExpo
 		&i.RequestedBySubjectID,
 		&i.RowCounts,
 		&i.ExportObjectKey,
+		&i.ExportPlainSize,
+		&i.ExportPlainHash,
 		&i.ExportExpiresAt,
 		&i.CompletedAt,
 		&i.JobLeaseUntil,
@@ -285,7 +296,7 @@ func (q *Queries) FirstEvidenceAt(ctx context.Context, arg FirstEvidenceAtParams
 }
 
 const getPrivacyRequest = `-- name: GetPrivacyRequest :one
-SELECT id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at FROM privacy_request WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_plain_size, export_plain_hash, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at FROM privacy_request WHERE tenant_id = $1 AND id = $2
 `
 
 type GetPrivacyRequestParams struct {
@@ -314,6 +325,8 @@ func (q *Queries) GetPrivacyRequest(ctx context.Context, arg GetPrivacyRequestPa
 		&i.RequestedBySubjectID,
 		&i.RowCounts,
 		&i.ExportObjectKey,
+		&i.ExportPlainSize,
+		&i.ExportPlainHash,
 		&i.ExportExpiresAt,
 		&i.CompletedAt,
 		&i.JobLeaseUntil,
@@ -331,7 +344,7 @@ INSERT INTO privacy_request (id, tenant_id, kind, subject_kind, subject_user_id,
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
         $11, $12, $13, $14)
-RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
+RETURNING id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_plain_size, export_plain_hash, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at
 `
 
 type InsertPrivacyRequestParams struct {
@@ -389,6 +402,8 @@ func (q *Queries) InsertPrivacyRequest(ctx context.Context, arg InsertPrivacyReq
 		&i.RequestedBySubjectID,
 		&i.RowCounts,
 		&i.ExportObjectKey,
+		&i.ExportPlainSize,
+		&i.ExportPlainHash,
 		&i.ExportExpiresAt,
 		&i.CompletedAt,
 		&i.JobLeaseUntil,

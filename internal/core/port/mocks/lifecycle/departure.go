@@ -366,21 +366,6 @@ func (mr *MockDestructionStoreMockRecorder) LastOutboxEvent(ctx, tenantID, event
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LastOutboxEvent", reflect.TypeOf((*MockDestructionStore)(nil).LastOutboxEvent), ctx, tenantID, eventType)
 }
 
-// MarkKeyDestroyed mocks base method.
-func (m *MockDestructionStore) MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkKeyDestroyed", ctx, id, at)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// MarkKeyDestroyed indicates an expected call of MarkKeyDestroyed.
-func (mr *MockDestructionStoreMockRecorder) MarkKeyDestroyed(ctx, id, at any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkKeyDestroyed", reflect.TypeOf((*MockDestructionStore)(nil).MarkKeyDestroyed), ctx, id, at)
-}
-
 // PurgeTenantRows mocks base method.
 func (m *MockDestructionStore) PurgeTenantRows(ctx context.Context, tenantID uuid.UUID) (map[string]int64, error) {
 	m.ctrl.T.Helper()
@@ -412,6 +397,35 @@ func (mr *MockDestructionStoreMockRecorder) PurgeTender(ctx, tenantID, tenderID 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeTender", reflect.TypeOf((*MockDestructionStore)(nil).PurgeTender), ctx, tenantID, tenderID)
 }
 
+// RecordKeyAttempt mocks base method.
+func (m *MockDestructionStore) RecordKeyAttempt(ctx context.Context, id uuid.UUID, at time.Time, result, errClass string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordKeyAttempt", ctx, id, at, result, errClass)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordKeyAttempt indicates an expected call of RecordKeyAttempt.
+func (mr *MockDestructionStoreMockRecorder) RecordKeyAttempt(ctx, id, at, result, errClass any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordKeyAttempt", reflect.TypeOf((*MockDestructionStore)(nil).RecordKeyAttempt), ctx, id, at, result, errClass)
+}
+
+// SetKeyDestroyedEvent mocks base method.
+func (m *MockDestructionStore) SetKeyDestroyedEvent(ctx context.Context, id, eventID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetKeyDestroyedEvent", ctx, id, eventID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetKeyDestroyedEvent indicates an expected call of SetKeyDestroyedEvent.
+func (mr *MockDestructionStoreMockRecorder) SetKeyDestroyedEvent(ctx, id, eventID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetKeyDestroyedEvent", reflect.TypeOf((*MockDestructionStore)(nil).SetKeyDestroyedEvent), ctx, id, eventID)
+}
+
 // SetKeyDestructionAudit mocks base method.
 func (m *MockDestructionStore) SetKeyDestructionAudit(ctx context.Context, id, auditEventID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -424,6 +438,21 @@ func (m *MockDestructionStore) SetKeyDestructionAudit(ctx context.Context, id, a
 func (mr *MockDestructionStoreMockRecorder) SetKeyDestructionAudit(ctx, id, auditEventID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetKeyDestructionAudit", reflect.TypeOf((*MockDestructionStore)(nil).SetKeyDestructionAudit), ctx, id, auditEventID)
+}
+
+// TenantKeyDestructions mocks base method.
+func (m *MockDestructionStore) TenantKeyDestructions(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.KeyDestruction, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenantKeyDestructions", ctx, tenantID)
+	ret0, _ := ret[0].([]lifecycle.KeyDestruction)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenantKeyDestructions indicates an expected call of TenantKeyDestructions.
+func (mr *MockDestructionStoreMockRecorder) TenantKeyDestructions(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenantKeyDestructions", reflect.TypeOf((*MockDestructionStore)(nil).TenantKeyDestructions), ctx, tenantID)
 }
 
 // TenderIDs mocks base method.
@@ -548,71 +577,72 @@ func (mr *MockTenantDeleterMockRecorder) DeleteTenantData(ctx, tenantID any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteTenantData", reflect.TypeOf((*MockTenantDeleter)(nil).DeleteTenantData), ctx, tenantID)
 }
 
-// MockErasureKeys is a mock of ErasureKeys interface.
-type MockErasureKeys struct {
+// MockKeyDestroyer is a mock of KeyDestroyer interface.
+type MockKeyDestroyer struct {
 	ctrl     *gomock.Controller
-	recorder *MockErasureKeysMockRecorder
+	recorder *MockKeyDestroyerMockRecorder
 	isgomock struct{}
 }
 
-// MockErasureKeysMockRecorder is the mock recorder for MockErasureKeys.
-type MockErasureKeysMockRecorder struct {
-	mock *MockErasureKeys
+// MockKeyDestroyerMockRecorder is the mock recorder for MockKeyDestroyer.
+type MockKeyDestroyerMockRecorder struct {
+	mock *MockKeyDestroyer
 }
 
-// NewMockErasureKeys creates a new mock instance.
-func NewMockErasureKeys(ctrl *gomock.Controller) *MockErasureKeys {
-	mock := &MockErasureKeys{ctrl: ctrl}
-	mock.recorder = &MockErasureKeysMockRecorder{mock}
+// NewMockKeyDestroyer creates a new mock instance.
+func NewMockKeyDestroyer(ctrl *gomock.Controller) *MockKeyDestroyer {
+	mock := &MockKeyDestroyer{ctrl: ctrl}
+	mock.recorder = &MockKeyDestroyerMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockErasureKeys) EXPECT() *MockErasureKeysMockRecorder {
+func (m *MockKeyDestroyer) EXPECT() *MockKeyDestroyerMockRecorder {
 	return m.recorder
 }
 
-// Delete mocks base method.
-func (m *MockErasureKeys) Delete(ctx context.Context, tenantID uuid.UUID) error {
+// Destroy mocks base method.
+func (m *MockKeyDestroyer) Destroy(ctx context.Context, tenantID uuid.UUID, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Delete", ctx, tenantID)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// Delete indicates an expected call of Delete.
-func (mr *MockErasureKeysMockRecorder) Delete(ctx, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Delete", reflect.TypeOf((*MockErasureKeys)(nil).Delete), ctx, tenantID)
-}
-
-// Exists mocks base method.
-func (m *MockErasureKeys) Exists(ctx context.Context, tenantID uuid.UUID) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Exists", ctx, tenantID)
-	ret0, _ := ret[0].(bool)
+	ret := m.ctrl.Call(m, "Destroy", ctx, tenantID, rows)
+	ret0, _ := ret[0].([]lifecycle.KeyOutcome)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// Exists indicates an expected call of Exists.
-func (mr *MockErasureKeysMockRecorder) Exists(ctx, tenantID any) *gomock.Call {
+// Destroy indicates an expected call of Destroy.
+func (mr *MockKeyDestroyerMockRecorder) Destroy(ctx, tenantID, rows any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exists", reflect.TypeOf((*MockErasureKeys)(nil).Exists), ctx, tenantID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Destroy", reflect.TypeOf((*MockKeyDestroyer)(nil).Destroy), ctx, tenantID, rows)
 }
 
-// KeyName mocks base method.
-func (m *MockErasureKeys) KeyName(tenantID uuid.UUID) string {
+// KeyNames mocks base method.
+func (m *MockKeyDestroyer) KeyNames(tenantID uuid.UUID) map[string]string {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "KeyName", tenantID)
-	ret0, _ := ret[0].(string)
+	ret := m.ctrl.Call(m, "KeyNames", tenantID)
+	ret0, _ := ret[0].(map[string]string)
 	return ret0
 }
 
-// KeyName indicates an expected call of KeyName.
-func (mr *MockErasureKeysMockRecorder) KeyName(tenantID any) *gomock.Call {
+// KeyNames indicates an expected call of KeyNames.
+func (mr *MockKeyDestroyerMockRecorder) KeyNames(tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KeyName", reflect.TypeOf((*MockErasureKeys)(nil).KeyName), tenantID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KeyNames", reflect.TypeOf((*MockKeyDestroyer)(nil).KeyNames), tenantID)
+}
+
+// Reapply mocks base method.
+func (m *MockKeyDestroyer) Reapply(ctx context.Context, rows []lifecycle.KeyDestruction) ([]lifecycle.KeyOutcome, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Reapply", ctx, rows)
+	ret0, _ := ret[0].([]lifecycle.KeyOutcome)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Reapply indicates an expected call of Reapply.
+func (mr *MockKeyDestroyerMockRecorder) Reapply(ctx, rows any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reapply", reflect.TypeOf((*MockKeyDestroyer)(nil).Reapply), ctx, rows)
 }
 
 // MockDepartureMetrics is a mock of DepartureMetrics interface.
@@ -775,4 +805,58 @@ func (m *MockExportReader) SealedPage(ctx context.Context, kind string, tenantID
 func (mr *MockExportReaderMockRecorder) SealedPage(ctx, kind, tenantID, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealedPage", reflect.TypeOf((*MockExportReader)(nil).SealedPage), ctx, kind, tenantID, after, limit)
+}
+
+// MockKeyDestructionRegister is a mock of KeyDestructionRegister interface.
+type MockKeyDestructionRegister struct {
+	ctrl     *gomock.Controller
+	recorder *MockKeyDestructionRegisterMockRecorder
+	isgomock struct{}
+}
+
+// MockKeyDestructionRegisterMockRecorder is the mock recorder for MockKeyDestructionRegister.
+type MockKeyDestructionRegisterMockRecorder struct {
+	mock *MockKeyDestructionRegister
+}
+
+// NewMockKeyDestructionRegister creates a new mock instance.
+func NewMockKeyDestructionRegister(ctrl *gomock.Controller) *MockKeyDestructionRegister {
+	mock := &MockKeyDestructionRegister{ctrl: ctrl}
+	mock.recorder = &MockKeyDestructionRegisterMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockKeyDestructionRegister) EXPECT() *MockKeyDestructionRegisterMockRecorder {
+	return m.recorder
+}
+
+// RegisterPage mocks base method.
+func (m *MockKeyDestructionRegister) RegisterPage(ctx context.Context, changedAfter time.Time, after *uuid.UUID, limit int) ([]lifecycle0.RegisterRow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RegisterPage", ctx, changedAfter, after, limit)
+	ret0, _ := ret[0].([]lifecycle0.RegisterRow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RegisterPage indicates an expected call of RegisterPage.
+func (mr *MockKeyDestructionRegisterMockRecorder) RegisterPage(ctx, changedAfter, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegisterPage", reflect.TypeOf((*MockKeyDestructionRegister)(nil).RegisterPage), ctx, changedAfter, after, limit)
+}
+
+// SnapshotTime mocks base method.
+func (m *MockKeyDestructionRegister) SnapshotTime(ctx context.Context) (time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SnapshotTime", ctx)
+	ret0, _ := ret[0].(time.Time)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SnapshotTime indicates an expected call of SnapshotTime.
+func (mr *MockKeyDestructionRegisterMockRecorder) SnapshotTime(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SnapshotTime", reflect.TypeOf((*MockKeyDestructionRegister)(nil).SnapshotTime), ctx)
 }

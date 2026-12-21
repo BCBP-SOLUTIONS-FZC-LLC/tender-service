@@ -88,18 +88,14 @@ func (s *ArtifactService) checks(ctx context.Context, id identity.Identity, t li
 	return out, err
 }
 
-// priceRule applies the tenant's price limits to the Tender's value and latest score, and looks for the sealed price
-// decision of the current offer round (§7.4.12 steps 3 to 5).
+// priceRule requires a price decision whenever the tenant has a price limit, because only that decision knows the final
+// price, and looks for the sealed one of the current offer round (§7.4.12 steps 3 to 5).
 func (s *ArtifactService) priceRule(ctx context.Context, tenantID uuid.UUID, t lifecycle.Tender, d authoring.Deliverable, out *Checks) error {
 	settings, err := s.d.Decisions.LimitSettings(ctx, tenantID)
 	if err != nil {
 		return err
 	}
-	risk, err := s.d.Decisions.LatestRiskProfile(ctx, tenantID, t.ID)
-	if err != nil {
-		return err
-	}
-	out.PriceDecisionRequired = priceLimitApplies(settings, t, risk)
+	out.PriceDecisionRequired = settings.HasLimit(sealing.KindPrice)
 	makes, err := s.d.Store.SealedRevisedOfferMakes(ctx, tenantID, t.ID)
 	if err != nil {
 		return err

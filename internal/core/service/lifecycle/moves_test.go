@@ -114,6 +114,26 @@ func TestHold(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{c.tid}, inline.tenders, "pause calls inline after the commit, 2 s each within 4 s (§7.1.8 step 7)")
 }
 
+func TestHoldCountsTheMoveToTheStateReached(t *testing.T) {
+	c := &moveCase{f: newFixture(t), id: admin(), tid: uuid.New()}
+	active := lifecycle.Tender{ID: c.tid, TenantID: c.id.TenantID, State: lifecycle.StateActive}
+	held := lifecycle.Tender{ID: c.tid, TenantID: c.id.TenantID, State: lifecycle.StateOnHold}
+	c.f.store.EXPECT().Get(gomock.Any(), c.id.TenantID, c.tid).Return(active, nil)
+	c.f.store.EXPECT().Get(gomock.Any(), c.id.TenantID, c.tid).Return(held, nil)
+	c.f.crypto.EXPECT().Encrypt(gomock.Any(), c.id.TenantID, "evidence_entry_text", gomock.Any(), gomock.Any()).Return("vault:v1:x", nil)
+	c.f.keys.EXPECT().Claim(gomock.Any(), c.id.TenantID, "k", "fp", nil).Return(nil, nil)
+	c.f.store.EXPECT().GetForUpdate(gomock.Any(), c.id.TenantID, c.tid).Return(active, nil)
+	c.succeeds(t, lifecycle.StateOnHold, "TenderHeld")
+	c.f.store.EXPECT().SetStagesWanted(gomock.Any(), c.id.TenantID, c.tid, lifecycle.PosturePaused).Return(nil)
+	metrics := &movedMetrics{}
+	c.f.svc.WithMetrics(metrics)
+
+	_, _, err := c.f.svc.Hold(context.Background(), c.id, moveKey, c.tid, Hold{Reason: "client asked"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{string(lifecycle.StateOnHold)}, metrics.states, "§13.4 one move is counted once, by the state it reached")
+}
+
 func TestResume(t *testing.T) {
 	held := lifecycle.StateSubmitted
 	c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateOnHold, HeldFromState: &held}, true)

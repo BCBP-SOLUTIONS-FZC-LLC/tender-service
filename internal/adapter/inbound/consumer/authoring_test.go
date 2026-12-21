@@ -164,6 +164,7 @@ func TestMembershipRevokedDeletesThePreferencesAndRecipient(t *testing.T) {
 	data := `{"user_id":"` + user.String() + `"}`
 	store.EXPECT().DeletePreferencesOfUser(gomock.Any(), tenant, user).Return(nil)
 	store.EXPECT().RemoveRunRecipient(gomock.Any(), tenant, user).Return(nil)
+	store.EXPECT().OpenTendersOwnedIn(gomock.Any(), tenant, user).Return(nil, nil)
 	keys, err := h.Apply(ctx, testEvent("MembershipRevoked", tenant, data), nil)
 	require.NoError(t, err)
 	assert.Empty(t, keys)
@@ -172,6 +173,11 @@ func TestMembershipRevokedDeletesThePreferencesAndRecipient(t *testing.T) {
 	store.EXPECT().DeletePreferencesOfUser(gomock.Any(), tenant, user).Return(down)
 	_, err = h.Apply(ctx, testEvent("MembershipRevoked", tenant, data), nil)
 	assert.ErrorIs(t, err, down, "the recipient is not removed when the preferences could not be")
+
+	store.EXPECT().DeletePreferencesOfUser(gomock.Any(), tenant, user).Return(nil)
+	store.EXPECT().RemoveRunRecipient(gomock.Any(), tenant, user).Return(down)
+	_, err = h.Apply(ctx, testEvent("MembershipRevoked", tenant, data), nil)
+	assert.ErrorIs(t, err, down, "the owner is not cleared when the recipient could not be removed")
 }
 
 func TestMergeKeepsModuleOrder(t *testing.T) {

@@ -111,6 +111,8 @@ func TestDecodeJSON(t *testing.T) {
 		{name: "unknown field", body: `{"title":"x","colour":"red"}`, field: "colour"},
 		{name: "wrong type", body: `{"count":"two"}`, field: "count"},
 		{name: "two values", body: `{} {}`},
+		{name: "a stray brace", body: `{}}`},
+		{name: "a stray bracket", body: `{}]`},
 		{name: "malformed", body: `{`},
 	}
 	for _, tt := range tests {

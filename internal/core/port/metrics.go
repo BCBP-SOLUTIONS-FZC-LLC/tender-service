@@ -1,6 +1,13 @@
 package port
 
-import "time"
+import (
+	"errors"
+	"io"
+	"sync/atomic"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+)
 
 // Metrics records the service metrics of LLD §13.4 and §13.5 that the built code emits.
 type Metrics interface {
@@ -133,3 +140,50 @@ func (NopMetrics) ChainVerificationBroken(string, int)          {}
 func (NopMetrics) CheckpointAnchor(string)                      {}
 func (NopMetrics) EvidenceDefaultPartitionRows(int)             {}
 func (NopMetrics) DurabilityRun(int, map[string]int, int, bool) {}
+
+// CountTampered counts an object read that failed its integrity check under reason tampered (LLD §16.16 rule 5).
+func CountTampered(m Metrics, err error) error {
+	if m != nil && errors.Is(err, envelope.ErrTampered) {
+		m.DecryptFailure("tampered")
+	}
+	return err
+}
+
+// TamperCounting counts the first tampered error of r once (LLD §16.16 rule 5).
+func TamperCounting(m Metrics, r io.Reader) io.Reader {
+	return &tamperReader{m: m, r: r}
+}
+
+type tamperReader struct {
+	m       Metrics
+	r       io.Reader
+	counted bool
+}
+
+func (t *tamperReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && !t.counted && errors.Is(err, envelope.ErrTampered) {
+		t.counted = true
+		_ = CountTampered(t.m, err)
+	}
+	return n, err
+}
+
+// TamperCountingAt counts the first tampered error of r once (LLD §16.16 rule 5).
+func TamperCountingAt(m Metrics, r io.ReaderAt) io.ReaderAt {
+	return &tamperReaderAt{m: m, r: r}
+}
+
+type tamperReaderAt struct {
+	m       Metrics
+	r       io.ReaderAt
+	counted atomic.Bool
+}
+
+func (t *tamperReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := t.r.ReadAt(p, off)
+	if err != nil && errors.Is(err, envelope.ErrTampered) && t.counted.CompareAndSwap(false, true) {
+		_ = CountTampered(t.m, err)
+	}
+	return n, err
+}

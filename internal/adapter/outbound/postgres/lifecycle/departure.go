@@ -26,6 +26,7 @@ func departure(r sqlcgen.TenantDeparture) (lifecycle.Departure, error) {
 		TenantID: r.DepartingTenantID, State: string(r.State), LastStateChangedAt: pg.FromTimestamp(r.LastStateChangedAt),
 		WindowOpenedAt: pg.FromTimestamp(r.WindowOpenedAt), ExportID: pg.FromUUID(r.ExportID), ExportReadyAt: pg.FromTimestamp(r.ExportReadyAt),
 		DestructionStep: int(r.DestructionStep), DestructionStarted: pg.FromTimestamp(r.DestructionStartedAt), DestroyedAt: pg.FromTimestamp(r.DestroyedAt),
+		PurgedEventID: pg.FromUUID(r.PurgedEventID),
 	}
 	if s := pg.FromText(r.ExportTokenSha256); s != nil {
 		d.ExportTokenSHA256 = *s
@@ -92,6 +93,7 @@ func (s *Store) InsertDeparture(ctx context.Context, tenantID uuid.UUID, state s
 		return q.InsertTenantDeparture(ctx, sqlcgen.InsertTenantDepartureParams{
 			TenantID: tenantID, State: sqlcgen.TenantDepartureState(state), ChangedAt: pg.Timestamp(t.ChangedAt),
 			WindowOpenedAt: pg.Timestamp(t.WindowOpenedAt), DestructionStartedAt: pg.Timestamp(t.DestructionStartedAt),
+			PurgedEventID: pg.UUID(t.PurgedEventID),
 		})
 	})
 }
@@ -112,6 +114,7 @@ func (s *Store) MoveDeparture(ctx context.Context, tenantID uuid.UUID, from, to 
 		return q.MoveTenantDeparture(ctx, sqlcgen.MoveTenantDepartureParams{
 			ToState: sqlcgen.TenantDepartureState(to), FromState: sqlcgen.TenantDepartureState(from), TenantID: tenantID,
 			ChangedAt: pg.Timestamp(t.ChangedAt), WindowOpenedAt: pg.Timestamp(t.WindowOpenedAt), DestructionStartedAt: pg.Timestamp(t.DestructionStartedAt),
+			PurgedEventID: pg.UUID(t.PurgedEventID),
 		})
 	})
 }
@@ -200,6 +203,22 @@ func (s *Store) MarkDestroyed(ctx context.Context, tenantID uuid.UUID, at time.T
 	})
 }
 
+// EncryptionClosed reports whether the tenant's departure is destroying or destroyed, from which the encryption adapter
+// makes no new encryption and no new data key for it (LLD §3.10). The table has no row-level security, so the read
+// needs no tenant transaction.
+func (s *Store) EncryptionClosed(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var closed bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		closed, e = q.EncryptionClosed(ctx, tenantID)
+		return e
+	})
+	if err != nil {
+		return false, fmt.Errorf("encryption write gate: %w", err)
+	}
+	return closed, nil
+}
+
 func (s *Store) WorkAges(ctx context.Context) (map[string]time.Duration, error) {
 	var rows []sqlcgen.OldestDepartureWorkRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -216,8 +235,9 @@ func (s *Store) WorkAges(ctx context.Context) (map[string]time.Duration, error) 
 
 func keyDestruction(r sqlcgen.KeyDestruction) lifecycle.KeyDestruction {
 	return lifecycle.KeyDestruction{
-		ID: r.ID, TenantID: r.DepartedTenantID, KeyName: r.KeyName, Reason: r.Reason, RecordedAt: r.RecordedAt,
-		DestroyedAt: pg.FromTimestamp(r.DestroyedAt), AuditEvent: r.AuditEventID,
+		ID: r.ID, TenantID: r.DepartedTenantID, Purpose: r.KeyPurpose, KeyName: r.KeyName, Reason: r.Reason,
+		AuthorizedBy: r.AuthorizedByEventID, ApprovedAt: r.ApprovedAt, RecordedAt: r.RecordedAt,
+		DestroyedAt: pg.FromTimestamp(r.DestroyedAt), AuditEvent: r.AuditEventID, DestroyedEvent: pg.FromUUID(r.DestroyedEventID),
 	}
 }
 
@@ -237,7 +257,8 @@ func (s *Store) KeyDestruction(ctx context.Context, tenantID uuid.UUID, keyName 
 func (s *Store) InsertKeyDestruction(ctx context.Context, r lifecycle.KeyDestruction) (bool, error) {
 	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
 		return q.InsertKeyDestruction(ctx, sqlcgen.InsertKeyDestructionParams{
-			ID: r.ID, TenantID: r.TenantID, KeyName: r.KeyName, Reason: r.Reason, RecordedAt: r.RecordedAt, AuditEventID: r.AuditEvent,
+			ID: r.ID, TenantID: r.TenantID, KeyPurpose: r.Purpose, KeyName: r.KeyName, Reason: r.Reason, AuthorizedByEventID: r.AuthorizedBy,
+			ApprovedAt: r.ApprovedAt, RecordedAt: r.RecordedAt, AuditEventID: r.AuditEvent,
 		})
 	})
 }
@@ -249,9 +270,36 @@ func (s *Store) SetKeyDestructionAudit(ctx context.Context, id, auditEventID uui
 	return err
 }
 
-func (s *Store) MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+func (s *Store) TenantKeyDestructions(ctx context.Context, tenantID uuid.UUID) ([]lifecycle.KeyDestruction, error) {
+	var rows []sqlcgen.KeyDestruction
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListTenantKeyDestructions(ctx, tenantID)
+		return e
+	})
+	out := make([]lifecycle.KeyDestruction, len(rows))
+	for i, r := range rows {
+		out[i] = keyDestruction(r)
+	}
+	return out, err
+}
+
+func (s *Store) RecordKeyAttempt(ctx context.Context, id uuid.UUID, at time.Time, result, errClass string) error {
+	var class *string
+	if errClass != "" {
+		class = &errClass
+	}
+	_, err := s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
+		return q.RecordKeyAttempt(ctx, sqlcgen.RecordKeyAttemptParams{
+			ID: id, AttemptedAt: pg.Timestamp(&at), Result: pg.Text(&result), ErrorClass: pg.Text(class),
+		})
+	})
+	return err
+}
+
+func (s *Store) SetKeyDestroyedEvent(ctx context.Context, id, eventID uuid.UUID) (bool, error) {
 	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
-		return q.MarkKeyDestroyed(ctx, sqlcgen.MarkKeyDestroyedParams{ID: id, DestroyedAt: pg.Timestamp(&at)})
+		return q.SetKeyDestroyedEvent(ctx, sqlcgen.SetKeyDestroyedEventParams{ID: id, DestroyedEventID: pg.UUID(&eventID)})
 	})
 }
 
@@ -269,11 +317,31 @@ func (s *Store) KeyDestructions(ctx context.Context, after uuid.UUID, limit int)
 	return out, err
 }
 
+// RegisterPage reads the destruction register under the application role, which may read only the columns the
+// register read answers (LLD §5.2.1.12.8).
+func (s *Store) RegisterPage(ctx context.Context, changedAfter time.Time, after *uuid.UUID, limit int) ([]portlc.RegisterRow, error) {
+	var rows []sqlcgen.PageKeyDestructionsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.PageKeyDestructions(ctx, sqlcgen.PageKeyDestructionsParams{
+			ChangedAfter: changedAfter, CursorID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // at most 501
+		})
+		return e
+	})
+	out := make([]portlc.RegisterRow, len(rows))
+	for i, r := range rows {
+		out[i] = portlc.RegisterRow{
+			ID: r.ID, TenantID: r.DepartedTenantID, Purpose: r.KeyPurpose, ApprovedAt: r.ApprovedAt, DestroyedAt: pg.FromTimestamp(r.DestroyedAt),
+		}
+	}
+	return out, err
+}
+
 // The outbox table belongs to the events library, so its reads are not sqlc queries (§8.4). Reads of it are allowed.
 func (s *Store) LastOutboxEvent(ctx context.Context, tenantID uuid.UUID, eventType string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := pg.Exec(ctx, s.pool, func(db pg.DBTX) error {
-		return db.QueryRow(ctx, `SELECT id FROM outbox_events WHERE tenant_id = $1 AND event_type = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		return db.QueryRow(ctx, `SELECT id FROM outbox_events WHERE tenant_id = $1 AND event_type = $2 ORDER BY ordering_seq DESC NULLS LAST, created_at DESC, id DESC LIMIT 1`,
 			tenantID.String(), eventType).Scan(&id)
 	})
 	return id, err

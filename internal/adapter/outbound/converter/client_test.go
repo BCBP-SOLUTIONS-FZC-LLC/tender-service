@@ -199,6 +199,36 @@ func TestConvertOversizeIsNotSent(t *testing.T) {
 	assert.Empty(t, f.called())
 }
 
+func TestConvertAnswerSizeLimit(t *testing.T) {
+	cases := []struct {
+		name  string
+		limit int64
+		want  error
+	}{
+		{name: "an answer of exactly the limit is kept", limit: int64(len(pdfBody))},
+		{name: "an answer one byte over the limit is refused, not cut", limit: int64(len(pdfBody)) - 1, want: portcomm.ErrConversionFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(&fake{handlers: map[string]http.HandlerFunc{convertRoute: answer("")}})
+			defer srv.Close()
+			c := New(srv.URL, srv.Client(), 1<<20, time.Minute)
+			c.maxAnswer = tc.limit
+
+			out, err := c.Convert(context.Background(), "in.docx", []byte("docx"), commercial.FormatPDF)
+
+			if tc.want == nil {
+				require.NoError(t, err)
+				assert.Equal(t, pdfBody, out)
+				return
+			}
+			assert.ErrorIs(t, err, tc.want)
+			assert.ErrorContains(t, err, "the answer is over the size limit")
+			assert.Nil(t, out)
+		})
+	}
+}
+
 func TestConvertTimeLimit(t *testing.T) {
 	for _, format := range []string{commercial.FormatPDF, commercial.FormatPDFA} {
 		t.Run(format, func(t *testing.T) {

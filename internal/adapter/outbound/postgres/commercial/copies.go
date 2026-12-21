@@ -53,8 +53,8 @@ func (s *Store) Upsert(ctx context.Context, tenantID uuid.UUID, epoch int, r com
 		case r.Client != nil:
 			c := r.Client
 			_, err = q.UpsertClientCopy(ctx, sqlcgen.UpsertClientCopyParams{
-				ID: c.ID, TenantID: tenantID, Name: c.Name, Kind: c.Kind, PackagingRules: json.RawMessage(c.PackagingRules),
-				ArchivedAt: pg.Timestamp(c.ArchivedAt), SourceVersion: c.RecordVersion, RestoreEpoch: int32(epoch),
+				ID: c.ID, TenantID: tenantID, Name: c.Name, Kind: c.Kind, Sector: pg.Text(c.Sector), Region: pg.Text(c.Region),
+				PackagingRules: json.RawMessage(c.PackagingRules), ArchivedAt: pg.Timestamp(c.ArchivedAt), SourceVersion: c.RecordVersion, RestoreEpoch: int32(epoch),
 			})
 		case r.Vendor != nil:
 			v := r.Vendor

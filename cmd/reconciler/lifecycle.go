@@ -120,9 +120,13 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	}
 	tx, store, sealingStore := postgres.NewTransactor(pool), pglc.NewStore(pool), pgseal.NewStore(pool)
 	chains := svcevidence.NewVerification(tx, pgevidence.NewIntegrity(pool), pgevidence.NewIntegrity(pool), port.NopMetrics{}, log, evidenceBatchOf(cfg))
+	crypto, err := storage.Encryption(cfg, m, store)
+	if err != nil {
+		return 0, err
+	}
 	objects := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: storage.Transit(cfg, m),
-		Evidence: pgevidence.NewLog().WithMetrics(m),
+		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: crypto,
+		Evidence: pgevidence.NewLog().WithMetrics(m), Metrics: m,
 	})
 	audit := auditlog.New(peer.New("audit-log", auditPeer.BaseURL, nil, peer.WithMetrics(m)), auditPeer.Timeout(""))
 	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{

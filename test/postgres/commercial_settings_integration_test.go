@@ -41,8 +41,27 @@ type settingsEnv struct {
 	// active is the department list Org and Membership answers; down makes the read fail.
 	active map[uuid.UUID]string
 	down   bool
+	// roles are the codes the Catalog roles read answers; nil is a read the Catalog does not serve yet (§16.7 rule 8).
+	roles []string
 	// tenantAdmin, owner, tenderAdmin, approver, reviewer and nobody are the callers of the routes.
 	tenantAdmin, owner, tenderAdmin, approver, reviewer, nobody identity.Identity
+}
+
+// settingsRoles answers the Catalog roles read from the env: not served while roles is nil, an outage while down.
+type settingsRoles struct{ e *settingsEnv }
+
+func (r settingsRoles) Roles(context.Context, uuid.UUID) (map[string]uuid.UUID, bool, error) {
+	if r.e.down {
+		return nil, false, errcode.New(errcode.DepartmentsUnavailable, "")
+	}
+	if r.e.roles == nil {
+		return nil, false, nil
+	}
+	m := map[string]uuid.UUID{}
+	for _, c := range r.e.roles {
+		m[c] = uuid.New()
+	}
+	return m, true, nil
 }
 
 func newSettingsEnv(t *testing.T) *settingsEnv {
@@ -69,7 +88,7 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 		return e.active, nil
 	}).AnyTimes()
 	e.svc = svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
-		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}})
+		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{e}})
 	person := func(roles []string, level identity.Level) identity.Identity {
 		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
 		if level != identity.LevelNone {
@@ -120,7 +139,7 @@ func TestTenantSettingsRead(t *testing.T) {
 	assert.Equal(t, 7, got.RecordRetentionYears)
 	assert.Equal(t, 30, got.WonReviewDays)
 	assert.Equal(t, []int{7, 3, 1}, got.DeadlineWarningDays)
-	assert.Empty(t, got.ApprovalLimits)
+	assert.Equal(t, defaultLimits(), got.ApprovalLimits, "a new tenant starts with the business's default limits (§7.6.14 step 1)")
 	assert.Empty(t, got.ContractPositions)
 	assert.EqualValues(t, 1, got.RecordVersion)
 	assert.Empty(t, e.changes(t), "creating the row appends no entry (§7.6.14 step 1)")
@@ -346,6 +365,116 @@ func TestTenantSettingsBaseCurrency(t *testing.T) {
 	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a code that is not three upper-case letters (§5.2.6.7.2)")
 }
 
+func TestExchangeRatesChangesEnqueueTheRatesEventWithTheChange(t *testing.T) {
+	e := newSettingsEnv(t)
+	key := e.tenantAdmin.TenantID.String()
+	rates := func() []string { return outboxOf(t, key, commercial.EventExchangeRatesChanged) }
+	usd := []commercial.ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-01", Source: "Finance"}}
+
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	assert.Len(t, rates(), 1, "setting the base currency enqueues one event, ordered by the tenant (§7.6.14 step 20)")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 2, usd)
+	require.NoError(t, err)
+	assert.Len(t, rates(), 2, "a rates replacement enqueues one")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 3, usd)
+	require.NoError(t, err)
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 3, commercial.SettingsPatch{WonReviewDays: new(40)})
+	require.NoError(t, err)
+	assert.Len(t, rates(), 2, "an unchanged list and another setting enqueue none")
+
+	var payload map[string]any
+	require.NoError(t, admin(t).QueryRow(e.ctx, `SELECT payload FROM outbox_events WHERE ordering_key = $1 AND event_type = $2
+		ORDER BY ordering_seq DESC LIMIT 1`, key, commercial.EventExchangeRatesChanged).Scan(&payload))
+	data, _ := payload["data"].(map[string]any)
+	if data == nil {
+		data = payload
+	}
+	assert.Equal(t, "AED", data["base_currency"])
+	assert.EqualValues(t, 3, data["settings_version"], "the version after the rates replacement")
+	assert.Equal(t, []any{map[string]any{"currency": "USD", "rate": "3.6725", "as_of": "2026-12-01"}}, data["rates"])
+}
+
+func TestExchangeRatesReplacement(t *testing.T) {
+	e := newSettingsEnv(t)
+	list := []commercial.ExchangeRate{
+		{Currency: "INR", Rate: "0.0441", AsOf: "2026-12-01", Source: "Finance, monthly table"},
+		{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-01", Source: "Finance, monthly table"},
+	}
+	_, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 1, list)
+	codeIs(t, "EXCHANGE_RATE_INVALID", err, "no base currency to convert into (§7.6.14 step 19)")
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+
+	got, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 2, list)
+	require.NoError(t, err)
+	assert.Equal(t, list, got.ExchangeRates)
+	read, err := e.svc.Rates(e.ctx, e.tenderAdmin)
+	require.NoError(t, err, "a Tender Admin reads the rates")
+	assert.Equal(t, list, read.ExchangeRates)
+	same, err := e.svc.PutRates(e.ctx, e.owner, 3, list)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, same.RecordVersion, "a list equal to the stored one changes nothing")
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Contracts approver": e.approver} {
+		_, err = e.svc.PutRates(e.ctx, id, 3, nil)
+		codeIs(t, "ROLE_INSUFFICIENT", err, name+" sets no rate")
+	}
+	_, err = e.svc.Rates(e.ctx, e.reviewer)
+	codeIs(t, "ROLE_INSUFFICIENT", err, "a Contracts member reads no rate")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 2, nil)
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a stale version")
+
+	kept, err := e.svc.Update(e.ctx, e.tenantAdmin, 3, commercial.SettingsPatch{BaseCurrency: new("AED"), WonReviewDays: new(45)})
+	require.NoError(t, err)
+	assert.Equal(t, list, kept.ExchangeRates, "the same base currency keeps the rates")
+	emptied, err := e.svc.Update(e.ctx, e.tenantAdmin, 4, commercial.SettingsPatch{BaseCurrency: new("SAR")})
+	require.NoError(t, err)
+	assert.Empty(t, emptied.ExchangeRates, "rates into the old base currency are gone")
+	var changed []any
+	for _, c := range e.changes(t) {
+		changed = append(changed, c["setting"])
+	}
+	assert.ElementsMatch(t, []any{"base_currency", "exchange_rates", "won_review_days", "base_currency", "exchange_rates"}, changed)
+}
+
+func TestExchangeRatesStayInTheirTenant(t *testing.T) {
+	a, b := newSettingsEnv(t), newSettingsEnv(t)
+	ratesOf := func(rate string) []commercial.ExchangeRate {
+		return []commercial.ExchangeRate{{Currency: "USD", Rate: rate, AsOf: "2026-12-01", Source: "Finance"}}
+	}
+	for _, e := range []*settingsEnv{a, b} {
+		_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+		require.NoError(t, err)
+	}
+	_, err := a.svc.PutRates(a.ctx, a.tenantAdmin, 2, ratesOf("3.6725"))
+	require.NoError(t, err)
+
+	other, err := b.svc.Rates(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, other.ExchangeRates, "another tenant's rates are not read")
+	_, err = b.svc.PutRates(b.ctx, b.tenantAdmin, 2, ratesOf("3.7000"))
+	require.NoError(t, err)
+	own, err := a.svc.Rates(a.ctx, a.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, ratesOf("3.6725"), own.ExchangeRates, "another tenant's write changes nothing here")
+}
+
+func TestExchangeRatesReplacementAnswersStoredRatesThatDoNotDecode(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`UPDATE tenant_settings SET exchange_rates = '{"USD": 3}' WHERE tenant_id = $1 RETURNING record_version`, e.tenant).Scan(&version))
+
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, version, nil)
+
+	var decode *json.UnmarshalTypeError
+	require.ErrorAs(t, err, &decode)
+	_, coded := errcode.As(err)
+	assert.False(t, coded, "the caller reads a plain internal error")
+}
+
 func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
 	e := newSettingsEnv(t)
 	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
@@ -386,7 +515,7 @@ func TestApprovalLimitsRead(t *testing.T) {
 	e := newSettingsEnv(t)
 	got, err := e.svc.Limits(e.ctx, e.tenantAdmin)
 	require.NoError(t, err)
-	assert.Empty(t, got.ApprovalLimits)
+	assert.Equal(t, defaultLimits(), got.ApprovalLimits, "the default limits (§2.18.9 item 15)")
 	assert.EqualValues(t, 1, got.RecordVersion)
 	_, err = e.svc.Limits(e.ctx, e.tenderAdmin)
 	require.NoError(t, err, "a Tender Admin reads the limits")
@@ -672,6 +801,36 @@ func TestContractPositionsReplacement_LeavesAnotherTenantsRowAlone(t *testing.T)
 	assert.EqualValues(t, 2, after.RecordVersion, "tenant B's version moved only for tenant B's own write")
 	assert.Len(t, b.changes(t), 1, "tenant A's write appended nothing to tenant B's chain")
 	assert.Len(t, a.changes(t), 1)
+}
+
+// defaultLimits are the business's default limits of a new tenant: a Director above 5,000,000 and a Managing Director
+// above 20,000,000 of the base currency on the bid and the contract acceptance, and a Director above risk score 40 and a
+// Managing Director above 60 on the bid (§2.18.9 item 15).
+func defaultLimits() []commercial.ApprovalLimit {
+	value := func(kind, min, role string) commercial.ApprovalLimit {
+		return commercial.ApprovalLimit{DecisionKind: commercial.DecisionKind(kind), MinValue: new(min), ApproverRole: new(role)}
+	}
+	score := func(min float64, role string) commercial.ApprovalLimit {
+		return commercial.ApprovalLimit{DecisionKind: "bid", MinRiskScore: new(min), ApproverRole: new(role)}
+	}
+	return []commercial.ApprovalLimit{
+		value("bid", "5000000.00", "director"), value("bid", "20000000.00", "managing_director"),
+		score(40, "director"), score(60, "managing_director"),
+		value("contract_acceptance", "5000000.00", "director"), value("contract_acceptance", "20000000.00", "managing_director"),
+	}
+}
+
+func TestApprovalLimitsDefaultOnARowInsertedWithoutThem(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	_, err := db.Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, tenant)
+	require.NoError(t, err)
+	var raw []byte
+	require.NoError(t, db.QueryRow(context.Background(), `SELECT approval_limits FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&raw))
+	var got []commercial.ApprovalLimit
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, defaultLimits(), got, "any insert of the row takes the defaults (§7.6.14 step 1)")
+	assert.Empty(t, commercial.CheckLimits(got), "the defaults pass the route's own checks")
 }
 
 func TestWonReviewDaysDefaultsToThirtyOnANewSettingsRow(t *testing.T) {

@@ -27,6 +27,27 @@ func withWaiverReasons(ctx context.Context, store portauth.ReadStore, crypto por
 	if len(ids) == 0 {
 		return outcomes, nil
 	}
+	reasons, err := waiverReasons(ctx, store, crypto, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]authoring.ReviewOutcome, len(outcomes))
+	for i, o := range outcomes {
+		if o.TwoPersonRuleWaiverID != nil {
+			o.TwoPersonRuleOffReason = reasons[*o.TwoPersonRuleWaiverID]
+		}
+		out[i] = o
+	}
+	return out, nil
+}
+
+// WaiverReasons answers the reasons for the sealing module's approved documents.
+func (a *Authoring) WaiverReasons(ctx context.Context, tenantID uuid.UUID, waiverIDs []uuid.UUID) (map[uuid.UUID]*string, error) {
+	return waiverReasons(ctx, a.d.Reads, a.d.Crypto, tenantID, waiverIDs)
+}
+
+func waiverReasons(ctx context.Context, store portauth.ReadStore, crypto port.Encrypter, tenantID uuid.UUID, ids []uuid.UUID,
+) (map[uuid.UUID]*string, error) {
 	waivers, err := store.Waivers(ctx, tenantID, ids)
 	if err != nil {
 		return nil, err
@@ -45,12 +66,5 @@ func withWaiverReasons(ctx context.Context, store portauth.ReadStore, crypto por
 			return nil, err
 		}
 	}
-	out := make([]authoring.ReviewOutcome, len(outcomes))
-	for i, o := range outcomes {
-		if o.TwoPersonRuleWaiverID != nil {
-			o.TwoPersonRuleOffReason = reasons[*o.TwoPersonRuleWaiverID]
-		}
-		out[i] = o
-	}
-	return out, nil
+	return reasons, nil
 }

@@ -36,9 +36,13 @@ func erasure(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 	if err != nil {
 		return 0, err
 	}
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	if err != nil {
+		return 0, err
+	}
 	tx, evidenceLog, outbox := postgres.NewTransactor(pool), pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox()
 	n, err := svclc.NewErasure(svclc.ErasureDeps{
-		Tx: tx, Store: pglc.NewStore(pool), Partners: pgcomm.NewStore(pool), Crypto: storage.Transit(cfg, m), Evidence: evidenceLog, Outbox: outbox,
+		Tx: tx, Store: pglc.NewStore(pool), Partners: pgcomm.NewStore(pool), Crypto: crypto, Evidence: evidenceLog, Outbox: outbox,
 		Versions: svcdoc.NewErasure(tx, pgdoc.NewStore(pool), objects, evidenceLog, outbox), Log: log, Requests: int(cfg.Database.ReconcilerBatch),
 		Metrics: backlog,
 	}).RunOnce(ctx)
@@ -63,7 +67,10 @@ func subjectAccess(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		return 0, err
 	}
 	acl := cfg.Peers["TENDER_ACL"]
-	crypto := storage.Transit(cfg, m)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	if err != nil {
+		return 0, err
+	}
 	n, err := svclc.NewSubjectAccess(svclc.SubjectAccessDeps{
 		Tx: postgres.NewTransactor(pool), Store: pglc.NewStore(pool), Crypto: crypto, Keys: crypto, Objects: objects, Removal: removal,
 		Grants:   tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),

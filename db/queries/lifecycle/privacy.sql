@@ -35,6 +35,7 @@ RETURNING *;
 
 -- name: CompleteSubjectAccessRequest :one
 UPDATE privacy_request SET state = 'completed', completed_at = now(), export_object_key = sqlc.arg(export_object_key),
+                           export_plain_size = sqlc.arg(export_plain_size), export_plain_hash = sqlc.arg(export_plain_hash),
                            export_expires_at = now() + make_interval(days => sqlc.arg(export_days)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND kind = 'subject_access' AND state = 'pending'
 RETURNING *;

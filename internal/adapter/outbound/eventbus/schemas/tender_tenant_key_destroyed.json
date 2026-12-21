@@ -3,19 +3,37 @@
   "title": "TenderTenantKeyDestroyedPayload",
   "type": "object",
   "required": [
+    "key_destruction_id",
+    "key_purpose",
     "key_name",
     "reason",
-    "recorded_at"
+    "authorized_by_event_id",
+    "destroyed_at"
   ],
   "additionalProperties": true,
   "properties": {
+    "key_destruction_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "key_purpose": {
+      "type": "string",
+      "enum": [
+        "records",
+        "documents"
+      ]
+    },
     "key_name": {
       "type": "string"
     },
     "reason": {
       "type": "string"
     },
-    "recorded_at": {
+    "authorized_by_event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "destroyed_at": {
       "type": "string",
       "format": "date-time"
     }

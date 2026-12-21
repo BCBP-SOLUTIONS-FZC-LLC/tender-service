@@ -3,12 +3,15 @@ package documents
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
 	"strconv"
 	"strings"
 	"time"
+
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -20,11 +23,16 @@ import (
 )
 
 const (
-	versionTable  = "document_version"
-	encryptionJob = "document_encryption"
+	versionTable   = "document_version"
+	encryptionJob  = "document_encryption"
+	metaWrappedKey = "wrapped-data-key"
 )
 
-var errHashMismatch = errors.New("staging object differs from the recorded hash")
+var (
+	errHashMismatch     = errors.New("staging object differs from the recorded hash")
+	errRestart          = errors.New("the upload cannot be completed as it stands")
+	errNoStagingVersion = errors.New("the staging object has no storage version")
+)
 
 type EncryptionConfig struct {
 	Batch  int
@@ -112,34 +120,146 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	return e.fail(ctx, v, err)
 }
 
+// upload is an upload of the final object under way: its data key, the staging version it reads and the parts the
+// store lists for it. fresh marks an upload this pass started.
+type pendingUpload struct {
+	key     *libenv.DataKey
+	wrapped string
+	id      string
+	staging string
+	listed  map[int32]string
+	fresh   bool
+}
+
 func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
-	key, wrapped, uploadID, next, err := e.dataKey(ctx, v)
-	if err != nil {
+	up, recorded, err := e.resume(ctx, v)
+	if err != nil || recorded {
 		return err
 	}
-	staged, err := e.objects.Get(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	for {
+		if up == nil {
+			if up, err = e.start(ctx, v); err != nil {
+				return err
+			}
+		}
+		err = e.write(ctx, v, up)
+		up.key.Close()
+		if !errors.Is(err, errRestart) {
+			return err
+		}
+		if derr := e.drop(ctx, v, up.id); derr != nil {
+			return derr
+		}
+		if up.fresh {
+			return err
+		}
+		up = nil
+	}
+}
+
+// resume takes up the upload an earlier pass left. It answers no upload when there is none or it cannot be reused,
+// after dropping it (§7.2.19 step 4), and recorded when an earlier pass completed the upload and this pass committed it.
+func (e *Encryption) resume(ctx context.Context, v documents.Version) (up *pendingUpload, recorded bool, err error) {
+	if v.UploadID == nil {
+		return nil, false, nil
+	}
+	if v.PendingKey == nil || v.StagingVersion == nil {
+		return nil, false, e.drop(ctx, v, *v.UploadID)
+	}
+	parts, err := e.objects.ListParts(ctx, v.ObjectKey, *v.UploadID)
+	if errors.Is(err, port.ErrObjectMissing) {
+		return e.completedEarlier(ctx, v)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	key, err := e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
+	if err != nil {
+		return nil, false, err
+	}
+	up = &pendingUpload{key: key, wrapped: *v.PendingKey, id: *v.UploadID, staging: *v.StagingVersion, listed: map[int32]string{}}
+	for _, p := range parts {
+		up.listed[p.Number] = p.SHA256
+	}
+	return up, false, nil
+}
+
+// completedEarlier handles an upload the store no longer lists: when the final object carries the pending key, an
+// earlier pass completed it and its commit failed, so it is recorded with that key (§7.2.19 step 5). Otherwise the
+// upload is dropped and the job starts again.
+func (e *Encryption) completedEarlier(ctx context.Context, v documents.Version) (*pendingUpload, bool, error) {
+	info, err := e.objects.Head(ctx, v.ObjectKey)
+	if errors.Is(err, port.ErrObjectMissing) || (err == nil && info.Metadata[metaWrappedKey] != *v.PendingKey) {
+		return nil, false, e.drop(ctx, v, *v.UploadID)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return nil, true, e.record(ctx, v, *v.UploadID, *v.PendingKey, info)
+}
+
+// start reads the staging object's storage version, issues a new data key and starts the upload, recording all of it
+// before the first part is sealed (§7.2.19 step 2).
+func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUpload, error) {
+	staged, err := e.objects.Head(ctx, documents.StagingKey(v.TenantID, v.ID))
+	if err != nil {
+		return nil, err
+	}
+	if staged.VersionID == "" {
+		return nil, errNoStagingVersion
+	}
+	key, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	wrapped := string(key.Wrapped())
+	id, err := e.objects.StartUpload(ctx, v.ObjectKey, map[string]string{
+		metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version()),
+	})
+	if err == nil {
+		err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged.VersionID)
+	}
+	if err != nil {
+		key.Close()
+		return nil, err
+	}
+	return &pendingUpload{key: key, wrapped: wrapped, id: id, staging: staged.VersionID, listed: map[int32]string{}, fresh: true}, nil
+}
+
+// write streams the staging version in sealed parts, checks a part the store already lists against the same part
+// sealed again, completes the upload when every part is listed with its checksum, and records the object (§7.2.19
+// steps 3 to 5). errRestart asks for a new data key and upload.
+func (e *Encryption) write(ctx context.Context, v documents.Version, up *pendingUpload) error {
+	staged, err := e.objects.Get(ctx, documents.StagingKey(v.TenantID, v.ID), up.staging)
+	if errors.Is(err, port.ErrObjectMissing) && !up.fresh {
+		return errRestart
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = staged.Close() }()
 	hash := sha256.New()
+	var sums []string
 	buf := make([]byte, envelope.PartSize)
-	for part := 1; ; part++ {
+	for part := int32(1); ; part++ {
 		n, rerr := io.ReadFull(staged, buf)
 		if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
 			return rerr
 		}
 		hash.Write(buf[:n])
 		// An empty file seals as one empty part, as a multipart upload needs at least one.
-		if (n > 0 || part == 1) && part >= next {
-			sealed, err := envelope.SealPart(key, uint64(part), buf[:n]) //nolint:gosec // part numbers start at 1
+		if n > 0 || part == 1 {
+			sealed, err := envelope.SealPart(up.key, uint64(part), buf[:n]) //nolint:gosec // part numbers start at 1
 			if err != nil {
 				return err
 			}
-			if err := e.objects.UploadPart(ctx, v.ObjectKey, uploadID, int32(part), sealed); err != nil { //nolint:gosec // bounded parts
-				return err
-			}
-			if err := e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, uploadID, part+1); err != nil {
+			sum := checksum(sealed)
+			sums = append(sums, sum)
+			if listed, ok := up.listed[part]; ok {
+				if listed != sum {
+					return errRestart
+				}
+			} else if err := e.uploadPart(ctx, v, up, part, sealed); err != nil {
 				return err
 			}
 		}
@@ -148,19 +268,61 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 		}
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != v.ContentHash {
+		if err := e.objects.AbortUpload(ctx, v.ObjectKey, up.id); err != nil {
+			return err
+		}
 		return errHashMismatch
 	}
-	objectVersion, err := e.objects.CompleteUpload(ctx, v.ObjectKey, uploadID)
+	if err := e.checkParts(ctx, v, up.id, sums); err != nil {
+		return err
+	}
+	if _, err := e.objects.CompleteUpload(ctx, v.ObjectKey, up.id); err != nil {
+		return err
+	}
+	info, err := e.objects.Head(ctx, v.ObjectKey)
 	if err != nil {
 		return err
 	}
-	unused, err := e.finish(ctx, v, uploadID, objectVersion, keyVersionOf(wrapped))
+	return e.record(ctx, v, up.id, up.wrapped, info)
+}
+
+func (e *Encryption) uploadPart(ctx context.Context, v documents.Version, up *pendingUpload, part int32, sealed []byte) error {
+	if err := e.objects.UploadPart(ctx, v.ObjectKey, up.id, part, sealed); err != nil {
+		return err
+	}
+	return e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, up.id, int(part)+1)
+}
+
+// checkParts completes an upload only when the store lists exactly parts 1 to n with the checksums sealed here.
+func (e *Encryption) checkParts(ctx context.Context, v documents.Version, uploadID string, sums []string) error {
+	parts, err := e.objects.ListParts(ctx, v.ObjectKey, uploadID)
+	if err != nil {
+		return err
+	}
+	if len(parts) != len(sums) {
+		return errRestart
+	}
+	for i, p := range parts {
+		if p.Number != int32(i+1) || p.SHA256 != sums[i] { //nolint:gosec // bounded parts
+			return errRestart
+		}
+	}
+	return nil
+}
+
+// record checks the completed object's length and storage version, commits it and deletes the staging object
+// (§7.2.19 steps 5 and 7). An object that fails the check quarantines the version (step 8).
+func (e *Encryption) record(ctx context.Context, v documents.Version, uploadID, wrapped string, info port.ObjectInfo) error {
+	if info.Size != envelope.SealedSize(v.SizeBytes) || info.VersionID == "" {
+		return errHashMismatch
+	}
+	unused, err := e.finish(ctx, v, uploadID, info.VersionID, keyVersionOf(wrapped))
 	if err != nil {
 		return err
 	}
 	_ = e.objects.Delete(ctx, documents.StagingKey(v.TenantID, v.ID), "")
 	if unused {
-		if err := e.objects.Delete(ctx, v.ObjectKey, objectVersion); err != nil && !errors.Is(err, port.ErrObjectMissing) {
+		if err := e.objects.Delete(ctx, v.ObjectKey, info.VersionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 			e.log.Error("the final object of a version purged while it was encrypted was not deleted", map[string]any{
 				"tenant_id": v.TenantID.String(), "document_version_id": v.ID.String(), "object_key": v.ObjectKey, "error": err.Error(),
 			})
@@ -169,27 +331,17 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 	return nil
 }
 
-// dataKey returns the plain data key and the upload to continue: a new key and
-// upload for a version not started, else the pending key unwrapped (§7.2.19 steps 2 and 4).
-func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key []byte, wrapped, uploadID string, next int, err error) {
-	if v.UploadID != nil && v.PendingKey != nil && v.NextPart != nil {
-		key, err = e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
-		return key, *v.PendingKey, *v.UploadID, *v.NextPart, err
+// drop aborts an upload that will not be completed and clears its columns.
+func (e *Encryption) drop(ctx context.Context, v documents.Version, uploadID string) error {
+	if err := e.objects.AbortUpload(ctx, v.ObjectKey, uploadID); err != nil {
+		return err
 	}
-	key, wrapped, keyVersion, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
-	if err != nil {
-		return nil, "", "", 0, err
-	}
-	uploadID, err = e.objects.StartUpload(ctx, v.ObjectKey, map[string]string{
-		"wrapped-data-key": wrapped, "data-key-version": strconv.Itoa(keyVersion),
-	})
-	if err != nil {
-		return nil, "", "", 0, err
-	}
-	if err := e.store.StartEncryption(ctx, v.TenantID, v.ID, uploadID, wrapped); err != nil {
-		return nil, "", "", 0, err
-	}
-	return key, wrapped, uploadID, 1, nil
+	return e.store.ClearEncryption(ctx, v.TenantID, v.ID, uploadID)
+}
+
+func checksum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 // finish records the final object and announces it, with the duplicates that

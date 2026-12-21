@@ -2,6 +2,7 @@ package commercial
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 
@@ -36,6 +37,25 @@ func (s *Store) ExportRecords(ctx context.Context, tenantID uuid.UUID, after *uu
 	return out, nil
 }
 
+// ExportExchangeRates reads the tenant's base currency and rates; a tenant with no settings row has none (§7.6.13 item 2).
+func (s *Store) ExportExchangeRates(ctx context.Context, tenantID uuid.UUID) (portcomm.ExportExchangeRates, error) {
+	var row sqlcgen.ExportExchangeRatesRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.ExportExchangeRates(ctx, tenantID)
+		return e
+	})
+	if err != nil {
+		return portcomm.ExportExchangeRates{}, err
+	}
+	var rates []commercial.ExchangeRate
+	if err := json.Unmarshal(row.ExchangeRates, &rates); err != nil {
+		return portcomm.ExportExchangeRates{}, err
+	}
+	return portcomm.ExportExchangeRates{BaseCurrency: pg.FromText(row.BaseCurrency), Rates: rates,
+		SettingsVersion: row.SettingsVersion, ChangedAt: pg.FromTimestamp(row.ChangedAt)}, nil
+}
+
 func (s *Store) ExportOutcomes(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.Outcome, error) {
 	var rows []sqlcgen.TenderOutcome
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -48,15 +68,7 @@ func (s *Store) ExportOutcomes(ctx context.Context, tenantID uuid.UUID, after *u
 	}
 	out := make([]commercial.Outcome, len(rows))
 	for i, r := range rows {
-		out[i] = commercial.Outcome{
-			ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, ChainSeq: r.ChainSeq, ClientID: pg.FromUUID(r.ClientID),
-			Sector: pg.FromText(r.Sector), Region: pg.FromText(r.Region), FinalState: string(r.FinalState),
-			SubmittedAt: pg.FromTimestamp(r.SubmittedAt), ClosedOn: *pg.FromDate(r.ClosedOn), ReasonCategory: pg.FromText(r.ReasonCategory),
-			EstimatedValue: pg.FromNumeric(r.EstimatedValue), AwardedValue: pg.FromNumeric(r.AwardedValue), Currency: pg.FromText(r.Currency),
-			BidCostHours: pg.FromNumeric(r.BidCostHours), BidCostAmount: pg.FromNumeric(r.BidCostAmount),
-			BidCostCurrency: pg.FromText(r.BidCostCurrency), Competitors: r.Competitors, Restricted: r.Restricted,
-			RecordVersion: r.RecordVersion, OccurredAt: r.UpdatedAt,
-		}
+		out[i] = outcome(r)
 	}
 	return out, nil
 }

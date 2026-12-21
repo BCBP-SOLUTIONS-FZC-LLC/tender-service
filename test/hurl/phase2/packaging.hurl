@@ -31,7 +31,7 @@ client_id: header "X-Request-Id"
 POST {{floci_url}}/000000000000/companyrecords-tender-q
 [FormParams]
 Action: SendMessage
-MessageBody: {"id":"{{newUuid}}","type":"CompanyClientChanged","source":"company-records","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"client_id":"{{client_id}}","record_version":1,"restore_epoch":1,"name":"Ministry of Works","kind":"owner","packaging_rules":{"entries":[{"source":"document_role:drawings","folder":"01_Drawings","format":"pdf"}],"max_file_bytes":10485760}}}
+MessageBody: {"id":"{{newUuid}}","type":"CompanyClientChanged","source":"company-records","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"client_id":"{{client_id}}","record_version":1,"restore_epoch":1,"name":"Ministry of Works","kind":"owner","sector":"marine","region":"AE-DU","packaging_rules":{"entries":[{"source":"document_role:drawings","folder":"01_Drawings","format":"pdf"}],"max_file_bytes":10485760}}}
 HTTP 200
 
 POST {{base_url}}/api/v1/tenders
@@ -43,11 +43,14 @@ Idempotency-Key: {{newUuid}}
 [Options]
 retry: 30
 retry-interval: 1000
-{"title": "Packaging work", "client_id": "{{client_id}}"}
+{"title": "Packaging work", "client_id": "{{client_id}}", "region": "AE-AZ"}
 HTTP 201
 [Captures]
 tender_id: jsonpath "$.id"
 tender_version: jsonpath "$.record_version"
+[Asserts]
+jsonpath "$.sector" == "marine"
+jsonpath "$.region" == "AE-AZ"
 
 # A Tender with no client rule of its own reads the client's rule set.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/packaging-rules

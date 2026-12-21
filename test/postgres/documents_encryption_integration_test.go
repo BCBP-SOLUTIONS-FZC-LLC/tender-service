@@ -12,11 +12,16 @@ import (
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -26,35 +31,93 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	domainenvelope "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-// fixedKeys issues one data key and unwraps only its own token.
-type fixedKeys struct{ key []byte }
-
-func (k fixedKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return k.key, "vault:v3:wrapped", 3, nil
+// keyBook is the key service of a test over a test transit server (LLD §7.2.19). It issues a new data key for every
+// DataKey call, because one key seals one content per part number, and opens a wrapped key again for each reader. A
+// rebound key is a token of its own that opens, for the new row only, the data key it was rebound from.
+type keyBook struct {
+	src         *datakey.Source
+	mu          sync.Mutex
+	rebound     map[string]reboundKey
+	lastVersion int
+	// issued holds every wrapped key this book handed out. The encryption job reads the pending rows of every tenant in
+	// the shared database, so a row left by another test names a wrapped key of that test's source; it is refused, not
+	// a failure of this test (LLD §7.2.19 step 2).
+	issued map[string]bool
 }
 
-func (k fixedKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) ([]byte, error) {
-	if wrapped != "vault:v3:wrapped" {
-		return nil, assert.AnError
+type reboundKey struct {
+	row     uuid.UUID
+	wrapped string
+}
+
+func newKeyBook(tb testing.TB) *keyBook {
+	tb.Helper()
+	return &keyBook{src: datakey.NewSource(tb), rebound: map[string]reboundKey{}, issued: map[string]bool{}}
+}
+
+func (b *keyBook) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+	key := b.src.Key(row)
+	b.mu.Lock()
+	b.lastVersion = key.Version()
+	b.issued[string(key.Wrapped())] = true
+	b.mu.Unlock()
+	return key, nil
+}
+
+func (b *keyBook) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	b.mu.Lock()
+	from, ok := b.rebound[wrapped]
+	issued := b.issued[wrapped]
+	b.mu.Unlock()
+	if !ok {
+		if !issued {
+			return nil, errors.New("the wrapped key was not issued by this key service")
+		}
+		return b.src.Unwrap(row, libkeys.WrappedKey(wrapped)), nil
 	}
-	return k.key, nil
+	if !strings.Contains(wrapped, row.String()) {
+		return nil, errors.New("context mismatch")
+	}
+	return b.src.Unwrap(from.row, libkeys.WrappedKey(from.wrapped)), nil
 }
 
-func (k fixedKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
-	return "vault:v3:wrapped", 3, nil
+func (b *keyBook) Rebind(_ context.Context, _ uuid.UUID, _ string, fromRow uuid.UUID, _ string, toRow uuid.UUID, wrapped string) (string, int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	from := reboundKey{row: fromRow, wrapped: wrapped}
+	if again, ok := b.rebound[wrapped]; ok {
+		from = again
+	}
+	token := "vault:v1:rebound:" + toRow.String() + ":" + uuid.NewString()
+	b.rebound[token] = from
+	return token, 1, nil
+}
+
+// issue seals content under a new data key of the row and gives the sealed bytes, the wrapped key and its version.
+func (b *keyBook) issue(t testing.TB, row uuid.UUID, content []byte) (sealed []byte, wrapped string, version int) {
+	t.Helper()
+	key := b.src.Key(row)
+	sealed, err := domainenvelope.SealAll(key, content)
+	require.NoError(t, err)
+	b.mu.Lock()
+	b.issued[string(key.Wrapped())] = true
+	b.mu.Unlock()
+	return sealed, string(key.Wrapped()), key.Version()
 }
 
 func TestDocumentEncryptionJob(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	svc.WithKeys(keys)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
@@ -87,7 +150,7 @@ func TestDocumentEncryptionJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, v.Encrypted())
 	require.NotNil(t, v.DataKeyVersion)
-	assert.Equal(t, 3, *v.DataKeyVersion)
+	assert.Equal(t, keys.lastVersion, *v.DataKeyVersion, "the row records the version of the key that sealed the object")
 	plain, err := io.ReadAll(body)
 	require.NoError(t, err)
 	assert.Equal(t, good, plain, "the download decrypts the final object")
@@ -115,7 +178,7 @@ func TestDocumentEncryptionJob(t *testing.T) {
 
 func TestEncryptionJobEncryptsTheFileRecordedAgainAfterAHashMismatch(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	svc.WithKeys(keys)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
@@ -189,7 +252,7 @@ func (b *emptyEntryBucket) CompleteUpload(ctx context.Context, key, uploadID str
 
 func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	svc.WithKeys(keys)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
@@ -218,6 +281,88 @@ func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
 	plain, err := io.ReadAll(body)
 	require.NoError(t, err)
 	assert.Empty(t, plain)
+}
+
+// recordedVersion records one document version of a new tenant, with its staging object, and gives its tenant and id.
+func recordedVersion(t *testing.T) (tenantID, versionID uuid.UUID) {
+	t.Helper()
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Harbour works"})
+	require.NoError(t, err)
+	body := []byte("bid letter")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("letter.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("letter.pdf", body)}})
+	require.NoError(t, err)
+	return id.TenantID, got[0].ID
+}
+
+func TestEncryptionClaimLeavesTheVersionsOfADestroyedTenant(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	bg := context.Background()
+	claimed := func(state string) bool {
+		tx, err := admin(t).Begin(bg)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(bg) }()
+		// Inside this transaction, which rolls back, only this test's version is due.
+		_, err = tx.Exec(bg, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
+		require.NoError(t, err)
+		if state != "" {
+			first := state
+			if state == "destroyed" {
+				first = "destroying"
+			}
+			_, err = tx.Exec(bg, `INSERT INTO tenant_departure (departing_tenant_id, state, destruction_started_at)
+				VALUES ($1, $2::tenant_departure_state, CASE WHEN $2::text = 'destroying' THEN now() END)`, tenant, first)
+			require.NoError(t, err)
+			if state == "destroyed" {
+				_, err = tx.Exec(bg, `UPDATE tenant_departure SET state = 'destroyed', destroyed_at = now() WHERE departing_tenant_id = $1`, tenant)
+				require.NoError(t, err)
+			}
+		}
+		rows, err := tx.Query(bg, `SELECT document_version_id FROM claim_document_encryptions(10, interval '1 minute')`)
+		require.NoError(t, err)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		require.NoError(t, err)
+		return slices.Contains(ids, version)
+	}
+
+	assert.True(t, claimed(""), "a tenant with no departure")
+	assert.True(t, claimed("window_open"), "a departure whose window is open")
+	assert.False(t, claimed("destroying"), "a tenant whose keys are being destroyed")
+	assert.False(t, claimed("destroyed"), "a tenant whose keys are destroyed")
+}
+
+func TestEncryptionStoreRecordsAndClearsTheStagingVersion(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	store, tx, bg := pgdoc.NewStore(pool), postgres.NewTransactor(pool), context.Background()
+	inTx := func(fn func(ctx context.Context) error) { require.NoError(t, tx.RunInTenantTx(bg, tenant, fn)) }
+	read := func() (v documents.Version) {
+		inTx(func(ctx context.Context) (err error) { v, err = store.Get(ctx, tenant, version); return err })
+		return v
+	}
+
+	inTx(func(ctx context.Context) error {
+		return store.StartEncryption(ctx, tenant, version, "up-1", "vault:v1:k", "staging-7")
+	})
+	v := read()
+	require.NotNil(t, v.StagingVersion)
+	assert.Equal(t, "staging-7", *v.StagingVersion)
+
+	inTx(func(ctx context.Context) error { return store.ClearEncryption(ctx, tenant, version, "another-upload") })
+	assert.NotNil(t, read().UploadID, "a clear names the upload it drops")
+
+	inTx(func(ctx context.Context) error { return store.ClearEncryption(ctx, tenant, version, "up-1") })
+	v = read()
+	assert.Nil(t, v.UploadID)
+	assert.Nil(t, v.PendingKey)
+	assert.Nil(t, v.StagingVersion)
+	assert.Nil(t, v.NextPart)
 }
 
 // ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
@@ -271,7 +416,7 @@ func newEncryptionFixture(t *testing.T, f *armedFaults, maxTries int, jobKeys po
 func newEncryptionFixtureWith(t *testing.T, f *armedFaults, maxTries int, jobKeys port.KeyService, bucket func(port.ObjectStore) port.ObjectStore) encryptionFixture {
 	t.Helper()
 	svc, tenders, objects := documentsService(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
 	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
@@ -368,10 +513,10 @@ func TestEncryptionJobRecoversFromAnyDependencyFailure(t *testing.T) {
 }
 
 // brokenKeys cannot issue a data key.
-type brokenKeys struct{ fixedKeys }
+type brokenKeys struct{ *keyBook }
 
-func (brokenKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return nil, "", 0, errcode.New(errcode.EncryptionUnavailable, "")
+func (brokenKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+	return nil, errcode.New(errcode.EncryptionUnavailable, "")
 }
 
 func TestEncryptionJobRecordsTheTerminalFailureAtTheBound(t *testing.T) {
@@ -392,8 +537,9 @@ func TestEncryptionJobRecordsTheTerminalFailureAtTheBound(t *testing.T) {
 func TestEncryptionJobLogsAFailureItCannotBackOff(t *testing.T) {
 	f := newArmedFaults(t)
 	x := newEncryptionFixture(t, f, 24, brokenKeys{})
-	// The claim, the read of the version and the data key come first; the back-off is the next dependency call.
-	f.arm(4)
+	// The claim, the read of the version, the staging object's head and the data key come first; the back-off is the
+	// next dependency call.
+	f.arm(5)
 	_, err := x.job.RunOnce(context.Background())
 	require.NoError(t, err)
 	name, fired := f.result()
@@ -435,18 +581,15 @@ func (brokenReadBucket) Get(context.Context, string, string) (io.ReadCloser, err
 	return brokenReader{}, nil
 }
 
-// shortKeys issues a data key that is too short to seal with, under a token that names no key version.
-type shortKeys struct{ fixedKeys }
+// closedKeys issues a data key that is already closed, so it cannot seal a part.
+type closedKeys struct{ *keyBook }
 
-func (shortKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return []byte("short"), "opaque-token", 1, nil
-}
-
-// opaqueKeys issues a usable data key under a token that names no key version.
-type opaqueKeys struct{ fixedKeys }
-
-func (k opaqueKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-	return k.key, "opaque-token", 1, nil
+func (k closedKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	key, err := k.keyBook.DataKey(ctx, tenant, table, row)
+	if err == nil {
+		key.Close()
+	}
+	return key, err
 }
 
 type countedMetrics struct {
@@ -512,19 +655,11 @@ func TestEncryptionJobPassesAndRefusals(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, x.encrypted(t), "the next pass resumes it")
 
-	x = newEncryptionFixture(t, f, 24, opaqueKeys{fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}})
-	_, err = x.job.RunOnce(ctx)
-	require.NoError(t, err)
-	require.True(t, x.encrypted(t))
-	var keyVersion int
-	require.NoError(t, admin(t).QueryRow(ctx, `SELECT data_key_version FROM document_version WHERE id = $1`, x.version.ID).Scan(&keyVersion))
-	assert.Zero(t, keyVersion, "a token that names no key version records version 0")
-
 	for name, setup := range map[string]func() encryptionFixture{
 		"a staging read that breaks": func() encryptionFixture {
 			return newEncryptionFixtureWith(t, f, 24, nil, func(o port.ObjectStore) port.ObjectStore { return brokenReadBucket{o} })
 		},
-		"a data key too short to seal with": func() encryptionFixture { return newEncryptionFixture(t, f, 24, shortKeys{}) },
+		"a data key that cannot seal": func() encryptionFixture { return newEncryptionFixture(t, f, 24, closedKeys{newKeyBook(t)}) },
 	} {
 		x = setup()
 		_, err = x.job.RunOnce(ctx)

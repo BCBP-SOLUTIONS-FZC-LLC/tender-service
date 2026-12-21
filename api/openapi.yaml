@@ -825,8 +825,8 @@ components:
             it back with the approval.
         price_decision_required:
           type: boolean
-          description: True when an approval limit makes a sealed price decision required before the compiled
-            offer is approved.
+          description: True when the tenant has a price limit. A sealed price decision is then required
+            before the compiled offer is approved, whatever the estimated value.
         price_decision_id:
           type: string
           format: uuid
@@ -873,14 +873,19 @@ components:
         min_value:
           allOf:
           - $ref: '#/components/schemas/Money'
-          description: Minimum Tender estimated value.
+          description: An amount in the base currency. The limit applies when the decision's value is above
+            it. A bid compares the estimated value, a price decision the final price and a contract acceptance
+            the contract value.
         min_risk_score:
           type: number
-          description: Minimum Risk Profile score, 0 to 100.
+          description: A Risk Profile score, 0 to 100. The limit applies when the latest score is above
+            it.
         approver_role:
           type: string
           maxLength: 64
-          description: A tenant role code. Set for a role approver.
+          example: director
+          description: A tenant role code from the Catalog's roles, such as `director` or `managing_director`.
+            Set for a role approver.
         approver_department_id:
           type: string
           format: uuid
@@ -896,7 +901,7 @@ components:
       required:
       - decision_kind
       description: A tenant setting that names a further approver for one decision kind above a value
-        or risk threshold.
+        or risk threshold. A new tenant starts with the default limits of LLD §2.18.9 item 15.
     ApprovalLimits:
       type: object
       properties:
@@ -956,6 +961,10 @@ components:
           format: date-time
           example: '2026-12-01T09:30:00Z'
           description: Authentication time of the approving call, from `x-auth-time`.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason given when the two-person rule was switched off. Present only when the
+            rule was off at the approval and only while the reason is kept.
         checks:
           $ref: '#/components/schemas/ApprovalChecks'
       required:
@@ -1038,7 +1047,8 @@ components:
             row never changes again.'
         rendering_template:
           type: string
-          description: Identity and version of the rendering template the Artifact was rendered with.
+          description: 'Identity and version of the rendering template the Artifact was rendered with: `<template_id>@<version>`
+            of the company''s template, `builtin:plain`, or `native_file` for an uploaded file.'
         rendered_hash:
           type: string
           pattern: ^[0-9a-f]{64}$
@@ -1080,6 +1090,10 @@ components:
           format: date-time
           example: '2026-12-01T09:30:00Z'
           description: When the record was sealed.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason given when the two-person rule was switched off. Present only on a document
+            approved while the rule was off and only while the reason is kept; an erasure removes it.
         source_versions:
           type: array
           items:
@@ -3265,6 +3279,22 @@ components:
           - approved
           - abandoned
           description: Moves are checked against state_transition, machine deliverable. Abandoned is terminal.
+        owner_user_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null when nobody is named, and after
+            the person left the company.
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null when no date is set.
+        overdue:
+          type: boolean
+          description: True when the due date has passed and the Deliverable is neither approved nor abandoned.
         section_counts:
           $ref: '#/components/schemas/SectionCounts'
         artifact_voided:
@@ -3292,6 +3322,31 @@ components:
           example: '2026-12-01T09:30:00Z'
           description: When the record last changed.
       description: One document a Stage produces (§2.9).
+    DeliverableAssignmentRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 2
+      required:
+      - record_version
+      properties:
+        owner_user_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null clears the owner.
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null clears the date.
+        record_version:
+          type: integer
+          format: int64
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+      description: An edit of a Deliverable's owner and due date. It names at least one of the two.
     DeliverableDetail:
       allOf:
       - $ref: '#/components/schemas/Deliverable'
@@ -3830,6 +3885,77 @@ components:
       - tender_id
       - due_at
       description: Response of `POST /api/v1/tenders/{tender_id}/extractions`.
+    ExchangeRate:
+      type: object
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: INR
+          description: The ISO 4217 currency the rate converts from. Not the base currency, and once in
+            the list.
+        rate:
+          type: string
+          pattern: '^[0-9]{1,10}(\.[0-9]{1,10})?$'
+          example: '0.0441'
+          description: How much of the base currency one unit of `currency` is worth. A decimal above zero,
+            sent as a string.
+        as_of:
+          type: string
+          format: date
+          description: The date of the rate. Not in the future.
+        source:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: Finance, monthly rate table
+          description: Where the rate comes from, in plain text.
+      required:
+      - currency
+      - rate
+      - as_of
+      - source
+      description: One finance-approved exchange rate into the tenant's base currency.
+    ExchangeRates:
+      type: object
+      properties:
+        base_currency:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{3}$'
+          example: AED
+          description: The currency the rates convert into. Null until the Tenant Admin sets it.
+        rates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExchangeRate'
+          description: The tenant's exchange rates, one per currency.
+        record_version:
+          type: integer
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+      required:
+      - base_currency
+      - rates
+      - record_version
+      description: Response of `GET /api/v1/exchange-rates`.
+    ExchangeRatesPut:
+      type: object
+      properties:
+        record_version:
+          type: integer
+          description: The record version. Send it back unchanged on an update; a stale value answers
+            `409 OPTIMISTIC_LOCK_CONFLICT`.
+        rates:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ExchangeRate'
+          description: At most 200. Replaces the list.
+      required:
+      - record_version
+      - rates
+      description: Request body of `PUT /api/v1/exchange-rates`.
     FileConfirmRequest:
       type: object
       required:
@@ -4249,17 +4375,35 @@ components:
           type: string
           maxLength: 64
           description: A role of the Domain Profile's taxonomy, when the sender chose one.
-        malware_scan:
-          $ref: '#/components/schemas/MalwareScan'
       required:
       - upload_id
       - name
       - media_type
       - size_bytes
       - sha256
-      - malware_scan
       description: One received file in the shared file format. Its plain bytes lie at the staging key of its
-        upload id.
+        upload id. The Document Intake Service delivers only files it scanned clean.
+    BlockedAttachment:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: File name of the attachment as received.
+        reason:
+          type: string
+          enum:
+          - malware_found
+          - password_protected
+          - too_large
+          - unsupported
+          - engine_failed
+          description: Why the scan held the attachment back.
+      required:
+      - name
+      - reason
+      description: One attachment the Document Intake Service did not deliver.
     HandoverDecisionRequest:
       type: object
       properties:
@@ -4362,6 +4506,12 @@ components:
             $ref: '#/components/schemas/HandoverAttachment'
           maxItems: 100
           description: The message's attachments, at most 100.
+        blocked_attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/BlockedAttachment'
+          maxItems: 100
+          description: The attachments the scan held back, at most 100.
       required:
       - message_ref
       - received_at
@@ -5202,87 +5352,6 @@ components:
       - package_count
       - workflow_ended
       description: One live Stage row.
-    MalwareScan:
-      type: object
-      description: The Document Intake Service's scan verdict for one file. Only the Document Intake Service
-        sends it, and the public upload routes refuse it. An infected or not_scanned file is quarantined,
-        and a mail that carries it is still recorded.
-      properties:
-        verdict:
-          type: string
-          enum:
-          - clean
-          - infected
-          - not_scanned
-          description: '`clean`, `infected` or `not_scanned`. An `infected` or `not_scanned` file is quarantined.'
-        scanned_at:
-          type: string
-          format: date-time
-          nullable: true
-          example: '2026-12-01T09:30:00Z'
-          description: When the record was scanned.
-        engine:
-          type: string
-          nullable: true
-          maxLength: 64
-          description: Name of the engine that scanned the file. Null when none scanned it.
-        reason:
-          type: string
-          nullable: true
-          enum:
-          - password_protected
-          - too_large
-          - unsupported
-          - engine_failed
-          - null
-          description: Why the file was not scanned. Given with `not_scanned` only.
-      required:
-      - verdict
-    MalwareScanReport:
-      type: object
-      properties:
-        sha256:
-          type: string
-          pattern: ^[0-9a-f]{64}$
-          description: SHA-256 of the bytes that were scanned, lower-case hex. A value that differs from the
-            version's content hash answers `422 UPLOAD_HASH_MISMATCH` and records nothing.
-        malware_scan:
-          $ref: '#/components/schemas/MalwareScan'
-        extracted_documents:
-          type: array
-          maxItems: 100
-          items:
-            $ref: '#/components/schemas/HandoverAttachment'
-          description: The parts of a mail file that was split, each uploaded through an intake upload slot
-            with its own verdict. Given only for a mail file that was split.
-      required:
-      - sha256
-      - malware_scan
-      description: Request body of `POST /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan`.
-    MalwareScanResult:
-      type: object
-      properties:
-        version_id:
-          type: string
-          format: uuid
-          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the document version.
-        verdict:
-          type: string
-          enum:
-          - clean
-          - infected
-          - not_scanned
-          description: The verdict the version now holds.
-        duplicate:
-          type: boolean
-          description: True when a final verdict was already recorded. The stored verdict is returned and
-            nothing else happens.
-      required:
-      - version_id
-      - verdict
-      - duplicate
-      description: Response of `POST /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan`.
     MaterialityRequest:
       type: object
       properties:
@@ -6944,6 +7013,18 @@ components:
           type: string
           nullable: true
           description: Null when the skeleton omits the approval tier.
+        owner_user_id:
+          type: string
+          nullable: true
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The person responsible for the whole document. Null when nobody is named.
+        due_at:
+          type: string
+          nullable: true
+          format: date-time
+          example: '2026-12-01T09:30:00Z'
+          description: When the document is due. Null when no date is set.
         record_version:
           type: integer
           format: int64
@@ -7051,6 +7132,18 @@ components:
           type: string
           nullable: true
           description: ISO 4217 currency of `bid_cost_amount`.
+        bid_cost_by_category:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Null when none was set.
+        withdrawn_by:
+          type: string
+          nullable: true
+          description: The party that withdrew, company or counterparty. Null unless `final_state` is
+            withdrawn.
         competitors:
           type: array
           items:
@@ -7102,6 +7195,7 @@ components:
           - outcome
           - section
           - record
+          - exchange_rates
           description: The kind of record.
         as_of:
           type: string
@@ -7118,11 +7212,123 @@ components:
             - $ref: '#/components/schemas/ReportingExportOutcomeItem'
             - $ref: '#/components/schemas/ReportingExportSectionItem'
             - $ref: '#/components/schemas/ReportingExportRecordItem'
+            - $ref: '#/components/schemas/ReportingExportExchangeRatesItem'
         next_cursor:
           type: string
           nullable: true
           description: Cursor of the next page; null on the last page.
       description: Response of `GET /api/v1/internal/tenants/{tenant_id}/reporting-export`.
+    KeyDestructionPage:
+      type: object
+      required:
+      - as_of
+      - items
+      properties:
+        as_of:
+          type: string
+          format: date-time
+          description: Time the page was read, on the Tender database's clock.
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/KeyDestructionItem'
+          description: Register rows authorised or destroyed after `changed_after`, ordered by id.
+        next_cursor:
+          type: string
+          nullable: true
+          description: Cursor of the next page; null on the last page.
+      description: Response of `GET /api/v1/internal/key-destructions`.
+    KeyDestructionItem:
+      type: object
+      required:
+      - key_destruction_id
+      - tenant_id
+      - key_purpose
+      - approved_at
+      - destroyed_at
+      - state
+      properties:
+        key_destruction_id:
+          type: string
+          format: uuid
+          description: The register row, a UUIDv7.
+        tenant_id:
+          type: string
+          format: uuid
+          description: The departed tenant.
+        key_purpose:
+          type: string
+          enum:
+          - records
+          - documents
+          description: '`records` for the erasure key, `documents` for the document key.'
+        approved_at:
+          type: string
+          format: date-time
+          description: When the destruction was authorised.
+        destroyed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the key store confirmed the key absent; null while the key may still exist.
+        state:
+          type: string
+          enum:
+          - authorized
+          - destroyed
+          description: '`destroyed` once `destroyed_at` is set.'
+      description: One row of the destruction register, without its key name, reason or attempts.
+    ReportingExportExchangeRatesItem:
+      type: object
+      required:
+      - base_currency
+      - rates
+      - settings_version
+      - changed_at
+      properties:
+        base_currency:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{3}$'
+          description: The tenant's base currency, or null when not set.
+        rates:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/ReportingExchangeRate'
+          description: The rates in force at the snapshot; empty when there are none.
+        settings_version:
+          type: integer
+          minimum: 0
+          description: The settings row's version at the snapshot, 0 when the tenant has no settings row.
+            Orders the item against `TenderTenantExchangeRatesChanged`.
+        changed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the settings row was last written; null when there is none.
+      description: The tenant's base currency and exchange rates, the one item of the `exchange_rates` kind
+        (LLD §7.6.13 item 2).
+    ReportingExchangeRate:
+      type: object
+      required:
+      - currency
+      - rate
+      - as_of
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: The ISO 4217 currency the rate converts from.
+        rate:
+          type: string
+          description: How much of the base currency one unit of `currency` is worth.
+        as_of:
+          type: string
+          format: date
+          description: The date of the rate.
+      description: One exchange rate as the export carries it, without its source text.
     ReportingExportRecordItem:
       type: object
       required:
@@ -10113,6 +10319,18 @@ components:
           type: string
           pattern: ^[A-Z]{3}$
           description: ISO 4217 currency of the bid cost. Always present when `bid_cost_amount` is.
+        bid_cost_by_category:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+          description: Amount of each bid cost category that was set when the record was written, by category
+            key, in `bid_cost_currency`. Omitted when none was set.
+        withdrawn_by:
+          type: string
+          enum:
+          - company
+          - counterparty
+          description: The party that withdrew. Present only when `final_state` is withdrawn.
         competitors:
           type: array
           items:
@@ -14752,6 +14970,13 @@ paths:
           type: string
           format: uuid
         description: Package filter.
+      - name: owner_user_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Owner filter.
       - $ref: '#/components/parameters/CursorQuery'
       - $ref: '#/components/parameters/LimitQuery'
       responses:
@@ -14812,6 +15037,74 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags:
+      - Deliverables
+      summary: Set or clear the owner and due date of one Deliverable
+      description: 'Set or clear the person responsible for the whole document and the date it is due.
+        The workflow step keeps its own assignees and due date. A field the request leaves out keeps its
+        value, and a null one is cleared. The owner must be an active member of a working department of
+        the Tender, and on a restricted Tender must also hold a grant. An edit that changes nothing writes
+        nothing. Who: Tender Admin, or a reviewer or approver of the owning department. Restricted Tender:
+        grant at edit level or above.'
+      operationId: assignDeliverable
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
+        '404':
+        - DELIVERABLE_NOT_FOUND
+        '409':
+        - DELIVERABLE_ABANDONED
+        - OPTIMISTIC_LOCK_CONFLICT
+        - TENDER_CLOSED
+        '422':
+        - DELIVERABLE_OWNER_INELIGIBLE
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - $ref: '#/components/parameters/DeliverableIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliverableAssignmentRequest'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deliverable'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon:
     post:
       tags:
@@ -15230,7 +15523,9 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
+        - RENDERING_TEMPLATE_INVALID
         '503':
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -15684,10 +15979,12 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
+        - RENDERING_TEMPLATE_INVALID
         - RETURN_COMMENT_REQUIRED
         - TIER_NOT_DECLARED
         - TIER_THREE_APPROVE_NOT_ALLOWED
         '503':
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -16876,6 +17173,84 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/tenders/{tender_id}/clarifications/export:
+    get:
+      tags:
+      - Clarifications
+      summary: Download one counterparty's copy of the Clarification Register
+      description: 'Download one counterparty''s copy of the Clarification Register as a spreadsheet. Who:
+        Any member with standing on the Tender (a department of the Tender, or a grant on a restricted
+        Tender). Restricted Tender: grant at view level or above. Without package_id the copy is the client''s.
+        With package_id it holds the items addressed to every vendor of the Package, and with vendor_id
+        also that vendor''s own items. Drafted items, confidential items, acceptance notes and the impact
+        are left out for every caller. An item keeps its number in a copy of one round.'
+      operationId: exportClarifications
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - VENDOR_NOT_FOUND
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
+        - ENCRYPTION_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - name: package_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: The Package whose vendors the copy is for.
+      - name: vendor_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: The vendor the copy is for. It needs package_id.
+      - name: round
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        description: One round of the Register.
+      responses:
+        '200':
+          description: The spreadsheet.
+          headers:
+            Content-Disposition:
+              description: An attachment named clarification-register.xlsx, or clarification-register-round-N.xlsx
+                for one round.
+              schema:
+                type: string
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/clarifications/{clarification_id}:
     get:
       tags:
@@ -17541,6 +17916,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - AUTOMATION_PRINCIPAL_REVOKED
+        - CONTRACT_VALUE_REQUIRED
         - DECISION_ALREADY_TAKEN
         - DECISION_NOT_ALLOWED_IN_STATE
         - ESTIMATE_REQUIRED
@@ -18113,9 +18489,11 @@ paths:
       - Artifacts
       summary: Artifact render
       description: Render the Deliverable's live artifact again. The first render runs when the Deliverable
-        reaches the approver tier. This route repeats it after a failed render or after a void. Text with
-        a character that the built-in plain template's font cannot show, Arabic for one, answers 422 ARTIFACT_CHARACTER_UNSUPPORTED
-        naming the Section and the first such character as a code point, and stores nothing.
+        reaches the approver tier. This route repeats it after a failed render or after a void. The
+        document takes the company's Word template when its Domain Profile names one for the Deliverable,
+        else the built-in plain template. A template that cannot be used answers 422 RENDERING_TEMPLATE_INVALID
+        naming the reason. Text with a character the template cannot show answers 422 ARTIFACT_CHARACTER_UNSUPPORTED
+        naming the Section and the first such character as a code point. Each refusal stores nothing.
       operationId: renderArtifact
       x-error-codes:
         '400':
@@ -18138,8 +18516,10 @@ paths:
         '422':
         - ARTIFACT_CHARACTER_UNSUPPORTED
         - IDEMPOTENCY_KEY_REUSED
+        - RENDERING_TEMPLATE_INVALID
         '503':
         - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - RENDER_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -21769,6 +22149,8 @@ paths:
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - APPROVAL_LIMIT_INVALID
+        '503':
+        - DEPARTMENTS_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -21788,6 +22170,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApprovalLimits'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/exchange-rates:
+    get:
+      tags:
+      - Tenant settings
+      summary: Exchange rates
+      description: Read the rates that convert a decision's value into the base currency of the approval
+        limits.
+      operationId: getExchangeRates
+      x-error-codes:
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRates'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags:
+      - Tenant settings
+      summary: Exchange rates replacement
+      description: Replace the list of exchange rates. The base currency is set first. A change of the
+        base currency empties the list. A decision keeps the rate it was taken with.
+      operationId: putExchangeRates
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
+        '409':
+        - OPTIMISTIC_LOCK_CONFLICT
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
+        '422':
+        - EXCHANGE_RATE_INVALID
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRatesPut'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRates'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -22128,64 +22596,51 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
-  /api/v1/internal/tenants/{tenant_id}/document-versions/{version_id}/malware-scan:
-    post:
+  /api/v1/internal/key-destructions:
+    get:
       tags:
       - Internal routes
-      summary: Malware scan report
-      description: Records the scan verdict of one staged file, and releases or quarantines it. A `clean`
-        or `infected` verdict is final, and a later report answers 200 with the stored verdict and `duplicate`
-        true. A `not_scanned` verdict is replaced by a later one. Release phase 3.
-      operationId: reportMalwareScan
+      summary: Key destruction register read
+      description: Lists the destruction register across tenants, so the Company Records Service finds
+        the tenants that left after its restore point and deletes their records again (LLD §5.2.1.12.8).
+        The route belongs to no tenant; `x-tenant-id` is not read.
+      operationId: listKeyDestructions
       x-error-codes:
         '400':
+        - INVALID_CURSOR
         - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
         - CALLER_NOT_ADMITTED
         - ROLE_INSUFFICIENT
-        - TENANT_PATH_MISMATCH
-        '404':
-        - DOCUMENT_VERSION_NOT_FOUND
-        '422':
-        - UPLOAD_HASH_MISMATCH
-        - UPLOAD_OBJECT_MISSING
-        '503':
-        - OBJECT_STORE_UNAVAILABLE
-        - PROFILE_UNRESOLVABLE
       security:
       - InternalServiceAuth: []
-        GatewayTenantContext: []
       parameters:
-      - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
       - $ref: '#/components/parameters/TenantRolesHeader'
-      - $ref: '#/components/parameters/TenantIdPath'
-      - $ref: '#/components/parameters/VersionIdPath'
-      requestBody:
+      - name: changed_after
+        in: query
         required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MalwareScanReport'
+        description: Lists the rows authorised or destroyed after this time.
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/CursorQuery'
+      - $ref: '#/components/parameters/LimitUpTo500Query'
       responses:
         '200':
-          description: The verdict is recorded, or a final verdict was already recorded.
+          description: OK.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MalwareScanResult'
+                $ref: '#/components/schemas/KeyDestructionPage'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '422':
-          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -22228,6 +22683,7 @@ paths:
           - outcome
           - section
           - record
+          - exchange_rates
       - $ref: '#/components/parameters/CursorQuery'
       - $ref: '#/components/parameters/LimitUpTo500Query'
       responses:

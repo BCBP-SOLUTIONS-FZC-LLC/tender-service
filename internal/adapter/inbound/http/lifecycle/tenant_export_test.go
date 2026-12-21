@@ -25,6 +25,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // teAPI is the tenant export routes over mocked ports, with one ready export whose part holds plain.
@@ -56,7 +57,7 @@ func newTEAPI(t *testing.T) *teAPI {
 	store.EXPECT().DepartureByExport(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound).AnyTimes()
 	store.EXPECT().SetExportToken(gomock.Any(), a.tenant, a.export, gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
-	key := make([]byte, 32)
+	key := datakey.New(t)
 	sealed, err := envelope.SealAll(key, a.plain)
 	require.NoError(t, err)
 	object := append(binary.BigEndian.AppendUint32(nil, 3), "key"...)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -746,7 +747,7 @@ type sealingContentKeys struct {
 	unwrapErr error
 }
 
-func (k *sealingContentKeys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
+func (k *sealingContentKeys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if k.unwrapErr != nil {
 		return nil, k.unwrapErr
 	}

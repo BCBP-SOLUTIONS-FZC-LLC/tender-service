@@ -547,9 +547,9 @@ func (mr *MockSubjectAccessStoreMockRecorder) ClaimPrivacyRequests(ctx, kind, li
 }
 
 // CompleteExport mocks base method.
-func (m *MockSubjectAccessStore) CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, days int) (lifecycle.PrivacyRequest, bool, error) {
+func (m *MockSubjectAccessStore) CompleteExport(ctx context.Context, tenantID, id uuid.UUID, objectKey string, plainSize int64, plainHash string, days int) (lifecycle.PrivacyRequest, bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CompleteExport", ctx, tenantID, id, objectKey, days)
+	ret := m.ctrl.Call(m, "CompleteExport", ctx, tenantID, id, objectKey, plainSize, plainHash, days)
 	ret0, _ := ret[0].(lifecycle.PrivacyRequest)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
@@ -557,9 +557,9 @@ func (m *MockSubjectAccessStore) CompleteExport(ctx context.Context, tenantID, i
 }
 
 // CompleteExport indicates an expected call of CompleteExport.
-func (mr *MockSubjectAccessStoreMockRecorder) CompleteExport(ctx, tenantID, id, objectKey, days any) *gomock.Call {
+func (mr *MockSubjectAccessStoreMockRecorder) CompleteExport(ctx, tenantID, id, objectKey, plainSize, plainHash, days any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteExport", reflect.TypeOf((*MockSubjectAccessStore)(nil).CompleteExport), ctx, tenantID, id, objectKey, days)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteExport", reflect.TypeOf((*MockSubjectAccessStore)(nil).CompleteExport), ctx, tenantID, id, objectKey, plainSize, plainHash, days)
 }
 
 // EvidenceByActor mocks base method.

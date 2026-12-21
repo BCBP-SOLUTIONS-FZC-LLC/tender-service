@@ -38,8 +38,10 @@ type Client struct {
 	base     string
 	http     *http.Client
 	maxBytes int64
-	timeout  time.Duration
-	metrics  peer.Metrics
+	// maxAnswer is maxAnswer; a test lowers it.
+	maxAnswer int64
+	timeout   time.Duration
+	metrics   peer.Metrics
 }
 
 // dependency is the converter's `dependency` value (LLD §13.1).
@@ -55,7 +57,7 @@ func New(base string, hc *http.Client, maxBytes int64, timeout time.Duration) *C
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	return &Client{base: strings.TrimRight(base, "/"), http: hc, maxBytes: maxBytes, timeout: timeout, metrics: nopMetrics{}}
+	return &Client{base: strings.TrimRight(base, "/"), http: hc, maxBytes: maxBytes, maxAnswer: maxAnswer, timeout: timeout, metrics: nopMetrics{}}
 }
 
 // WithMetrics sets where the client counts the answers no mapping covers, under the converter dependency (LLD §13.1).
@@ -152,9 +154,12 @@ func (c *Client) post(ctx context.Context, path, name string, body []byte, field
 		c.metrics.PeerUnmapped(dependency, strconv.Itoa(resp.StatusCode))
 		return nil, nil, fmt.Errorf("%w: status %d", portcomm.ErrConverterUnavailable, resp.StatusCode)
 	}
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	out, err := io.ReadAll(io.LimitReader(resp.Body, c.maxAnswer+1))
 	if err != nil {
 		return nil, nil, c.transport(ctx, err)
+	}
+	if int64(len(out)) > c.maxAnswer {
+		return nil, nil, fmt.Errorf("%w: the answer is over the size limit", portcomm.ErrConversionFailed)
 	}
 	return out, resp.Header, nil
 }

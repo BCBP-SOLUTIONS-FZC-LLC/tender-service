@@ -66,7 +66,11 @@ func procurementPackages(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics
 	definition := workflow.NewDefinition(peer.New("workflow-definition", def.BaseURL, nil, withM), def.Timeout(""))
 	tx, evidence, store := postgres.NewTransactor(pool), pgevidence.NewLog().WithMetrics(m), pglc.NewStore(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore()).WithMetrics(m)
-	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, evidence, postgres.NewOutbox(), writes, storage.Transit(cfg, m))
+	crypto, err := storage.Encryption(cfg, m, store)
+	if err != nil {
+		return nil, err
+	}
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, evidence, postgres.NewOutbox(), writes, crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), evidence, postgres.NewOutbox())
 	retry := engine.StageRetry(cfg, pool, m, log).WithDeliverables(stages)
 	tenders.WithEngine(retry).WithDeliverables(stages)

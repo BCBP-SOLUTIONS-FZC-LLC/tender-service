@@ -176,6 +176,17 @@ x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
+{"party": "   ", "reason": "budget cut"}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-withdrawal
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
 {"party": "Client"}
 HTTP 400
 [Asserts]

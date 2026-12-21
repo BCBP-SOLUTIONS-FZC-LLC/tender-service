@@ -12,6 +12,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +60,8 @@ type pjRig struct {
 	art       portcomm.SourceArtifact
 	native    portcomm.SourceNative
 	sealedRaw []byte
+	// sealedWrapped is the wrapped data key that sealedRaw is sealed under.
+	sealedWrapped string
 
 	claimErr, pkgErr, sourcesErr, profErr, clientErr error
 	dropArtifact, dropNative                         bool
@@ -91,7 +94,7 @@ func newPJRig(t *testing.T) *pjRig {
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	r := &pjRig{
 		store: commercialmocks.NewMockPackageStore(ctrl), sealed: mocks.NewMockSealedObjects(ctrl), files: commercialmocks.NewMockNativeFiles(ctrl),
-		conv: commercialmocks.NewMockConverter(ctrl), objects: newPkgObjects(), crypto: &pkgCrypto{}, log: &pkgLog{},
+		conv: commercialmocks.NewMockConverter(ctrl), objects: newPkgObjects(), crypto: newPkgCrypto(t), log: &pkgLog{},
 		recorded: true, attemptState: "assembling", reference: "CL-1",
 	}
 	tenant, pkgID, tender := uuid.New(), uuid.New(), uuid.New()
@@ -100,9 +103,7 @@ func newPJRig(t *testing.T) *pjRig {
 		FileName: "price.xlsx"}
 	r.p = commercial.SubmissionPackage{ID: pkgID, TenantID: tenant, TenderID: tender, Kind: "main_offer", State: commercial.PackageAssembling,
 		ArtifactIDs: []uuid.UUID{r.art.ID}, NativeFileVersionIDs: []uuid.UUID{r.native.ID}, Rules: []byte(pjRoleRules), RulesHash: "rules-hash", CreatedAt: pjNow}
-	var err error
-	r.sealedRaw, err = envelope.SealAll(pkgDataKey, []byte(pjArtPlain))
-	require.NoError(t, err)
+	r.sealedRaw, r.sealedWrapped = r.crypto.seal(t, r.art.ID, []byte(pjArtPlain))
 
 	r.store.EXPECT().Claim(gomock.Any(), gomock.Any(), 1).DoAndReturn(
 		func(context.Context, time.Duration, int) ([]portcomm.PackageRef, error) {
@@ -148,7 +149,7 @@ func newPJRig(t *testing.T) *pjRig {
 			if r.sealedErr != nil {
 				return nil, nil, r.sealedErr
 			}
-			return r.sealedRaw, map[string]string{metaWrappedKey: "wrapped-key"}, nil
+			return r.sealedRaw, map[string]string{metaWrappedKey: r.sealedWrapped}, nil
 		}).AnyTimes()
 	r.files.EXPECT().Get(gomock.Any(), "docs/1", "").DoAndReturn(
 		func(context.Context, string, string) (io.ReadCloser, error) {
@@ -198,10 +199,10 @@ func (r *pjRig) archive(t *testing.T, key string) map[string]string {
 	t.Helper()
 	obj, ok := r.objects.objs[key]
 	require.True(t, ok, "archive stored")
-	plain, err := io.ReadAll(envelope.NewDecryptReader(pkgDataKey, bytes.NewReader(obj.data)))
+	dataKey := r.crypto.src.Unwrap(r.p.ID, keys.WrappedKey(obj.meta[metaWrappedKey]))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(dataKey, envelope.PlainSize(int64(len(obj.data))), bytes.NewReader(obj.data)))
 	require.NoError(t, err)
 	assert.Equal(t, pkgHex(plain), obj.meta[metaPlainHash])
-	assert.Equal(t, "wrapped-key", obj.meta[metaWrappedKey])
 	zr, err := zip.NewReader(bytes.NewReader(plain), int64(len(plain)))
 	require.NoError(t, err)
 	out := map[string]string{}
@@ -341,7 +342,7 @@ func TestPackagingJob_RunOnce_AttemptFailures(t *testing.T) {
 		{name: "native read breaks", setup: func(r *pjRig) {
 			r.nativeBody = func() io.ReadCloser { return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)) }
 		}, reason: commercial.FailObjectStore, transient: true},
-		{name: "data key unusable", setup: func(r *pjRig) { r.crypto.shortKey = true }, reason: commercial.FailObjectStore, transient: true},
+		{name: "data key unusable", setup: func(r *pjRig) { r.crypto.nilKey = true }, reason: commercial.FailObjectStore, transient: true},
 		{name: "key service unwrap fails", setup: func(r *pjRig) { r.crypto.unwrapErr = io.ErrNoProgress }, reason: commercial.FailObjectStore, transient: true},
 		{name: "key service issues no data key", setup: func(r *pjRig) { r.crypto.dataErr = io.ErrNoProgress }, reason: commercial.FailObjectStore, transient: true},
 		{name: "bucket refuses the archive", setup: func(r *pjRig) { r.objects.putErr = io.ErrClosedPipe }, reason: commercial.FailObjectStore, transient: true},
@@ -387,6 +388,27 @@ func TestPackagingJob_RunOnce_AttemptFailures(t *testing.T) {
 			assert.Equal(t, packagingJob, r.log.lines[0].fields["cronjob"])
 		})
 	}
+}
+
+func TestPackagingJob_RunOnce_CountsATamperedSourceOnce(t *testing.T) {
+	t.Run("a tampered sealed object is counted once", func(t *testing.T) {
+		r := newPJRig(t)
+		raw := bytes.Clone(r.sealedRaw)
+		raw[0] ^= 1
+		r.sealedRaw = raw
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		r.job.d.Metrics = m
+		_, _ = r.run(context.Background())
+		require.Len(t, r.fails, 1)
+	})
+	t.Run("clean sources count nothing", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.Metrics = mocks.NewMockMetrics(gomock.NewController(t))
+		done, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, 1, done)
+	})
 }
 
 func TestPackagingJob_RunOnce_RetriesAnOccupiedKey(t *testing.T) {
@@ -546,6 +568,59 @@ func TestPackagingJob_RunOnce_DeletesTheObjectsOfAPackageSupersededWhileItWorked
 		require.NoError(t, err)
 		assert.Contains(t, r.objects.objs, archive(r))
 		assert.Contains(t, r.objects.objs, converted(r))
+	})
+}
+
+func TestPackagingJob_RunOnce_DeletesTheObjectsOfAFailedAttempt(t *testing.T) {
+	converted := func(r *pjRig) string { return commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1) }
+	// breakSecondRead serves the native file whole to the first read and breaks the second, which the archive step makes after
+	// the artifact's converted copy is stored.
+	breakSecondRead := func(r *pjRig) {
+		reads := 0
+		r.nativeBody = func() io.ReadCloser {
+			reads++
+			if reads == 1 {
+				return io.NopCloser(bytes.NewReader([]byte(pjNativePlain)))
+			}
+			return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+		}
+	}
+	t.Run("a terminal failure deletes the converted copy", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.MaxBytes = 1
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		require.Len(t, r.fails, 1)
+		assert.True(t, r.fails[0].giveUp)
+		assert.NotContains(t, r.objects.objs, converted(r), "no row names the copy, so the Tender's purge could not find it (LLD §7.4.26 step 11)")
+		assert.Len(t, r.objects.deleted, 1)
+	})
+	t.Run("a transient failure deletes it too, because the retry converts again", func(t *testing.T) {
+		r := newPJRig(t)
+		breakSecondRead(r)
+		_, err := r.run(context.Background())
+		var f *packageFailure
+		require.ErrorAs(t, err, &f)
+		require.Len(t, r.fails, 1)
+		assert.False(t, r.fails[0].giveUp)
+		assert.NotContains(t, r.objects.objs, converted(r))
+	})
+	t.Run("a failure that stored nothing deletes nothing", func(t *testing.T) {
+		r := newPJRig(t)
+		r.art.SealedHash = pkgHex([]byte("other"))
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, r.objects.deleted)
+	})
+	t.Run("a delete that fails is logged after the failure and the run still ends as the failure says", func(t *testing.T) {
+		r := newPJRig(t)
+		r.job.d.MaxBytes = 1
+		r.objects.deleteEr = io.ErrUnexpectedEOF
+		_, err := r.run(context.Background())
+		require.NoError(t, err)
+		require.Len(t, r.log.lines, 2)
+		assert.Equal(t, "package attempt failed", r.log.lines[0].msg)
+		assert.Equal(t, converted(r), r.log.lines[1].fields["key"])
 	})
 }
 

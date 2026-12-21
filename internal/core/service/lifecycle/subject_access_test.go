@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	libkeys "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,12 +28,12 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-// sarKey is a fixed data key; the wrapped form is the text "wrapped:" and the key.
-var sarKey = bytes.Repeat([]byte{7}, 32)
-
 type sarRig struct {
+	// src issues a new data key for each export object (a key seals one content per part number, LLD §7.2.19).
+	src     *datakey.Source
 	job     *SubjectAccess
 	store   *lifecyclemocks.MockSubjectAccessStore
 	tenant  uuid.UUID
@@ -68,7 +71,7 @@ func newSarRig(t *testing.T) *sarRig {
 	user, requester := uuid.New(), uuid.New()
 	r := &sarRig{
 		store: lifecyclemocks.NewMockSubjectAccessStore(ctrl), tenant: uuid.New(), tables: map[string][]lifecycle.AuthoredRow{},
-		granted: map[uuid.UUID]bool{}, objects: map[string][]byte{},
+		granted: map[uuid.UUID]bool{}, objects: map[string][]byte{}, src: datakey.NewSource(t),
 	}
 	r.req = lifecycle.PrivacyRequest{ID: uuid.New(), TenantID: r.tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyPending,
 		SubjectKind: lifecycle.SubjectUser, SubjectUserID: &user, RequestedBy: requester}
@@ -89,10 +92,16 @@ func newSarRig(t *testing.T) *sarRig {
 		}).AnyTimes()
 	keys := mocks.NewMockKeyService(ctrl)
 	keys.EXPECT().DataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID).DoAndReturn(
-		func(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
-			return sarKey, "wrapped-key", 1, r.fail["datakey"]
+		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+			if err := r.fail["datakey"]; err != nil {
+				return nil, err
+			}
+			return r.src.Key(r.req.ID), nil
 		}).AnyTimes()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(sarKey, nil).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+			return r.src.Unwrap(r.req.ID, libkeys.WrappedKey(wrapped)), nil
+		}).AnyTimes()
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string, _ map[string]string) (string, error) {
 		return "up-" + key, errors.Join(r.putErr, r.fail["start"])
@@ -232,13 +241,15 @@ func newSarRig(t *testing.T) *sarRig {
 			}
 			return out, nil
 		}).AnyTimes()
-	r.store.EXPECT().CompleteExport(gomock.Any(), r.tenant, r.req.ID, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _, _ uuid.UUID, key string, days int) (lifecycle.PrivacyRequest, bool, error) {
+	r.store.EXPECT().CompleteExport(gomock.Any(), r.tenant, r.req.ID, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, key string, size int64, hash string, days int) (lifecycle.PrivacyRequest, bool, error) {
 			if err := r.fail["complete"]; err != nil {
 				return lifecycle.PrivacyRequest{}, false, err
 			}
 			r.completed++
 			r.days = append(r.days, days)
+			// The request row the download reads keeps the size and hash the job recorded.
+			r.req.ExportPlainSize, r.req.ExportPlainHash = &size, &hash
 			done := r.req
 			at := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
 			done.ExportObjectKey, done.ExportExpiresAt, done.State = &key, &at, lifecycle.PrivacyCompleted
@@ -260,10 +271,9 @@ func (r *sarRig) export(t *testing.T) map[string]any {
 	require.NotEmpty(t, body, "the job put the export")
 	n := int(uint32(body[0])<<24 | uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3]))
 	wrapped := string(body[4 : 4+n])
-	assert.Equal(t, "wrapped-key", wrapped)
 	plain, err := r.job.d.Keys.UnwrapDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
 	require.NoError(t, err)
-	got, err := io.ReadAll(envelope.NewDecryptReader(plain, bytes.NewReader(body[4+n:])))
+	got, err := io.ReadAll(envelope.NewDecryptReader(plain, envelope.PlainSize(int64(len(body[4+n:]))), bytes.NewReader(body[4+n:])))
 	require.NoError(t, err)
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(got, &doc))
@@ -518,6 +528,8 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 	_, err := r.job.RunOnce(context.Background())
 	require.NoError(t, err)
 	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
 	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
 	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
 	ctrl := gomock.NewController(t)
@@ -533,8 +545,18 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 		reqID   uuid.UUID
 		want    errcode.Code
 		plain   string
+		// tenant, when set, is the caller's tenant in place of the request's own.
+		tenant uuid.UUID
+		// storeErr, when set, is what the store answers for the request read.
+		storeErr error
 	}{
 		{name: "an unknown request", reqID: uuid.New(), want: errcode.PrivacyRequestNotFound},
+		{name: "another tenant's request", reqID: r.req.ID, tenant: uuid.New(), want: errcode.PrivacyRequestNotFound, objects: func() port.ObjectStore {
+			return mocks.NewMockObjectStore(ctrl)
+		}},
+		{name: "a request row the store cannot read", reqID: r.req.ID, storeErr: errors.New("store down"), plain: "store down", objects: func() port.ObjectStore {
+			return mocks.NewMockObjectStore(ctrl)
+		}},
 		{name: "a bucket that fails", reqID: r.req.ID, want: errcode.ObjectStoreUnavailable, objects: func() port.ObjectStore {
 			o := mocks.NewMockObjectStore(ctrl)
 			o.EXPECT().Get(gomock.Any(), key, "").Return(nil, errors.New("bucket down"))
@@ -552,12 +574,12 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 		}},
 		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(nil, errors.New("keys down"))
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errors.New("keys down"))
 			return k
 		}},
 		{name: "a key that does not open the document", reqID: r.req.ID, plain: "subject access export", keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, "wrapped-key").Return(bytes.Repeat([]byte{9}, 32), nil)
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
 			return k
 		}},
 	}
@@ -571,9 +593,33 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 				objects = c.objects()
 			}
 
-			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects}).Download(context.Background(), id, c.reqID)
+			var st portlc.PrivacyStore = store
+			caller, tx := id, tx
+			if c.tenant != uuid.Nil {
+				caller.TenantID = c.tenant
+				other := mocks.NewMockTransactor(ctrl)
+				other.EXPECT().RunInTenantTx(gomock.Any(), c.tenant, gomock.Any()).DoAndReturn(
+					func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+				tx = other
+				elsewhere := lifecyclemocks.NewMockPrivacyStore(ctrl)
+				elsewhere.EXPECT().PrivacyRequest(gomock.Any(), c.tenant, c.reqID).Return(lifecycle.PrivacyRequest{}, lifecycle.ErrNotFound)
+				st = elsewhere
+			}
+			if c.storeErr != nil {
+				failing := lifecyclemocks.NewMockPrivacyStore(ctrl)
+				failing.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, c.reqID).Return(lifecycle.PrivacyRequest{}, c.storeErr)
+				st = failing
+			}
+
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: st, Keys: keys, Objects: objects}).Download(context.Background(), caller, c.reqID)
 
 			require.Error(t, err)
+			if c.storeErr != nil {
+				assert.ErrorIs(t, err, c.storeErr, "the store error is returned unchanged")
+				_, isCode := errcode.As(err)
+				assert.False(t, isCode)
+				return
+			}
 			if c.want != (errcode.Code{}) {
 				e, ok := errcode.As(err)
 				require.True(t, ok, "%v", err)
@@ -588,6 +634,70 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 type brokenReader struct{}
 
 func (*brokenReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
+	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
+	store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
+
+	t.Run("a tampered export is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		keys := mocks.NewMockKeyService(ctrl)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered)
+	})
+	t.Run("an export that lost its trailing parts is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		cut := *r.req.ExportPlainSize + envelope.PartSize
+		row := r.req
+		row.ExportPlainSize = &cut
+		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
+		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+	})
+	t.Run("an export that differs from the hash of its row is counted once", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		m.EXPECT().DecryptFailure("tampered").Times(1)
+		other := strings.Repeat("0", 64)
+		row := r.req
+		row.ExportPlainHash = &other
+		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
+		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.ErrorIs(t, err, envelope.ErrTampered)
+	})
+	t.Run("a clean export is not counted", func(t *testing.T) {
+		m := mocks.NewMockMetrics(gomock.NewController(t))
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		require.NoError(t, err)
+	})
+}
+
+func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	row := r.req
+	row.State, row.ExportObjectKey, row.ExportPlainSize, row.ExportPlainHash = lifecycle.PrivacyCompleted, &key, nil, nil
+	st := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
+	st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	_, err = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
+	assert.ErrorContains(t, err, "keeps no size or hash")
+}
 
 func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
 	cases := []struct {

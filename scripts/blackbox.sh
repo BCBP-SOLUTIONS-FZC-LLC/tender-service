@@ -74,7 +74,7 @@ write_env() {
   local secrets="$DIR/secrets" wm="http://localhost:$WIREMOCK_PORT" floci="http://localhost:$FLOCI_PORT"
   local q="$floci/000000000000"
   cat > "$DIR/env" <<EOF
-APP_ENV=dev
+APP_ENV=local
 SERVICE_NAME=tender-service
 OBSERVABILITY_DOMAIN=tender_management
 LOG_LEVEL=info
@@ -119,6 +119,7 @@ OPENBAO_AUTH_ROLE=tender-service
 OPENBAO_TOKEN_FILE=$secrets/openbao_token
 TRANSIT_MOUNT=transit
 TRANSIT_ERASURE_KEY_TEMPLATE=tender-erasure-{tenant_id}
+TRANSIT_DOCUMENT_KEY_TEMPLATE=tender-document-{tenant_id}
 TRANSIT_SEALING_KEY_TEMPLATE=tender-sealing-{tenant_id}
 TRANSIT_SEALING_CHAIN_PATH_TEMPLATE=secret/data/tender-sealing/{tenant_id}
 TSA_URL=http://localhost:$TSA_PORT/api/v1/timestamp
@@ -140,6 +141,7 @@ ENTITLEMENTS_BASE_URL=$wm/entitlements
 LLM_GENERATION_BASE_URL=$wm/llm-generation
 INGESTION_BASE_URL=$wm/ingestion
 DOMAIN_PROFILE_BASE_URL=$wm/domain-profile
+RENDERER_BASE_URL=$wm/renderer
 AUDIT_LOG_BASE_URL=$wm/audit-log
 COMPANY_RECORDS_BASE_URL=$wm/company-records
 TENDER_REPORTING_BASE_URL=$wm/tender-reporting

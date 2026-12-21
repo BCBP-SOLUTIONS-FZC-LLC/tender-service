@@ -42,8 +42,7 @@ func TestCopyToTargetOfAVersionWhoseStagedObjectIsGone(t *testing.T) {
 
 	t.Run("encrypted meanwhile, its final object is copied", func(t *testing.T) {
 		got, copied, err := run(t, encrypted, func(objects *mocks.MockObjectStore, keys *mocks.MockKeyService) {
-			keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, staged.ID, wrapped).Return([]byte("key"), nil)
-			keys.EXPECT().WrapDataKey(gomock.Any(), tenant, versionTable, newID, gomock.Any()).Return("wrapped-for-copy", 4, nil)
+			keys.EXPECT().Rebind(gomock.Any(), tenant, versionTable, staged.ID, versionTable, newID, wrapped).Return("wrapped-for-copy", 4, nil)
 			objects.EXPECT().Copy(gomock.Any(), "final/source", objectVersion, documents.ObjectKey(tenant, target, newID)).
 				Return(port.ObjectInfo{VersionID: "copy-v1"}, nil)
 		})

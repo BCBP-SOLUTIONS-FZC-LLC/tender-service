@@ -33,11 +33,18 @@ func (s *Store) ClaimEncryptions(ctx context.Context, batch int, lease time.Dura
 	return out, err
 }
 
-func (s *Store) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error {
+func (s *Store) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error {
 	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		return q.StartEncryption(ctx, sqlcgen.StartEncryptionParams{
-			UploadID: pg.Text(&uploadID), WrappedKey: pg.Text(&wrappedKey), TenantID: tenantID, ID: versionID,
+			UploadID: pg.Text(&uploadID), WrappedKey: pg.Text(&wrappedKey), StagingVersion: pg.Text(&stagingVersion),
+			TenantID: tenantID, ID: versionID,
 		})
+	})
+}
+
+func (s *Store) ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error {
+	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		return q.ClearEncryptionUpload(ctx, sqlcgen.ClearEncryptionUploadParams{TenantID: tenantID, ID: versionID, UploadID: pg.Text(&uploadID)})
 	})
 }
 

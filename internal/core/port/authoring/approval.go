@@ -28,4 +28,7 @@ type ApprovalHandoff interface {
 	// Deliverable to Approved, and appends the entries, in the caller's transaction after its Tender lock (§7.3.10
 	// step 3). It answers the ids of the Sections it moved.
 	Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]uuid.UUID, error)
+	// WaiverReasons decrypts the reason of each listed two-person rule waiver in one batch call. A waiver whose reason an
+	// erasure removed answers nil.
+	WaiverReasons(ctx context.Context, tenantID uuid.UUID, waiverIDs []uuid.UUID) (map[uuid.UUID]*string, error)
 }

@@ -197,7 +197,7 @@ test-unit:
 
 .PHONY: test-postgres
 test-postgres:
-	$(GO) test $(TEST_POSTGRES_PKGS) -tags=integration -count=1 -timeout 900s -parallel $(TEST_POSTGRES_PARALLEL)
+	$(GO) test $(TEST_POSTGRES_PKGS) -tags=integration -count=1 -timeout 1800s -parallel $(TEST_POSTGRES_PARALLEL)
 
 .PHONY: test-integration
 test-integration:

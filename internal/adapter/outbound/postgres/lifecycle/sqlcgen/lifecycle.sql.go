@@ -735,7 +735,7 @@ func (q *Queries) GetBinding(ctx context.Context, arg GetBindingParams) (StageWo
 }
 
 const getClientForTender = `-- name: GetClientForTender :one
-SELECT id, name, archived_at FROM client_copy WHERE tenant_id = $1 AND id = $2
+SELECT id, name, sector, region, archived_at FROM client_copy WHERE tenant_id = $1 AND id = $2
 `
 
 type GetClientForTenderParams struct {
@@ -746,13 +746,21 @@ type GetClientForTenderParams struct {
 type GetClientForTenderRow struct {
 	ID         uuid.UUID          `db:"id"`
 	Name       string             `db:"name"`
+	Sector     pgtype.Text        `db:"sector"`
+	Region     pgtype.Text        `db:"region"`
 	ArchivedAt pgtype.Timestamptz `db:"archived_at"`
 }
 
 func (q *Queries) GetClientForTender(ctx context.Context, arg GetClientForTenderParams) (GetClientForTenderRow, error) {
 	row := q.db.QueryRow(ctx, getClientForTender, arg.TenantID, arg.ID)
 	var i GetClientForTenderRow
-	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Sector,
+		&i.Region,
+		&i.ArchivedAt,
+	)
 	return i, err
 }
 
@@ -1109,7 +1117,7 @@ func (q *Queries) GetTenantBidCostCategories(ctx context.Context, tenantID uuid.
 }
 
 const getTenantSettings = `-- name: GetTenantSettings :one
-SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories FROM tenant_settings WHERE tenant_id = $1
+SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at, bid_cost_categories, exchange_rates FROM tenant_settings WHERE tenant_id = $1
 `
 
 func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (TenantSetting, error) {
@@ -1133,6 +1141,7 @@ func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (Te
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BidCostCategories,
+		&i.ExchangeRates,
 	)
 	return i, err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
@@ -53,7 +54,7 @@ func dxpSeed(t *testing.T) *dxpTenant {
 		`UPDATE integrity_check SET kind = 'chain_verification', first_bad_seq = 3, chain_count = 2,
 			result = (SELECT enumlabel FROM pg_enum WHERE enumtypid = 'verification_result'::regtype ORDER BY enumsortorder LIMIT 1)::verification_result
 			WHERE tenant_id = $1`,
-		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id WHERE tenant_id = $1`,
+		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id, sealed_hash = 'hash-' || id WHERE tenant_id = $1`,
 		`UPDATE document_version SET wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
 		`UPDATE evidence_log SET chain_key = (SELECT chain_key FROM evidence_log WHERE tenant_id = $1 ORDER BY id LIMIT 1) WHERE tenant_id = $1`,
 		`UPDATE evidence_log e SET seq = r.rn FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM evidence_log WHERE tenant_id = $1) r WHERE e.id = r.id`,
@@ -205,6 +206,7 @@ func TestLifecycleExportReadsPageThroughATenantsRows(t *testing.T) {
 		assert.Equal(t, d.ids(t, query, d.tenant), sealedIDs, kind)
 		for _, s := range sealed {
 			assert.NotEmpty(t, s.ObjectKey, kind)
+			assert.NotEmpty(t, s.SealedHash, kind)
 		}
 	}
 	_, err = store.SealedPage(ctx, "no_such_kind", d.tenant, uuid.Nil, 1)
@@ -314,8 +316,17 @@ func TestLifecycleStoreReadsReportACanceledContext(t *testing.T) {
 			_, err := store.SetExportToken(ctx, tenant, id, "sha", "link")
 			return err
 		},
-		"KeyDestruction":           func(ctx context.Context) error { _, _, err := store.KeyDestruction(ctx, tenant, "k"); return err },
-		"KeyDestructions":          func(ctx context.Context) error { _, err := store.KeyDestructions(ctx, uuid.Nil, 1); return err },
+		"KeyDestruction":        func(ctx context.Context) error { _, _, err := store.KeyDestruction(ctx, tenant, "k"); return err },
+		"KeyDestructions":       func(ctx context.Context) error { _, err := store.KeyDestructions(ctx, uuid.Nil, 1); return err },
+		"TenantKeyDestructions": func(ctx context.Context) error { _, err := store.TenantKeyDestructions(ctx, tenant); return err },
+		"RecordKeyAttempt": func(ctx context.Context) error {
+			return store.RecordKeyAttempt(ctx, id, now, lifecycle.KeyResultFailed, "engine_unavailable")
+		},
+		"SetKeyDestroyedEvent": func(ctx context.Context) error { _, err := store.SetKeyDestroyedEvent(ctx, id, id); return err },
+		"LastOutboxEvent": func(ctx context.Context) error {
+			_, err := store.LastOutboxEvent(ctx, tenant, lifecycle.EventTenantKeyDestroyed)
+			return err
+		},
 		"TendersWithoutPurgeEvent": func(ctx context.Context) error { _, err := store.TendersWithoutPurgeEvent(ctx, tenant, 1); return err },
 		"PurgeTender":              func(ctx context.Context) error { _, _, err := store.PurgeTender(ctx, tenant, id); return err },
 		"Purge":                    func(ctx context.Context) error { _, _, err := store.Purge(ctx, tenant, id); return err },
@@ -326,7 +337,7 @@ func TestLifecycleStoreReadsReportACanceledContext(t *testing.T) {
 			return err
 		},
 		"CompleteExport": func(ctx context.Context) error {
-			_, _, err := store.CompleteExport(ctx, tenant, id, "k", 1)
+			_, _, err := store.CompleteExport(ctx, tenant, id, "k", 1, "h", 1)
 			return err
 		},
 		"ExpireExport": func(ctx context.Context) error { _, err := store.ExpireExport(ctx, tenant, id); return err },
@@ -448,13 +459,30 @@ func TestLifecycleDepartureStoreListsKeyDestructionsAndTendersWithoutPurgeEvent(
 	require.NoError(t, err)
 	assert.False(t, found, "no register row for the key")
 	var want []uuid.UUID
-	for _, name := range []string{"erasure-a", "erasure-b"} {
-		r := lifecycle.KeyDestruction{ID: uuid.New(), TenantID: tenant, KeyName: name, Reason: "departure", RecordedAt: at, AuditEvent: uuid.New()}
+	authorizedBy := uuid.New()
+	for i, name := range []string{"erasure-a", "erasure-b"} {
+		purpose := []string{lifecycle.KeyPurposeRecords, lifecycle.KeyPurposeDocuments}[i]
+		r := lifecycle.KeyDestruction{
+			ID: uuid.New(), TenantID: tenant, Purpose: purpose, KeyName: name, Reason: "departure", AuthorizedBy: authorizedBy,
+			ApprovedAt: at, RecordedAt: at, AuditEvent: uuid.New(),
+		}
 		ok, err := store.InsertKeyDestruction(ctx, r)
 		require.NoError(t, err)
 		require.True(t, ok)
 		want = append(want, r.ID)
+		got, found, err := store.KeyDestruction(ctx, tenant, name)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, purpose, got.Purpose, "the register row keeps its key's purpose (§3.9)")
+		assert.Equal(t, authorizedBy, got.AuthorizedBy)
+		assert.True(t, got.ApprovedAt.Equal(at))
 	}
+	again := lifecycle.KeyDestruction{
+		ID: uuid.New(), TenantID: tenant, Purpose: lifecycle.KeyPurposeRecords, KeyName: "erasure-c", Reason: "departure",
+		AuthorizedBy: authorizedBy, ApprovedAt: at, RecordedAt: at, AuditEvent: uuid.New(),
+	}
+	_, err = store.InsertKeyDestruction(ctx, again)
+	require.Error(t, err, "a tenant has one register row per key purpose (§3.9 key_destruction)")
 	var got []uuid.UUID
 	after := uuid.Nil
 	for range 1000 {
@@ -490,6 +518,156 @@ func TestLifecycleDepartureStoreListsKeyDestructionsAndTendersWithoutPurgeEvent(
 	require.NoError(t, err)
 	assert.False(t, found, "a Tender the tenant does not hold")
 	assert.Empty(t, counts)
+}
+
+// dxpKeyRow inserts a register row of the tenant for the purpose and removes the tenant's rows when the test ends.
+func dxpKeyRow(t *testing.T, store *pglc.Store, tenant uuid.UUID, purpose string) lifecycle.KeyDestruction {
+	t.Helper()
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := lifecycle.KeyDestruction{
+		ID: uuid.New(), TenantID: tenant, Purpose: purpose, KeyName: purpose + "-" + tenant.String(), Reason: lifecycle.ReasonTenantDeparture,
+		AuthorizedBy: uuid.New(), ApprovedAt: at, RecordedAt: at, AuditEvent: uuid.New(),
+	}
+	ok, err := store.InsertKeyDestruction(context.Background(), r)
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(func() {
+		_, _ = admin(t).Exec(context.Background(), `DELETE FROM key_destruction WHERE departed_tenant_id = $1`, tenant)
+	})
+	return r
+}
+
+func TestLifecycleDepartureStoreReadsATenantsTwoKeyRowsRecordsFirst(t *testing.T) {
+	ctx := context.Background()
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant, other := uuid.New(), uuid.New()
+	documents := dxpKeyRow(t, store, tenant, lifecycle.KeyPurposeDocuments)
+	records := dxpKeyRow(t, store, tenant, lifecycle.KeyPurposeRecords)
+	dxpKeyRow(t, store, other, lifecycle.KeyPurposeRecords)
+
+	got, err := store.TenantKeyDestructions(ctx, tenant)
+	require.NoError(t, err)
+	require.Len(t, got, 2, "the tenant's rows only (§19.6 step 4)")
+	assert.Equal(t, []uuid.UUID{records.ID, documents.ID}, []uuid.UUID{got[0].ID, got[1].ID}, "the erasure key first, whatever the insert order")
+	assert.Equal(t, tenant, got[0].TenantID)
+	assert.Nil(t, got[0].DestroyedAt)
+	assert.Nil(t, got[0].DestroyedEvent)
+
+	none, err := store.TenantKeyDestructions(ctx, uuid.New())
+	require.NoError(t, err)
+	assert.Empty(t, none)
+}
+
+func TestLifecycleDepartureStoreRecordsEachKeyAttemptAndSetsDestroyedAtOnce(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant := uuid.New()
+	row := dxpKeyRow(t, store, tenant, lifecycle.KeyPurposeRecords)
+	first := time.Date(2027, 2, 1, 0, 0, 1, 0, time.UTC)
+	type state struct {
+		attempts  int
+		result    *string
+		class     *string
+		attemptAt *time.Time
+		destroyed *time.Time
+	}
+	read := func() state {
+		var s state
+		require.NoError(t, db.QueryRow(ctx, `SELECT attempts, last_result, last_error_class, last_attempt_at, destroyed_at FROM key_destruction WHERE id = $1`,
+			row.ID).Scan(&s.attempts, &s.result, &s.class, &s.attemptAt, &s.destroyed))
+		return s
+	}
+
+	require.NoError(t, store.RecordKeyAttempt(ctx, row.ID, first, lifecycle.KeyResultFailed, "engine_unavailable"))
+	s := read()
+	assert.Equal(t, 1, s.attempts)
+	require.NotNil(t, s.result)
+	assert.Equal(t, "failed", *s.result)
+	require.NotNil(t, s.class)
+	assert.Equal(t, "engine_unavailable", *s.class)
+	assert.True(t, s.attemptAt.Equal(first))
+	assert.Nil(t, s.destroyed, "a failed attempt never marks the key destroyed")
+
+	second := first.Add(time.Minute)
+	require.NoError(t, store.RecordKeyAttempt(ctx, row.ID, second, lifecycle.KeyResultConfirmed, ""))
+	s = read()
+	assert.Equal(t, 2, s.attempts)
+	assert.Equal(t, "confirmed", *s.result)
+	assert.Nil(t, s.class, "a later answer without a class clears the earlier one")
+	require.NotNil(t, s.destroyed)
+	assert.True(t, s.destroyed.Equal(second), "the confirmation sets the destruction time")
+
+	third := second.Add(time.Minute)
+	require.NoError(t, store.RecordKeyAttempt(ctx, row.ID, third, lifecycle.KeyResultAlreadyAbsent, ""))
+	s = read()
+	assert.Equal(t, 3, s.attempts)
+	assert.Equal(t, "already_absent", *s.result)
+	assert.True(t, s.destroyed.Equal(second), "the destruction time is set once")
+
+	require.NoError(t, store.RecordKeyAttempt(ctx, row.ID, third.Add(time.Minute), lifecycle.KeyResultFailed, "timeout"))
+	s = read()
+	assert.Equal(t, 4, s.attempts)
+	assert.True(t, s.destroyed.Equal(second), "a failed attempt after a confirmation leaves the date")
+
+	absent := dxpKeyRow(t, store, uuid.New(), lifecycle.KeyPurposeDocuments)
+	require.NoError(t, store.RecordKeyAttempt(ctx, absent.ID, first, lifecycle.KeyResultAlreadyAbsent, ""))
+	var at *time.Time
+	require.NoError(t, db.QueryRow(ctx, `SELECT destroyed_at FROM key_destruction WHERE id = $1`, absent.ID).Scan(&at))
+	require.NotNil(t, at, "an already absent key counts as destroyed")
+	assert.True(t, at.Equal(first))
+}
+
+func TestLifecycleDepartureStoreNamesTheDestroyedEventOnce(t *testing.T) {
+	ctx := context.Background()
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant := uuid.New()
+	row := dxpKeyRow(t, store, tenant, lifecycle.KeyPurposeRecords)
+	first, second := uuid.New(), uuid.New()
+
+	set, err := store.SetKeyDestroyedEvent(ctx, row.ID, first)
+	require.NoError(t, err)
+	assert.True(t, set)
+	set, err = store.SetKeyDestroyedEvent(ctx, row.ID, second)
+	require.NoError(t, err)
+	assert.False(t, set, "the row already names its event")
+
+	got, err := store.TenantKeyDestructions(ctx, tenant)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.NotNil(t, got[0].DestroyedEvent)
+	assert.Equal(t, first, *got[0].DestroyedEvent)
+}
+
+func TestLifecycleDepartureStoreLastOutboxEventIsTheLaterOfEventsQueuedInOneTransaction(t *testing.T) {
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RolePurge)
+	store := pglc.NewStore(pool)
+	tenant := uuid.New()
+	t.Cleanup(func() { _, _ = admin(t).Exec(ctx, `DELETE FROM outbox_events WHERE tenant_id = $1`, tenant.String()) })
+
+	var last []uuid.UUID
+	require.NoError(t, postgres.NewTransactor(pool).RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		for i := range 8 {
+			if err := postgres.NewOutbox().Enqueue(ctx, port.Event{
+				Type: lifecycle.EventTenantKeyDestroyed, TenantID: tenant, OrderingKey: tenant, Subject: fmt.Sprint(i), Payload: map[string]any{"n": i}, Job: "departure",
+			}); err != nil {
+				return err
+			}
+			id, err := store.LastOutboxEvent(ctx, tenant, lifecycle.EventTenantKeyDestroyed)
+			if err != nil {
+				return err
+			}
+			last = append(last, id)
+		}
+		return nil
+	}))
+
+	rows, err := admin(t).Query(ctx, `SELECT id FROM outbox_events WHERE tenant_id = $1 AND event_type = $2 ORDER BY ordering_seq`, tenant.String(), lifecycle.EventTenantKeyDestroyed)
+	require.NoError(t, err)
+	queued, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	assert.Equal(t, queued, last, "after each enqueue the newest row is the one just queued, though every row of the transaction shares a created_at")
 }
 
 // TestLifecyclePurgeRefusesATenderAnotherTenantReissues keeps the Tender row of another tenant that names the purged one, which
@@ -560,7 +738,7 @@ func TestLifecyclePrivacyReadsFindAuthoredTextAndRefuseUnknownTables(t *testing.
 		_, ok, err := store.Complete(ctx, d.tenant, uuid.New(), map[string]int64{"comment": 1})
 		require.NoError(t, err)
 		assert.False(t, ok, "no pending erasure request has the id")
-		_, ok, err = store.CompleteExport(ctx, d.tenant, uuid.New(), "key", 1)
+		_, ok, err = store.CompleteExport(ctx, d.tenant, uuid.New(), "key", 1, "h", 1)
 		require.NoError(t, err)
 		assert.False(t, ok)
 		ok, err = store.ExpireExport(ctx, d.tenant, uuid.New())

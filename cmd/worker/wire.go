@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/job"
+	outenc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -35,7 +36,7 @@ import (
 // loopStaleAfter is the age of a loop's last success after which TenderJobStale reads it as stale (§15.2).
 const loopStaleAfter = 10 * time.Minute
 
-func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
+func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
 	r := cfg.Rules
 	lcStore := pglc.NewStore(pool)
 	retry := engine.StageRetry(cfg, pool, m, log).WithDeliverables(stages(pool, lcStore, m))
@@ -46,7 +47,7 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 	encryption := svcdoc.NewEncryption(svcdoc.EncryptionConfig{
 		Batch: int(r.EncryptionBatch), Lease: r.EncryptionLease,
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
-	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, storage.Transit(cfg, m),
+	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, crypto,
 		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "document_encryption"), log).WithMetrics(m)
 	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
 	held := cfg.Process.RestoreHold
@@ -62,7 +63,7 @@ func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.S
 }
 
 // moduleEventHandlers builds the modules' inbound handlers; their stores write through the inbox transaction.
-func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) moduleHandlers {
+func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, log port.Logger) moduleHandlers {
 	lcStore := pglc.NewStore(pool)
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
 	stageTriggers := svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache, m), postgres.NewOutbox(), log)
@@ -76,7 +77,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Tx: postgres.NewTransactor(pool), Tenders: gate, Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
 		Keys:     pgdoc.NewStore(pool),
 		Reader:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
-		Profiles: extraction.Profiles(cfg, cache, m), Crypto: storage.Transit(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m),
+		Profiles: extraction.Profiles(cfg, cache, m), Crypto: crypto, Evidence: pgevidence.NewLog().WithMetrics(m),
 		Outbox: postgres.NewOutbox(), Metrics: m, Log: log,
 	})
 	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
@@ -87,13 +88,13 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: gate,
 		Engine: engine.Client(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
-		Cache: cache, Crypto: storage.Transit(cfg, m), Profiles: extraction.Profiles(cfg, cache, m),
+		Cache: cache, Crypto: crypto, Profiles: extraction.Profiles(cfg, cache, m),
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
 	connectors := svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{
-		Idem: pgidem.NewStore(), Profiles: extraction.Profiles(cfg, cache, m), Crypto: storage.Transit(cfg, m),
+		Idem: pgidem.NewStore(), Profiles: extraction.Profiles(cfg, cache, m), Crypto: crypto,
 		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "workflow_events"),
 	})
 	ingest.WithAuthoring(authoring).WithStageTriggers(stageTriggers)
@@ -104,18 +105,18 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 			consumer.DepartureHandlers(svclc.NewDepartureEvents(lcStore, pgevidence.NewLog().WithMetrics(m)))),
 		"llm_document": consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
-			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, m, gate))),
+			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, crypto, m, gate))),
 		"companyrecords": consumer.CompanyRecordsHandlers(svccomm.NewCopies(pgcomm.NewStore(pool), pgdoc.NewStore(pool))),
 	}
 }
 
 // riskProfile is the Risk Profile computation that an extraction's committed Key Tender Information version triggers.
-func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, gate svclc.Gate) *svcseal.Risk {
+func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, gate svclc.Gate) *svcseal.Risk {
 	lcStore := pglc.NewStore(pool)
 	tx := postgres.NewTransactor(pool)
 	evlog := pgevidence.NewLog().WithMetrics(m)
 	profiles := extraction.Profiles(cfg, cache, m)
-	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg, m), evlog)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, crypto, evlog)
 	return svcseal.NewRisk(svcseal.RiskDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: profiles, Scorer: svcseal.BoundsScorer{},
 		Evidence: evlog, Outbox: postgres.NewOutbox(),

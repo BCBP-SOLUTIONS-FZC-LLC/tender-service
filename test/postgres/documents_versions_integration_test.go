@@ -4,7 +4,6 @@ package postgres_test
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -37,7 +36,6 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
-	sealenv "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -76,7 +74,7 @@ type versionsEnv struct {
 	id      identity.Identity
 	ctx     context.Context
 	keys    int
-	dataKey rowKeys
+	dataKey *keyBook
 }
 
 func newVersionsEnv(t *testing.T) *versionsEnv {
@@ -87,7 +85,7 @@ func newVersionsEnv(t *testing.T) *versionsEnv {
 	store := pgdoc.NewStore(pool)
 	crypto := mocks.NewMockEncrypter(gomock.NewController(t))
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
-	dk := rowKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	dk := newKeyBook(t)
 	vers := svcdoc.NewVersions(svclc.NewGate(tenders), store, store, bucket, pgevidence.NewLog(), postgres.NewOutbox(),
 		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), crypto, time.Minute).WithKeys(dk)
 	docs.WithKeys(dk)
@@ -873,7 +871,7 @@ func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
 
 	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
 	require.NoError(t, err)
-	assert.Equal(t, e.dataKey.wrap(moved.Target.ID, e.dataKey.key), *moved.Target.WrappedDataKey, "the copy's data key is wrapped for its own row")
+	assert.Contains(t, *moved.Target.WrappedDataKey, moved.Target.ID.String(), "the copy's data key is wrapped for its own row")
 	assert.Equal(t, documents.ObjectKey(e.id.TenantID, dst, moved.Target.ID), moved.Target.ObjectKey)
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentVersionReceived"}, outboxTypes(t, dst.String()))
 
@@ -888,39 +886,14 @@ func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
 	assert.Len(t, e.objects.copies, before, "no copy when the target holds a live original of the same bytes")
 }
 
-// rowKeys wraps a data key for the row it is issued to and unwraps it for that row only, as transit's derived
-// context does.
-type rowKeys struct{ key []byte }
-
-func (rowKeys) wrap(row uuid.UUID, plain []byte) string {
-	return "vault:v1:" + row.String() + ":" + hex.EncodeToString(plain)
-}
-
-func (k rowKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) ([]byte, string, int, error) {
-	return k.key, k.wrap(row, k.key), 1, nil
-}
-
-func (k rowKeys) WrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, plain []byte) (string, int, error) {
-	return k.wrap(row, plain), 1, nil
-}
-
-func (k rowKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) ([]byte, error) {
-	rest, ok := strings.CutPrefix(wrapped, "vault:v1:"+row.String()+":")
-	if !ok {
-		return nil, errors.New("context mismatch")
-	}
-	return hex.DecodeString(rest)
-}
-
-// encrypt makes a recorded version an encrypted one: its object sealed under the key, the key wrapped for its row.
+// encrypt makes a recorded version an encrypted one: its object sealed under a new data key, the key wrapped for its row.
 func (e *versionsEnv) encrypt(t *testing.T, tender uuid.UUID, v documents.Version, content []byte) {
 	t.Helper()
 	objectKey := documents.ObjectKey(e.id.TenantID, tender, v.ID)
-	sealed, err := sealenv.SealAll(e.dataKey.key, content)
-	require.NoError(t, err)
+	sealed, wrapped, keyVersion := e.dataKey.issue(t, v.ID, content)
 	e.objects.put(objectKey, sealed)
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-		wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, e.dataKey.wrap(v.ID, e.dataKey.key))
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+		wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, wrapped, keyVersion)
 	require.NoError(t, err)
 }
 
@@ -1225,8 +1198,7 @@ func TestEncryptedVersionMoveFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		_, _, err := vers.Move(e.ctx, e.id, e.keyOf(attempt, "mov"), src, v.DocumentID, v.ID, dst, "")
 		return err
 	})
-	assert.Contains(t, failed, "Keys.UnwrapDataKey")
-	assert.Contains(t, failed, "Keys.WrapDataKey")
+	assert.Contains(t, failed, "Keys.Rebind")
 	assert.Contains(t, failed, "Objects.Copy")
 	assert.Contains(t, failed, "Outbox.Enqueue")
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentVersionReceived"}, outboxTypes(t, dst.String()),
@@ -1678,24 +1650,19 @@ func (s *documentsReadFailStore) Get(ctx context.Context, tenantID, versionID uu
 	return s.Store.Get(ctx, tenantID, versionID)
 }
 
-// documentsFailingKeys answers the failures of the key service for the unwrap and the wrap of a data key.
+// documentsFailingKeys answers the failure of the key service for the rebind of a data key.
 type documentsFailingKeys struct {
 	port.KeyService
-	unwrap, wrap error
+	rebind error
 }
 
-func (k documentsFailingKeys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
-	if k.unwrap != nil {
-		return nil, k.unwrap
+func (k documentsFailingKeys) Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string, fromRow uuid.UUID, toTable string, toRow uuid.UUID,
+	wrapped string,
+) (string, int, error) {
+	if k.rebind != nil {
+		return "", 0, k.rebind
 	}
-	return k.KeyService.UnwrapDataKey(ctx, tenantID, table, row, wrapped)
-}
-
-func (k documentsFailingKeys) WrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, plain []byte) (string, int, error) {
-	if k.wrap != nil {
-		return "", 0, k.wrap
-	}
-	return k.KeyService.WrapDataKey(ctx, tenantID, table, row, plain)
+	return k.KeyService.Rebind(ctx, tenantID, fromTable, fromRow, toTable, toRow, wrapped)
 }
 
 // documentsFailingCrypto fails the encryption of the entry text.
@@ -2271,8 +2238,7 @@ func TestDocumentMoveOfAnEncryptedVersionWhenTheKeyServiceFailsAnswersEncryption
 		name string
 		keys func(port.KeyService) port.KeyService
 	}{
-		{name: "the unwrap of the data key fails", keys: func(k port.KeyService) port.KeyService { return documentsFailingKeys{KeyService: k, unwrap: down} }},
-		{name: "the wrap of the data key fails", keys: func(k port.KeyService) port.KeyService { return documentsFailingKeys{KeyService: k, wrap: down} }},
+		{name: "the rebind of the data key fails", keys: func(k port.KeyService) port.KeyService { return documentsFailingKeys{KeyService: k, rebind: down} }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

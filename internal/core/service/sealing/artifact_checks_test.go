@@ -124,19 +124,13 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 		name   string
 		value  *string
 		limits []sealing.ApprovalLimit
-		risk   *sealing.RiskRef
 		want   bool
 	}{
-		{"a value that reaches the minimum", str("1000"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
-		{"a value below the minimum", str("999.99"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
-		{"a risk score that reaches the minimum", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "72.5"}, true},
-		{"no risk profile and a score limit still requires the decision", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, nil, true},
-		{"no estimated value against a value limit applies (§2.12.4 step 4)", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
-		{"an unparseable estimated value", str("a lot"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
-		{"a non-numeric risk score", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "high"}, false},
-		{"a limit with neither bound", str("5000"), []sealing.ApprovalLimit{{DecisionKind: price}}, &sealing.RiskRef{Score: "99"}, false},
-		{"only limits of another decision kind", str("5000"), []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: str("1")}}, nil, false},
-		{"no limits at all", str("5000"), nil, &sealing.RiskRef{Score: "99"}, false},
+		{"an estimate far below the limit, because the final price may be above it", str("10"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, true},
+		{"no estimated value", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, true},
+		{"a risk-score limit", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, true},
+		{"only limits of another decision kind", str("5000"), []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: str("1")}}, false},
+		{"no limits at all", str("5000"), nil, false},
 	}
 	aed := "AED"
 	for _, tc := range cases {
@@ -146,7 +140,6 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 			r.roles.EXPECT().DeliverableRole(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID).
 				Return(portauth.DeliverableRole{Role: "compiled_offer", StageType: "bid_preparation"}, nil)
 			r.decisions.EXPECT().LimitSettings(gomock.Any(), r.id.TenantID).Return(sealing.LimitSettings{Limits: tc.limits, BaseCurrency: &aed}, nil)
-			r.decisions.EXPECT().LatestRiskProfile(gomock.Any(), r.id.TenantID, r.tender.ID).Return(tc.risk, nil)
 			r.store.EXPECT().SealedRevisedOfferMakes(gomock.Any(), r.id.TenantID, r.tender.ID).Return(0, nil)
 			r.store.EXPECT().LatestSealedPriceDecision(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID, 1).Return(nil, nil)
 			r.returnables.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, nil, errcode.New(errcode.KeyInformationNotFound, ""))
@@ -238,7 +231,6 @@ func (r *checksRig) compiledOffer(returnables bool) {
 	r.roles.EXPECT().DeliverableRole(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID).
 		Return(portauth.DeliverableRole{Role: "compiled_offer", StageType: "bid_preparation"}, nil)
 	r.decisions.EXPECT().LimitSettings(gomock.Any(), r.id.TenantID).Return(sealing.LimitSettings{BaseCurrency: &aed}, nil)
-	r.decisions.EXPECT().LatestRiskProfile(gomock.Any(), r.id.TenantID, r.tender.ID).Return(nil, nil)
 	r.store.EXPECT().SealedRevisedOfferMakes(gomock.Any(), r.id.TenantID, r.tender.ID).Return(0, nil)
 	if returnables {
 		r.returnables.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, nil, errcode.New(errcode.KeyInformationNotFound, ""))

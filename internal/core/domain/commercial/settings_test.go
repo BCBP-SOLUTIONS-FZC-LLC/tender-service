@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
@@ -223,6 +224,56 @@ func TestSettingsPatchChanges_ReturnablesHardStop_IsChangedOnlyByAnotherValueAnd
 	assert.True(t, *p.ReturnablesHardStop)
 }
 
+func TestExchangeRatesAreChecked(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	inr := ExchangeRate{Currency: "INR", Rate: "0.0441234567", AsOf: "2026-12-17", Source: "Finance, monthly table"}
+	with := func(change func(*ExchangeRate)) []ExchangeRate {
+		r := inr
+		change(&r)
+		return []ExchangeRate{r}
+	}
+	tests := []struct {
+		name  string
+		rates []ExchangeRate
+		want  []string
+	}{
+		{"a rate", []ExchangeRate{inr}, nil},
+		{"no rates", nil, nil},
+		{"tomorrow's date, already reached east of the server", with(func(r *ExchangeRate) { r.AsOf = "2026-12-18" }), nil},
+		{"a currency in small letters", with(func(r *ExchangeRate) { r.Currency = "inr" }), []string{"rates[0].currency"}},
+		{"the base currency itself", with(func(r *ExchangeRate) { r.Currency = "AED" }), []string{"rates[0].currency"}},
+		{"a currency twice", []ExchangeRate{inr, inr}, []string{"rates[1].currency"}},
+		{"a rate of zero", with(func(r *ExchangeRate) { r.Rate = "0.00" }), []string{"rates[0].rate"}},
+		{"a negative rate", with(func(r *ExchangeRate) { r.Rate = "-1" }), []string{"rates[0].rate"}},
+		{"a rate with eleven decimals", with(func(r *ExchangeRate) { r.Rate = "0.12345678901" }), []string{"rates[0].rate"}},
+		{"a rate written as a fraction", with(func(r *ExchangeRate) { r.Rate = "1/3" }), []string{"rates[0].rate"}},
+		{"a date that does not exist", with(func(r *ExchangeRate) { r.AsOf = "2026-02-30" }), []string{"rates[0].as_of"}},
+		{"a date that has not come", with(func(r *ExchangeRate) { r.AsOf = "2026-12-19" }), []string{"rates[0].as_of"}},
+		{"a blank source", with(func(r *ExchangeRate) { r.Source = " " }), []string{"rates[0].source"}},
+		{"a source over 200 characters", with(func(r *ExchangeRate) { r.Source = strings.Repeat("ب", 201) }), []string{"rates[0].source"}},
+		{"a source with a line break", with(func(r *ExchangeRate) { r.Source = "a\nb" }), []string{"rates[0].source"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fields(CheckRates(tc.rates, new("AED"), now)), "§7.6.14 step 19")
+		})
+	}
+	assert.Equal(t, []string{"base_currency"}, fields(CheckRates([]ExchangeRate{inr}, nil, now)), "a rate means nothing before the base currency is set")
+	assert.Empty(t, CheckRates(nil, nil, now))
+	assert.Equal(t, []string{"rates"}, fields(CheckRates(make([]ExchangeRate, MaxExchangeRates+1), new("AED"), now)))
+}
+
+func TestABaseCurrencyChangeEmptiesTheRates(t *testing.T) {
+	cur := Settings{BaseCurrency: new("AED"), ExchangeRates: []ExchangeRate{{Currency: "INR", Rate: "0.044"}}}
+	assert.Equal(t, []string{SettingBaseCurrency, SettingExchangeRates}, SettingsPatch{BaseCurrency: new("USD")}.Changed(cur),
+		"a rate into the old base currency is wrong for the new one")
+	assert.Empty(t, SettingsPatch{BaseCurrency: new("AED")}.Changed(cur))
+	assert.Equal(t, []string{SettingBaseCurrency}, SettingsPatch{BaseCurrency: new("USD")}.Changed(Settings{BaseCurrency: new("AED")}))
+	h, err := Settings{}.ValueHash(SettingExchangeRates)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("[]"), h)
+}
+
 func TestEmptyListsAnswerAsLists(t *testing.T) {
 	assert.Equal(t, []int{}, OrEmpty[int](nil), "no list is an empty list, never null")
 	assert.Equal(t, []int{1}, OrEmpty([]int{1}))
@@ -391,6 +442,28 @@ func TestSettingsPatchCheckRefusesAReasonOutsideASwitchOff(t *testing.T) {
 }
 
 func waiverInt(n int) *int { return &n }
+
+func TestExchangeRatesChangedEventCarriesTheRatesWithoutTheirSource(t *testing.T) {
+	base := "AED"
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	rates := []ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-19", Source: "Finance, daily table"}}
+	got := ExchangeRatesChangedEvent(&base, rates, 7, at)
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"base_currency":"AED","rates":[{"currency":"USD","rate":"3.6725","as_of":"2026-12-19"}],
+		"settings_version":7,"changed_at":"2026-12-20T09:00:00Z"}`, string(raw), "the source text is never carried (§6.2.1.37)")
+
+	none, err := json.Marshal(ExchangeRatesChangedEvent(nil, nil, 2, at))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"base_currency":null,"rates":[],"settings_version":2,"changed_at":"2026-12-20T09:00:00Z"}`, string(none),
+		"no base currency is null and no rates an empty list")
+}
+
+func TestExchangeRatesChangedIsAnAsyncAPIMessage(t *testing.T) {
+	messages, err := apispec.Messages()
+	require.NoError(t, err)
+	assert.True(t, messages[EventExchangeRatesChanged], "%s is not a message of api/asyncapi.yaml", EventExchangeRatesChanged)
+}
 
 func TestSettingChangedFactsFitTheirShape(t *testing.T) {
 	d := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Now(), EntryType: EntrySettingChanged,

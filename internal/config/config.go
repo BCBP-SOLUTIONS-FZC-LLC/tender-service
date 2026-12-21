@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,9 @@ const (
 )
 
 const (
+	// EnvLocal is a stack on a developer's machine or in a test run: dev's allowances, and the key store over plain HTTP
+	// with a token file, which platform-encryption takes only in a local environment (LLD §16.16).
+	EnvLocal   = "local"
 	EnvDev     = "dev"
 	EnvStaging = "staging"
 	EnvProd    = "prod"
@@ -60,7 +64,7 @@ type Process struct {
 	RestoreHold            bool
 }
 
-func (p Process) IsDev() bool { return p.AppEnv == EnvDev }
+func (p Process) IsDev() bool { return p.AppEnv == EnvDev || p.AppEnv == EnvLocal }
 
 type Database struct {
 	URLFile           SecretFile
@@ -79,9 +83,6 @@ type Database struct {
 	ReconcilerBatch   int64
 	ReconcilerShards  int64
 	LockTimeout       time.Duration
-	TxRetryAttempts   int64
-	TxRetryMin        time.Duration
-	TxRetryMax        time.Duration
 }
 
 type Cache struct {
@@ -134,6 +135,13 @@ type Storage struct {
 	OpenBaoRootCAs     *x509.CertPool
 	TransitMount       string
 	ErasureKeyTemplate string
+	// OpenBaoCAFile is the path of OPENBAO_CA_FILE, which platform-encryption reads itself; empty on a local stack.
+	OpenBaoCAFile string
+	// DocumentKeyTemplate names the tenant's document key, under which document data keys are wrapped (LLD §16.16).
+	DocumentKeyTemplate string
+	// EncryptionTimeout bounds one transit call and EncryptionRetries counts its retries (LLD §17.7).
+	EncryptionTimeout time.Duration
+	EncryptionRetries int
 }
 
 type Rules struct {
@@ -175,6 +183,9 @@ type Rules struct {
 	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it, so the reconciler
 	// requires it once phase 2 is deployed.
 	ConverterBaseURL string
+	// RendererBaseURL is the converter pod of the branded artifacts (§7.4.10), apart from the one that opens uploaded files.
+	RendererBaseURL         string
+	RenderConversionTimeout time.Duration
 }
 
 type Limit struct {
@@ -243,9 +254,9 @@ func loadProcess(r *reader, w Workload) Process {
 		RestoreHold:            r.boolean("RESTORE_HOLD", false),
 	}
 	switch p.AppEnv {
-	case "", EnvDev, EnvStaging, EnvProd:
+	case "", EnvLocal, EnvDev, EnvStaging, EnvProd:
 	default:
-		r.invalid = append(r.invalid, "APP_ENV (dev, staging or prod)")
+		r.invalid = append(r.invalid, "APP_ENV (local, dev, staging or prod)")
 	}
 	switch p.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -256,7 +267,7 @@ func loadProcess(r *reader, w Workload) Process {
 		r.invalid = append(r.invalid, "LOG_LEVEL (debug is refused in staging and production)")
 	}
 	sampleDefault := 0.1
-	if p.AppEnv == EnvDev {
+	if p.IsDev() {
 		sampleDefault = 1.0
 	}
 	p.TraceSampleRatio = r.float("OTEL_TRACES_SAMPLER_ARG", sampleDefault)
@@ -266,7 +277,7 @@ func loadProcess(r *reader, w Workload) Process {
 	if p.SealingRequestDeadline > p.ShutdownGrace {
 		r.invalid = append(r.invalid, "SHUTDOWN_GRACE (must cover SEALING_REQUEST_DEADLINE)")
 	}
-	if w == Reconciler && p.PushgatewayURL == "" && p.AppEnv != EnvDev && p.AppEnv != "" {
+	if w == Reconciler && p.PushgatewayURL == "" && !p.IsDev() && p.AppEnv != "" {
 		r.warnings = append(r.warnings, "PROMETHEUS_PUSHGATEWAY_URL is unset: CronJob run metrics are not pushed")
 	}
 	return p
@@ -277,7 +288,7 @@ func loadDatabase(r *reader, w Workload) Database {
 	if w == Reconciler {
 		maxDefault = 10
 	}
-	d := Database{
+	return Database{
 		URLFile:           SecretFile(r.required("DATABASE_URL_FILE", w == API)),
 		LoopURLFile:       SecretFile(r.required("LOOP_DATABASE_URL_FILE", w == Worker)),
 		SystemURLFile:     SecretFile(r.required("SYSTEM_DATABASE_URL_FILE", w == Worker)),
@@ -294,14 +305,7 @@ func loadDatabase(r *reader, w Workload) Database {
 		ReconcilerBatch:   r.integer("RECONCILER_BATCH_LIMIT", 0),
 		ReconcilerShards:  r.integer("RECONCILER_SHARD_COUNT", 24),
 		LockTimeout:       r.limit("PG_LOCK_TIMEOUT", 2*time.Second),
-		TxRetryAttempts:   r.count("TX_RETRY_ATTEMPTS", 5),
-		TxRetryMin:        r.duration("TX_RETRY_MIN", 10*time.Millisecond),
-		TxRetryMax:        r.duration("TX_RETRY_MAX", 200*time.Millisecond),
 	}
-	if d.TxRetryMin > d.TxRetryMax {
-		r.invalid = append(r.invalid, "TX_RETRY_MIN (must not exceed TX_RETRY_MAX)")
-	}
-	return d
 }
 
 func loadCache(r *reader, w Workload) Cache {
@@ -355,7 +359,7 @@ var peerTimeouts = map[string]map[string]time.Duration{
 	"ENTITLEMENTS":        {"": 3 * time.Second},
 	"LLM_GENERATION":      {"START": 5 * time.Second, "READ": 2 * time.Second, "STREAM_FIRST_FRAME": 5 * time.Second, "STREAM_FRAME_GAP": 60 * time.Second},
 	"INGESTION":           {"": 5 * time.Second},
-	"DOMAIN_PROFILE":      {"READ": 500 * time.Millisecond, "DELETE": 10 * time.Second},
+	"DOMAIN_PROFILE":      {"READ": 500 * time.Millisecond, "TEMPLATE": 2 * time.Second, "DELETE": 10 * time.Second},
 	"COMPANY_RECORDS":     {"WRITE": time.Second, "READ": 5 * time.Second, "DELETE": 10 * time.Second},
 	"TENDER_REPORTING":    {"": 10 * time.Second},
 	"AUDIT_LOG":           {"": 5 * time.Second},
@@ -406,11 +410,16 @@ func loadStorage(r *reader, w Workload) Storage {
 		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
 		TransitMount:          r.required("TRANSIT_MOUNT", need),
 		ErasureKeyTemplate:    r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
+		DocumentKeyTemplate:   r.required("TRANSIT_DOCUMENT_KEY_TEMPLATE", need),
+		EncryptionTimeout:     r.limit("ENCRYPTION_TRANSIT_TIMEOUT", time.Second),
+		EncryptionRetries:     int(r.integer("ENCRYPTION_TRANSIT_RETRIES", 1)),
 		ReplicaRegion:         r.str("REPLICA_REGION", ""),
 		ReplicaDocumentBucket: r.str("REPLICA_DOCUMENT_BUCKET", ""),
 		ReplicaArtifactBucket: r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
 	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
+	st.OpenBaoCAFile, _ = r.raw("OPENBAO_CA_FILE")
+	checkKeyTemplates(r, st.ErasureKeyTemplate, st.DocumentKeyTemplate)
 	set := 0
 	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
 		if v != "" {
@@ -424,6 +433,19 @@ func loadStorage(r *reader, w Workload) Storage {
 }
 
 // loadRootCAs reads the PEM roots a variable names. An unreadable file or one with no certificate fails start-up.
+// checkKeyTemplates refuses a key template that does not hold {tenant_id} exactly once, and one key named for both
+// purposes, so the service stops at start-up rather than at its first transit call (LLD §16.16 rule 1).
+func checkKeyTemplates(r *reader, erasure, document string) {
+	for name, tpl := range map[string]string{"TRANSIT_ERASURE_KEY_TEMPLATE": erasure, "TRANSIT_DOCUMENT_KEY_TEMPLATE": document} {
+		if tpl != "" && strings.Count(tpl, "{tenant_id}") != 1 {
+			r.invalid = append(r.invalid, name+" (must hold {tenant_id} exactly once)")
+		}
+	}
+	if erasure != "" && erasure == document {
+		r.invalid = append(r.invalid, "TRANSIT_ERASURE_KEY_TEMPLATE and TRANSIT_DOCUMENT_KEY_TEMPLATE (one key for both purposes)")
+	}
+}
+
 func loadRootCAs(r *reader, name string) *x509.CertPool {
 	path, ok := r.raw(name)
 	if !ok {
@@ -476,6 +498,8 @@ func loadRules(r *reader, w Workload) Rules {
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.limit("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
+		RendererBaseURL:           r.required("RENDERER_BASE_URL", w == API || w == Reconciler),
+		RenderConversionTimeout:   r.limit("RENDER_CONVERSION_TIMEOUT", 6*time.Second),
 	}
 	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)
 	return rules

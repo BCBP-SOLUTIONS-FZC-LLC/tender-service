@@ -73,9 +73,13 @@ type PrivacyRequest struct {
 	RequestedBy           uuid.UUID
 	RowCounts             map[string]int64
 	ExportObjectKey       *string
-	ExportExpiresAt       *time.Time
-	CompletedAt           *time.Time
-	CreatedAt             time.Time
+	// ExportPlainSize and ExportPlainHash are the size and SHA-256 of the export document before it is encrypted, which the
+	// download checks the decrypted bytes against (§7.2.19).
+	ExportPlainSize *int64
+	ExportPlainHash *string
+	ExportExpiresAt *time.Time
+	CompletedAt     *time.Time
+	CreatedAt       time.Time
 }
 
 // SubjectID is the id the request's subject is known by in an entry or an event: the user, the contact entry or the

@@ -57,6 +57,10 @@ type Artifact struct {
 	TSAProfile *string
 	SealedAt   *time.Time
 	Protected  *string
+	// TwoPersonRuleWaiverID is the waiver open at the approval, nil when the rule was on (§2.10.1).
+	TwoPersonRuleWaiverID *uuid.UUID
+	// TwoPersonRuleOffReason is that waiver's reason, set by the reads; nil after an erasure.
+	TwoPersonRuleOffReason *string
 }
 
 // ArtifactSeal is what a sealed or unattached artifact records (§7.4.13 steps 22 and 28).

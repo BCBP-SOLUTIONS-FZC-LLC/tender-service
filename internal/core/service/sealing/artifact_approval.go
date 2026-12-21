@@ -1,7 +1,6 @@
 package sealing
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-pdf/fpdf"
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -29,6 +28,7 @@ import (
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing/pdftext"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -137,6 +137,9 @@ func (s *ArtifactService) answer(ctx context.Context, id identity.Identity, res 
 		return Approved{}, replayed, errcode.New(errcode.StepAlreadyCompleted, "").With("artifact_id", res.ID)
 	}
 	a, err := s.d.Store.Artifact(ctx, id.TenantID, res.ID)
+	if err == nil {
+		a, err = s.withReason(ctx, id.TenantID, a)
+	}
 	if err != nil {
 		return Approved{}, replayed, err
 	}
@@ -357,22 +360,23 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = hex.EncodeToString(sum[:]), r.imageHex, sealed.KeyVersion, sealed.SealedAt
 	seal.TSAProfile = sealed.TSAProfile
 	done := s.stage("data_key")
-	dataKey, wrapped, _, err := s.d.Keys.DataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
+	dataKey, err := s.d.Keys.DataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
 	done()
 	if err != nil {
 		return seal, err
 	}
+	defer dataKey.Close()
 	meta := map[string]string{
 		metaTender: r.t.ID.String(), metaApprover: id.UserID.String(), metaRoles: strings.Join(id.Roles, ","), metaDepartments: departmentList(id),
 		metaTask: r.step.ID.String(), metaAuthTime: r.authTime.UTC().Format(time.RFC3339Nano), metaSignature: r.imageHex,
-		metaDepartment: r.d.OwningDepartmentID.String(), metaKeyVersion: strconv.Itoa(sealed.KeyVersion), metaWrappedKey: wrapped,
+		metaDepartment: r.d.OwningDepartmentID.String(), metaKeyVersion: strconv.Itoa(sealed.KeyVersion), metaWrappedKey: string(dataKey.Wrapped()),
 		metaSealedHash: seal.Hash, metaSealedAt: sealed.SealedAt.UTC().Format(time.RFC3339Nano), metaTSAProfile: sealed.TSAProfile,
 	}
 	retain := sealed.SealedAt.AddDate(s.d.LockYears, 0, 0)
 	if native != nil {
 		seal.EmbeddedFileHash = &r.artifact.RenderedHash
 		meta[metaEmbeddedHash] = r.artifact.RenderedHash
-		if err := s.put(ctx, sealing.EmbeddedKey(id.TenantID, r.artifact.ID), dataKey, native, retain, meta); err != nil && !errors.Is(err, port.ErrObjectExists) {
+		if err := s.putEmbedded(ctx, sealing.EmbeddedKey(id.TenantID, r.artifact.ID), r.artifact, native, retain, meta); err != nil {
 			return seal, err
 		}
 	}
@@ -385,7 +389,7 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 
 // put encrypts the bytes under the data key and stores them under object lock, and returns port.ErrObjectExists when
 // the key holds an object. The object's metadata carries the hash of its stored bytes for the durability reconciler.
-func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []byte, retain time.Time, meta map[string]string) error {
+func (s *ArtifactService) put(ctx context.Context, key string, dataKey *libenv.DataKey, plain []byte, retain time.Time, meta map[string]string) error {
 	object, err := envelope.SealAll(dataKey, plain)
 	if err != nil {
 		return errcode.Wrap(errcode.EncryptionUnavailable, "", err)
@@ -397,6 +401,22 @@ func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []
 	err = s.d.Sealed.PutSealed(ctx, key, object, retain, meta)
 	done()
 	return err
+}
+
+// putEmbedded stores the native file under a data key of its own, which its metadata names: a data key seals one object,
+// as two objects under one key would repeat its nonces (LLD §7.2.19). An object an earlier attempt stored is kept.
+func (s *ArtifactService) putEmbedded(ctx context.Context, key string, a sealing.Artifact, plain []byte, retain time.Time, meta map[string]string) error {
+	dataKey, err := s.d.Keys.DataKey(ctx, a.TenantID, tableArtifact, a.ID)
+	if err != nil {
+		return err
+	}
+	defer dataKey.Close()
+	meta = maps.Clone(meta)
+	meta[metaWrappedKey] = string(dataKey.Wrapped())
+	if err := s.put(ctx, key, dataKey, plain, retain, meta); err != nil && !errors.Is(err, port.ErrObjectExists) {
+		return err
+	}
+	return nil
 }
 
 // sourcePDF is the PDF to seal: the rendered PDF, or for a native file a wrapper that carries the file, with the file's
@@ -437,20 +457,11 @@ func hashCheck(b []byte, want string) error {
 // NativeWrapper is the PDF that carries a native file as an embedded attachment, with the file's name and hash on its
 // page (§7.4.13 step 13).
 func NativeWrapper(name, hash string, file []byte) ([]byte, error) {
-	doc := fpdf.New("P", "mm", "A4", "")
-	tr := doc.UnicodeTranslatorFromDescriptor("")
-	doc.SetMargins(20, 20, 20)
-	doc.AddPage()
-	doc.SetFont("Helvetica", "B", 14)
-	doc.MultiCell(0, 8, tr("Native file: "+name), "", "L", false)
-	doc.SetFont("Helvetica", "", 10)
-	doc.MultiCell(0, 6, "SHA-256 "+hash, "", "L", false)
-	doc.SetAttachments([]fpdf.Attachment{{Content: file, Filename: name, Description: "Native file approved with this document"}})
-	var buf bytes.Buffer
-	if err := doc.Output(&buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	doc := pdftext.New()
+	doc.Write("Native file: "+name, pdftext.Style{Bold: true, Size: 14, Height: 8})
+	doc.Write("SHA-256 "+hash, pdftext.Style{Size: 10, Height: 6})
+	doc.Attach(name, "Native file approved with this document", file)
+	return doc.Bytes()
 }
 
 func departmentList(id identity.Identity) string {

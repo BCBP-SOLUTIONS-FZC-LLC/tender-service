@@ -23,12 +23,11 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -645,14 +644,12 @@ func TestRevokeRoute_EncryptionServiceUnavailable_Returns503AndRecordsNothing(t 
 		crypto func(t *testing.T) port.Encrypter
 	}{
 		{"the service token cannot be read", func(t *testing.T) port.Encrypter {
-			return transit.New(peer.New("transit", "http://127.0.0.1:1", nil), transit.Config{
-				Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: filepath.Join(t.TempDir(), "absent"), Timeout: time.Second})
+			return lifecycleGrantDownKeys(t, filepath.Join(t.TempDir(), "absent"))
 		}},
 		{"the key service refuses connections", func(t *testing.T) port.Encrypter {
 			token := filepath.Join(t.TempDir(), "token")
 			require.NoError(t, os.WriteFile(token, []byte("static"), 0o600))
-			return transit.New(peer.New("transit", "http://127.0.0.1:1", nil), transit.Config{
-				Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: token, Timeout: time.Second})
+			return lifecycleGrantDownKeys(t, token)
 		}},
 	}
 	for _, tc := range cases {
@@ -1098,16 +1095,32 @@ type lifecycleGrantTransit struct {
 func lifecycleGrantTransitDown() []lifecycleGrantTransit {
 	return []lifecycleGrantTransit{
 		{"the service token cannot be read", func(t *testing.T) port.Encrypter {
-			return transit.New(peer.New("transit", "http://127.0.0.1:1", nil), transit.Config{
-				Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: filepath.Join(t.TempDir(), "absent"), Timeout: time.Second})
+			return lifecycleGrantDownKeys(t, filepath.Join(t.TempDir(), "absent"))
 		}},
 		{"the key service refuses connections", func(t *testing.T) port.Encrypter {
 			token := filepath.Join(t.TempDir(), "token")
 			require.NoError(t, os.WriteFile(token, []byte("static"), 0o600))
-			return transit.New(peer.New("transit", "http://127.0.0.1:1", nil), transit.Config{
-				Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: token, Timeout: time.Second})
+			return lifecycleGrantDownKeys(t, token)
 		}},
 	}
+}
+
+// lifecycleGrantOpenGate never closes a tenant's encryption.
+type lifecycleGrantOpenGate struct{}
+
+func (lifecycleGrantOpenGate) EncryptionClosed(context.Context, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
+// lifecycleGrantDownKeys is the platform-encryption adapter pointed at a refused port, with no retry.
+func lifecycleGrantDownKeys(t *testing.T, tokenFile string) port.Encrypter {
+	t.Helper()
+	k, err := encryption.New(encryption.Config{
+		Addr: "http://127.0.0.1:1", Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", DocumentKeyTemplate: "document-{tenant_id}",
+		TokenFile: tokenFile, Environment: "local", Timeout: time.Second, Retries: -1,
+	}, lifecycleGrantOpenGate{}, port.NopMetrics{})
+	require.NoError(t, err)
+	return k
 }
 
 func TestGrantRoute_TenantAdminWithoutTenderAdminRoleOrGrant_Returns201(t *testing.T) {

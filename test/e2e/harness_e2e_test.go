@@ -65,7 +65,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		}
 	}
 	env := map[string]string{
-		"APP_ENV": "dev", "LOG_LEVEL": "info", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_TRACES_EXPORTER": "none",
+		"APP_ENV": "local", "LOG_LEVEL": "info", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1", "OTEL_TRACES_EXPORTER": "none",
 		"DATABASE_URL_FILE": path("database_url"), "LOOP_DATABASE_URL_FILE": path("loop_database_url"),
 		"SYSTEM_DATABASE_URL_FILE": path("system_database_url"), "PURGE_DATABASE_URL_FILE": path("purge_database_url"),
 		"OUTBOX_RELAY_DATABASE_URL_FILE": path("relay_database_url"), "MIGRATION_DATABASE_URL_FILE": path("migration_database_url"),
@@ -79,6 +79,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"OBJECT_STORE_SIGNATURE_HOST": fakes.signatureHost,
 		"OPENBAO_ADDR":                infra.openbao, "OPENBAO_TOKEN_FILE": path("openbao_token"), "TRANSIT_MOUNT": "transit",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant_id}", "TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant_id}",
+		"TRANSIT_DOCUMENT_KEY_TEMPLATE":       "tender-document-{tenant_id}",
 		"TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "secret/data/tender-sealing/{tenant_id}",
 		"TSA_URL":                             infra.tsa, "TSA_POLICY_OID": e2eTSAPolicy,
 		// The test PKI's root and intermediates anchor the timestamp tokens and the sealing certificates; the augmenter
@@ -92,7 +93,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		"CALLER_NOTIFICATION_ROUTER": "notification/notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification/notification-dispatcher", "CALLER_OPERATOR": "tender-ops/tender-operator",
 		"CALLER_COMPANY_RECORDS": "tender-app/company-records", "CALLER_TENDER_REPORTING": "tender-app/tender-reporting",
 		// No e2e flow converts a file, so the converter address is the refused port.
-		"CONVERTER_BASE_URL": "http://127.0.0.1:1", "TENANT_EXPORT_LINK_BASE_URL": "https://app.example/tenant-export", "TENANT_EXPORT_WINDOW": "720h",
+		"CONVERTER_BASE_URL": "http://127.0.0.1:1", "RENDERER_BASE_URL": fakes.rendererURL, "TENANT_EXPORT_LINK_BASE_URL": "https://app.example/tenant-export", "TENANT_EXPORT_WINDOW": "720h",
 		"LOOP_INTERVAL": "200ms", "LOOP_PASS_BUDGET": "20s", "OUTBOX_POLL_INTERVAL": "200ms",
 		"ENGINE_RETRY_BASE": "1s", "EXTRACTION_RETRY_BASE": "1s", "EXTRACTION_COALESCE_WINDOW": "0s",
 		"INBOX_VISIBILITY_TIMEOUT": "5s",
@@ -114,7 +115,7 @@ func e2eRoleDSN(infra *e2eInfra, role string) string {
 func e2eMigrate(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, e2eSuite.bins["migrate"])
 	cmd.Env = e2eEnvList(map[string]string{
-		"APP_ENV": "dev", "MIGRATION_DATABASE_URL_FILE": e2eSuite.env["MIGRATION_DATABASE_URL_FILE"],
+		"APP_ENV": "local", "MIGRATION_DATABASE_URL_FILE": e2eSuite.env["MIGRATION_DATABASE_URL_FILE"],
 	})
 	if out, err := e2eRunGuarded(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
@@ -554,6 +555,11 @@ func e2eNewTenant(t *testing.T, profileJSON string) *e2eTenant {
 	fake := e2eSuite.fakes.register(tenant, profileJSON)
 	tn := &e2eTenant{t: t, id: tenant, fake: fake}
 	tn.admin = tn.user([]string{"tender_admin", "tenant_admin"}, nil)
+	// A new tenant has six default approval limits in a base currency it has not set, so a bid would answer 422
+	// CURRENCY_RATE_UNAVAILABLE (LLD §7.6.14 step 1). The flows here take their decisions with no limit.
+	limits := tn.call(tn.admin, http.MethodGet, "/api/v1/approval-limits", nil).ok(t, http.StatusOK).JSON(t)
+	tn.call(tn.admin, http.MethodPut, "/api/v1/approval-limits", map[string]any{"record_version": limits["record_version"], "limits": []any{}}).
+		ok(t, http.StatusOK)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("server log for tenant %s:\n%s", tenant, e2eTail(e2eSuite.server.log, 60, tenant.String()))
@@ -573,6 +579,8 @@ func e2eTenantKeys(t *testing.T, tenant uuid.UUID) {
 	ctx := context.Background()
 	base := e2eSuite.infra.openbao
 	require.NoError(t, e2eBao(ctx, base, http.MethodPost, "/v1/transit/keys/tender-erasure-"+tenant.String(),
+		map[string]any{"type": "aes256-gcm96", "derived": true}, nil))
+	require.NoError(t, e2eBao(ctx, base, http.MethodPost, "/v1/transit/keys/tender-document-"+tenant.String(),
 		map[string]any{"type": "aes256-gcm96", "derived": true}, nil))
 	sealing := "/v1/transit/keys/tender-sealing-" + tenant.String()
 	require.NoError(t, e2eBao(ctx, base, http.MethodPost, sealing, map[string]any{"type": "ecdsa-p256"}, nil))

@@ -11,6 +11,7 @@ The Tender Service is one Go module with four binaries and six modules. Its desi
 | CronJobs | One CronJob per job of LLD §15.2 | `cmd/reconciler --job <name>` | `tender-service`, or `tender-departure` for `departure` and `destruction_reconciler` | The role LLD §15.2 names for the job | Nothing |
 | Migration | Helm pre-install and pre-upgrade hook Job | `cmd/migrate` | `tender-service` | Migration role | Nothing |
 | Converter | Deployment and Service `tender-converter`, rendered when the `packaging` CronJob is enabled | Gotenberg image, not a binary of this module | None; no service account token | None | PDF and PDF/A conversion for the `packaging` job on the converter port. A NetworkPolicy admits that job's pods only and allows no egress |
+| Renderer | Deployment and Service `tender-renderer` | The same Gotenberg image | None; no service account token | None | PDF of a Deliverable filled into the company's Word template, for the API and the `authoring_runs` job. A NetworkPolicy admits their pods only and allows no egress |
 
 - Neither the API nor the worker holds a purge or migration credential.
 - Each workload refuses to start when a pool's connected role differs from the role that pool expects (LLD §17.2 rule 3).
@@ -67,7 +68,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
 | 3, waiting on another team | Mail handovers with client matching |
 
-- The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase. Migration `000005` (privacy job claims: a function grant, an expired-export claim function, the author column of a Clarification Register item and an index), `000006` (tenant export parts, the manifest hash, the closed-to-destroying move and an index), `000007` (the seal version and timestamp profile columns) and `000008` (the bid cost category key text column and `tenant_settings.bid_cost_categories`) add no table, and `000008` changes the type of one column.
+- The initial migration creates all 49 tables, so the schema is the same in every phase.
 - `config.DeployedPhase` is the phase a build serves. It decides which routes, reconciler jobs, inbound queues, peers and callers run.
 - A route of a later phase is absent from the router of an earlier phase.
 - The exact route list of each phase is LLD §1.3.

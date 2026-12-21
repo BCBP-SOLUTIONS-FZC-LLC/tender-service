@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,11 +16,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 // The departments every tenant's Org and Membership fake lists as active.
@@ -46,6 +53,9 @@ type e2eFakes struct {
 	instances     map[uuid.UUID]*e2eInstance
 	tasks         map[uuid.UUID]*e2eTask
 	unhandled     []string
+	renderer      *httptest.Server
+	rendererURL   string
+	converted     []string
 }
 
 // e2eTenantFake is one tenant's peer state.
@@ -53,6 +63,7 @@ type e2eTenantFake struct {
 	f           *e2eFakes
 	id          uuid.UUID
 	profile     []byte
+	templates   map[string][]byte
 	version     string
 	tenderBD    uuid.UUID
 	principal   uuid.UUID
@@ -137,6 +148,8 @@ func e2eStartFakes() (*e2eFakes, error) {
 		_, _ = w.Write(f.image)
 	}))
 	f.signatureHost = f.signature.Listener.Addr().String()
+	f.renderer = httptest.NewServer(http.HandlerFunc(f.convert))
+	f.rendererURL = f.renderer.URL
 	f.signatureCA = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.signature.Certificate().Raw})
 	return f, nil
 }
@@ -146,6 +159,7 @@ func (f *e2eFakes) close() {
 		s.Close()
 	}
 	f.signature.Close()
+	f.renderer.Close()
 }
 
 func (f *e2eFakes) baseURLs() map[string]string {
@@ -168,6 +182,12 @@ func (f *e2eFakes) register(tenant uuid.UUID, profileJSON string) *e2eTenantFake
 	defer f.mu.Unlock()
 	f.tenants[tenant] = tf
 	return tf
+}
+
+func (tf *e2eTenantFake) serveTemplate(id, version string, file []byte) {
+	tf.f.mu.Lock()
+	defer tf.f.mu.Unlock()
+	tf.templates = map[string][]byte{id + "@" + version: file}
 }
 
 func (tf *e2eTenantFake) unhandledCalls() []string {
@@ -747,4 +767,84 @@ func (f *e2eFakes) domainProfileRoutes(mux *http.ServeMux) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(tf.profile)
 		}))
+	mux.HandleFunc("GET /api/v1/internal/tenants/{tenant}/domains/tender/rendering-templates/{template}/versions/{version}/content", f.locked("DOMAIN_PROFILE",
+		func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
+			file, ok := tf.templates[r.PathValue("template")+"@"+r.PathValue("version")]
+			if !ok {
+				e2eWrite(w, http.StatusNotFound, map[string]any{"errorCode": "RENDERING_TEMPLATE_NOT_FOUND"})
+				return
+			}
+			_, _ = w.Write(file)
+		}))
+}
+
+// convert stands in for the renderer pod: it answers a PDF of the text of the Word file it got. The real converter is
+// covered in test/integration.
+func (f *e2eFakes) convert(w http.ResponseWriter, r *http.Request) {
+	file, _, err := r.FormFile("files")
+	if r.URL.Path != "/forms/libreoffice/convert" || err != nil {
+		f.unhandledCall("RENDERER")(w, r)
+		return
+	}
+	body, _ := io.ReadAll(file)
+	text, err := e2eWordText(body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	pdf, err := svcseal.Plain(portauth.RenderSource{Title: "Converted", Sections: []portauth.RenderSection{{Title: "Text", Text: text}}})
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.converted = append(f.converted, text)
+	f.mu.Unlock()
+	_, _ = w.Write(pdf)
+}
+
+// convertedWith reports whether a converted file held every text.
+func (f *e2eFakes) convertedWith(texts ...string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.converted, func(got string) bool {
+		return !slices.ContainsFunc(texts, func(want string) bool { return !strings.Contains(got, want) })
+	})
+}
+
+var e2eTag = regexp.MustCompile(`<[^>]*>`)
+
+func e2eWordText(file []byte) (string, error) {
+	z, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		return "", err
+	}
+	part, err := z.Open("word/document.xml")
+	if err != nil {
+		return "", err
+	}
+	xml, err := io.ReadAll(part)
+	return strings.TrimSpace(e2eTag.ReplaceAllString(strings.ReplaceAll(string(xml), "</w:p>", "\n"), "")), err
+}
+
+// e2eWordTemplate is a company template with a Section block after its opening paragraph.
+func e2eWordTemplate(t *testing.T, opening string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	var body strings.Builder
+	for _, s := range []string{opening, "{{#sections}}", "{{section.title}}", "{{section.text}}", "{{/sections}}"} {
+		body.WriteString(`<w:p><w:r><w:t>` + s + `</w:t></w:r></w:p>`)
+	}
+	for name, part := range map[string]string{
+		"[Content_Types].xml": `<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		"word/document.xml":   `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` + body.String() + `</w:body></w:document>`,
+	} {
+		w, err := z.Create(name)
+		require.NoError(t, err)
+		_, err = io.WriteString(w, part)
+		require.NoError(t, err)
+	}
+	require.NoError(t, z.Close())
+	return buf.Bytes()
 }

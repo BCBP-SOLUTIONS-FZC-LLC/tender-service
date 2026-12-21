@@ -74,7 +74,7 @@ services:
       FLOCI_DEFAULT_REGION: ap-south-1
       FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
       FLOCI_HOSTNAME: floci
-      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "90"
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "300"
     volumes:
       - floci_data:/app/data
       - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh:ro
@@ -85,7 +85,7 @@ services:
       test: ["CMD", "aws", "--region", "ap-south-1", "sqs", "get-queue-url", "--queue-name", "floci-init-done"]
       interval: 5s
       timeout: 5s
-      retries: 30
+      retries: 70
 
   minio:
     # Object storage with versioning and object lock (LLD §16.15). MinIO no
@@ -157,6 +157,7 @@ services:
         bao secrets enable -path=transit transit || true
         tenant=00000000-0000-0000-0000-000000000001
         bao write -f transit/keys/tender-erasure-$$tenant type=aes256-gcm96 derived=true
+        bao write -f transit/keys/tender-document-$$tenant type=aes256-gcm96 derived=true
         bao write -f transit/keys/tender-sealing-$$tenant type=ecdsa-p256
         # The tenant's sealing certificate chain: the test PKI certifies the sealing key's public key, and the chain
         # goes to KV at TRANSIT_SEALING_CHAIN_PATH_TEMPLATE, so a PDF seal on the local stack finds it.

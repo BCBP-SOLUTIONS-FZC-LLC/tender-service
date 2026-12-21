@@ -8,8 +8,11 @@
 # PUT   /api/v1/approval-limits
 # GET   /api/v1/company-positions
 # PUT   /api/v1/company-positions
+# GET   /api/v1/exchange-rates
+# PUT   /api/v1/exchange-rates
 #
-# The tenant's own bid cost categories come last, on a Tender of this tenant, so the versions above stay as they are.
+# The tenant's own bid cost categories, on a Tender of this tenant, and then the exchange rates come last, so the
+# versions above stay as they are.
 
 # The defaults, read by a Tenant Admin.
 GET {{base_url}}/api/v1/tenant-settings
@@ -27,7 +30,13 @@ jsonpath "$.won_review_days" == 30
 jsonpath "$.single_senior_approver" == false
 jsonpath "$.returnables_hard_stop" == false
 jsonpath "$.deadline_warning_days" count == 3
-jsonpath "$.approval_limits" count == 0
+jsonpath "$.approval_limits" count == 6
+jsonpath "$.approval_limits[0].decision_kind" == "bid"
+jsonpath "$.approval_limits[0].min_value" == "5000000.00"
+jsonpath "$.approval_limits[0].approver_role" == "director"
+jsonpath "$.approval_limits[3].min_risk_score" == 60
+jsonpath "$.approval_limits[3].approver_role" == "managing_director"
+jsonpath "$.approval_limits[5].decision_kind" == "contract_acceptance"
 jsonpath "$.contract_positions" count == 0
 jsonpath "$.record_version" == 1
 
@@ -114,7 +123,7 @@ x-tenant-roles: tender_admin
 x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
-jsonpath "$.limits" count == 0
+jsonpath "$.limits" count == 6
 jsonpath "$.record_version" == 2
 
 GET {{base_url}}/api/v1/approval-limits
@@ -452,3 +461,94 @@ HTTP 200
 [Asserts]
 jsonpath "$.categories.legal" == "20.00"
 jsonpath "$.bid_cost_amount" == "21.00"
+
+# Exchange rates: refused without a base currency, replaced whole by a Tenant Admin, emptied with the base currency.
+PUT {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 7, "rates": [{"currency": "INR", "rate": "0.0441", "as_of": "2026-12-01", "source": "Finance"}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "EXCHANGE_RATE_INVALID"
+jsonpath "$.validationErrors[0].field" == "base_currency"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 7, "base_currency": "AED"}
+HTTP 200
+[Asserts]
+jsonpath "$.record_version" == 8
+
+PUT {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 8, "rates": [{"currency": "INR", "rate": "0.0441", "as_of": "2026-12-01", "source": "Finance"}]}
+HTTP 200
+[Asserts]
+jsonpath "$.rates" count == 1
+jsonpath "$.rates[0].rate" == "0.0441"
+jsonpath "$.record_version" == 9
+
+PUT {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 8, "rates": []}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
+
+PUT {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 9, "rates": [{"currency": "INR", "rate": "0.0441"}]}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+body contains "rates[0].source"
+
+PUT {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{newDate}}
+{"record_version": 9, "rates": []}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{newDate}}
+{"record_version": 9, "base_currency": "SAR"}
+HTTP 200
+
+GET {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.base_currency" == "SAR"
+jsonpath "$.rates" count == 0
+
+GET {{base_url}}/api/v1/exchange-rates
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{plain_user}}
+x-auth-time: {{newDate}}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"

@@ -94,7 +94,7 @@ func (h *tenderHandlers) withdrawal(c *gin.Context) {
 		if err := web.DecodeJSON(body, &req); err != nil {
 			return svclc.MoveResult{}, err
 		}
-		if err := web.Fields(web.Required("party", req.Party, 200), web.RequiredNonBlank("reason", req.Reason, 2000)); err != nil {
+		if err := web.Fields(web.RequiredNonBlank("party", req.Party, 200), web.RequiredNonBlank("reason", req.Reason, 2000)); err != nil {
 			return svclc.MoveResult{}, err
 		}
 		res, _, err := h.Tenders.CounterpartyWithdrawal(c.Request.Context(), web.Caller(c), key, tid,

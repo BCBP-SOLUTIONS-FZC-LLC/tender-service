@@ -184,9 +184,12 @@ SELECT id, kind, state, taken_at FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND kind IN ('bid', 'no_bid') AND state <> 'cancelled';
 
 -- name: GetLimitSettings :one
--- The tenant's approval limits, their base currency and whether one person may fill several slots, read with a
--- decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
-SELECT approval_limits, base_currency, single_senior_approver FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+-- The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
+-- read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
+-- currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
+SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+FROM (SELECT sqlc.arg(tenant_id)::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id;
 
 -- name: GetFavourableAwardValue :one
 -- The contract value of the Tender's current award when it is favourable, for a contract acceptance (§2.12.2).
@@ -246,9 +249,11 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(deliverable_id), sqlc.arg(re
 RETURNING *;
 
 -- name: SealArtifact :one
--- The approval transaction after the Workflow Engine completed the step.
+-- The approval transaction after the Workflow Engine completed the step. The waiver is the tenant's open one, as on a
+-- review outcome (§7.3.24 step 2).
 UPDATE artifact
 SET state = 'sealed', sealed_object_key = sqlc.arg(sealed_object_key), sealed_hash = sqlc.arg(sealed_hash),
+    two_person_rule_waiver_id = (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
     embedded_file_hash = sqlc.narg(embedded_file_hash), approver_subject_id = sqlc.arg(approver_subject_id),
     approver_department_id = sqlc.arg(approver_department_id), signature_image_hash = sqlc.arg(signature_image_hash),
     auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), tsa_profile = sqlc.arg(tsa_profile),

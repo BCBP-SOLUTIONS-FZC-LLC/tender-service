@@ -25,15 +25,19 @@ func (s *Store) Outcome(ctx context.Context, tenantID, tenderID uuid.UUID) (comm
 	if err != nil {
 		return commercial.Outcome{}, err
 	}
+	return outcome(row), nil
+}
+
+func outcome(row sqlcgen.TenderOutcome) commercial.Outcome {
 	return commercial.Outcome{
 		ID: row.ID, TenantID: row.TenantID, TenderID: row.TenderID, ChainSeq: row.ChainSeq, ClientID: pg.FromUUID(row.ClientID),
 		Sector: pg.FromText(row.Sector), Region: pg.FromText(row.Region), FinalState: string(row.FinalState),
 		SubmittedAt: pg.FromTimestamp(row.SubmittedAt), ClosedOn: *pg.FromDate(row.ClosedOn), ReasonCategory: pg.FromText(row.ReasonCategory),
 		EstimatedValue: pg.FromNumeric(row.EstimatedValue), AwardedValue: pg.FromNumeric(row.AwardedValue), Currency: pg.FromText(row.Currency),
 		BidCostHours: pg.FromNumeric(row.BidCostHours), BidCostAmount: pg.FromNumeric(row.BidCostAmount),
-		BidCostCurrency: pg.FromText(row.BidCostCurrency), Competitors: row.Competitors,
-		Restricted: row.Restricted, RecordVersion: row.RecordVersion, OccurredAt: row.UpdatedAt,
-	}, nil
+		BidCostCurrency: pg.FromText(row.BidCostCurrency), BidCostByCategory: row.BidCostByCategory, WithdrawnBy: pg.FromText(row.WithdrawnBy),
+		Competitors: row.Competitors, Restricted: row.Restricted, RecordVersion: row.RecordVersion, OccurredAt: row.UpdatedAt,
+	}
 }
 
 func (s *Store) InsertOutcome(ctx context.Context, o commercial.Outcome) error {
@@ -41,6 +45,7 @@ func (s *Store) InsertOutcome(ctx context.Context, o commercial.Outcome) error {
 		ID: o.ID, TenantID: o.TenantID, TenderID: o.TenderID, ClientID: pg.UUID(o.ClientID), Sector: pg.Text(o.Sector), Region: pg.Text(o.Region),
 		FinalState: sqlcgen.TenderState(o.FinalState), SubmittedAt: pg.Timestamp(o.SubmittedAt), ReasonCategory: pg.Text(o.ReasonCategory),
 		Currency: pg.Text(o.Currency), BidCostCurrency: pg.Text(o.BidCostCurrency), Competitors: o.Competitors, Restricted: o.Restricted, ChainSeq: o.ChainSeq,
+		WithdrawnBy: pg.Text(o.WithdrawnBy),
 	}
 	var err error
 	if p.ClosedOn, err = pg.Date(&o.ClosedOn); err != nil {
@@ -90,7 +95,7 @@ func (s *Store) TenderEstimate(ctx context.Context, tenantID, tenderID uuid.UUID
 	return pg.FromNumeric(row.EstimatedValue), pg.FromText(row.EstimatedValueCurrency), err
 }
 
-func (s *Store) UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, closedOn *string, chainSeq int64) error {
+func (s *Store) UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.UUID, finalState string, withdrawnBy, closedOn *string, chainSeq int64) error {
 	closed, err := pg.Date(closedOn)
 	if err != nil {
 		return err
@@ -98,6 +103,7 @@ func (s *Store) UpdateOutcomeState(ctx context.Context, tenantID, tenderID uuid.
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
 		_, e := q.UpdateTenderOutcomeState(ctx, sqlcgen.UpdateTenderOutcomeStateParams{
 			TenantID: tenantID, TenderID: tenderID, FinalState: sqlcgen.TenderState(finalState), ClosedOn: closed, ChainSeq: chainSeq,
+			WithdrawnBy: pg.Text(withdrawnBy),
 		})
 		return e
 	})

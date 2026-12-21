@@ -129,6 +129,8 @@ func TestWithdrawalRoute_InvalidBody_Returns400WithTheField(t *testing.T) {
 		{name: "reason missing", body: `{"party":"Client"}`, field: "reason"},
 		{name: "reason null", body: `{"party":"Client","reason":null}`, field: "reason"},
 		{name: "reason empty", body: `{"party":"Client","reason":""}`, field: "reason"},
+		{name: "party of spaces", body: `{"party":"   ","reason":"x"}`, field: "party"},
+		{name: "party empty", body: `{"party":"","reason":"x"}`, field: "party"},
 		{name: "party of 201 characters, counted in runes not bytes", body: `{"party":"` + strings.Repeat("é", 201) + `","reason":"x"}`, field: "party"},
 		{name: "reason of 2001 characters", body: `{"party":"Client","reason":"` + strings.Repeat("é", 2001) + `"}`, field: "reason"},
 		{name: "a field of the hold body", body: `{"party":"Client","reason":"x","at_counterparty_request":true}`, field: "at_counterparty_request"},

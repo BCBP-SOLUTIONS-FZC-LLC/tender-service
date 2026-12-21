@@ -79,6 +79,8 @@ func TestOutcomeJSON(t *testing.T) {
 	full.Sector, full.Region, full.ReasonCategory = new("infrastructure"), new("gcc"), new("price")
 	full.EstimatedValue, full.AwardedValue, full.Currency = new("1.00"), new("2.00"), new("AED")
 	full.BidCostHours, full.BidCostAmount, full.BidCostCurrency = new("40.50"), new("5000.25"), new("USD")
+	full.BidCostByCategory, full.WithdrawnBy = json.RawMessage(`{"travel":"5000.25"}`), new("counterparty")
+	base.BidCostByCategory = json.RawMessage(`{}`)
 
 	tests := []struct {
 		name    string
@@ -89,7 +91,7 @@ func TestOutcomeJSON(t *testing.T) {
 		{name: "unset optional fields are omitted", in: base,
 			present: []string{"id", "tender_id", "final_state", "closed_on", "competitors", "record_version"},
 			absent: []string{"client_id", "sector", "region", "reason_category", "estimated_value", "awarded_value", "currency", "bid_cost_hours",
-				"bid_cost_amount", "bid_cost_currency", "submitted_at", "restricted", "chain_seq"}},
+				"bid_cost_amount", "bid_cost_currency", "bid_cost_by_category", "withdrawn_by", "submitted_at", "restricted", "chain_seq"}},
 		{name: "set optional fields are sent", in: full,
 			present: []string{"client_id", "sector", "region", "reason_category", "estimated_value", "awarded_value", "currency", "bid_cost_hours",
 				"bid_cost_amount", "bid_cost_currency", "submitted_at"}},
@@ -115,4 +117,6 @@ func TestOutcomeJSON(t *testing.T) {
 	assert.EqualValues(t, 40.5, got["bid_cost_hours"], "hours are a JSON number, as the schema says")
 	assert.Equal(t, "5000.25", got["bid_cost_amount"], "money stays a string")
 	assert.Equal(t, "USD", got["bid_cost_currency"])
+	assert.Equal(t, map[string]any{"travel": "5000.25"}, got["bid_cost_by_category"])
+	assert.Equal(t, "counterparty", got["withdrawn_by"])
 }

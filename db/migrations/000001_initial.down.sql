@@ -52,6 +52,7 @@ DROP FUNCTION IF EXISTS claim_runs_to_cancel(int, interval);
 DROP FUNCTION IF EXISTS claim_started_runs(interval, int, interval);
 DROP FUNCTION IF EXISTS claim_starting_runs(interval, int, interval);
 DROP FUNCTION IF EXISTS claim_restore_tenants(uuid, int);
+DROP FUNCTION IF EXISTS claim_expired_privacy_exports(int);
 DROP FUNCTION IF EXISTS claim_privacy_requests(privacy_request_kind, int, interval);
 DROP FUNCTION IF EXISTS claim_checkpoint_tenants(uuid, int);
 DROP FUNCTION IF EXISTS claim_all_chains(uuid, uuid, int);
@@ -95,6 +96,7 @@ DROP TABLE IF EXISTS evidence_log_default CASCADE;
 DROP FUNCTION IF EXISTS stage_rearm() CASCADE;
 DROP FUNCTION IF EXISTS create_evidence_partitions(int) CASCADE;
 DROP FUNCTION IF EXISTS decision_awaiting_needs_slot() CASCADE;
+DROP FUNCTION IF EXISTS decision_approval_freeze() CASCADE;
 DROP FUNCTION IF EXISTS decision_freeze() CASCADE;
 DROP FUNCTION IF EXISTS artifact_freeze() CASCADE;
 DROP FUNCTION IF EXISTS package_round() CASCADE;
@@ -109,8 +111,10 @@ DROP FUNCTION IF EXISTS tender_move() CASCADE;
 -- 000001_schema: reverses the up migration.
 
 DROP TABLE IF EXISTS tenant_settings CASCADE;
+DROP FUNCTION IF EXISTS default_approval_limits();
 DROP TABLE IF EXISTS two_person_rule_waiver CASCADE;
 DROP TABLE IF EXISTS company_copy_state CASCADE;
+DROP TABLE IF EXISTS bid_cost_item CASCADE;
 DROP TABLE IF EXISTS tender_outcome CASCADE;
 DROP TABLE IF EXISTS compliance_item CASCADE;
 DROP TABLE IF EXISTS library_item_copy CASCADE;

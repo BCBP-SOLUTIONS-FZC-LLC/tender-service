@@ -100,8 +100,11 @@ type Departure struct {
 	ExportTokenSHA256  string
 	DestructionStep    int
 	DestructionStarted *time.Time
-	DestroyedAt        *time.Time
-	Protected          string
+	// PurgedEventID is the envelope id of the TenantMembershipsPurged that started the destruction, the authorising
+	// event of the destruction register rows (§19.6 step 1).
+	PurgedEventID *uuid.UUID
+	DestroyedAt   *time.Time
+	Protected     string
 	// ExportLinkProtected is the emailed link's token under the tenant's key, kept only for a replayed link request.
 	ExportLinkProtected string
 }
@@ -274,21 +277,80 @@ func ExportDownloadedEvent(exportID uuid.UUID, part, channel string, rangeStart,
 	return map[string]any{"export_id": exportID, "part_name": part, "channel": channel, "range_start": rangeStart, "range_end": rangeEnd}
 }
 
-// KeyDestroyedEvent is the TenderTenantKeyDestroyed payload (§6.2.1.19).
-func KeyDestroyedEvent(keyName, reason string, recordedAt time.Time) map[string]any {
-	return map[string]any{"key_name": keyName, "reason": reason, "recorded_at": recordedAt.UTC()}
-}
-
 // KeyDestruction is a row of the destruction register (§3.9 key_destruction).
 type KeyDestruction struct {
-	ID          uuid.UUID
-	TenantID    uuid.UUID
-	KeyName     string
-	Reason      string
-	RecordedAt  time.Time
-	DestroyedAt *time.Time
-	AuditEvent  uuid.UUID
+	ID       uuid.UUID
+	TenantID uuid.UUID
+	// Purpose is KeyPurposeRecords for the erasure key or KeyPurposeDocuments for the document key.
+	Purpose string
+	KeyName string
+	Reason  string
+	// AuthorizedBy is the envelope id of the TenantMembershipsPurged that authorised the destruction.
+	AuthorizedBy uuid.UUID
+	ApprovedAt   time.Time
+	RecordedAt   time.Time
+	DestroyedAt  *time.Time
+	AuditEvent   uuid.UUID
+	// DestroyedEvent is the envelope id of the TenderTenantKeyDestroyed enqueued once both keys are confirmed absent.
+	DestroyedEvent *uuid.UUID
 }
+
+// KeyOutcome is one key's result of a destruction or a re-application (§19.6 step 4, §20.4 rule 6). ConfirmedAt is zero
+// when the attempt failed or did not reach the key; ErrClass names the failure.
+type KeyOutcome struct {
+	RowID         uuid.UUID
+	FoundPresent  bool
+	AlreadyAbsent bool
+	ConfirmedAt   time.Time
+	ErrClass      string
+	Err           error
+}
+
+// Reached reports whether the attempt touched the key.
+func (o KeyOutcome) Reached() bool { return !o.ConfirmedAt.IsZero() || o.Err != nil }
+
+// Result is the register's last_result for the attempt.
+func (o KeyOutcome) Result() string {
+	switch {
+	case o.Err != nil:
+		return KeyResultFailed
+	case o.AlreadyAbsent:
+		return KeyResultAlreadyAbsent
+	}
+	return KeyResultConfirmed
+}
+
+// The results of a destruction attempt in the register (§3.9 key_destruction).
+const (
+	KeyResultConfirmed     = "confirmed"
+	KeyResultAlreadyAbsent = "already_absent"
+	KeyResultFailed        = "failed"
+)
+
+// EventTenantKeyDestructionAuthorized precedes either key's destruction, one per register row (§6.2.1.28).
+const EventTenantKeyDestructionAuthorized = "TenderTenantKeyDestructionAuthorized"
+
+// KeyDestructionAuthorizedEvent is the TenderTenantKeyDestructionAuthorized payload.
+func KeyDestructionAuthorizedEvent(r KeyDestruction) map[string]any {
+	return map[string]any{
+		"key_destruction_id": r.ID, "key_purpose": r.Purpose, "key_name": r.KeyName, "reason": r.Reason,
+		"authorized_by_event_id": r.AuthorizedBy, "approved_at": r.ApprovedAt.UTC(),
+	}
+}
+
+// KeyDestroyedRowEvent is the TenderTenantKeyDestroyed payload for one confirmed row (§6.2.1.19).
+func KeyDestroyedRowEvent(r KeyDestruction, destroyedAt time.Time) map[string]any {
+	return map[string]any{
+		"key_destruction_id": r.ID, "key_purpose": r.Purpose, "key_name": r.KeyName, "reason": r.Reason,
+		"authorized_by_event_id": r.AuthorizedBy, "destroyed_at": destroyedAt.UTC(),
+	}
+}
+
+// The purposes of a tenant's two keys in the destruction register (§3.9 key_destruction, §16.16 rule 1).
+const (
+	KeyPurposeRecords   = "records"
+	KeyPurposeDocuments = "documents"
+)
 
 // NextState is the state a TenantStateChanged moves a departure to, with the cause, and whether it moves at all. A row
 // of state "" is a tenant with no record. Statuses other than the three the machine names move nothing (§19.6).

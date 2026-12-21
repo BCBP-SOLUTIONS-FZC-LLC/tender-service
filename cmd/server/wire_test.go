@@ -165,17 +165,21 @@ func wireConfig(t *testing.T, appDSN, engineURL string) (*config.Config, config.
 	require.NoError(t, err)
 
 	refused := "http://127.0.0.1:1"
+	rootFile := write("root.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
 	env := map[string]string{
-		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "DATABASE_URL_FILE": write("db", appDSN),
+		// platform-encryption outside a local environment takes only an HTTPS key store with a CA file (§16.16).
+		"OPENBAO_CA_FILE": rootFile,
+		"APP_ENV":         "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "DATABASE_URL_FILE": write("db", appDSN),
 		"VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": write("valkey", "x"), "AWS_REGION": "us-east-1", "DOCUMENT_BUCKET": "documents",
 		"ARTIFACT_BUCKET": "artifacts", "OBJECT_STORE_SIGNATURE_HOST": "signatures.invalid",
-		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-%s",
-		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}", "TSA_URL": refused,
+		"OPENBAO_ADDR": "https://127.0.0.1:1", "TRANSIT_MOUNT": "transit", "TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-{tenant_id}",
+		"TRANSIT_DOCUMENT_KEY_TEMPLATE": "document-{tenant_id}",
+		"TRANSIT_SEALING_KEY_TEMPLATE":  "sealing-{tenant_id}", "TRANSIT_SEALING_CHAIN_PATH_TEMPLATE": "chain/{tenant_id}", "TSA_URL": refused,
 		"TSA_POLICY_OID": "1.2.3.4", "AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
-		"TSA_TRUST_BUNDLE_ROOTS_FILE": write("tsa.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))),
+		"TSA_TRUST_BUNDLE_ROOTS_FILE": rootFile,
 		"CALLER_GATEWAY":              "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
 		"CALLER_COMPANY_RECORDS": "company-records", "CALLER_TENDER_REPORTING": "tender-reporting",
-		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export",
+		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export", "RENDERER_BASE_URL": refused,
 		"WORKFLOW_EXECUTION_BASE_URL": engineURL, "WORKFLOW_EXECUTION_READ_TIMEOUT": "30s", "WORKFLOW_EXECUTION_WRITE_TIMEOUT": "30s",
 	}
 	for _, peer := range []string{"WORKFLOW_DEFINITION", "TENDER_ACL", "CATALOG", "ORG_MEMBERSHIP", "USER_PROFILE", "TOKEN_SERVICE", "ENTITLEMENTS",

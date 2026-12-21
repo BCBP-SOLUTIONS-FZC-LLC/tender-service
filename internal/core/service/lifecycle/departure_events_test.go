@@ -156,25 +156,32 @@ func TestDepartureEventsIgnoresAStatusWithoutARecord(t *testing.T) {
 func TestDepartureEventsStartsDestructionOnPurge(t *testing.T) {
 	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureExportReady, lifecycle.DepartureClosed} {
 		r := newDepEvRig(t, state, nil)
-		require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)))
+		require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5), depEvPurged))
 		assert.Equal(t, []string{state, lifecycle.DepartureDestroying}, r.moved, state)
 		require.NotNil(t, r.times.DestructionStartedAt)
+		require.NotNil(t, r.times.PurgedEventID, "the event that authorises the key destruction is kept (§19.6 step 1)")
+		assert.Equal(t, depEvPurged, *r.times.PurgedEventID)
 		require.Len(t, r.entries, 1)
 		assert.Equal(t, lifecycle.CauseMembershipsPurge, r.entries[0].Payload["cause"])
 	}
 }
 
+// depEvPurged is the envelope id of the TenantMembershipsPurged these tests deliver.
+var depEvPurged = uuid.MustParse("01900000-0000-7000-8000-0000000000aa")
+
 func TestDepartureEventsStartsDestructionForATenantWithNoRecord(t *testing.T) {
 	r := newDepEvRig(t, "", nil)
-	require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)))
+	require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5), depEvPurged))
 	assert.Equal(t, lifecycle.DepartureDestroying, r.inserted, "a purge of a tenant that never had a window still destroys")
+	require.NotNil(t, r.times.PurgedEventID)
+	assert.Equal(t, depEvPurged, *r.times.PurgedEventID)
 	require.Len(t, r.entries, 1)
 }
 
 func TestDepartureEventsAcceptsARepeatedPurge(t *testing.T) {
 	for _, state := range []string{lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
 		r := newDepEvRig(t, state, nil)
-		require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)))
+		require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5), depEvPurged))
 		assert.Nil(t, r.moved, state)
 		assert.Empty(t, r.entries, state)
 	}
@@ -191,7 +198,7 @@ func TestDepartureEventsDoNotLoseAMoveThatFoundItsRowMovedAway(t *testing.T) {
 
 	r = newDepEvRig(t, lifecycle.DepartureClosed, nil)
 	r.beforeMove = func() { r.moveLost = true }
-	require.ErrorIs(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)), errDepartureMoved)
+	require.ErrorIs(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5), depEvPurged), errDepartureMoved)
 	assert.Empty(t, r.entries)
 }
 
@@ -215,7 +222,9 @@ func TestDepartureEventsAnswerAFailedReadOrWrite(t *testing.T) {
 				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
 			}},
 		"a failed read before a purge": {"window_open", func(r *depEvRig) { r.lockErr = func(int) error { return down } },
-			func(r *depEvRig) error { return r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)) }},
+			func(r *depEvRig) error {
+				return r.svc.MembershipsPurged(context.Background(), r.tenant, at(5), depEvPurged)
+			}},
 		"a failed first insert": {"", func(r *depEvRig) { r.insertErr = down },
 			func(r *depEvRig) error {
 				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5))

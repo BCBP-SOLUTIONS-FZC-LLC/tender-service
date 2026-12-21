@@ -27,6 +27,11 @@ type SettingsDeps struct {
 	Evidence    port.EvidenceLog
 	// Crypto seals and opens the reason of a waiver (§3.10).
 	Crypto port.Encrypter
+	// Outbox carries TenderTenantExchangeRatesChanged in the update's transaction (§7.6.14 step 20).
+	Outbox port.Outbox
+	// Roles is the Catalog roles read a limit's tenant role is checked against (§7.6.14 step 8).
+	Roles port.TenantRoles
+	Log   port.Logger
 }
 
 // Settings reads and changes the tenant's settings row, its approval limits and its contract positions (§7.6.14).
@@ -122,13 +127,24 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 	} else if bad := p.Check(); len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.SettingOutOfRange, "").WithFields(bad...)
 	}
-	return s.change(ctx, id, version, refuse, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
+	// The key service is a peer, so the reason is sealed before the transaction opens and opened after it commits
+	// (LLD §17.1 rule 4). A sealed value the locked row does not need is dropped.
+	var sealed *sealedWaiver
+	if p.SetsRuleOff() && len(p.Check()) == 0 && len(p.CheckReason(commercial.Settings{TwoPersonRule: true})) == 0 {
+		w, err := s.sealWaiver(ctx, id, *p.TwoPersonRuleOffReason)
+		if err != nil {
+			return commercial.Settings{}, err
+		}
+		sealed = &w
+	}
+	showReason := false
+	out, err := s.change(ctx, id, version, refuse, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
 		changed := p.Changed(cur)
 		if len(changed) == 0 {
-			shown, err := s.withReason(ctx, id, cur)
-			return shown, nil, err
+			showReason = true
+			return cur, nil, nil
 		}
-		step, err := s.waiverStep(ctx, id, cur, p, changed)
+		step, err := s.waiverStep(ctx, id, cur, p, changed, sealed)
 		if err != nil {
 			return cur, nil, err
 		}
@@ -140,26 +156,45 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 			updated.TwoPersonRuleOffReason = p.TwoPersonRuleOffReason
 			return updated, changed, nil
 		}
-		updated, err = s.withReason(ctx, id, updated)
-		return updated, changed, err
+		showReason = true
+		return updated, changed, nil
 	})
+	if err != nil || !showReason {
+		return out, err
+	}
+	shown, err := s.withReason(ctx, id, out)
+	if err == nil {
+		return shown, nil
+	}
+	// The write is committed, so the answer leaves the reason out instead of failing it.
+	s.d.Log.Warn("waiver reason left out of a settings answer", map[string]any{"tenant_id": id.TenantID, "error": err.Error()})
+	return out, nil
+}
+
+// sealedWaiver is a waiver id with the reason sealed for it.
+type sealedWaiver struct {
+	id        uuid.UUID
+	protected string
+}
+
+func (s *Settings) sealWaiver(ctx context.Context, id identity.Identity, reason string) (sealedWaiver, error) {
+	w := sealedWaiver{id: s.newID()}
+	plain, err := commercial.SealReason(reason)
+	if err != nil {
+		return w, err
+	}
+	w.protected, err = s.d.Crypto.Encrypt(ctx, id.TenantID, commercial.TableWaiver, w.id, plain)
+	return w, err
 }
 
 // waiverStep opens a waiver when the patch switches the rule off and closes the open one when it switches the rule on,
-// in the update's transaction (§7.6.14 step 5).
-func (s *Settings) waiverStep(ctx context.Context, id identity.Identity, cur commercial.Settings, p commercial.SettingsPatch, changed []string) (commercial.SettingsPatch, error) {
+// in the update's transaction (§7.6.14 step 5). sealed carries the reason sealed before the transaction.
+func (s *Settings) waiverStep(ctx context.Context, id identity.Identity, cur commercial.Settings, p commercial.SettingsPatch, changed []string, sealed *sealedWaiver) (commercial.SettingsPatch, error) {
 	if !slices.Contains(changed, commercial.SettingTwoPersonRule) {
 		return p, nil
 	}
 	if cur.TwoPersonRule {
-		w := commercial.Waiver{ID: s.newID(), TenantID: id.TenantID, SwitchedOffAt: s.now(), SwitchedOffBy: id.UserID}
-		plain, err := commercial.SealReason(*p.TwoPersonRuleOffReason)
-		if err != nil {
-			return p, err
-		}
-		if w.Protected, err = s.d.Crypto.Encrypt(ctx, id.TenantID, commercial.TableWaiver, w.ID, plain); err != nil {
-			return p, err
-		}
+		w := commercial.Waiver{ID: sealed.id, TenantID: id.TenantID, SwitchedOffAt: s.now(), SwitchedOffBy: id.UserID, Protected: sealed.protected}
 		p.WaiverID = &w.ID
 		return p, s.d.Store.OpenWaiver(ctx, w)
 	}
@@ -178,15 +213,42 @@ func (s *Settings) PutLimits(ctx context.Context, id identity.Identity, version 
 		if bad, err = s.unknownDepartments(ctx, id.TenantID, limits); err != nil {
 			return commercial.Settings{}, err
 		}
+		roles, err := s.unknownRoles(ctx, id.TenantID, limits)
+		if err != nil {
+			return commercial.Settings{}, err
+		}
+		bad = append(bad, roles...)
 	}
 	if len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.ApprovalLimitInvalid, "").WithFields(bad...)
 	}
-	return s.replace(ctx, id, version, commercial.SettingApprovalLimits, func(cur commercial.Settings) commercial.Settings {
+	return s.replace(ctx, id, version, commercial.SettingApprovalLimits, func(cur commercial.Settings) (commercial.Settings, error) {
 		cur.ApprovalLimits = limits
-		return cur
+		return cur, nil
 	}, func(ctx context.Context) (commercial.Settings, error) {
 		return s.d.Store.ReplaceLimits(ctx, id.TenantID, version, limits)
+	})
+}
+
+// Rates reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.7).
+func (s *Settings) Rates(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
+	return s.Limits(ctx, id)
+}
+
+// PutRates replaces the exchange rates. They are judged against the locked row, because each converts into its base
+// currency (§7.6.14 step 19).
+func (s *Settings) PutRates(ctx context.Context, id identity.Identity, version int64, rates []commercial.ExchangeRate) (commercial.Settings, error) {
+	if !id.IsTenantAdmin() {
+		return commercial.Settings{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	return s.replace(ctx, id, version, commercial.SettingExchangeRates, func(cur commercial.Settings) (commercial.Settings, error) {
+		if bad := commercial.CheckRates(rates, cur.BaseCurrency, s.now()); len(bad) > 0 {
+			return cur, errcode.New(errcode.ExchangeRateInvalid, "").WithFields(bad...)
+		}
+		cur.ExchangeRates = rates
+		return cur, nil
+	}, func(ctx context.Context) (commercial.Settings, error) {
+		return s.d.Store.ReplaceRates(ctx, id.TenantID, version, rates)
 	})
 }
 
@@ -208,9 +270,9 @@ func (s *Settings) PutPositions(ctx context.Context, id identity.Identity, versi
 	if len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.ContractPositionInvalid, "").WithFields(bad...)
 	}
-	return s.replace(ctx, id, version, commercial.SettingContractPositions, func(cur commercial.Settings) commercial.Settings {
+	return s.replace(ctx, id, version, commercial.SettingContractPositions, func(cur commercial.Settings) (commercial.Settings, error) {
 		cur.ContractPositions = positions
-		return cur
+		return cur, nil
 	}, func(ctx context.Context) (commercial.Settings, error) {
 		return s.d.Store.ReplacePositions(ctx, id.TenantID, version, positions)
 	})
@@ -253,6 +315,29 @@ func (s *Settings) unknownDepartments(ctx context.Context, tenantID uuid.UUID, l
 	return bad, nil
 }
 
+// unknownRoles names the limits whose tenant role is not a role of the tenant in the Catalog roles read. While the
+// Catalog does not serve the read a role is accepted on its form; an outage answers DEPARTMENTS_UNAVAILABLE (§7.6.14
+// step 8, §16.7 rule 8).
+func (s *Settings) unknownRoles(ctx context.Context, tenantID uuid.UUID, limits []commercial.ApprovalLimit) ([]errcode.FieldError, error) {
+	if !slices.ContainsFunc(limits, func(l commercial.ApprovalLimit) bool { return l.ApproverRole != nil }) {
+		return nil, nil
+	}
+	roles, served, err := s.d.Roles.Roles(ctx, tenantID)
+	if err != nil || !served {
+		return nil, err
+	}
+	var bad []errcode.FieldError
+	for i, l := range limits {
+		if l.ApproverRole == nil {
+			continue
+		}
+		if _, ok := roles[*l.ApproverRole]; !ok {
+			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("limits", i, "approver_role"), Message: "is not a role of the tenant"})
+		}
+	}
+	return bad, nil
+}
+
 // positionsWithoutRisk names the positions whose field no factor of the tenant's profile names.
 func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID, positions []commercial.ContractPosition) ([]errcode.FieldError, error) {
 	if len(positions) == 0 {
@@ -271,8 +356,9 @@ func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID,
 	return bad, nil
 }
 
-// replace changes one list of the row: a list equal to the stored one changes nothing and appends nothing (§7.6.14 step 12).
-func (s *Settings) replace(ctx context.Context, id identity.Identity, version int64, setting string, with func(commercial.Settings) commercial.Settings,
+// replace changes one list of the row: a list equal to the stored one changes nothing and appends nothing (§7.6.14 step
+// 12). with puts the list into the locked row, or refuses it.
+func (s *Settings) replace(ctx context.Context, id identity.Identity, version int64, setting string, with func(commercial.Settings) (commercial.Settings, error),
 	write func(context.Context) (commercial.Settings, error),
 ) (commercial.Settings, error) {
 	return s.change(ctx, id, version, nil, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
@@ -280,7 +366,11 @@ func (s *Settings) replace(ctx context.Context, id identity.Identity, version in
 		if err != nil {
 			return cur, nil, err
 		}
-		next, err := with(cur).ValueHash(setting)
+		changed, err := with(cur)
+		if err != nil {
+			return cur, nil, err
+		}
+		next, err := changed.ValueHash(setting)
 		if err != nil {
 			return cur, nil, err
 		}
@@ -332,6 +422,15 @@ func (s *Settings) change(ctx context.Context, id identity.Identity, version int
 				ID: s.newID(), TenantID: id.TenantID, ChainKey: id.TenantID, OccurredAt: at, EntryType: commercial.EntrySettingChanged,
 				Actor:   evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
 				Payload: commercial.ChangedFacts(setting, updated.RecordVersion, hash), TraceID: id.RequestID,
+			}); err != nil {
+				return err
+			}
+		}
+		if slices.Contains(changed, commercial.SettingBaseCurrency) || slices.Contains(changed, commercial.SettingExchangeRates) {
+			// The Tender Reporting Service converts with the company's own rates (§7.6.14 step 20, §6.2.1.37).
+			if err := s.d.Outbox.Enqueue(ctx, port.Event{
+				Type: commercial.EventExchangeRatesChanged, TenantID: id.TenantID, OrderingKey: id.TenantID, Subject: id.TenantID.String(),
+				Payload: commercial.ExchangeRatesChangedEvent(updated.BaseCurrency, updated.ExchangeRates, updated.RecordVersion, at),
 			}); err != nil {
 				return err
 			}

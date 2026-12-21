@@ -67,7 +67,7 @@ func (s *Outcomes) OnTenderOutcome(ctx context.Context, id identity.Identity, t 
 				if t.State == lifecycle.StateWithdrawn {
 					closedOn = &moved
 				}
-				return s.d.Store.UpdateOutcomeState(ctx, t.TenantID, t.ID, string(t.State), closedOn, seq)
+				return s.d.Store.UpdateOutcomeState(ctx, t.TenantID, t.ID, string(t.State), f.WithdrawnBy, closedOn, seq)
 			})
 		}
 		if !errors.Is(err, commercial.ErrNotFound) {
@@ -84,7 +84,7 @@ func (s *Outcomes) insert(ctx context.Context, actor evidence.Actor, traceID str
 	}
 	o := commercial.Outcome{
 		ID: s.newID(), TenantID: t.TenantID, TenderID: t.ID, ClientID: t.ClientID, Sector: t.Sector, Region: t.Region,
-		FinalState: string(t.State), SubmittedAt: submitted, ClosedOn: moved, ReasonCategory: f.ReasonCategory,
+		FinalState: string(t.State), SubmittedAt: submitted, ClosedOn: moved, ReasonCategory: f.ReasonCategory, WithdrawnBy: f.WithdrawnBy,
 		BidCostHours: t.BidCostHours, BidCostAmount: t.BidCostAmount, BidCostCurrency: t.BidCostCurrency, Restricted: t.Restricted,
 	}
 	var awarded, awardedCurrency *string
@@ -113,7 +113,7 @@ func (s *Outcomes) insert(ctx context.Context, actor evidence.Actor, traceID str
 		if insertedAs == o.FinalState {
 			return nil
 		}
-		return s.d.Store.UpdateOutcomeState(ctx, t.TenantID, t.ID, insertedAs, nil, seq)
+		return s.d.Store.UpdateOutcomeState(ctx, t.TenantID, t.ID, insertedAs, nil, nil, seq)
 	})
 }
 
@@ -203,11 +203,14 @@ func outcomeEvent(o commercial.Outcome) map[string]any {
 	for k, v := range map[string]*string{
 		"sector": o.Sector, "region": o.Region, "reason_category": o.ReasonCategory, "estimated_value": o.EstimatedValue,
 		"awarded_value": o.AwardedValue, "currency": o.Currency, "bid_cost_hours": o.BidCostHours, "bid_cost_amount": o.BidCostAmount,
-		"bid_cost_currency": o.BidCostCurrency,
+		"bid_cost_currency": o.BidCostCurrency, "withdrawn_by": o.WithdrawnBy,
 	} {
 		if v != nil {
 			p[k] = *v
 		}
+	}
+	if o.HasBidCostCategories() {
+		p["bid_cost_by_category"] = o.BidCostByCategory
 	}
 	return p
 }

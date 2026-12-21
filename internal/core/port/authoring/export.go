@@ -20,6 +20,8 @@ type ExportDeliverable struct {
 	PrepareNodeKey            *string
 	ReviewNodeKey             *string
 	ApproveNodeKey            *string
+	OwnerUserID               *uuid.UUID
+	DueAt                     *time.Time
 	RecordVersion             int64
 	OccurredAt                time.Time
 	ChainSeq                  int64

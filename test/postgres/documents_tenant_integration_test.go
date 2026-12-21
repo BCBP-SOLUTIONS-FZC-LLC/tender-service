@@ -41,7 +41,7 @@ func tenantDocsRecord(t *testing.T, svc *svcdoc.Documents, objects *memObjects, 
 
 func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	svc, _, objects := documentsService(t)
-	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	keys := newKeyBook(t)
 	svc.WithKeys(keys)
 	pool := tenantPool(t, postgres.RoleApp)
 	svc.WithTenantDocuments(pgdoc.NewStore(pool), nil)

@@ -46,6 +46,8 @@ type TenantExportDeps struct {
 	Writes *write.Runner
 	// Now is the clock the link's expiry is read against; nil is the host's.
 	Now func() time.Time
+	// Metrics counts a tampered object read; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // TenantExports serves the export of a departing tenant (§5.2.1.12.4, §5.2.1.14).
@@ -57,6 +59,9 @@ func NewTenantExports(d TenantExportDeps) *TenantExports {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
 	}
 	return &TenantExports{d: d}
 }
@@ -297,13 +302,13 @@ func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name st
 		return PartContent{}, errcode.New(errcode.EncryptionUnavailable, "")
 	}
 	base := 4 + n
-	at := envelope.NewReaderAt(plainKey, part.SizeBytes, func(offset, length int64) ([]byte, error) {
+	at := port.TamperCountingAt(e.d.Metrics, envelope.NewReaderAt(plainKey, part.SizeBytes, func(offset, length int64) ([]byte, error) {
 		b, err := e.d.Objects.GetRange(ctx, key, "", base+offset, length)
 		if err != nil {
 			return nil, objectError(err)
 		}
 		return b, nil
-	})
+	}))
 	return PartContent{Content: at, Size: part.SizeBytes, Name: name, TenantID: d.TenantID, ExportID: *d.ExportID}, nil
 }
 
