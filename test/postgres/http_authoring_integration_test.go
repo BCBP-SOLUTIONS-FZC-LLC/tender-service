@@ -2627,6 +2627,7 @@ func TestDraftingPreferenceRoutes_ACallerWithNoRole_SeesAndSetsOnlyTheCallersOwn
 
 	require.Len(t, mine(t, nobody), 1)
 	assert.Equal(t, "no-such-skeleton", mine(t, nobody)[0]["capability"])
+	assert.Empty(t, mine(t, identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}), "a preference of another user is not listed")
 	sameUser := other.id
 	sameUser.TenantID = e.id.TenantID
 	assert.Empty(t, mine(t, sameUser), "a preference of another tenant is not listed")
