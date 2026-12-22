@@ -328,6 +328,25 @@ func TestFileSection_SectionOnASecondPage_ResolvesIt(t *testing.T) {
 	assert.Equal(t, late.ID, got.section.ID)
 }
 
+func TestFileUploadURL_CompletedKeyForACallerWhoLostEditAccess_IssuesNoUpload(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringUploadEnv(t)
+	key := &write.Key{Value: authoringUploadKey, Fingerprint: "fp"}
+	e.keys.EXPECT().Lookup(gomock.Any(), e.tenant, key.Value).Return(&idempotency.Record{
+		Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultFileUpload, ID: e.uploadID},
+	}, nil)
+	// The answer is a new upload permission, so view access is not enough. The strict store and object fakes fail the
+	// test if anything is read or presigned.
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelEdit, false).
+		Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+
+	_, err := e.svc.FileUploadURL(context.Background(), e.caller, key, e.tender.ID, e.deliverable.ID, e.request)
+
+	got, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.GrantLevelInsufficient, got.Code)
+}
+
 func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresignsAgain(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringUploadEnv(t)
@@ -336,7 +355,7 @@ func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresig
 	e.keys.EXPECT().Lookup(ctx, e.tenant, key.Value).Return(&idempotency.Record{
 		Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultFileUpload, ID: e.uploadID},
 	}, nil)
-	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelView, false).Return(e.tender, nil)
+	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelEdit, false).Return(e.tender, nil)
 	e.store.EXPECT().UploadRecord(ctx, e.tenant, e.uploadID).Return("", authoring.ErrNotFound)
 	e.reads.EXPECT().Deliverable(ctx, e.tenant, e.tender.ID, e.deliverable.ID).Return(e.deliverable, nil)
 	e.reads.EXPECT().Sections(ctx, e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return(e.sections, nil)

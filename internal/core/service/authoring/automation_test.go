@@ -421,6 +421,7 @@ func TestCancelRun_StoredRefusalKey_RepeatsTheRefusal(t *testing.T) {
 		Fingerprint: "fp",
 		Result:      &idempotency.Result{Status: 409, Type: resultRefusal + errcode.ReopenNotPossible.Name(), ID: e.run.ID},
 	}, nil)
+	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender, access.LevelView, false).Return(lifecycle.Tender{ID: e.tender}, nil)
 
 	_, err := e.cancel(e.starter, e.run.RecordVersion)
 

@@ -101,6 +101,9 @@ func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.
 // same from Approved and needs the prepare node live after it (§7.3.12).
 func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, reason string, recordVersion int64, reopen bool) (Forced, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		return a.forcedReplay(ctx, id, tenderID, res, err)
 	}
 	d, err := a.admin(ctx, id, tenderID, deliverableID)

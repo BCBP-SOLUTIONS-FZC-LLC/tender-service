@@ -54,6 +54,9 @@ func forwardTarget(d authoring.Deliverable, nodes []portlc.Node, live []string) 
 // Deliverable and its Sections with the reason (§7.3.13 steps 1 to 10).
 func (a *Authoring) Abandon(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, reason string, recordVersion int64) (Forced, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		return a.forcedReplay(ctx, id, tenderID, res, err)
 	}
 	d, err := a.admin(ctx, id, tenderID, deliverableID)

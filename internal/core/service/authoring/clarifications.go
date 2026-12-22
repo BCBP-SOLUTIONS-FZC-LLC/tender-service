@@ -150,7 +150,7 @@ func (a *Authoring) sealClarification(ctx context.Context, tenantID, itemID uuid
 	return a.d.Crypto.Encrypt(ctx, tenantID, tableClarification, itemID, b)
 }
 
-// replayItem answers a completed key with the item it names.
+// replayItem answers a completed key with the item it names, read as the caller stands now.
 func (a *Authoring) replayItem(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (ClarificationView, bool, error) {
 	res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key)
 	if !done || err != nil {
@@ -159,7 +159,11 @@ func (a *Authoring) replayItem(ctx context.Context, id identity.Identity, key *w
 	if err := a.replayVisible(ctx, id, tenderID); err != nil {
 		return ClarificationView{}, true, err
 	}
-	v, err := a.storedItem(ctx, id.TenantID, tenderID, res.ID)
+	c, err := a.item(ctx, id, tenderID, res.ID)
+	if err != nil {
+		return ClarificationView{}, true, err
+	}
+	v, err := a.clarificationView(ctx, c)
 	return v, true, err
 }
 
@@ -780,6 +784,11 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err == nil {
 			err = a.replayVisible(ctx, id, tenderID)
+		}
+		for _, named := range []uuid.UUID{itemID, res.ID} {
+			if err == nil {
+				_, err = a.item(ctx, id, tenderID, named)
+			}
 		}
 		if err != nil {
 			return ClarificationView{}, ClarificationView{}, err

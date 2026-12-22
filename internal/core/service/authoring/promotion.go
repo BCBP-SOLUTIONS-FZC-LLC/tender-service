@@ -70,6 +70,9 @@ func (a *Authoring) PromoteToLibrary(ctx context.Context, id identity.Identity, 
 		if err != nil {
 			return Promotion{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return Promotion{}, false, err
+		}
 		p, err := a.promoted(ctx, id.TenantID, tenderID, versionID)
 		return p, res.Status == 201, err
 	}

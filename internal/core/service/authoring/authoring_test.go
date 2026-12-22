@@ -13,13 +13,116 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
+
+// completedKeyService is an Authoring service whose key "k" is finished with the given resource. Only the Tender access
+// and, when named, the Store are wired: any other read of the stored result fails the test.
+func completedKeyService(t *testing.T, tenant, resource uuid.UUID) (*Authoring, *lifecyclemocks.MockTenderAccess, *authoringmocks.MockStore) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "f",
+		Result: &idempotency.Result{Status: 201, Type: "stored", ID: resource}}, nil)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	store := authoringmocks.NewMockStore(ctrl)
+	return New(Deps{Tx: tx, Tenders: tenders, Store: store, Writes: write.NewRunner(tx, keys)}), tenders, store
+}
+
+func TestReplayOfACompletedKeyChecksAccess(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender, part, version := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	key := &write.Key{Value: "k", Fingerprint: "f"}
+	routes := map[string]func(a *Authoring) error{
+		"submit a draft": func(a *Authoring) error {
+			_, _, err := a.SubmitDraft(ctx, id, key, tender, part, Submission{})
+			return err
+		},
+		"submit a generation": func(a *Authoring) error {
+			_, _, err := a.SubmitGeneration(ctx, id, key, tender, part, Submission{})
+			return err
+		},
+		"submit for review": func(a *Authoring) error {
+			_, _, err := a.SubmitForReview(ctx, id, key, tender, part, 1)
+			return err
+		},
+		"force back": func(a *Authoring) error {
+			_, _, err := a.ForceBack(ctx, id, key, tender, part, "r", 1, false)
+			return err
+		},
+		"reopen": func(a *Authoring) error {
+			_, _, err := a.ForceBack(ctx, id, key, tender, part, "r", 1, true)
+			return err
+		},
+		"move the profile": func(a *Authoring) error {
+			_, _, err := a.MoveProfile(ctx, id, key, tender, part, "2", "r", 1)
+			return err
+		},
+		"abandon": func(a *Authoring) error {
+			_, _, err := a.Abandon(ctx, id, key, tender, part, "r", 1)
+			return err
+		},
+		"start a run": func(a *Authoring) error {
+			_, _, err := a.StartRun(ctx, id, key, tender, part, RunStart{})
+			return err
+		},
+		"release an outline": func(a *Authoring) error {
+			_, err := a.ReleaseOutline(ctx, id, key, tender, part, 1)
+			return err
+		},
+		"cancel a run": func(a *Authoring) error {
+			_, err := a.CancelRun(ctx, id, key, tender, part, 1)
+			return err
+		},
+		"answer a participation question": func(a *Authoring) error {
+			_, _, err := a.AnswerQuestion(ctx, id, key, tender, part, true, 1)
+			return err
+		},
+		"record a review outcome": func(a *Authoring) error {
+			_, _, err := a.RecordOutcome(ctx, id, key, tender, part, OutcomeInput{Tier: authoring.TierReview, Approve: true})
+			return err
+		},
+		"promote to the library": func(a *Authoring) error {
+			_, _, err := a.PromoteToLibrary(ctx, id, key, tender, part, version, PromotionRequest{})
+			return err
+		},
+	}
+	for name, call := range routes {
+		t.Run(name, func(t *testing.T) {
+			a, tenders, _ := completedKeyService(t, tenant, version)
+			tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+			err := call(a)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.TenderNotFound, got.Code)
+		})
+	}
+	t.Run("view access is enough for the stored answer", func(t *testing.T) {
+		a, tenders, store := completedKeyService(t, tenant, version)
+		tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+		store.EXPECT().Question(gomock.Any(), tenant, version).Return(authoring.Question{ID: version, TenderID: tender}, nil)
+
+		view, step, err := a.AnswerQuestion(ctx, id, key, tender, part, true, 1)
+
+		require.NoError(t, err)
+		assert.Equal(t, version, view.Question.ID)
+		assert.Equal(t, StepPending, step)
+	})
+}
 
 // peerBatchLimit is the most pairs the Tender ACL Service takes in one batch check (§16.3).
 const peerBatchLimit = 50

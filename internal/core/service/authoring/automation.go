@@ -80,6 +80,9 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 		if err != nil {
 			return RunView{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return RunView{}, false, err
+		}
 		return a.runAnswer(ctx, id, res)
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
@@ -407,6 +410,9 @@ func (a *Authoring) ReleaseOutline(ctx context.Context, id identity.Identity, ke
 		if err != nil {
 			return RunView{}, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return RunView{}, err
+		}
 		v, _, err := a.runAnswer(ctx, id, res)
 		return v, err
 	}
@@ -499,6 +505,9 @@ func (a *Authoring) recordRelease(ctx context.Context, actor evidence.Actor, tra
 func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *write.Key, tenderID, runID uuid.UUID, recordVersion int64) (RunView, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
+			return RunView{}, err
+		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
 			return RunView{}, err
 		}
 		v, _, err := a.runAnswer(ctx, id, res)

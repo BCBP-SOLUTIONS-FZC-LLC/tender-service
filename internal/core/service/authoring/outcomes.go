@@ -61,6 +61,9 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return OutcomeResult{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return OutcomeResult{}, false, err
+		}
 		d, err := a.sectionDeliverable(ctx, id.TenantID, tenderID, sectionID)
 		if err != nil {
 			return OutcomeResult{}, true, err

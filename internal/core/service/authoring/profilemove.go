@@ -42,6 +42,9 @@ type profileTarget struct {
 // MoveProfile moves a Deliverable to a newer profile version and applies the Section moves (§7.3.14).
 func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, version, reason string, recordVersion int64) (Forced, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		return a.forcedReplay(ctx, id, tenderID, res, err)
 	}
 	if !id.HasRole(identity.RoleTenderAdmin) {

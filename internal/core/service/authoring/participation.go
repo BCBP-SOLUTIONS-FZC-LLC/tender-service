@@ -113,6 +113,9 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 		if err != nil {
 			return QuestionView{}, "", err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return QuestionView{}, "", err
+		}
 		return a.answered(ctx, id.TenantID, res.ID)
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)

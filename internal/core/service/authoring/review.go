@@ -354,6 +354,9 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 		if err != nil {
 			return Moved{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return Moved{}, false, err
+		}
 		d, err := a.deliverable(ctx, id.TenantID, tenderID, res.ID)
 		return replayedMove(d, res), true, err
 	}
