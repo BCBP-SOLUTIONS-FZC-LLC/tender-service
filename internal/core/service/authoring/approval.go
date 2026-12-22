@@ -77,7 +77,7 @@ func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d author
 	}
 	var moved []uuid.UUID
 	for _, s := range locks {
-		if s.State == authoring.SectionAbandoned || !s.Declares(authoring.TierApprove) {
+		if s.State == authoring.SectionAbandoned || s.Waived() || !s.Declares(authoring.TierApprove) {
 			continue
 		}
 		if err := reviewable(s, authoring.TierApprove); err != nil || s.CurrentContentVersionID == nil {

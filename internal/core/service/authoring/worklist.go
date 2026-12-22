@@ -208,7 +208,7 @@ func (r *Reads) needingAction(ctx context.Context, tenantID uuid.UUID, w WorkIte
 	n := 0
 	for _, s := range sections {
 		switch {
-		case s.State == authoring.SectionAbandoned:
+		case s.State == authoring.SectionAbandoned || (s.Waived() && w.Step != authoring.TierPrepare):
 		case w.Step == authoring.TierPrepare && s.Unsubmitted():
 			n++
 		case w.Step != authoring.TierPrepare && s.Declares(w.Step) && s.TierReached < w.Step:

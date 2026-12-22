@@ -265,6 +265,23 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 	}
 }
 
+func TestNeedingAction_OptionalSectionNobodySubmitted_IsNotCountedForAReviewer(t *testing.T) {
+	_, store, _, r := workPrepare(t)
+	tenant := uuid.New()
+	w := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New()}, Step: authoring.TierReview}
+	tiers := []authoring.Tier{authoring.TierPrepare, authoring.TierReview}
+	store.EXPECT().Sections(gomock.Any(), tenant, w.Deliverable.ID, 0, sectionReadLimit).Return([]authoring.Section{
+		{ID: uuid.New(), State: authoring.SectionDrafting, Tiers: tiers},
+		{ID: uuid.New(), State: authoring.SectionNotStarted, Tiers: tiers},
+		{ID: uuid.New(), State: authoring.SectionInReview, Tiers: tiers, TierReached: authoring.TierPrepare},
+	}, nil)
+
+	n, err := r.needingAction(context.Background(), tenant, w)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an optional Section counts only once submitted (§2.9.3)")
+}
+
 func TestNeedingAction_UnsubmittedSectionOnASecondPage_IsCounted(t *testing.T) {
 	_, store, _, r := workPrepare(t)
 	tenant := uuid.New()

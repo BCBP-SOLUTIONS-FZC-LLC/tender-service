@@ -951,6 +951,7 @@ SELECT count(*)::int AS pending
 FROM section
 WHERE tenant_id = $1 AND deliverable_id = $2
   AND state <> 'abandoned' AND 2 = ANY (tiers) AND tier_reached < 2
+  AND (mandatory OR state NOT IN ('not_started', 'drafting'))
   AND id <> $3
 `
 
@@ -960,7 +961,8 @@ type CountPendingReviewSectionsParams struct {
 	ExceptSectionID uuid.UUID `db:"except_section_id"`
 }
 
-// Sections that declare tier 2 and have not reached it. Zero means the review step is complete.
+// Sections that declare tier 2 and have not reached it. Zero means the review step is complete. An optional Section
+// nobody submitted is left out (§2.9.3).
 func (q *Queries) CountPendingReviewSections(ctx context.Context, arg CountPendingReviewSectionsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countPendingReviewSections, arg.TenantID, arg.DeliverableID, arg.ExceptSectionID)
 	var pending int32

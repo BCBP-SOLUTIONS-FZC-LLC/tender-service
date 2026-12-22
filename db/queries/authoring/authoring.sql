@@ -245,11 +245,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_
 ORDER BY position;
 
 -- name: CountPendingReviewSections :one
--- Sections that declare tier 2 and have not reached it. Zero means the review step is complete.
+-- Sections that declare tier 2 and have not reached it. Zero means the review step is complete. An optional Section
+-- nobody submitted is left out (§2.9.3).
 SELECT count(*)::int AS pending
 FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id)
   AND state <> 'abandoned' AND 2 = ANY (tiers) AND tier_reached < 2
+  AND (mandatory OR state NOT IN ('not_started', 'drafting'))
   AND id <> sqlc.arg(except_section_id);
 
 -- name: ListStaleSections :many

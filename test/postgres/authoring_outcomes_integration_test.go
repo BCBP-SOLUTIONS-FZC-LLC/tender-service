@@ -91,6 +91,24 @@ func (e *reviewEnv) twoReviewed(t *testing.T) (scope, method, scopeVersion, meth
 	return scope, method, scopeVersion, methodVersion
 }
 
+// leaveOptional makes the method Section an optional one that was never submitted.
+func leaveOptional(t *testing.T, deliverable uuid.UUID, tiers string) {
+	t.Helper()
+	authoringExec(t, `UPDATE section SET mandatory = false, state = 'drafting', tier_reached = 0, tiers = $2
+		WHERE deliverable_id = $1 AND skeleton_entry_key = 'method'`, deliverable, tiers)
+}
+
+func TestRecordOutcome_OptionalSectionNobodySubmitted_DoesNotHoldTheReviewBack(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _, scopeVersion, _ := e.twoReviewed(t)
+	leaveOptional(t, e.deliverable, "{1,2}")
+
+	res, _, err := e.record(t, e.svc, e.reviewer, "scope-approve", scope, scopeVersion, authoring.TierReview, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.StepCompleted, res.StepAction, "the review step is complete (§2.9.3)")
+}
+
 func TestApprovalsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	e := newReviewEnv(t)
 	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
