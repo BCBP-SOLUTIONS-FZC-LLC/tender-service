@@ -230,6 +230,45 @@ func TestPartnersAdd_RepeatedKey_AnswersTheFirstPartnerBeforeAnyCheck(t *testing
 	assert.Equal(t, 1, r.replace, "nothing was written again")
 }
 
+func TestPartnersAdd_FirstRequestCommitsBeforeTheRetrysListRead_AnswersItsPartner(t *testing.T) {
+	for name, completed := range map[string]bool{"the key is completed": true, "the key is not completed": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newPartnerRig(t)
+			in := NewPartner{Organisation: "A", SharePct: share("60"), Lead: true}
+			first := r.add(t, in)
+			committed := r.held
+			r.held = nil
+			var record *idempotency.Record
+			if completed {
+				record = &idempotency.Record{Fingerprint: "f", Result: &idempotency.Result{Status: 201, Type: "partner", ID: first.ID}}
+			}
+			keys := mocks.NewMockIdempotencyStore(gomock.NewController(t))
+			gomock.InOrder(
+				// The first request commits after this lookup and before the list is read.
+				keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "same").DoAndReturn(
+					func(context.Context, uuid.UUID, string) (*idempotency.Record, error) {
+						r.held = committed
+						return nil, nil
+					}),
+				keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "same").Return(record, nil),
+			)
+			r.svc.d.Writes = write.NewRunner(r.svc.d.Tx, keys)
+
+			got, replayed, err := r.svc.Add(context.Background(), r.id, &write.Key{Value: "same", Fingerprint: "f"}, r.tender, in)
+
+			if !completed {
+				assertCode(t, err, errcode.PartnerRuleViolated)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, replayed)
+			assert.Equal(t, first, got)
+			assert.Len(t, r.list(t), 1, "exactly one entry is stored")
+			assert.Equal(t, 1, r.replace)
+		})
+	}
+}
+
 func TestPartnersAdd_KeyCompletedByAConcurrentRequest_AnswersThatRequestsPartner(t *testing.T) {
 	r := newPartnerRig(t)
 	first := r.add(t, NewPartner{Organisation: "A", SharePct: share("10")})
