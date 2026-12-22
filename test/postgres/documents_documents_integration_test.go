@@ -938,11 +938,13 @@ func TestDocumentRecordingARepeatedUploadIdReturnsTheExistingVersion(t *testing.
 	first, _, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, d.ID, items)
 	require.NoError(t, err)
 	received := count(entryTypes(t, d.ID), documents.EntryReceived)
+	events := outboxTypes(t, d.ID.String())
 	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
 
 	again, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r2", Fingerprint: "r2"}, d.ID, items)
 
 	require.NoError(t, err)
+	assert.ElementsMatch(t, events, outboxTypes(t, d.ID.String()), "nothing is announced twice")
 	assert.False(t, replayed, "a new key is no replay")
 	require.Len(t, again, 1)
 	assert.Equal(t, first[0].ID, again[0].ID)
@@ -1705,6 +1707,42 @@ func TestDocumentRoutesUploadAndRecord_TenderStandingRoleAndArchiveLimit(t *test
 	unstaged := documentsStagedItem(t, e, "late.pdf", []byte("late"))
 	unstaged["upload_id"] = uuid.New()
 	api.keyed(e.id, http.MethodPost, e.path("documents"), recording(unstaged)).refused(t, http.StatusConflict, "TENDER_CLOSED")
+}
+
+// undeletableObjects refuses every delete.
+type undeletableObjects struct{ port.ObjectStore }
+
+func (undeletableObjects) Delete(context.Context, string, string) error {
+	return errors.New("delete refused")
+}
+
+func TestDocumentRecordingOfADuplicateWhoseStagedObjectCannotBeDeletedStillSucceeds(t *testing.T) {
+	_, tenders, objects := documentsService(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders), pgdoc.NewStore(pool),
+		undeletableObjects{objects}, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	record := func(key, name string) documents.Version {
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload(name, body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, d.ID,
+			[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, body)}})
+		require.NoError(t, err)
+		return got[0]
+	}
+	original := record("r1", "a.pdf")
+
+	copied := record("r2", "b.pdf")
+
+	require.NotNil(t, copied.DuplicateOfID)
+	assert.Equal(t, original.ID, *copied.DuplicateOfID)
+	assert.Equal(t, 2, documentsVersionCount(t, d.ID))
 }
 
 // recordingCheckHooks lets a recording reach its transaction and runs check there.
