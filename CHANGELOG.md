@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A start that timed out is stopped by a later cancel or hold.** The inline start of a person's Stage did not record that it had been sent, so a cancellation after a timed-out answer left the workflow running (LLD §7.1.20 step 1).
 - **An edit refuses an empty sector, region or client reference.** `PATCH /api/v1/tenders/:tender_id` stored the empty string, which a creation refuses. It now answers `400 VALIDATION_FAILED` naming the field; null clears it (LLD §5.1).
 - **A step repair that cannot be saved is not forgotten.** The sweep retried it until the idempotency row expired after a day. It now leaves a `step_completion_unapplied` or `step_deferral_unapplied` record, and a record whose step the engine does not show done waits an hour before it is read again, so it does not hold up the others (LLD §7.4.14 step 8, §7.3.26 item 8).
 - **The retry of an interrupted reopening is accepted.** When the engine's events had moved the Deliverable to Awaiting approval or In review before the retry, it answered `409 DELIVERABLE_STATE_CONFLICT`. A repeat whose lease passed is now accepted from those states at the later `record_version`; a new key and a live lease are refused as before (LLD §7.3.12 step 1).

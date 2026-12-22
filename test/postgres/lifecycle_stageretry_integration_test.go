@@ -231,6 +231,28 @@ func TestStageRetryStartsTheStage(t *testing.T) {
 	assert.Zero(t, row.attempts)
 }
 
+func TestClaimStageStartRecordsTheFirstStartSent(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	ctx := context.Background()
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	sentAt := func() (at *time.Time) {
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT engine_start_sent_at FROM stage WHERE id = $1`, stage).Scan(&at))
+		return at
+	}
+
+	claimed, err := store.ClaimStageStart(asTenant(tenant), tenant, stage, 0)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	first := sentAt()
+	require.NotNil(t, first, "a start the engine may have taken is recorded, so a later cancel stops it (§7.1.20 step 1)")
+
+	claimed, err = store.ClaimStageStart(asTenant(tenant), tenant, stage, 0)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	assert.Equal(t, *first, *sentAt(), "the first send stays")
+}
+
 func TestStageRetryTransientFailureBacksOff(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
