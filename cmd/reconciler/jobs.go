@@ -86,7 +86,8 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	})
 	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 		gate, store, objects, profiles, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), nil,
-	).WithKeys(crypto).WithAuthoring(authoring)
+	).WithKeys(crypto).WithAuthoring(authoring).
+		WithStageTriggers(svclc.NewStageTriggers(tx, lcStore, profiles, postgres.NewOutbox(), log))
 	n, err := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: cfg.Rules.ArchiveMaxEntries, MaxExpandedBytes: cfg.Rules.ArchiveMaxExpandedBytes, MaxRatio: cfg.Rules.ArchiveMaxRatio,
 		Lease: archiveLease, Policy: lifecycle.RetryPolicy{

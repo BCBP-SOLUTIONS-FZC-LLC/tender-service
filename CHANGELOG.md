@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A file unpacked from an archive runs the Stage trigger check.** An entry whose role meets a stage type's trigger notified no one; the check now runs after each batch commits, as for a recorded document (LLD §7.1.34 step 2).
 - **A storage failure during expansion no longer marks an archive unreadable.** Only a fault of the archive's own format, checksums or parts does; a failed object read or a cancelled pass counts an attempt and backs off (LLD §7.2.3).
 - **An archive entry shorter than its declared size is refused.** It was stored as a complete file; the archive is now `archive_unreadable`.
 - **In release phase 1 a vendor-offer field is named as sent.** Recording a document with `vendor_id` or `partner_id` answered a validation error naming `package_id`.

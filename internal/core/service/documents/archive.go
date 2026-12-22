@@ -340,19 +340,21 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 	if err != nil {
 		return err
 	}
+	var recorded []documents.Version
 	var dups []string
 	err = rerunOnOriginal(func() error {
 		return a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
-			dups = nil
+			recorded, dups = nil, nil
 			t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
 			if err != nil {
 				return err
 			}
 			for _, v := range batch {
-				_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil, holders)
+				out, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil, holders)
 				if err != nil {
 					return err
 				}
+				recorded = append(recorded, out)
 				if dup {
 					dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
 				}
@@ -364,9 +366,10 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 			return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID, required)
 		})
 	})
-	for _, k := range dups {
-		_ = a.docs.objects.Delete(ctx, k, "")
+	if err != nil {
+		recorded = nil
 	}
+	a.docs.settle(ctx, archive.TenantID, *archive.TenderID, recorded, dups)
 	return err
 }
 

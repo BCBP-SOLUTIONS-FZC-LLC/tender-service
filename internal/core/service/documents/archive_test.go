@@ -17,6 +17,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -140,6 +141,39 @@ func TestArchivesAnEntryShorterThanItDeclaresIsUnreadable(t *testing.T) {
 	require.NoError(t, zw.Close())
 
 	assert.NoError(t, expansionOf(t, zipped.Bytes(), nil, documents.ArchiveUnreadable))
+}
+
+func TestArchivesRunTheStageTriggerCheckAfterABatchCommits(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tender := uuid.New()
+	archive := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenderID: &tender}
+	staged := documents.Version{ID: uuid.New(), TenantID: archive.TenantID, TenderID: &tender, Role: "drawings"}
+	tx, gate := mocks.NewMockTransactor(ctrl), lifecyclemocks.NewMockTenderAccess(ctrl)
+	store, log := docmocks.NewMockStore(ctrl), mocks.NewMockEvidenceLog(ctrl)
+	triggers := lifecyclemocks.NewMockStageTriggers(ctrl)
+	committed := false
+	tx.EXPECT().RunInTenantTx(gomock.Any(), archive.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
+			committed = false
+			err := fn(ctx)
+			committed = err == nil
+			return err
+		}).Times(2)
+	gate.EXPECT().Lock(gomock.Any(), archive.TenantID, tender).Return(lifecycle.Tender{ID: tender, TenantID: archive.TenantID, State: lifecycle.StateReceived}, nil).Times(2)
+	gate.EXPECT().Holders(gomock.Any(), gomock.Any(), uuid.Nil).Return(nil)
+	store.EXPECT().LiveOriginal(gomock.Any(), archive.TenantID, tender, gomock.Any()).Return(documents.Version{}, documents.ErrNotFound)
+	store.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
+		return v, true, nil
+	})
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	triggers.EXPECT().DocumentRole(gomock.Any(), archive.TenantID, tender, staged.ID, "drawings").Do(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) {
+			assert.True(t, committed, "the check runs after the batch commits (§7.1.34 step 2)")
+		})
+	docs := &Documents{tenders: gate, store: store, evidence: log, now: time.Now, newID: uuid.New}
+	docs.WithStageTriggers(triggers)
+
+	require.NoError(t, NewArchives(ArchiveConfig{}, tx, nil, docs, nil, nil).flush(context.Background(), archive, []documents.Version{staged}))
 }
 
 func TestArchivesCountEachExpansionByItsResult(t *testing.T) {
