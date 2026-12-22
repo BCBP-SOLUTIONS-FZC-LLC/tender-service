@@ -13820,7 +13820,7 @@ The Domain Profile Service follows the same rules for build, health, replicas, m
 | :--- | :--- | :--- | :--- |
 | HTTP library | `platform-gincommon/v2` | v2.10.2 | Middleware chain, the three platform identity headers, the RFC 9457 problem body, logging with redaction, tracing, metrics registration |
 | Database library | `platform-pgcommon/v2` | v2.2.1 | Pools, the tenant settings for row-level security, transactions with retry and savepoints, the migration runner, timeouts |
-| Events library | `platform-events/v2` | v2.5.0 | The event envelope, the outbox and its relay, SNS publishing, SQS consumers, the inbox, dead letters |
+| Events library | `platform-events/v2` | v2.6.0 | The event envelope, the outbox and its relay, SNS publishing, SQS consumers, the inbox, dead letters |
 | Sealing library | `platform-sealing` | v0.2.0 | Record seals, PDF seals through the PDF augmenter, timestamps and anchors (§7.4.1, §16.16, §16.17) |
 | Schema governance | `platform-schemagov` CLI image | v0.5.0 | Validation and registration of the `tender-events` payload schemas in the pipeline |
 

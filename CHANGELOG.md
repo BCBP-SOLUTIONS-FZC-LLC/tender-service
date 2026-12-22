@@ -12,6 +12,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Changed
 
+- platform-events v2.6.0. Only the help text of a shared metric changes; the service behaves the same.
 - The exchange rate of a decision comes through one port, still from the company's own list, so another source can take its place (LLD §7.4.2 step 14, B27).
 - LLD 0.37: the submission package download reads the archive under the package's object key (LLD §7.4.27 step 4). The end-to-end suite now runs the reconciler's erasure and subject access jobs over the built binary.
 

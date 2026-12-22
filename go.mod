@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption v0.3.0
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.5.0
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing v0.2.0
