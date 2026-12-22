@@ -111,9 +111,9 @@ func (p *Patch) Validate() error {
 		p.Title = &t
 		v.text("title", p.Title, 1, 300)
 	}
-	v.optText("client_reference", p.ClientReference.Value, 0, 200)
-	v.optText("sector", p.Sector.Value, 0, 64)
-	v.optText("region", p.Region.Value, 0, 64)
+	v.optText("client_reference", p.ClientReference.Value, 1, 200)
+	v.optText("sector", p.Sector.Value, 1, 64)
+	v.optText("region", p.Region.Value, 1, 64)
 	v.date("expected_issue_date", p.ExpectedIssueDate.Value)
 	if p.EstimatedValue.Set != p.EstimatedValueCurrency.Set {
 		v.fail("estimated_value", "is set together with estimated_value_currency")

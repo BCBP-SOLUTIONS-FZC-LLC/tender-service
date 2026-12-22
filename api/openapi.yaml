@@ -10372,6 +10372,7 @@ components:
         client_reference:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 200
           description: The client's own reference for the enquiry. Null clears it.
         expected_issue_date:
@@ -10402,11 +10403,13 @@ components:
         sector:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 64
           description: Pipeline and analytics field. A Domain-defined value.
         region:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 64
           description: Pipeline and analytics field.
       required:

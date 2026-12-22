@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An edit refuses an empty sector, region or client reference.** `PATCH /api/v1/tenders/:tender_id` stored the empty string, which a creation refuses. It now answers `400 VALIDATION_FAILED` naming the field; null clears it (LLD §5.1).
 - **The retry of an interrupted reopening is accepted.** When the engine's events had moved the Deliverable to Awaiting approval or In review before the retry, it answered `409 DELIVERABLE_STATE_CONFLICT`. A repeat whose lease passed is now accepted from those states at the later `record_version`; a new key and a live lease are refused as before (LLD §7.3.12 step 1).
 - **An unaligned force-back record is applied.** The authoring runs job claimed `force_back_unaligned` records and skipped them, so they stayed open and were claimed on every run. It now aligns the Deliverable to the live step, writes no return rows and resolves the record as replayed. A record it cannot align (no legal landing, or a closed Tender) stays open and is left out of the claim for an hour (LLD §7.3.26 item 8).
 - **An unapplied step is recorded when the request's deadline caused it.** The record was written with the request's own context, so a cancelled or timed-out request left none. It is now written apart from the request's cancellation, within 2 s (LLD §8.6).

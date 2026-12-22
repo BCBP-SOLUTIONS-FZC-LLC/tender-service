@@ -109,6 +109,14 @@ func TestPatchValidate(t *testing.T) {
 		{name: "value and currency cleared together", p: Patch{EstimatedValue: Field[string]{Set: true}, EstimatedValueCurrency: Field[string]{Set: true}}},
 		{name: "value and currency set", p: Patch{EstimatedValue: Field[string]{Set: true, Value: ptr("1.5")}, EstimatedValueCurrency: Field[string]{Set: true, Value: &cur}}},
 		{name: "value below zero", p: Patch{EstimatedValue: Field[string]{Set: true, Value: ptr("-1.5")}, EstimatedValueCurrency: Field[string]{Set: true, Value: &cur}}, fields: []string{"estimated_value"}},
+		{
+			name: "empty optional texts",
+			p: Patch{
+				ClientReference: Field[string]{Set: true, Value: ptr("")}, Sector: Field[string]{Set: true, Value: ptr("")},
+				Region: Field[string]{Set: true, Value: ptr("")},
+			},
+			fields: []string{"client_reference", "sector", "region"},
+		},
 		{name: "sector over 64", p: Patch{Sector: Field[string]{Set: true, Value: ptr(string(make([]rune, 65)))}}, fields: []string{"sector"}},
 	}
 	for _, tt := range tests {
