@@ -16,6 +16,12 @@ type Transactor interface {
 	RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error
 }
 
+// TenantScoper names the tenant of a loop item on a context that carries no request identity, for the reads that run
+// outside a transaction. The Transactor of the PostgreSQL adapter implements it.
+type TenantScoper interface {
+	Scope(ctx context.Context, tenantID uuid.UUID) context.Context
+}
+
 // SnapshotRunner runs reads against one snapshot of the database. The Transactor of the PostgreSQL adapter implements it.
 type SnapshotRunner interface {
 	// RunSnapshot runs fn in one read-only repeatable-read transaction, so every read of fn sees the same snapshot.

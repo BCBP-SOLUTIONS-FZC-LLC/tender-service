@@ -101,6 +101,10 @@ func (s *ArtifactService) finish(ctx context.Context, row port.StaleRow, rec *id
 	if err != nil {
 		return port.StaleLeft, errors.New("the sealed object names no task")
 	}
+	// The reads below run outside a transaction, and row-level security answers none of them without the tenant.
+	if scoper, ok := s.d.Tx.(port.TenantScoper); ok {
+		ctx = scoper.Scope(ctx, row.TenantID)
+	}
 	who := identity.Identity{
 		TenantID: row.TenantID, UserID: approver, Roles: identity.ParseList(info.Metadata[metaRoles]),
 		Departments: identity.ParseDepartments(info.Metadata[metaDepartments]), RequestID: approvalJob,

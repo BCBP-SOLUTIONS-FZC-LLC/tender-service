@@ -115,6 +115,11 @@ func WithTenant(ctx context.Context, tenantID uuid.UUID) context.Context {
 	return pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantID.String()})
 }
 
+// Scope is WithTenant for a service that holds the Transactor.
+func (t *Transactor) Scope(ctx context.Context, tenantID uuid.UUID) context.Context {
+	return WithTenant(ctx, tenantID)
+}
+
 func (t *Transactor) RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error {
 	return t.RunInTx(WithTenant(ctx, tenantID), fn)
 }

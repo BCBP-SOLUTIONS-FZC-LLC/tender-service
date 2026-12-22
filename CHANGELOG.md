@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A left-behind approval is repaired for a Deliverable outside a Package.** In release phase 2 the reconciler read the Deliverable's role with no tenant set, row-level security answered nothing, and the approval was never written (LLD §7.4.14).
 - **A file unpacked from an archive runs the Stage trigger check.** An entry whose role meets a stage type's trigger notified no one; the check now runs after each batch commits, as for a recorded document (LLD §7.1.34 step 2).
 - **A storage failure during expansion no longer marks an archive unreadable.** Only a fault of the archive's own format, checksums or parts does; a failed object read or a cancelled pass counts an attempt and backs off (LLD §7.2.3).
 - **An archive entry shorter than its declared size is refused.** It was stored as a complete file; the archive is now `archive_unreadable`.
