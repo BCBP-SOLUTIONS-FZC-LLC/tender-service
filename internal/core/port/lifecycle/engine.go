@@ -210,6 +210,9 @@ type EngineStore interface {
 	SetStatus(ctx context.Context, tenantID, stageID uuid.UUID, status string, at time.Time) error
 	RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error
 	CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error
+	// LockLiveStages and MoveStage complete a Stage row whose last package workflow a refused start cancelled.
+	LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error)
+	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 	InsertTerminalFailure(ctx context.Context, f TerminalFailure) error
 }
 

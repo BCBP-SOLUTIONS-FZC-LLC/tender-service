@@ -489,6 +489,35 @@ func (mr *MockEngineStoreMockRecorder) LockEngineStage(ctx, tenantID, tenderID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockEngineStage", reflect.TypeOf((*MockEngineStore)(nil).LockEngineStage), ctx, tenantID, tenderID, stageID)
 }
 
+// LockLiveStages mocks base method.
+func (m *MockEngineStore) LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockLiveStages", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]lifecycle.LiveStage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockLiveStages indicates an expected call of LockLiveStages.
+func (mr *MockEngineStoreMockRecorder) LockLiveStages(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLiveStages", reflect.TypeOf((*MockEngineStore)(nil).LockLiveStages), ctx, tenantID, tenderID)
+}
+
+// MoveStage mocks base method.
+func (m *MockEngineStore) MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MoveStage", ctx, tenantID, stageID, from, to)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MoveStage indicates an expected call of MoveStage.
+func (mr *MockEngineStoreMockRecorder) MoveStage(ctx, tenantID, stageID, from, to any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveStage", reflect.TypeOf((*MockEngineStore)(nil).MoveStage), ctx, tenantID, stageID, from, to)
+}
+
 // Park mocks base method.
 func (m *MockEngineStore) Park(ctx context.Context, tenantID, stageID uuid.UUID) error {
 	m.ctrl.T.Helper()

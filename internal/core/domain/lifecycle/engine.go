@@ -64,6 +64,7 @@ type EngineStage struct {
 	ID                 uuid.UUID
 	TenantID           uuid.UUID
 	TenderID           uuid.UUID
+	PackageID          *uuid.UUID
 	Type               string
 	State              string
 	Ended              bool

@@ -320,7 +320,31 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 		}
 	}
 	cancelled := map[string]any{"from_state": locked.State, "cause": lifecycle.CauseStartRefused}
-	return r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled))
+	if err := r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled)); err != nil || locked.PackageID == nil {
+		return err
+	}
+	return completeStageRow(ctx, r.store, locked.TenantID, locked.TenderID, locked.Type, func(st lifecycle.LiveStage) error {
+		return r.completed(ctx, locked.TenantID, st)
+	})
+}
+
+// completed records the Stage row the refused start of its last package workflow completed (§7.1.25 item 5).
+func (r *StageRetry) completed(ctx context.Context, tenantID uuid.UUID, st lifecycle.LiveStage) error {
+	if r.stages != nil {
+		err := r.stages.Ended(ctx, portauth.StageEnd{
+			TenantID: tenantID, TenderID: st.TenderID, StageID: st.ID, Cause: lifecycle.CausePackageWorkflowsEnded,
+			Actor: evidence.JobActor(stageRetryJob),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	_, err := r.evidence.Append(ctx, evidence.Draft{
+		ID: r.newID(), TenantID: tenantID, ChainKey: st.TenderID, OccurredAt: r.now(), EntryType: lifecycle.EntryStageMoved,
+		Actor:   evidence.JobActor(stageRetryJob),
+		Payload: lifecycle.StageMovedFacts(st, lifecycle.StageCompleted, lifecycle.CausePackageWorkflowsEnded),
+	})
+	return err
 }
 
 // recordFailure writes the terminal-failure record of §7.1.0: the row, its

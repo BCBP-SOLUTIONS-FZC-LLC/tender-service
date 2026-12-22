@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The procurement and evaluation Stages complete.** The Stage row of Subcontractor Procurement or Vendor Bid Evaluation stayed In progress after its last package workflow ended or was cancelled. It now moves to Completed in the same transaction, with `StageMoved` cause `package_workflows_ended` (LLD §7.1.25 item 5).
 - **A refused grant or revoke leaves no key behind.** A revoke of a person who holds no grant kept its `Idempotency-Key`, and the stale-lease sweep then recorded a `GrantRevoked` entry and its events; a refused grant could be announced the same way. A refusal of the first attempt now releases the key (LLD §7.1.29, §8.6).
 - **A start that timed out is stopped by a later cancel or hold.** The inline start of a person's Stage did not record that it had been sent, so a cancellation after a timed-out answer left the workflow running (LLD §7.1.20 step 1).
 - **An edit refuses an empty sector, region or client reference.** `PATCH /api/v1/tenders/:tender_id` stored the empty string, which a creation refuses. It now answers `400 VALIDATION_FAILED` naming the field; null clears it (LLD §5.1).

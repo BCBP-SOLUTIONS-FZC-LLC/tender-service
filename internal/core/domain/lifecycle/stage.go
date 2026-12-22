@@ -6,7 +6,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const StageCancelled = "cancelled"
+const (
+	StageCancelled = "cancelled"
+	// StageCompleted ends the Stage row of a type whose package workflows run one per Package (§2.2.1).
+	StageCompleted = "completed"
+)
 
 // States of a Tender Strategy Stage that a strategy revision moves (§7.1.21 step 9).
 const (

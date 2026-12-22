@@ -130,6 +130,7 @@ func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identi
 	if err != nil {
 		return err
 	}
+	var ended []string
 	for _, st := range live {
 		target, named := to[st.Type]
 		if !named || st.PackageID == nil || *st.PackageID != packageID {
@@ -158,6 +159,12 @@ func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identi
 			}
 		}
 		if err := store.CancelStageInstance(ctx, id.TenantID, st.ID); err != nil {
+			return err
+		}
+		ended = append(ended, st.Type)
+	}
+	for _, stageType := range ended {
+		if err := s.a.t.completeStageRow(ctx, id, tenderID, stageType, s.a.stages); err != nil {
 			return err
 		}
 	}

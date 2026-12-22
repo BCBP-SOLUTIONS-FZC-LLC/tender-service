@@ -417,6 +417,95 @@ func TestServiceStageEndPackageStagesOfAJobRecordsTheSystemActor(t *testing.T) {
 	assert.Equal(t, 2, n, "the StageMoved and the abandoned Deliverable's DeliverableMoved")
 }
 
+// packageStage inserts a Package and its live package workflow row of the type, whose engine start is accepted.
+func packageStage(t *testing.T, tenant, tender uuid.UUID, stageType string, ordinal int) (stage, pkg uuid.UUID) {
+	t.Helper()
+	pkg = uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+		VALUES ($1, $2, $3, $4, $5, $6)`, pkg, tenant, tender, ordinal, "Package "+pkg.String(), engDept)
+	require.NoError(t, err)
+	stage = insertStage(t, tenant, tender, stageType, true)
+	_, err = admin(t).Exec(context.Background(), `UPDATE stage SET package_id = $2 WHERE id = $1`, stage, pkg)
+	require.NoError(t, err)
+	return stage, pkg
+}
+
+func stageState(t *testing.T, stage uuid.UUID) string {
+	t.Helper()
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM stage WHERE id = $1`, stage).Scan(&state))
+	return state
+}
+
+func TestStageLevelRowCompletesWithItsLastPackageWorkflow(t *testing.T) {
+	const sub, eval = lifecycle.StageSubcontractorProcurement, lifecycle.StageVendorBidEvaluation
+	cases := []struct {
+		name      string
+		stageType string
+		// end ends the package row of the Stage and Package given.
+		end func(t *testing.T, e *svcStartEnv, stage, pkg uuid.UUID)
+	}{
+		{"the procurement module ends it", sub, func(t *testing.T, e *svcStartEnv, _, pkg uuid.UUID) {
+			require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+				return e.svc.EndPackageStages(ctx, e.id, e.tender, pkg, map[string]string{sub: "offers_received"}, "package_closed")
+			}))
+		}},
+		{"a Tender Admin cancels it", sub, func(t *testing.T, e *svcStartEnv, stage, _ uuid.UUID) {
+			_, _, err := tenderService(t).CancelStage(e.ctx, e.id, &write.Key{Value: "cancel-" + stage.String(), Fingerprint: "c"},
+				e.tender, stage, "no longer needed")
+			require.NoError(t, err)
+		}},
+		{"a vendor is selected", eval, func(t *testing.T, e *svcStartEnv, _, pkg uuid.UUID) {
+			require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+				return tenderService(t).ApplyDecision(ctx, e.id, e.tenderRow(), portlc.DecisionMove{
+					DecisionID: uuid.New(), Kind: "vendor_selection", PackageID: &pkg,
+				})
+			}))
+		}},
+		{"its start is refused", sub, func(t *testing.T, e *svcStartEnv, stage, _ uuid.UUID) {
+			asReplica(t, "UPDATE stage SET workflow_instance_id = NULL, engine_applied = NULL WHERE id = '"+stage.String()+"'")
+			engine := &fakeEngine{started: map[uuid.UUID]uuid.UUID{},
+				starts: map[uuid.UUID]error{stage: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}}}
+			_, err := stageRetry(t, engine).RunOnce(context.Background())
+			require.NoError(t, err)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSvcStartEnv(t, false)
+			whole := insertStage(t, e.tenant, e.tender, c.stageType, true)
+			first, firstPkg := packageStage(t, e.tenant, e.tender, c.stageType, 2)
+			last, lastPkg := packageStage(t, e.tenant, e.tender, c.stageType, 3)
+
+			c.end(t, e, first, firstPkg)
+			assert.Equal(t, "in_progress", stageState(t, whole), "a package workflow is still live")
+
+			c.end(t, e, last, lastPkg)
+			assert.Equal(t, "completed", stageState(t, whole), "every package workflow ended or was cancelled (§7.1.25 item 5)")
+			var moved int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1
+				AND entry_type = 'StageMoved' AND payload->>'stage_id' = $2 AND payload->>'to_state' = 'completed'
+				AND payload->>'cause' = 'package_workflows_ended'`, e.tender, whole.String()).Scan(&moved))
+			assert.Equal(t, 1, moved)
+		})
+	}
+}
+
+// A Package abandoned before its evaluation started ends no evaluation row, so the evaluation's Stage row stays.
+func TestStageLevelRowWithNoPackageWorkflowStaysInProgress(t *testing.T) {
+	e := newSvcStartEnv(t, false)
+	whole := insertStage(t, e.tenant, e.tender, lifecycle.StageVendorBidEvaluation, true)
+	_, pkg := packageStage(t, e.tenant, e.tender, lifecycle.StageSubcontractorProcurement, 2)
+
+	require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.EndPackageStages(ctx, e.id, e.tender, pkg, map[string]string{
+			lifecycle.StageSubcontractorProcurement: "abandoned", lifecycle.StageVendorBidEvaluation: "cancelled",
+		}, "package_abandoned")
+	}))
+
+	assert.Equal(t, "in_progress", stageState(t, whole))
+}
+
 func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
 	cases := []struct {
 		name  string

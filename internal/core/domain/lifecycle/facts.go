@@ -42,6 +42,7 @@ const (
 	CauseWorkflowAssignment     = "workflow_assignment"
 	CauseAddendumConfirmation   = "addendum_confirmation"
 	CauseStrategyRevision       = "strategy_revision"
+	CausePackageWorkflowsEnded  = "package_workflows_ended"
 )
 
 func init() {
