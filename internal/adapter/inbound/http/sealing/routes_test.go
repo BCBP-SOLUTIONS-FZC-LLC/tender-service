@@ -84,7 +84,7 @@ func TestEveryCommandOfADecisionArtifactOrSubmissionRunsUnderTheSealingDeadline(
 		router.ServeHTTP(w, req)
 		require.Equal(t, http.StatusNoContent, w.Code, "%s %s: %s", rt.Method, rt.Path, w.Body.String())
 
-		if rt.Method == http.MethodPost && !strings.Contains(rt.Path, "/counterparty-responses") &&!strings.Contains(rt.Path, "/risk-profile") {
+		if rt.Method == http.MethodPost && !strings.Contains(rt.Path, "/counterparty-responses") && !strings.Contains(rt.Path, "/risk-profile") {
 			commands++
 			assert.LessOrEqual(t, left, sealing, "%s %s runs under the sealing deadline", rt.Method, rt.Path)
 		} else {
