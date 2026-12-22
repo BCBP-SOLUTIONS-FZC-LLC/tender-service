@@ -589,6 +589,13 @@ func TestAddendumDecisionRefusals(t *testing.T) {
 			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
 				return x.api, x.id, x.path(x.tender, x.flagged(t, x.versionsEnv.tender(t), "elsewhere.pdf"))
 			}},
+		{name: "a flagged version that was deleted", status: http.StatusConflict, code: "ADDENDUM_NOT_PENDING",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+					purge_due_at = now() + interval '1 day' WHERE id = $1`, v.ID)
+				require.NoError(t, err)
+				return x.api, x.id, x.path(x.tender, v)
+			}},
 		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
 			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
 				closeTender(t, x.tender)

@@ -482,6 +482,19 @@ func TestGenericStageOfAConfirmedAddendum(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
 	assert.Equal(t, "WORKFLOW_REQUIRED", codeName(t, err), "several bound generic workflows with none named")
+	named, err := e.assign.PlanGeneric(e.ctx, e.id, tender, &e.workflow)
+	require.NoError(t, err, "the named one of several is chosen")
+	namedID := uuid.New()
+	require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTx(e.ctx, func(ctx context.Context) error {
+		return e.assign.InsertGeneric(ctx, e.id, e.tender, namedID, named)
+	}))
+	var workflow uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_id FROM stage WHERE id = $1`, namedID).Scan(&workflow))
+	assert.Equal(t, e.workflow, workflow)
+	unclassified := tender
+	unclassified.Regime = nil
+	_, err = e.assign.PlanGeneric(e.ctx, e.id, unclassified, &e.workflow)
+	assert.Equal(t, "CLASSIFICATION_REQUIRED", codeName(t, err))
 	tender.State = lifecycle.StateOnHold
 	_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
 	assert.Equal(t, "TENDER_ON_HOLD", codeName(t, err))
