@@ -166,15 +166,16 @@ func TestReplayListsARestrictionWithNoTenderIdAndGoesOn(t *testing.T) {
 	r := newReplayRig(t)
 	tender := uuid.New()
 	r.entries(auditEntry("bad-1", "tender.restricted", map[string]any{"chain_seq": 1}), auditEntry("bad-2", "tender.restricted", "x"),
-		restrictedEntry("e1", tender))
+		restrictedEntry("bad-3", uuid.Nil), restrictedEntry("e1", tender))
 	r.rs.EXPECT().GetForUpdate(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender}, nil)
 	r.rs.EXPECT().Restrict(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender, Restricted: true}, true, nil)
 	r.rs.EXPECT().WorkingDepartments(gomock.Any(), r.tenant, tender).Return(nil, nil)
 	rep, err := r.run(t)
 	require.NoError(t, err)
 	assert.Equal(t, 1, rep.RestrictionsReplayed)
-	assert.Equal(t, 2, rep.RestrictionsNotReplayed)
-	assert.Equal(t, []ReplayFinding{{ID: "bad-1", Reason: "the payload has no tender_id"}, {ID: "bad-2", Reason: "the payload has no tender_id"}}, rep.RestrictionsListed)
+	assert.Equal(t, 3, rep.RestrictionsNotReplayed)
+	assert.Equal(t, []ReplayFinding{{ID: "bad-1", Reason: "the payload has no tender_id"}, {ID: "bad-2", Reason: "the payload has no tender_id"},
+		{ID: "bad-3", Reason: "the payload has no tender_id"}}, rep.RestrictionsListed)
 }
 
 func TestReplayRestrictionThatFailsLeavesTheTenantForAnotherRunAndTheOthersDone(t *testing.T) {
@@ -479,4 +480,20 @@ func TestRestoreNotCoveredNoLongerNamesTheAuditLogReads(t *testing.T) {
 		assert.NotContains(t, line, "no tenant entry read")
 	}
 	assert.Contains(t, notCovered[len(notCovered)-1], "destruction")
+}
+
+func TestRestoreReturnsBothTheReplayAndTheChainFailure(t *testing.T) {
+	r := newReplayRig(t)
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+	r.noEngineGaps()
+	replay, chains := errors.New("audit log answered 503"), errors.New("chain read failed")
+	r.audit.EXPECT().TenantEntries(gomock.Any(), r.tenant, gomock.Any(), gomock.Any()).Return(nil, replay)
+	var calls []string
+	r.job.WithChains(chainsOf{err: chains, calls: &calls})
+
+	_, err := r.job.tenant(context.Background(), r.tenant, r.point)
+
+	require.ErrorIs(t, err, replay)
+	require.ErrorIs(t, err, chains)
 }

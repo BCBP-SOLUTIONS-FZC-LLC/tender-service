@@ -132,9 +132,12 @@ func TestDepartureEventsClosesTheWindowOnReactivation(t *testing.T) {
 func TestDepartureEventsIgnoresAnOlderEventThanTheLastMove(t *testing.T) {
 	last := at(10)
 	r := newDepEvRig(t, lifecycle.DepartureWindowOpen, &last)
-	require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(9)), "LLD §19.6 rule 2")
-	assert.Nil(t, r.moved, "an older event moves nothing")
-	assert.Empty(t, r.entries)
+	for _, sec := range []int{9, 10} {
+		require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(sec)), "LLD §19.6 rule 2")
+		assert.Nil(t, r.moved, "an event no newer than the last change moves nothing: %d", sec)
+		assert.Nil(t, r.noted, sec)
+		assert.Empty(t, r.entries, sec)
+	}
 }
 
 func TestDepartureEventsNotesAStatusThatMovesNothing(t *testing.T) {
@@ -252,4 +255,23 @@ func TestDepartureEventsAnswerAFailedReadOrWrite(t *testing.T) {
 			assert.Empty(t, r.entries, "a failed move leaves no evidence entry")
 		})
 	}
+}
+
+func TestDepartureEventsOnlyNoteACancellationOfATenantAlreadyLeaving(t *testing.T) {
+	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureExportReady, lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
+		r := newDepEvRig(t, state, nil)
+		require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5)), state)
+		assert.Nil(t, r.moved, state)
+		require.NotNil(t, r.noted, state)
+		assert.True(t, r.noted.Equal(at(5)), state)
+		assert.Empty(t, r.entries, state)
+	}
+}
+
+func TestDepartureEventsCountAnInsertLostToTheSameStateAsDone(t *testing.T) {
+	r := newDepEvRig(t, "", nil)
+	r.insertRaced = lifecycle.DepartureWindowOpen
+	require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5)))
+	assert.Equal(t, lifecycle.DepartureWindowOpen, r.inserted)
+	require.Len(t, r.entries, 1)
 }

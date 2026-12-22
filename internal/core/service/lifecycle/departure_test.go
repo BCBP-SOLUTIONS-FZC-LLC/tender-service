@@ -1002,3 +1002,18 @@ func TestDepartureDestroyKeysAnswersAFailureOfEachStoreCall(t *testing.T) {
 		require.ErrorIs(t, r.job.destroyKeys(ctx, destroying(r.tenant, 3)), down)
 	})
 }
+
+func TestDepartureStopsThePeerDeletionsAtTheFirstFailure(t *testing.T) {
+	for failing, called := range map[string][]string{
+		"delete domain profile":  {"delete domain profile"},
+		"delete company records": {"delete domain profile", "delete company records"},
+	} {
+		t.Run(failing, func(t *testing.T) {
+			r := newDJRig(t)
+			r.failAt = failing
+			_, err := r.job.step(context.Background(), destroying(r.tenant, 1), 2)
+			require.ErrorContains(t, err, failing+" failed")
+			assert.Equal(t, called, r.calls, "a later peer is left for the next run")
+		})
+	}
+}
