@@ -2,6 +2,7 @@ package documents
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -150,7 +151,7 @@ func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) (
 
 func (a *Archives) process(ctx context.Context, v documents.Version) error {
 	zr, err := a.open(ctx, v)
-	if errors.Is(err, zip.ErrFormat) || errors.Is(err, envelope.ErrTampered) {
+	if unreadable(err) {
 		return a.quarantine(ctx, v, documents.ArchiveUnreadable)
 	}
 	if err != nil {
@@ -183,14 +184,39 @@ func (a *Archives) process(ctx context.Context, v documents.Version) error {
 	return err
 }
 
+// storageRead is a failure to fetch the archive's bytes or their key. It says nothing about the archive, whatever the
+// store's error wraps.
+type storageRead struct{ error }
+
+func (s storageRead) Unwrap() error { return s.error }
+
+// unreadable reports an archive whose own bytes are at fault: its format, a checksum or a tampered part (§7.2.3).
+func unreadable(err error) bool {
+	var fetch storageRead
+	var corrupt flate.CorruptInputError
+	if errors.As(err, &fetch) {
+		return false
+	}
+	return errors.As(err, &corrupt) || errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrChecksum) ||
+		errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, envelope.ErrTampered) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 // open reads the archive's central directory through ranged reads of the encrypted object.
 func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, error) {
 	key, err := a.docs.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, envelope.ErrTampered) {
+			return nil, err
+		}
+		return nil, storageRead{err}
 	}
 	ra := port.TamperCountingAt(a.metrics, envelope.NewReaderAt(key, v.SizeBytes, func(off, n int64) ([]byte, error) {
-		return a.docs.objects.GetRange(ctx, v.ObjectKey, *v.ObjectVersionID, off, n)
+		b, err := a.docs.objects.GetRange(ctx, v.ObjectKey, *v.ObjectVersionID, off, n)
+		if err != nil {
+			err = storageRead{err}
+		}
+		return b, err
 	}))
 	return zip.NewReader(ra, v.SizeBytes)
 }
@@ -251,7 +277,7 @@ func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.
 	key := documents.StagingKey(archive.TenantID, id)
 	r, err := f.Open()
 	if err != nil {
-		return documents.Version{}, documents.ArchiveUnreadable, nil
+		return rejected(err)
 	}
 	defer func() { _ = r.Close() }()
 	upload, err := a.docs.objects.StartUpload(ctx, key, nil)
@@ -263,8 +289,9 @@ func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.
 	var size uint64
 	for part := int32(1); ; part++ {
 		n, rerr := io.ReadFull(r, buf)
-		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-			return documents.Version{}, documents.ArchiveUnreadable, nil
+		var fetch storageRead
+		if rerr != nil && (errors.As(rerr, &fetch) || !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF)) {
+			return rejected(rerr)
 		}
 		size += uint64(n) //nolint:gosec // n is not negative
 		if reason := limit.Check(e, size); reason != "" {
@@ -280,6 +307,9 @@ func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.
 			break
 		}
 	}
+	if size != e.Size {
+		return documents.Version{}, documents.ArchiveUnreadable, nil
+	}
 	if _, err := a.docs.objects.CompleteUpload(ctx, key, upload); err != nil {
 		return documents.Version{}, "", err
 	}
@@ -291,6 +321,14 @@ func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.
 		ObjectKey: documents.ObjectKey(archive.TenantID, tenderID, id), ContentHash: hex.EncodeToString(hash.Sum(nil)),
 		SizeBytes: int64(size), MediaType: mediaTypeOf(f.Name), RoleSource: documents.RoleClaim, //nolint:gosec // bounded by the limits
 	}, "", nil
+}
+
+// rejected is stage's answer to a failed read of an entry: the archive is unreadable, or the pass failed.
+func rejected(err error) (documents.Version, string, error) {
+	if unreadable(err) {
+		return documents.Version{}, documents.ArchiveUnreadable, nil
+	}
+	return documents.Version{}, "", err
 }
 
 // flush records staged versions in one transaction under the Tender lock (§7.2.3 steps 5 and 6).
