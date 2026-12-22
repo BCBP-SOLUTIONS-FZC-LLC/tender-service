@@ -305,6 +305,10 @@ func TestAlignmentPassMovesAnApprovedDeliverableBackToItsLiveStep(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	assert.Equal(t, "awaiting_approval", authoringForceState(t, e))
+	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND actor_kind = 'person'
+		AND actor_subject_id = '00000000-0000-0000-0000-000000000000'`, e.tender), "the job's entries name the job, not a person with no id")
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DeliverableMoved'
+		AND actor_sub_at_time = 'tender-service/authoring_alignment'`, e.tender))
 }
 
 func TestForceBackWithAnotherChangeUnderTheLockStaysAConflict(t *testing.T) {

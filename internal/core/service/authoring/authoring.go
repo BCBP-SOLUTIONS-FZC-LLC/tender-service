@@ -299,9 +299,10 @@ func (a *Authoring) StepHolderKeys(ctx context.Context, tenantID, stageID uuid.U
 	return keys, nil
 }
 
-// person is the actor of an entry: the caller, or the job or consumer a system identity names in its trace.
+// person is the actor of an entry: the caller, or the job or consumer that a system identity or one with no user
+// names in its trace.
 func person(id identity.Identity) evidence.Actor {
-	if id.System {
+	if id.System || id.UserID == uuid.Nil {
 		return evidence.JobActor(id.RequestID)
 	}
 	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}

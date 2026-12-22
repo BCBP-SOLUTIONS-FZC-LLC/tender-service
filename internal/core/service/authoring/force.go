@@ -311,9 +311,6 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	kind string, entryID uuid.UUID, text *evidence.Text, seen []authoring.Section,
 ) (Forced, error) {
 	actor := person(id)
-	if id.UserID == uuid.Nil {
-		actor = evidence.JobActor(id.RequestID)
-	}
 	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
 		return Forced{}, err
 	}
