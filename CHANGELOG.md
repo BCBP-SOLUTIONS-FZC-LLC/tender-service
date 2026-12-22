@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The approval repair releases the row of a voided artifact.** It answered the retry as a successful approval (LLD §7.4.14 step 2).
 - **A validity extension is accepted for the request it was taken on.** When another request arrived while the decision waited, its approval took the new request's date. It now answers `422 DECISION_REFERENCE_INVALID`, as a revised offer does (LLD §7.4.6 step 8).
 - **A left-behind approval is repaired for a Deliverable outside a Package.** In release phase 2 the reconciler read the Deliverable's role with no tenant set, row-level security answered nothing, and the approval was never written (LLD §7.4.14).
 - **A file unpacked from an archive runs the Stage trigger check.** An entry whose role meets a stage type's trigger notified no one; the check now runs after each batch commits, as for a recorded document (LLD §7.1.34 step 2).

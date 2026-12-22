@@ -560,6 +560,19 @@ func TestApprovalRepairReturnsEveryStoreAndPeerFailure(t *testing.T) {
 	})
 }
 
+func TestApprovalRepairReleasesTheRowOfAVoidedArtifact(t *testing.T) {
+	e := newApprovalEnv(t)
+	staleApproval(t, e, "r-void")
+	asReplica(t, `UPDATE artifact SET state = 'voided' WHERE id = '`+e.artifact.String()+`'`)
+
+	res, err := approvalSweep(t, e).Run(context.Background(), 100, time.Minute)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Released, "a voided artifact is neither an approval nor an unattached attempt (§7.4.14 step 2)")
+	_, found := keyRow(t, e.id.TenantID, "r-void")
+	assert.False(t, found, "the approver's retry runs from the start")
+}
+
 func TestApprovalRepairReadsTheDeliverableRoleWithTheItemsTenant(t *testing.T) {
 	e := newApprovalEnv(t)
 	step := e.approveStep().ID

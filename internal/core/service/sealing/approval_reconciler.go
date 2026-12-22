@@ -63,11 +63,15 @@ func (s *ArtifactService) RepairStale(ctx context.Context, row port.StaleRow) (p
 }
 
 // settle completes the row of an artifact that is no longer rendered: a sealed artifact answers as the approval did, an
-// unattached one as its conflict (§7.4.14 step 2).
+// unattached one as its conflict (§7.4.14 step 2). A voided one holds neither answer, so its row is released.
 func (s *ArtifactService) settle(ctx context.Context, row port.StaleRow, rec *idempotency.Record, a sealing.Artifact) (port.StaleOutcome, error) {
 	status := 200
-	if a.State == sealing.ArtifactUnattached {
+	switch a.State {
+	case sealing.ArtifactSealed:
+	case sealing.ArtifactUnattached:
 		status = 409
+	default:
+		return s.release(ctx, row)
 	}
 	return s.complete(ctx, row, rec, func(context.Context) (idempotency.Result, error) {
 		return idempotency.Result{Status: status, Type: resultApproval, ID: a.ID}, nil
