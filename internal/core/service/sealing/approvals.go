@@ -230,10 +230,11 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 		if err != nil {
 			return err
 		}
-		if req != nil {
-			end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
-			a.validUntil = &end
+		if req == nil || fmt.Sprint(a.d.Inputs["response_id"]) != req.ID.String() {
+			return refInvalid("the response is no longer the current validity extension request")
 		}
+		end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
+		a.validUntil = &end
 	case a.d.Kind == sealing.KindRevisedOffer && a.d.Outcome == "make":
 		return s.prepareRevision(ctx, id, t, a)
 	}

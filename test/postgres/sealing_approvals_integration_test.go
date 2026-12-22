@@ -781,6 +781,30 @@ func TestApprovingAnAcceptedValidityExtensionMovesTheOfferValidity(t *testing.T)
 	}, nil)
 }
 
+func TestApprovingAValidityExtensionAfterAnotherRequestArrivedIsRefused(t *testing.T) {
+	e := newDecisionEnvWith(t, `{"validity_extension":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, nil)
+	setTenderState(t, e.tender, "submitted")
+	request := func(validUntil string, age string) uuid.UUID {
+		id := uuid.New()
+		_, err := admin(t).Exec(context.Background(), `
+			INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+			VALUES ($1, $2, $3, 'validity_extension_request', now() - $4::interval, $5, $6::date)`, id, e.id.TenantID, e.tender, age, uuid.New(), validUntil)
+		require.NoError(t, err)
+		return id
+	}
+	first := request("2027-05-20", "1 hour")
+	d, _, err := e.take("v", svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &first})
+	require.NoError(t, err)
+	request("2027-09-30", "0 seconds")
+
+	_, err = e.approve(e.approver(nil, identity.LevelApprover), "a", d, nil)
+
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "the date taken is that of the request the decision names (§7.4.6 step 8)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+}
+
 func TestApprovalOfABidForASuspendedTenantIsRefused(t *testing.T) {
 	e, d := twoSlotBid(t)
 	_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
