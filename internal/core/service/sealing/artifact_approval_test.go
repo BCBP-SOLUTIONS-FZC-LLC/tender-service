@@ -69,6 +69,12 @@ func TestReusedSealReadsTheEarlierAttemptsFacts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, bare.EmbeddedFileHash)
 	assert.True(t, bare.AuthTime.Equal(auth), "an object without the time keeps the request's")
+	assert.Equal(t, "platform", bare.TSAProfile, "an object that names no timestamp profile was stamped by the platform's")
+
+	meta[metaTSAProfile] = "qualified"
+	named, err := reused(sealing.ArtifactSeal{}, meta)
+	require.NoError(t, err)
+	assert.Equal(t, "qualified", named.TSAProfile)
 }
 
 func TestReusedSeal_MetadataMissingOrCorruptFact_RefusesWithInternalError(t *testing.T) {

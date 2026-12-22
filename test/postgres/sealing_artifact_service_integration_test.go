@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -165,6 +166,42 @@ func TestArtifactRenderReplacesTheLiveArtifact(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = e.render(e.id, "r5")
 	assert.Equal(t, "DELIVERABLE_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.10 step 2")
+}
+
+func TestArtifactRender_ByAReviewerOfTheOwningDepartment_Answers201(t *testing.T) {
+	e := newArtifactEnv(t)
+	reviewer := e.preparator
+	reviewer.Departments = map[uuid.UUID]identity.Level{}
+	for d := range e.preparator.Departments {
+		reviewer.Departments[d] = identity.LevelReviewer
+	}
+
+	_, _, err := e.render(reviewer, "reviewer")
+
+	require.NoError(t, err)
+}
+
+func TestArtifactRender_NoRenderedArtifactYet_StoresAnUnsealedOneAndVoidsNothing(t *testing.T) {
+	e := newArtifactEnv(t)
+	asReplica(t, "DELETE FROM artifact WHERE id = '"+e.artifact.String()+"'")
+
+	got, _, err := e.render(e.approver, "first")
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.ArtifactRendered, got.State)
+	assert.NotContains(t, entryTypes(t, e.tender), "ArtifactVoided")
+	assert.NotContains(t, entryTypes(t, e.tender), "ArtifactSealed")
+	var row, objectKey string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT row_to_json(a)::text, rendered_object_key FROM artifact a WHERE id = $1`,
+		got.ID).Scan(&row, &objectKey))
+	var stored map[string]any
+	require.NoError(t, json.Unmarshal([]byte(row), &stored))
+	for column, value := range stored {
+		if strings.HasPrefix(column, "sealed_") || strings.HasPrefix(column, "approv") {
+			assert.Nil(t, value, "%s is set only by the approval", column)
+		}
+	}
+	assert.True(t, strings.HasPrefix(string(e.objects.objects[objectKey]), "vault:"), "the rendered object is stored encrypted")
 }
 
 func TestArtifactLive_ListedDeliverables_AnswersOnlyTheRenderedArtifact(t *testing.T) {
@@ -452,16 +489,25 @@ func TestArtifactRender_DeliverableLeavesApprovalBeforeTheLock_Answers409(t *tes
 	ran := false
 	e := sealingRenderHTTP(t, func(e *approvalEnv) {
 		e.deps.Handoff = &sealingRenderHandoff{ApprovalHandoff: e.deps.Handoff, beforeLock: func() {
-			ran = true
-			sealingRenderSetState(t, e.deliverable, "in_review")
+			if !ran {
+				ran = true
+				sealingRenderSetState(t, e.deliverable, "in_review")
+			}
 		}}
 	})
+	key := uuid.NewString()
+	post := func() *apiResponse {
+		return e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key)
+	}
 
-	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusConflict, "DELIVERABLE_NOT_AWAITING_APPROVAL")
+	post().refused(t, http.StatusConflict, "DELIVERABLE_NOT_AWAITING_APPROVAL")
 	require.True(t, ran, "the state changed between the first check and the lock")
 	assert.Equal(t, "rendered", artifactState(t, e.artifact), "the refused render voided nothing (§7.4.10 step 7)")
 	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
 	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
+
+	sealingRenderSetState(t, e.deliverable, "awaiting_approval")
+	post().ok(t, http.StatusCreated)
 }
 
 // sealingGoneHandoff answers the lock of a Deliverable that retention removed after the render's first read, as the
