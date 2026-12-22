@@ -362,11 +362,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id
 
 -- name: InsertReviewOutcome :one
 -- The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
+-- A row re-created from its entry brings its creation time and keeps the waiver the entry records (§7.3.26 item 1).
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
                             two_person_rule_waiver_id, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.arg(tier), sqlc.arg(approved),
         sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key),
-        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
+        CASE WHEN sqlc.narg(created_at)::timestamptz IS NULL
+             THEN (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id))
+             ELSE sqlc.narg(waiver_id)::uuid END,
         COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 RETURNING *;
 

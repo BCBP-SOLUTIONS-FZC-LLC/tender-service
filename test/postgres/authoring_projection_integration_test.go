@@ -80,6 +80,32 @@ func TestProjectionRecreatesRowsFromTheLog(t *testing.T) {
 	assert.Equal(t, 1, again.Differing)
 }
 
+func TestProjectionRebuildsAnOutcomeWithTheWaiverItWasMadeUnder(t *testing.T) {
+	since := dbNow(t)
+	e := newReviewEnv(t)
+	waiver := uuid.New()
+	authoringExec(t, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected)
+		VALUES ($1, $2, now(), $3, 'vault:v1:e30=')`, waiver, e.id.TenantID, e.id.UserID)
+	authoringExec(t, `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id) VALUES ($1, false, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = false, two_person_rule_waiver_id = $2`, e.id.TenantID, waiver)
+	scope, version := e.prepared(t)
+	_, _, err := e.outcome(e.reviewer, "waived", scope, version, authoring.TierReview, true)
+	require.NoError(t, err)
+	authoringExec(t, `UPDATE tenant_settings SET two_person_rule = true, two_person_rule_waiver_id = NULL WHERE tenant_id = $1`, e.id.TenantID)
+	asReplica(t, `DELETE FROM review_outcome WHERE section_id = '`+scope.String()+`'`)
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+
+	_, err = svcauth.New(svcauth.Deps{Tx: postgres.NewTransactor(loop), Store: store, Reads: store, Objects: e.objects}).
+		ProjectionPass(context.Background(), &since, 50, true)
+
+	require.NoError(t, err)
+	var got *uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT two_person_rule_waiver_id FROM review_outcome WHERE section_id = $1`, scope).Scan(&got))
+	require.NotNil(t, got, "the repair writes the waiver the entry records (§7.3.26 item 1)")
+	assert.Equal(t, waiver, *got)
+}
+
 func TestProjectionPassFailuresAndRefusedRebuilds(t *testing.T) {
 	// The pass reads every chain changed since this time, so rows other tests tampered with are out of its reach.
 	since := dbNow(t)

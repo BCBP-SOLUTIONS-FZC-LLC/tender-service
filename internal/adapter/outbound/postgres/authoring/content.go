@@ -158,7 +158,7 @@ func (s *Store) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (a
 		row, e = q.InsertReviewOutcome(ctx, sqlcgen.InsertReviewOutcomeParams{
 			ID: o.ID, TenantID: o.TenantID, SectionID: o.SectionID, ContentVersionID: o.ContentVersionID, Tier: int16(o.Tier),
 			Approved: o.Approved, ActorSubjectID: o.ActorID, ReturnTargetNodeKey: pg.Text(o.ReturnTargetNodeKey),
-			CreatedAt: createdAt(o.CreatedAt),
+			CreatedAt: createdAt(o.CreatedAt), WaiverID: pg.UUID(o.TwoPersonRuleWaiverID),
 		})
 		return e
 	})

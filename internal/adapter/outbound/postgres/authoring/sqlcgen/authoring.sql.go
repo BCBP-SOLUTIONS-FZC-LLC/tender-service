@@ -2940,7 +2940,9 @@ INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier,
                             two_person_rule_waiver_id, created_at)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8,
-        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $2),
+        CASE WHEN $9::timestamptz IS NULL
+             THEN (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $2)
+             ELSE $10::uuid END,
         COALESCE($9::timestamptz, now()))
 RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, two_person_rule_waiver_id, created_at
 `
@@ -2955,12 +2957,14 @@ type InsertReviewOutcomeParams struct {
 	ActorSubjectID      uuid.UUID          `db:"actor_subject_id"`
 	ReturnTargetNodeKey pgtype.Text        `db:"return_target_node_key"`
 	CreatedAt           pgtype.Timestamptz `db:"created_at"`
+	WaiverID            pgtype.UUID        `db:"waiver_id"`
 }
 
 // ----------------------------------------------------------------------------------------------
 // Review outcomes
 // ----------------------------------------------------------------------------------------------
 // The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
+// A row re-created from its entry brings its creation time and keeps the waiver the entry records (§7.3.26 item 1).
 func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutcomeParams) (ReviewOutcome, error) {
 	row := q.db.QueryRow(ctx, insertReviewOutcome,
 		arg.ID,
@@ -2972,6 +2976,7 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 		arg.ActorSubjectID,
 		arg.ReturnTargetNodeKey,
 		arg.CreatedAt,
+		arg.WaiverID,
 	)
 	var i ReviewOutcome
 	err := row.Scan(

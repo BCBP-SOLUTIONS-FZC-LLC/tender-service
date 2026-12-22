@@ -57,6 +57,8 @@ type reviewedPayload struct {
 	ActorID          uuid.UUID `json:"actor_subject_id"`
 	ReturnTarget     *string   `json:"return_target_node_key"`
 	CreatedAt        time.Time `json:"created_at"`
+	// An entry without the key keeps none.
+	Waiver *uuid.UUID `json:"two_person_rule_waiver_id"`
 }
 
 // OutcomeOf is the review outcome a ReviewRecorded payload records.
@@ -67,7 +69,7 @@ func OutcomeOf(payload json.RawMessage) (ReviewOutcome, error) {
 	}
 	return ReviewOutcome{
 		ID: p.ID, TenantID: p.TenantID, SectionID: p.SectionID, ContentVersionID: p.ContentVersionID, Tier: p.Tier, Approved: p.Approved,
-		ActorID: p.ActorID, ReturnTargetNodeKey: p.ReturnTarget, CreatedAt: p.CreatedAt,
+		ActorID: p.ActorID, ReturnTargetNodeKey: p.ReturnTarget, CreatedAt: p.CreatedAt, TwoPersonRuleWaiverID: p.Waiver,
 	}, nil
 }
 
@@ -84,7 +86,7 @@ func SameContent(a, b ContentVersion) bool {
 func SameOutcome(a, b ReviewOutcome) bool {
 	return a.ID == b.ID && a.SectionID == b.SectionID && a.ContentVersionID == b.ContentVersionID && a.Tier == b.Tier &&
 		a.Approved == b.Approved && a.ActorID == b.ActorID && eq(a.ReturnTargetNodeKey, b.ReturnTargetNodeKey) &&
-		sameTime(a.CreatedAt, b.CreatedAt)
+		eq(a.TwoPersonRuleWaiverID, b.TwoPersonRuleWaiverID) && sameTime(a.CreatedAt, b.CreatedAt)
 }
 
 func eq[T comparable](a, b *T) bool {

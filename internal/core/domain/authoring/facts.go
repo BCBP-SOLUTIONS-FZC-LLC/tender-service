@@ -62,7 +62,8 @@ func init() {
 	evidence.RegisterShape(EntryLibraryPromotion, "content_version_id", "section_id", "library_item_id", "library_item_version_id",
 		"library_item_version_no", "text_replaced", "text_sha256")
 	evidence.RegisterShape(EntryReviewRecorded, "id", "tenant_id", "section_id", "content_version_id", "tier", "approved",
-		"actor_subject_id", "return_target_node_key", "created_at", "comment_ids", "section_state", "tier_reached")
+		"actor_subject_id", "return_target_node_key", "created_at", "comment_ids", "section_state", "tier_reached",
+		"two_person_rule_waiver_id")
 	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",
 		"author_subject_id", "generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name",
 		"media_type", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
@@ -106,7 +107,7 @@ func ReviewedFacts(o ReviewOutcome, comments []uuid.UUID, s Section) map[string]
 		"id": o.ID, "tenant_id": o.TenantID, "section_id": o.SectionID, "content_version_id": o.ContentVersionID, "tier": int(o.Tier),
 		"approved": o.Approved, "actor_subject_id": o.ActorID, "return_target_node_key": OptString(o.ReturnTargetNodeKey),
 		"created_at": o.CreatedAt.UTC().Format(time.RFC3339Nano), "comment_ids": idStrings(comments), "section_state": string(s.State),
-		"tier_reached": int(s.TierReached),
+		"tier_reached": int(s.TierReached), "two_person_rule_waiver_id": optID(o.TwoPersonRuleWaiverID),
 	}
 }
 
