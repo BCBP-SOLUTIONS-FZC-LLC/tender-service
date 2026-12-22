@@ -246,10 +246,16 @@ func (h *handlers) record(c *gin.Context) {
 // offerFields checks the pair that files a document as a vendor's offer (§7.5.7): both or neither.
 func (h *handlers) offerFields(field string, packageID, vendorID, partnerID *uuid.UUID) []*errcode.FieldError {
 	if h.phase < 2 {
-		if packageID != nil || vendorID != nil || partnerID != nil {
-			return []*errcode.FieldError{{Field: field + "package_id", Message: "vendor offers arrive in release phase 2"}}
+		var sent []*errcode.FieldError
+		for _, f := range []struct {
+			name string
+			id   *uuid.UUID
+		}{{"package_id", packageID}, {"vendor_id", vendorID}, {"partner_id", partnerID}} {
+			if f.id != nil {
+				sent = append(sent, &errcode.FieldError{Field: field + f.name, Message: "vendor offers arrive in release phase 2"})
+			}
 		}
-		return nil
+		return sent
 	}
 	var bad []*errcode.FieldError
 	switch {

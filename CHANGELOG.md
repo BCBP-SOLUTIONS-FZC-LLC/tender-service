@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **In release phase 1 a vendor-offer field is named as sent.** Recording a document with `vendor_id` or `partner_id` answered a validation error naming `package_id`.
 - **An erasure removes the encrypted object of a version encrypted while it ran.** The row was marked purged and the encrypted object stayed in the bucket. The purge is rolled back and the version is taken up again, as the other purges do (LLD §7.2.19 step 7).
 - **A duplicate of an original encrypted while it was made takes its key.** A move, or a tenant file recorded again, read the original before its own transaction; when the encryption finished in between, the duplicate never got a key, and a moved source was already deleted. The original is read again under the lock (LLD §7.2.19 step 5).
 - **A change of Key Tender Information cannot land on a superseded version.** An extraction that finished while a field was being changed left the change on the old version, where it was lost. The change now answers `409 KEY_VERSION_SUPERSEDED` with the current number, and a value supplied by a gap answer is applied to the newer version (LLD §7.2.16, §7.3.20 step 6).

@@ -144,7 +144,7 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 		{name: "recording a kind that is neither file nor archive", method: http.MethodPost, path: tender, body: recorded(`,"kind":"folder"`),
 			status: 400, code: "VALIDATION_FAILED", field: "documents[0].kind", headers: key},
 		{name: "recording a vendor offer", method: http.MethodPost, path: tender, body: recorded(`,"vendor_id":"` + uuid.NewString() + `"`),
-			status: 400, code: "VALIDATION_FAILED", field: "documents[0].package_id", headers: key},
+			status: 400, code: "VALIDATION_FAILED", field: "documents[0].vendor_id", headers: key},
 		{name: "recording a role that is too long", method: http.MethodPost, path: tender, body: recorded(`,"document_role":"` + strings.Repeat("r", 65) + `"`),
 			status: 400, code: "VALIDATION_FAILED", field: "documents[0].document_role", headers: key},
 	})
@@ -293,7 +293,11 @@ func TestOfferFields_PartnerDocument(t *testing.T) {
 		return out
 	}
 	t.Run("phase 1 refuses a partner like every other vendor-offer field", func(t *testing.T) {
-		assert.Equal(t, []string{"d.package_id"}, fields((&handlers{phase: 1}).offerFields("d.", nil, nil, &id)))
+		assert.Equal(t, []string{"d.partner_id"}, fields((&handlers{phase: 1}).offerFields("d.", nil, nil, &id)))
+	})
+	t.Run("phase 1 names every field that was sent", func(t *testing.T) {
+		assert.Equal(t, []string{"d.vendor_id"}, fields((&handlers{phase: 1}).offerFields("d.", nil, &id, nil)))
+		assert.Equal(t, []string{"d.package_id", "d.vendor_id"}, fields((&handlers{phase: 1}).offerFields("d.", &id, &id, nil)))
 	})
 	t.Run("from phase 2 a partner alone is a partner's document", func(t *testing.T) {
 		assert.Empty(t, (&handlers{phase: 2}).offerFields("d.", nil, nil, &id))
