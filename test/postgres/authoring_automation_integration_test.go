@@ -769,7 +769,7 @@ func TestOutlineReleaseAndCancelFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	}, nil)
 	require.NoError(t, answer, "the key answers with its run")
-	assert.Equal(t, []string{"Store.Run"}, replays)
+	assert.Equal(t, []string{"Tenders.Load", "Store.Run"}, replays)
 	assert.Contains(t, failed, "Store.LiveRun")
 	assert.Contains(t, failed, "Generation.ApproveOutline")
 	assert.Contains(t, failed, "Store.ReleaseOutline")
@@ -794,8 +794,7 @@ func TestOutlineReleaseAndCancelFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	}, nil)
 	require.NoError(t, answer)
-	assert.Equal(t, []string{"Store.Run"}, replays)
-	require.NoError(t, answer)
+	assert.Equal(t, []string{"Tenders.Load", "Store.Run"}, replays)
 	assert.Contains(t, failed, "Generation.CancelRun", "a started run is cancelled at the generation subsystem first")
 	assert.Contains(t, failed, "Store.EndRun")
 	ended, err := e.store.Run(e.ctx, tenant, run.ID)
