@@ -448,6 +448,7 @@ func TestPricingCreate(t *testing.T) {
 			Result: &idempotency.Result{Status: 201, Type: "pricing_handoff", ID: r.handoff}}, nil)
 		first := r.sent()
 		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(first, nil)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		got, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, NewHandoff{BoQVersionID: r.boq})
 		require.NoError(t, err)
 		assert.True(t, replayed)
@@ -460,6 +461,7 @@ func TestPricingCreate(t *testing.T) {
 		r.keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "k-1").Return(&idempotency.Record{Fingerprint: "f-1",
 			Result: &idempotency.Result{Status: 201, Type: "pricing_handoff", ID: r.handoff}}, nil)
 		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(commercial.Handoff{}, commercial.ErrNotFound)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		_, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, NewHandoff{BoQVersionID: r.boq})
 		assertCode(t, err, errcode.PricingHandoffNotFound)
 		assert.True(t, replayed, "the answer is a replay")

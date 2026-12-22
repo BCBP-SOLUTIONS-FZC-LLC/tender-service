@@ -89,8 +89,11 @@ func (s *Invitations) Create(ctx context.Context, id identity.Identity, key *wri
 		if err != nil {
 			return commercial.Invitation{}, false, err
 		}
+		if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return commercial.Invitation{}, false, err
+		}
 		got, err := s.d.Store.GetInvitation(ctx, id.TenantID, tenderID, packageID, res.ID)
-		return got, true, err
+		return got, true, invitationMissing(err)
 	}
 	if err := s.writable(ctx, id, tenderID); err != nil {
 		return commercial.Invitation{}, false, err

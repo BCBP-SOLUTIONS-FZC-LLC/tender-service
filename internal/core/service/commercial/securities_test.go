@@ -287,6 +287,7 @@ func TestSecuritiesCreate(t *testing.T) {
 			Result: &idempotency.Result{Status: 201, Type: "security", ID: r.sec}}, nil)
 		first := r.record(commercial.SecurityBidBond, commercial.SecurityRequested)
 		r.store.EXPECT().GetSecurity(gomock.Any(), r.id.TenantID, r.sec).Return(first, nil)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		got, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, in)
 		require.NoError(t, err)
 		assert.True(t, replayed)
@@ -299,6 +300,7 @@ func TestSecuritiesCreate(t *testing.T) {
 		r.keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "k-1").Return(&idempotency.Record{Fingerprint: "f-1",
 			Result: &idempotency.Result{Status: 201, Type: "security", ID: r.sec}}, nil)
 		r.store.EXPECT().GetSecurity(gomock.Any(), r.id.TenantID, r.sec).Return(commercial.Security{}, commercial.ErrNotFound)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		_, _, err := r.svc.Create(context.Background(), r.id, key, r.tender, in)
 		assertCode(t, err, errcode.SecurityNotFound)
 	})
