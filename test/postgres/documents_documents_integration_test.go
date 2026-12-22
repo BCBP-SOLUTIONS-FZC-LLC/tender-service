@@ -1737,12 +1737,22 @@ func TestDocumentRecordingOfADuplicateWhoseStagedObjectCannotBeDeletedStillSucce
 		return got[0]
 	}
 	original := record("r1", "a.pdf")
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v1:k', data_key_version = 1,
+		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, d.ID)
+	require.NoError(t, err)
 
 	copied := record("r2", "b.pdf")
 
 	require.NotNil(t, copied.DuplicateOfID)
 	assert.Equal(t, original.ID, *copied.DuplicateOfID)
 	assert.Equal(t, 2, documentsVersionCount(t, d.ID))
+	events := lifecycleEvents(t, d.ID.String(), documents.EventDocumentVersionReceived)
+	require.Len(t, events, 1, "a duplicate of encrypted bytes is announced at the recording, the unencrypted original is not")
+	assert.Equal(t, copied.ID.String(), events[0]["document_version_id"])
+	assert.Equal(t, true, events[0]["tender_restricted"])
+	assert.Equal(t, "vault:v1:k", events[0]["wrapped_data_key"])
 }
 
 // recordingCheckHooks lets a recording reach its transaction and runs check there.
