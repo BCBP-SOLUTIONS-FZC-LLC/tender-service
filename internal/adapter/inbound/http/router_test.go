@@ -214,6 +214,9 @@ func TestUnknownRouteIsAProblem(t *testing.T) {
 	w := serve(r, http.MethodGet, "/api/v1/nowhere")
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+
+	assert.Equal(t, http.StatusMethodNotAllowed, serve(r, http.MethodPost, "/healthz").Code, "a known path with another method")
+	assert.Equal(t, http.StatusNotFound, serve(r, http.MethodGet, "/healthz/").Code, "a trailing slash is not redirected")
 }
 
 func TestWorkerRouterChecksLoopHeartbeats(t *testing.T) {

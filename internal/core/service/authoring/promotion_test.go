@@ -633,3 +633,38 @@ func TestPromoteToLibraryATenderAdminFilesTheItemUnderAnyDepartment(t *testing.T
 	require.NoError(t, err)
 	assert.True(t, created)
 }
+
+func TestPromotionRepairLeavesTheRowWhenAReadOrTheCallFails(t *testing.T) {
+	t.Parallel()
+	down := errors.New("down")
+	cases := map[string]func(e *promoEnv){
+		"the stored request cannot be decrypted": func(e *promoEnv) {
+			e.crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Any()).Return(nil, down)
+		},
+		"the content version cannot be read": func(e *promoEnv) {
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+			e.reads.EXPECT().ContentVersion(gomock.Any(), e.tenant, e.section.ID, e.version.ID).Return(authoring.ContentVersion{}, down)
+		},
+		"the Company Records call fails": func(e *promoEnv) {
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, down)
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPromoEnv(t)
+			fail(e)
+			e.stub()
+			row := promoStale(t, e, nil)
+
+			out, err := e.svc.RepairStale(context.Background(), row)
+
+			require.Error(t, err)
+			assert.Equal(t, port.StaleLeft, out)
+			assert.Empty(t, e.entries, "no entry is written")
+			assert.Nil(t, e.keys.rows["stale"].Result, "the next sweep takes the row again")
+		})
+	}
+}
