@@ -4,7 +4,10 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -677,5 +680,361 @@ func TestCounterpartyWithdrawal_ClosedTender_ReturnsTenderClosedAndKeepsNothing(
 			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'w'`, id.TenantID).Scan(&keys))
 			assert.Zero(t, keys, "the refusal rolled the key row back")
 		})
+	}
+}
+
+// lifecycleSetState walks a Tender to a state through moves the table allows.
+func lifecycleSetState(t *testing.T, tender string, states ...string) {
+	t.Helper()
+	for _, s := range states {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
+		require.NoError(t, err)
+	}
+}
+
+func lifecycleDueForLapse(t *testing.T, tender string) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET lapse_proposed_at = clock_timestamp(),
+		submission_deadline = '2020-01-01T00:00:00Z', offer_valid_until = '2020-02-01T00:00:00Z' WHERE id = $1`, tender)
+	require.NoError(t, err)
+}
+
+func TestTenderMoveRoutes_AnswerByRoleTenantAndGrant(t *testing.T) {
+	e, other := newLCHTTP(t), newLCHTTP(t)
+	routes := []struct {
+		name  string
+		setup func(t *testing.T) string
+		path  string
+		body  map[string]any
+	}{
+		{name: "acceptance", path: "acceptance", body: map[string]any{}, setup: func(t *testing.T) string { return e.create(t, "Accept") }},
+		{name: "hold", path: "hold", body: map[string]any{"reason": "client asked"}, setup: func(t *testing.T) string { return e.accepted(t, "Hold") }},
+		{name: "resume", path: "resume", body: map[string]any{"reason": "client is back"}, setup: func(t *testing.T) string {
+			id := e.accepted(t, "Resume")
+			lifecycleSetState(t, id, "on_hold")
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET held_from_state = 'assessing' WHERE id = $1`, id)
+			require.NoError(t, err)
+			return id
+		}},
+		{name: "lapse", path: "lapse", body: map[string]any{}, setup: func(t *testing.T) string {
+			id := e.accepted(t, "Lapse")
+			lifecycleDueForLapse(t, id)
+			return id
+		}},
+		{name: "counterparty withdrawal", path: "counterparty-withdrawal", body: map[string]any{"party": "Client", "reason": "budget cut"},
+			setup: func(t *testing.T) string { return e.accepted(t, "Withdraw") }},
+		{name: "contract execution", path: "contract-execution", body: map[string]any{"executed_on": "2026-12-01"}, setup: func(t *testing.T) string {
+			id := e.accepted(t, "Contract")
+			lifecycleSetState(t, id, "active", "submitted", "won")
+			return id
+		}},
+	}
+	for _, rt := range routes {
+		t.Run(rt.name, func(t *testing.T) {
+			id := rt.setup(t)
+			path := "/api/v1/tenders/" + id + "/" + rt.path
+			state := lifecycleTenderState(t, uuid.MustParse(id))
+			send := func(caller identity.Identity) *apiResponse {
+				return e.api.keyed(caller, http.MethodPost, path, rt.body)
+			}
+
+			send(e.person()).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+			send(e.person(identity.RoleTenantAdmin)).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+			send(other.admin).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, id)
+			require.NoError(t, err)
+			none, viewer, down, editor := e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin),
+				e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin)
+			e.acl.grants[viewer.UserID] = lifecycle.AccessGrant{UserID: viewer.UserID, Level: domainaccess.LevelView}
+			e.acl.grants[editor.UserID] = lifecycle.AccessGrant{UserID: editor.UserID, Level: domainaccess.LevelEdit}
+			e.acl.unavailable[down.UserID] = true
+			send(none).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			send(viewer).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+			send(down).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+			assert.Equal(t, state, lifecycleTenderState(t, uuid.MustParse(id)), "a refused caller moves nothing")
+
+			send(editor).ok(t, http.StatusOK)
+			assert.NotEqual(t, state, lifecycleTenderState(t, uuid.MustParse(id)))
+		})
+	}
+}
+
+func TestAcceptRoute_PublishesOnceAndRefusesEveryOtherState(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.create(t, "Bridge works")
+	path := "/api/v1/tenders/" + id + "/acceptance"
+	key := uuid.NewString()
+	send := func(body string) *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, path, json.RawMessage(body), "Idempotency-Key", key)
+	}
+
+	send(`{}`).ok(t, http.StatusOK)
+	send(`{}`).ok(t, http.StatusOK)
+	send(`{"note":"other"}`).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	e.api.do(e.admin, http.MethodPost, "/api/v1/tenders/"+e.create(t, "Second")+"/acceptance", json.RawMessage(`{}`), "Idempotency-Key", key).
+		refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+
+	events := lifecycleEvents(t, id, "TenderAccepted")
+	require.Len(t, events, 1)
+	assert.Equal(t, "assessing", events[0]["state"])
+	assert.Equal(t, false, events[0]["restricted"])
+	assert.NotZero(t, events[0]["chain_seq"])
+	assert.NotEmpty(t, events[0]["state_changed_at"])
+	assert.Equal(t, 1, lifecycleMovedEntries(t, id))
+
+	for _, states := range [][]string{{}, {"on_hold"}, {"withdrawn"}} {
+		tender := e.accepted(t, "Held or closed")
+		lifecycleSetState(t, tender, states...)
+		e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/acceptance", map[string]any{}).
+			refused(t, http.StatusConflict, "ACCEPTANCE_NOT_RECEIVED")
+		assert.Len(t, lifecycleEvents(t, tender, "TenderAccepted"), 1)
+	}
+}
+
+func TestHoldAndWithdrawalRoutes_SavedFieldsStagesAndEvents(t *testing.T) {
+	e := newLCHTTP(t)
+	ctx := context.Background()
+
+	for _, from := range [][]string{{}, {"assessing"}, {"assessing", "active", "submitted"}, {"assessing", "active", "submitted", "won"}} {
+		id := e.create(t, "Holdable")
+		lifecycleSetState(t, id, from...)
+		was := lifecycleTenderState(t, uuid.MustParse(id))
+		stage := insertStage(t, e.admin.TenantID, uuid.MustParse(id), "bid_preparation", true)
+		reason := strings.Repeat("é", 2000)
+
+		got := e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders/"+id+"/hold", map[string]any{"reason": reason, "at_counterparty_request": true}).
+			ok(t, http.StatusOK).JSON(t)
+
+		assert.Equal(t, was, got["tender"].(map[string]any)["held_from_state"], was)
+		var wanted string
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT engine_wanted::text FROM stage WHERE id = $1`, stage).Scan(&wanted))
+		assert.Equal(t, "paused", wanted)
+		entries := lifecycleEntries(t, id, "TenderMoved")
+		require.NotEmpty(t, entries)
+		assert.Equal(t, true, entries[len(entries)-1]["at_counterparty_request"])
+		assert.NotEmpty(t, entries[len(entries)-1]["text_sha256"])
+		events := lifecycleEvents(t, id, "TenderHeld")
+		require.Len(t, events, 1)
+		assert.Equal(t, was, events[0]["held_from_state"])
+		assert.Equal(t, true, events[0]["at_counterparty_request"])
+		assert.Equal(t, "on_hold", events[0]["state"])
+	}
+
+	id := e.accepted(t, "Held then withdrawn")
+	path := "/api/v1/tenders/" + id
+	e.api.keyed(e.admin, http.MethodPost, path+"/hold", map[string]any{"reason": strings.Repeat("é", 2001)}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Empty(t, lifecycleEvents(t, id, "TenderHeld"))
+	e.api.keyed(e.admin, http.MethodPost, path+"/hold", map[string]any{"reason": "client paused"}).ok(t, http.StatusOK)
+	e.api.keyed(e.admin, http.MethodPost, path+"/hold", map[string]any{"reason": "again"}).refused(t, http.StatusConflict, "TENDER_STATE_CONFLICT")
+	for _, body := range []string{`{}`, `{"reason":null}`, `{"reason":""}`} {
+		r := e.api.keyed(e.admin, http.MethodPost, path+"/resume", json.RawMessage(body))
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"reason"`, body)
+	}
+	e.api.keyed(e.admin, http.MethodPost, path+"/resume", map[string]any{"reason": strings.Repeat("é", 2001)}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	first := insertStage(t, e.admin.TenantID, uuid.MustParse(id), "bid_preparation", true)
+	second := insertStage(t, e.admin.TenantID, uuid.MustParse(id), "tender_strategy", false)
+	withdraw := path + "/counterparty-withdrawal"
+	for _, body := range []map[string]any{{"party": "  ", "reason": "budget"}, {"party": "Client", "reason": "  "}} {
+		e.api.keyed(e.admin, http.MethodPost, withdraw, body).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	key := uuid.NewString()
+	send := func(reason string) *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, withdraw, map[string]any{"party": "Client", "reason": reason}, "Idempotency-Key", key)
+	}
+	send("budget cut").ok(t, http.StatusOK)
+	send("other").refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	moves := lifecycleStageMoves(t, uuid.MustParse(id))
+	assert.Equal(t, map[string]string{first.String() + " cancelled": "tender_closed", second.String() + " cancelled": "tender_closed"}, moves)
+	events := lifecycleEvents(t, id, "TenderWithdrawn")
+	require.Len(t, events, 1)
+	assert.Equal(t, "on_hold", events[0]["withdrawn_from_state"])
+	assert.Equal(t, "counterparty", events[0]["party_kind"])
+	assert.Equal(t, "withdrawn", events[0]["state"])
+
+	// A key that holds no result yet, as one whose first request still runs does.
+	var fingerprint string
+	require.NoError(t, admin(t).QueryRow(ctx, `DELETE FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2 RETURNING fingerprint`,
+		e.admin.TenantID, key).Scan(&fingerprint))
+	_, err := admin(t).Exec(ctx, `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+		VALUES ($1, $2, $3, '2100-01-01T00:00:00Z', '2100-01-01T00:00:00Z')`, e.admin.TenantID, key, fingerprint)
+	require.NoError(t, err)
+	send("budget cut").refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+}
+
+func TestResumeRoute_PausedStagesAreResumedInTheRequestAndListed(t *testing.T) {
+	e := newLCHTTP(t)
+	id, stage := e.staged(t, "Bridge works")
+	path := "/api/v1/tenders/" + id
+	e.api.keyed(e.admin, http.MethodPost, path+"/hold", map[string]any{"reason": "client paused"}).ok(t, http.StatusOK)
+
+	got := e.api.keyed(e.admin, http.MethodPost, path+"/resume", map[string]any{"reason": "client is back"}).ok(t, http.StatusOK).JSON(t)
+
+	assert.EqualValues(t, 0, got["engine_calls_pending"])
+	tender := got["tender"].(map[string]any)
+	assert.Equal(t, "assessing", tender["state"])
+	live := tender["live_stages"].([]any)
+	require.Len(t, live, 1)
+	row := live[0].(map[string]any)
+	assert.Equal(t, stage["id"], row["stage_id"])
+	assert.Equal(t, "bid_preparation", row["stage_type"])
+	assert.EqualValues(t, 0, row["package_count"])
+	assert.Equal(t, false, row["workflow_ended"])
+	events := lifecycleEvents(t, id, "TenderResumed")
+	require.Len(t, events, 1)
+	assert.Equal(t, "assessing", events[0]["resumed_to_state"])
+}
+
+func TestLapseRoute_ClosesEveryLiveStageAndPublishesOnce(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Depot")
+	tender := uuid.MustParse(id)
+	eoi := insertStage(t, e.admin.TenantID, tender, "expression_of_interest", true)
+	pq := insertStage(t, e.admin.TenantID, tender, "prequalification", true)
+	bid := insertStage(t, e.admin.TenantID, tender, "bid_preparation", true)
+	path := "/api/v1/tenders/" + id + "/lapse"
+
+	for _, c := range []struct {
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{map[string]any{}, http.StatusConflict, "LAPSE_NOT_PROPOSED"},
+		{map[string]any{"reason_category": "Bad-Cat"}, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID"},
+		{map[string]any{"reason": strings.Repeat("é", 2001)}, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{map[string]any{"reason": ""}, http.StatusBadRequest, "VALIDATION_FAILED"},
+	} {
+		e.api.keyed(e.admin, http.MethodPost, path, c.body).refused(t, c.status, c.code)
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET lapse_proposed_at = clock_timestamp() WHERE id = $1`, id)
+	require.NoError(t, err)
+	e.api.keyed(e.admin, http.MethodPost, path, map[string]any{}).refused(t, http.StatusConflict, "LAPSE_NOT_DUE")
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET submission_deadline = '2100-01-01T00:00:00Z' WHERE id = $1`, id)
+	require.NoError(t, err)
+	e.api.keyed(e.admin, http.MethodPost, path, map[string]any{}).refused(t, http.StatusConflict, "LAPSE_NOT_DUE")
+	assert.Empty(t, lifecycleStageMoves(t, tender))
+	assert.Empty(t, lifecycleEvents(t, id, "TenderLapsed"))
+
+	lifecycleDueForLapse(t, id)
+	key := uuid.NewString()
+	body := map[string]any{"reason_category": "deadline_missed", "reason": strings.Repeat("é", 2000)}
+	for range 2 {
+		got := e.api.do(e.admin, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+		lapsed := got["tender"].(map[string]any)
+		assert.Equal(t, "lapsed", lapsed["state"])
+		assert.Empty(t, lapsed["live_stages"])
+	}
+	assert.Equal(t, map[string]string{
+		eoi.String() + " lapsed": "lapse_confirmed", pq.String() + " lapsed": "lapse_confirmed", bid.String() + " cancelled": "tender_closed",
+	}, lifecycleStageMoves(t, tender))
+	events := lifecycleEvents(t, id, "TenderLapsed")
+	require.Len(t, events, 1)
+	assert.Equal(t, "submission_deadline", events[0]["basis"])
+	assert.Equal(t, "2020-01-01T00:00:00Z", events[0]["due_at"])
+	e.api.keyed(e.admin, http.MethodPost, path, map[string]any{}).refused(t, http.StatusConflict, "TENDER_CLOSED")
+
+	submitted := e.accepted(t, "Plant")
+	lifecycleSetState(t, submitted, "active", "submitted")
+	lifecycleDueForLapse(t, submitted)
+	e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders/"+submitted+"/lapse", map[string]any{}).ok(t, http.StatusOK)
+	events = lifecycleEvents(t, submitted, "TenderLapsed")
+	require.Len(t, events, 1)
+	assert.Equal(t, "offer_validity", events[0]["basis"])
+	assert.Equal(t, "2020-02-01T00:00:00Z", events[0]["due_at"])
+}
+
+type lifecycleFailingOutcome struct{}
+
+func (lifecycleFailingOutcome) OnTenderOutcome(context.Context, identity.Identity, lifecycle.Tender, lifecycle.State, lifecycle.OutcomeFacts) error {
+	return errInjected
+}
+
+func TestLapse_OutcomeWriteFailsRollsTheLapseBack(t *testing.T) {
+	svc := lifecycleMoveService(t, nil, nil).WithOutcomeHook(lifecycleFailingOutcome{})
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	lifecycleDueForLapse(t, tender.String())
+	stage := insertStage(t, id.TenantID, tender, "bid_preparation", true)
+
+	_, _, err := svc.ConfirmLapse(asTenant(id.TenantID), id, &write.Key{Value: "l", Fingerprint: "l"}, tender, svclc.Lapse{})
+
+	require.ErrorIs(t, err, errInjected)
+	assert.Equal(t, "assessing", lifecycleTenderState(t, tender))
+	assert.Equal(t, "in_progress", lifecycleReadStage(t, stage).State)
+	assert.Empty(t, lifecycleEvents(t, tender.String(), "TenderLapsed"))
+	assert.Empty(t, lifecycleStageMoves(t, tender))
+}
+
+func TestLapse_TwoKeysAtOnce_OneLapsesAndTheOtherIsTenderClosed(t *testing.T) {
+	held := newLifecycleHeld(t)
+	svc := lifecycleMoveService(t, func(s portlc.Store) portlc.Store { return lifecycleHeldStore{Store: s, held: held} }, nil)
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	lifecycleDueForLapse(t, tender.String())
+	lapse := func(key string) chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := svc.ConfirmLapse(asTenant(id.TenantID), id, &write.Key{Value: key, Fingerprint: key}, tender, svclc.Lapse{})
+			done <- err
+		}()
+		return done
+	}
+	await := func(done chan error) error {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(30 * time.Second):
+			require.Fail(t, "the lapse never returned")
+			return nil
+		}
+	}
+
+	held.armed.Store(true)
+	first := lapse("first")
+	lifecycleAwaitHeld(t, held)
+	second := lapse("second")
+	lifecycleAwaitLockWait(t, "%FROM tender WHERE%FOR UPDATE%", "the second lapse waits on the first one's row lock")
+	held.opened()
+
+	require.NoError(t, await(first))
+	e, ok := errcode.As(await(second))
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderClosed, e.Code)
+	assert.Len(t, lifecycleEvents(t, tender.String(), "TenderLapsed"), 1)
+}
+
+func TestContractExecutionRoute_DatesStatesAndBodies(t *testing.T) {
+	e := newLCHTTP(t)
+	won := func() string {
+		id := e.accepted(t, "Plant")
+		lifecycleSetState(t, id, "active", "submitted", "won")
+		return id
+	}
+	path := func(id string) string { return "/api/v1/tenders/" + id + "/contract-execution" }
+
+	bad := won()
+	for _, body := range []string{`{"executed_on":"2026-13-01"}`, `{"executed_on":"2027-02-29"}`, `{"executed_on":"06/12/2026"}`,
+		`{"executed_on":"2026-12-01T00:00:00Z"}`, `{"executed_on":""}`, `{"executed_on":"2026-12-01","document_version_id":"x"}`} {
+		e.api.keyed(e.admin, http.MethodPost, path(bad), json.RawMessage(body)).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	e.api.keyed(e.admin, http.MethodPost, path(bad), nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Equal(t, "won", lifecycleTenderState(t, uuid.MustParse(bad)))
+
+	for _, date := range []string{"2028-02-29", "2099-12-31"} {
+		id := won()
+		e.api.keyed(e.admin, http.MethodPost, path(id), map[string]any{"executed_on": date}).ok(t, http.StatusOK)
+		var stored string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT contract_executed_on::text FROM tender WHERE id = $1`, id).Scan(&stored))
+		assert.Equal(t, date, stored)
+	}
+
+	for _, states := range [][]string{{}, {"assessing"}, {"assessing", "active"}, {"assessing", "active", "submitted"}} {
+		id := e.create(t, "Not won")
+		lifecycleSetState(t, id, states...)
+		e.api.keyed(e.admin, http.MethodPost, path(id), map[string]any{"executed_on": "2026-12-01", "document_version_id": uuid.New()}).
+			refused(t, http.StatusConflict, "TENDER_STATE_CONFLICT")
 	}
 }

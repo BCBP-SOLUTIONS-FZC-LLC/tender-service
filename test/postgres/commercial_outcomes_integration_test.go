@@ -316,6 +316,22 @@ func TestOcLapseConfirmationRecordsTheOutcome(t *testing.T) {
 	assert.True(t, got[held].ReleaseDue, "a lapse marks the bid bonds for release")
 }
 
+func TestOcLapseOfASubmittedTenderRecordsWhenTheOfferWasSent(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state_changed_at = '2026-01-01T00:00:00Z',
+		offer_valid_until = '2026-01-15T00:00:00Z', lapse_proposed_at = '2026-02-01T00:00:00Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	sent := time.Date(2025, 12, 20, 8, 0, 0, 0, time.UTC)
+	ocSubmission(t, e.tenant, e.tender, sent, nil)
+
+	_, _, err = e.tenders.ConfirmLapse(e.ctx, e.id, ocKey(), e.tender, svclc.Lapse{})
+	require.NoError(t, err)
+
+	row := ocMustRead(t, e.tender)
+	require.NotNil(t, row.SubmittedAt)
+	assert.True(t, row.SubmittedAt.Equal(sent), "the first main offer's sent time")
+}
+
 func TestOcLapseWithoutAReasonCategoryLeavesItNull(t *testing.T) {
 	e := newOcEnv(t, "active")
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state_changed_at = '2026-01-01T00:00:00Z',

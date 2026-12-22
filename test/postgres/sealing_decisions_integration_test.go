@@ -1542,7 +1542,15 @@ func TestRejectionRoute_FailureInTheEffect_RollsBackEveryWrite(t *testing.T) {
 
 func TestRejectionRoute_Success_EmitsTheDecisionEventAndTheMove(t *testing.T) {
 	e := newSealingRejectEnv(t, sealingRejectOpts{})
-	e.reject(uuid.NewString()).ok(t, http.StatusOK)
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+	signed := e.keys.calls
+	again := e.reject(key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "rejected", again["state"], "a repeat answers the Tender as it is now")
+	assert.Equal(t, signed, e.keys.calls, "a repeat seals nothing")
+	var decisions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decisions))
+	assert.Equal(t, 1, decisions)
 
 	var decision, hash string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id::text, canonical_hash FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decision, &hash))
