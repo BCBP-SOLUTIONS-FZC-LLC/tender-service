@@ -16,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -137,24 +138,13 @@ func (a *Authoring) replayStep(ctx context.Context, ref portauth.Ref) (bool, err
 	if err != nil || u.skip {
 		return false, err
 	}
-	who := identity.Identity{
-		TenantID: ref.TenantID, UserID: u.rec.ActorID, Roles: u.rec.ActorRoles,
-		Departments: identity.ParseDepartments(u.rec.ActorDepartments), RequestID: runsJob,
-	}
-	if shown, err := a.engineShowsDone(ctx, who, u); err != nil || !shown {
+	who := recordedCaller(ref.TenantID, u.rec, runsJob)
+	if _, shown, err := a.engineShowsDone(ctx, who, u); err != nil || !shown {
 		return false, err
 	}
-	var rendered *portauth.Rendered
-	if u.f.Operation == OpStepCompletionUnapplied && completionTarget(u.d, u.tier) == authoring.DeliverableAwaitingApproval {
-		src, err := a.renderSourceOf(ctx, ref.TenantID, u.d, u.rows)
-		if err != nil {
-			return false, err
-		}
-		r, err := a.d.Artifacts.Render(ctx, ref.TenantID, u.d.ID, src)
-		if err != nil {
-			return false, err
-		}
-		rendered = &r
+	rendered, err := a.replayRender(ctx, u)
+	if err != nil {
+		return false, err
 	}
 	key := write.Key{Value: u.rec.Key, Fingerprint: u.rec.Fingerprint}
 	err = a.d.Writes.Finish(ctx, ref.TenantID, key, func(ctx context.Context, done *idempotency.Result) (idempotency.Result, error) {
@@ -191,44 +181,145 @@ func (a *Authoring) readUnapplied(ctx context.Context, ref portauth.Ref, u *repl
 	if err := json.Unmarshal(f.Inputs, &u.rec); err != nil || f.TenderID == nil {
 		return errUnreplayable
 	}
-	if u.d, err = a.d.Reads.Deliverable(ctx, ref.TenantID, *f.TenderID, u.rec.DeliverableID); err != nil {
+	return a.readStep(ctx, u)
+}
+
+// readStep reads the rows a replay needs of the record it holds.
+func (a *Authoring) readStep(ctx context.Context, u *replayInput) error {
+	var err error
+	if u.d, err = a.d.Reads.Deliverable(ctx, u.f.TenantID, *u.f.TenderID, u.rec.DeliverableID); err != nil {
 		return err
 	}
 	u.tier = u.d.Nodes.TierOf(u.rec.NodeKey)
-	if !u.rec.replayable(f.Operation, u.d, u.tier) {
+	if !u.rec.replayable(u.f.Operation, u.d, u.tier) {
 		return errUnreplayable
 	}
-	if u.instance, err = a.d.Reads.StageInstance(ctx, ref.TenantID, u.d.StageID); err != nil {
+	if u.instance, err = a.d.Reads.StageInstance(ctx, u.f.TenantID, u.d.StageID); err != nil {
 		return err
 	}
-	if f.Operation == OpStepCompletionUnapplied && completionTarget(u.d, u.tier) == authoring.DeliverableAwaitingApproval {
-		u.rows, err = a.renderRows(ctx, ref.TenantID, u.d)
+	if u.renders() {
+		u.rows, err = a.renderRows(ctx, u.f.TenantID, u.d)
 	}
 	return err
 }
 
+// renders is true when the replay renders the artifact for approval.
+func (u replayInput) renders() bool {
+	return u.f.Operation == OpStepCompletionUnapplied && completionTarget(u.d, u.tier) == authoring.DeliverableAwaitingApproval
+}
+
+// replayRender renders the artifact a replay records, or nil when the step renders none.
+func (a *Authoring) replayRender(ctx context.Context, u replayInput) (*portauth.Rendered, error) {
+	if !u.renders() {
+		return nil, nil
+	}
+	src, err := a.renderSourceOf(ctx, u.f.TenantID, u.d, u.rows)
+	if err != nil {
+		return nil, err
+	}
+	r, err := a.d.Artifacts.Render(ctx, u.f.TenantID, u.d.ID, src)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// recordedCaller is the person the record names, as the job acts for them.
+func recordedCaller(tenantID uuid.UUID, rec stepRecord, job string) identity.Identity {
+	return identity.Identity{
+		TenantID: tenantID, UserID: rec.ActorID, Roles: rec.ActorRoles,
+		Departments: identity.ParseDepartments(rec.ActorDepartments), RequestID: job,
+	}
+}
+
+const approvalJob = "approval_reconciler"
+
+// repairStep finishes a step request that stopped with no failure record: it reads the task as the recorded caller
+// and, when the engine shows the step done, runs the transaction of §7.3.26 item 8 and completes the row in it. A
+// task that does not show it has its row deleted, and a peer that gives no answer keeps the row (§7.4.14 step 8,
+// §8.6 rules 2 and 3).
+func (a *Authoring) repairStep(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
+	stored, err := a.d.Writes.Pending(ctx, row.TenantID, row.Key)
+	if err != nil || stored == nil || stored.Result != nil || stored.Pending == "" {
+		return port.StaleLeft, err
+	}
+	plain, err := a.d.Crypto.Decrypt(ctx, row.TenantID, []port.Protected{{Table: pendingTable, RowID: row.ResultID, Ciphertext: stored.Pending}})
+	if err != nil {
+		return port.StaleLeft, err
+	}
+	u := replayInput{f: lifecycle.Failure{TenantID: row.TenantID, Operation: OpStepCompletionUnapplied}}
+	if row.ResultType == ResultStepDeferral {
+		u.f.Operation = OpStepDeferralUnapplied
+	}
+	if err := json.Unmarshal(plain[0], &u.rec); err != nil {
+		return port.StaleLeft, err
+	}
+	err = a.d.Tx.RunInTenantTx(ctx, row.TenantID, func(ctx context.Context) error {
+		d, err := a.d.Store.DeliverableByID(ctx, row.TenantID, u.rec.DeliverableID)
+		if err != nil {
+			return err
+		}
+		u.f.TenderID = &d.TenderID
+		return a.readStep(ctx, &u)
+	})
+	if err != nil {
+		return port.StaleLeft, err
+	}
+	who := recordedCaller(row.TenantID, u.rec, approvalJob)
+	acted, shown, err := a.engineShowsDone(ctx, who, u)
+	switch {
+	case err != nil:
+		return port.StaleLeft, err
+	case !acted:
+		return a.settleStep(ctx, row, stored.Fingerprint, port.StaleReleased,
+			func(context.Context) (*idempotency.Result, error) { return nil, nil })
+	case !shown:
+		return port.StaleLeft, nil
+	}
+	rendered, err := a.replayRender(ctx, u)
+	if err != nil {
+		return port.StaleLeft, err
+	}
+	return a.settleStep(ctx, row, stored.Fingerprint, port.StaleRepaired, func(ctx context.Context) (*idempotency.Result, error) {
+		res, err := a.replayTransaction(ctx, who, u, rendered)
+		return &res, err
+	})
+}
+
+// settleStep locks the row and applies the effect to it, and leaves a row another writer completed or deleted first.
+func (a *Authoring) settleStep(ctx context.Context, row port.StaleRow, fingerprint string, outcome port.StaleOutcome,
+	effect func(ctx context.Context) (*idempotency.Result, error),
+) (port.StaleOutcome, error) {
+	done, err := a.d.Writes.Repair(ctx, row.TenantID, row.Key, fingerprint, effect)
+	if err != nil || !done {
+		return port.StaleLeft, err
+	}
+	return outcome, nil
+}
+
 // engineShowsDone reads the task back as the recorded actor: a completion needs the task completed by the actor, a
-// deferral the task deferred by the actor, and both need the instance to hold the target node (§7.3.26 item 8).
-func (a *Authoring) engineShowsDone(ctx context.Context, who identity.Identity, u replayInput) (bool, error) {
+// deferral the task deferred by the actor. acted says the task shows that, and shown that the instance holds the
+// target node as well (§7.3.26 item 8).
+func (a *Authoring) engineShowsDone(ctx context.Context, who identity.Identity, u replayInput) (acted, shown bool, err error) {
 	task, err := a.d.Steps.Task(ctx, who, u.rec.TaskID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	done := task.CompletedBy(who.UserID)
+	acted = task.CompletedBy(who.UserID)
 	if u.f.Operation == OpStepDeferralUnapplied {
-		done = task.DeferredBy(who.UserID)
+		acted = task.DeferredBy(who.UserID)
 	}
-	if !done || u.rec.TargetNodeKey == "" {
-		return done, nil
+	if !acted || u.rec.TargetNodeKey == "" {
+		return acted, acted, nil
 	}
 	if u.instance == nil {
-		return false, nil
+		return true, false, nil
 	}
 	view, err := a.d.Steps.InstanceView(ctx, who, *u.instance)
 	if err != nil {
-		return false, err
+		return true, false, err
 	}
-	return slices.Contains(view.LiveNodes, u.rec.TargetNodeKey), nil
+	return true, slices.Contains(view.LiveNodes, u.rec.TargetNodeKey), nil
 }
 
 // completionTarget is the state a Deliverable reaches when the step of the tier completes.

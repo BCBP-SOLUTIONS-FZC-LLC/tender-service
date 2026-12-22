@@ -205,7 +205,7 @@ spec:
       ports:
         - { port: {{ $.Values.converter.port }}, protocol: TCP }
     {{- end }}
-    {{- if eq $name "authoring_runs" }}
+    {{- if has $name (list "authoring_runs" "approval_reconciler") }}
     - to:
         - podSelector:
             matchLabels:

@@ -96,7 +96,11 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 	if err != nil {
 		return OutcomeResult{}, false, err
 	}
-	step, held, err := a.heldStep(ctx, id, key, d, in.Tier, steps)
+	claimed := ResultStepCompletion
+	if !in.Approve {
+		claimed = ResultStepDeferral
+	}
+	step, held, err := a.heldStep(ctx, id, key, d, in.Tier, steps, claimed)
 	if err != nil {
 		return OutcomeResult{}, false, err
 	}
@@ -318,11 +322,15 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 			return OutcomeResult{}, false, err
 		}
 	}
+	claim, err := a.claimOf(ctx, ResultStepCompletion, id, key, d, step, planOf(nodeOfLanding(d, target), recipients, r))
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
 	var out OutcomeResult
 	called := false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   a.d.Lease,
-		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
 			err := a.completeStep(ctx, id, step, "reviewed", repeat)
 			called = err == nil
@@ -361,11 +369,15 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 	if instance == nil {
 		return OutcomeResult{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
+	claim, err := a.claimOf(ctx, ResultStepDeferral, id, key, d, step, planOf(node, recipients, targets...))
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
 	var out OutcomeResult
 	misaligned, called := false, false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   a.d.Lease,
-		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
 			if !repeat {
 				task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}

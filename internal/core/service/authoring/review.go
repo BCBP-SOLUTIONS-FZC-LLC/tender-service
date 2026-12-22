@@ -26,11 +26,13 @@ const (
 	// resultDeliverableVoided is the type of a stored move that voided the Deliverable's rendered artifact.
 	resultDeliverableVoided = resultDeliverable + ":artifact_voided"
 	resultOutcome           = "review_outcome"
-	// resultStepClaim names the task a claimed step request acts on, so a retry after the lease can take it over when
-	// the engine no longer lists the task as open.
-	resultStepClaim = "authoring_step"
-	resultRefusal   = "refused:"
-	tableComment    = "comment"
+	// ResultStepCompletion and ResultStepDeferral are the result types of a claimed step request. The row names the
+	// task, so a retry after the lease can take it over, and holds the request the approval reconciler's sweep repairs
+	// it from (§8.6 rule 4). The lifecycle module stores the first as a completed result and claims with neither.
+	ResultStepCompletion = "step_completion"
+	ResultStepDeferral   = "step_deferral"
+	resultRefusal        = "refused:"
+	tableComment         = "comment"
 
 	OpStepCompletionUnapplied = "step_completion_unapplied"
 	OpStepDeferralUnapplied   = "step_deferral_unapplied"
@@ -81,11 +83,13 @@ func stepOf(steps []portlc.Step, d authoring.Deliverable, tier authoring.Tier, u
 
 // heldStep is the caller's open task at the node of the tier. A task the engine no longer lists is the one the key's
 // lapsed request completed before it stopped, and the retry takes that request over (§7.3.1 rule 9).
-func (a *Authoring) heldStep(ctx context.Context, id identity.Identity, key *write.Key, d authoring.Deliverable, tier authoring.Tier, steps []portlc.Step) (portlc.Step, bool, error) {
+func (a *Authoring) heldStep(ctx context.Context, id identity.Identity, key *write.Key, d authoring.Deliverable, tier authoring.Tier, steps []portlc.Step,
+	claimed string,
+) (portlc.Step, bool, error) {
 	if step, held := stepOf(steps, d, tier, id.UserID); held {
 		return step, true, nil
 	}
-	taskID, lapsed, err := a.d.Writes.LapsedActsOn(ctx, id.TenantID, key, resultStepClaim)
+	taskID, lapsed, err := a.d.Writes.LapsedActsOn(ctx, id.TenantID, key, claimed)
 	if err != nil || !lapsed {
 		return portlc.Step{}, false, err
 	}
@@ -225,13 +229,8 @@ func inputsOf(rec stepRecord) map[string]any {
 	return out
 }
 
-// unapplied records that the engine moved a step whose transaction then failed, whatever the failure, and answers
-// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11), and so does the authoring runs job
-// (§7.3.26 item 8).
-func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, key *write.Key, d authoring.Deliverable, step portlc.Step,
-	plan stepPlan, cause error,
-) error {
-	tenderID, deliverableID := d.TenderID, d.ID
+// recordOf is what the step's transaction can be run again from without the request.
+func recordOf(id identity.Identity, key *write.Key, d authoring.Deliverable, step portlc.Step, plan stepPlan) stepRecord {
 	rec := stepRecord{
 		DeliverableID: d.ID, TaskID: step.ID, NodeKey: step.NodeKey, TargetNodeKey: plan.target, ActorID: id.UserID, ActorRoles: id.Roles,
 		ActorDepartments: identity.FormatDepartments(id.Departments), Sections: plan.sections, SealedComments: plan.comments, Recipients: plan.recipients,
@@ -239,6 +238,33 @@ func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op stri
 	if key != nil {
 		rec.Key, rec.Fingerprint = key.Value, key.Fingerprint
 	}
+	return rec
+}
+
+// claimOf is what a step request claims its key with: the task and the request, encrypted before the claim
+// transaction because encryption calls a peer (§8.6 rule 4).
+func (a *Authoring) claimOf(ctx context.Context, resultType string, id identity.Identity, key *write.Key, d authoring.Deliverable,
+	step portlc.Step, plan stepPlan,
+) (*write.Pending, error) {
+	raw, err := json.Marshal(recordOf(id, key, d, step, plan))
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := a.d.Crypto.Encrypt(ctx, id.TenantID, pendingTable, step.ID, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &write.Pending{Type: resultType, ID: step.ID, Protected: sealed}, nil
+}
+
+// unapplied records that the engine moved a step whose transaction then failed, whatever the failure, and answers
+// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11), and so does the authoring runs job
+// (§7.3.26 item 8).
+func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, key *write.Key, d authoring.Deliverable, step portlc.Step,
+	plan stepPlan, cause error,
+) error {
+	tenderID, deliverableID := d.TenderID, d.ID
+	rec := recordOf(id, key, d, step, plan)
 	_ = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
 			ID: a.newID(), TenantID: id.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &deliverableID,
@@ -378,7 +404,7 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if err != nil {
 		return Moved{}, false, err
 	}
-	step, held, err := a.heldStep(ctx, id, key, d, authoring.TierPrepare, steps)
+	step, held, err := a.heldStep(ctx, id, key, d, authoring.TierPrepare, steps, ResultStepCompletion)
 	if err != nil {
 		return Moved{}, false, err
 	}
@@ -411,11 +437,15 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 			return Moved{}, false, err
 		}
 	}
+	claim, err := a.claimOf(ctx, ResultStepCompletion, id, key, d, step, stepPlan{target: nodeOfLanding(d, target)})
+	if err != nil {
+		return Moved{}, false, err
+	}
 	var out Moved
 	called := false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   a.d.Lease,
-		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
 			err := a.completeStep(ctx, id, step, "prepared", repeat)
 			called = err == nil

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
@@ -565,4 +568,167 @@ func TestRunsPass_ReplayTransactionFailsForOneRecord_LeavesItOpenAndReplaysTheNe
 	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND resolved_at IS NULL`, e.id.TenantID), "the failed record stays open")
 	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'bad'`, e.id.TenantID),
 		"the failed replay leaves no key row behind")
+}
+
+// ownStale limits the stale-lease claim to one tenant's rows.
+type ownStale struct {
+	port.StaleClaimer
+	tenant uuid.UUID
+}
+
+// ClaimStale claims with no lease, so the rows of the tenants it skips stay claimable by their own tests.
+func (o ownStale) ClaimStale(ctx context.Context, _ time.Duration, limit int) ([]port.StaleRow, error) {
+	rows, err := o.StaleClaimer.ClaimStale(ctx, 0, limit)
+	return slices.DeleteFunc(rows, func(r port.StaleRow) bool { return r.TenantID != o.tenant }), err
+}
+
+// stepRepair is the approval reconciler's repair of Deliverable steps over a review environment.
+func (e *reviewEnv) stepRepair(t *testing.T) *svcauth.Authoring {
+	t.Helper()
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	tx := postgres.NewTransactor(loop)
+	return svcauth.New(svcauth.Deps{
+		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewLockGate(pglc.NewStore(loop)), Steps: e.engine, Evidence: pgevidence.NewLog(),
+		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache,
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(loop), e.objects, openCrypto{}, pgevidence.NewLog()),
+	})
+}
+
+func (e *reviewEnv) sweep(t *testing.T) write.SweepResult {
+	t.Helper()
+	claims := ownStale{StaleClaimer: pgidem.NewClaims(tenantPool(t, postgres.RoleLoop)), tenant: e.id.TenantID}
+	res, err := write.NewSweep(claims).Repair(e.stepRepair(t), svcauth.ResultStepCompletion, svcauth.ResultStepDeferral).
+		Run(context.Background(), 1000, time.Minute)
+	require.NoError(t, err)
+	return res
+}
+
+// lapse ends the lease of an unfinished key by the database's clock.
+func (e *reviewEnv) lapse(t *testing.T, key string) {
+	t.Helper()
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = now() - interval '1 minute' WHERE tenant_id = $1 AND idempotency_key = $2`, e.id.TenantID, key)
+}
+
+// diedSubmission submits the Deliverable and stops after the engine completed the prepare task, as a process that dies
+// there does: the read-back fails, so no transaction runs and no failure record is written.
+func (e *reviewEnv) diedSubmission(t *testing.T, key *write.Key) {
+	t.Helper()
+	_, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope, with liquidated damages.", "s1")
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "s2")
+	require.NoError(t, err)
+	e.engine.afterComplete = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+	version := e.recordVersion(t)
+	e.engine.taskErr = &portlc.EngineError{Kind: portlc.EngineUnavailable}
+	_, _, err = e.svc.SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, version)
+	e.engine.taskErr = nil
+	require.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+	require.Zero(t, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "no failure is recorded")
+	require.Equal(t, "in_preparation", authoringForceState(t, e), "the Tender side did not move")
+}
+
+func TestStaleSweep_SubmissionTheProcessNeverFinished_IsFinishedOnceFromTheStoredRequest(t *testing.T) {
+	e := newReviewEnv(t)
+	key := &write.Key{Value: "review", Fingerprint: "r"}
+	e.diedSubmission(t, key)
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'review'
+		AND result_type = 'step_completion' AND pending_protected IS NOT NULL AND response_status IS NULL`, e.id.TenantID),
+		"the claim stores the request under a type the sweep lists (§7.3.1 rule 8, §8.6 rule 4)")
+	moves := count(entryTypes(t, e.tender), "DeliverableMoved")
+	changedEvents := func() int {
+		return authoringForceCount(t, `SELECT count(*) FROM outbox_events WHERE tenant_id = $1 AND event_type LIKE '%TenderDeliverableChanged%'`, e.id.TenantID)
+	}
+	events := changedEvents()
+	assert.Zero(t, e.sweep(t).Repaired, "a live lease is left to its request")
+	e.lapse(t, key.Value)
+
+	res := e.sweep(t)
+
+	assert.Equal(t, 1, res.Repaired)
+	assert.Equal(t, "in_review", authoringForceState(t, e))
+	assert.Equal(t, moves+1, count(entryTypes(t, e.tender), "DeliverableMoved"), "the move has its evidence entry")
+	assert.Equal(t, events+1, changedEvents(), "and its event")
+	status := authoringRunsKeyStatus(t, e, "review")
+	require.NotNil(t, status)
+	assert.Equal(t, 200, *status)
+	assert.Zero(t, e.sweep(t).Repaired, "a completed key is claimed no more")
+
+	moved, replayed, err := e.svc.SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, e.recordVersion(t))
+
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, authoring.DeliverableInReview, moved.State)
+}
+
+func TestStaleSweep_MeetsAClientsRetry_TheStepIsAppliedOnce(t *testing.T) {
+	e := newReviewEnv(t)
+	key := &write.Key{Value: "review", Fingerprint: "r"}
+	e.diedSubmission(t, key)
+	e.lapse(t, key.Value)
+	var task uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT result_id FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'review'`,
+		e.id.TenantID).Scan(&task))
+	moves := count(entryTypes(t, e.tender), "DeliverableMoved")
+	sweep := e.stepRepair(t)
+	var outcome port.StaleOutcome
+	var swept error
+	deps := e.deps
+	// The retry has taken the lease over and reads the task; the sweep finishes the step before its transaction.
+	deps.Steps = &taskHook{StepActions: e.engine, once: func() {
+		outcome, swept = sweep.RepairStale(context.Background(), port.StaleRow{TenantID: e.id.TenantID, Key: key.Value, ResultType: svcauth.ResultStepCompletion, ResultID: task})
+	}}
+
+	moved, replayed, err := svcauth.New(deps).SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, e.recordVersion(t))
+
+	require.NoError(t, err)
+	require.NoError(t, swept)
+	require.Equal(t, port.StaleRepaired, outcome, "the sweep ran between the retry's read and its transaction")
+	assert.True(t, replayed, "the retry finds the row completed")
+	assert.Equal(t, authoring.DeliverableInReview, moved.State)
+	assert.Equal(t, moves+1, count(entryTypes(t, e.tender), "DeliverableMoved"))
+}
+
+func TestStaleSweep_FailureRecordForTheSameRequest_AppliesTheStepOnceWhicheverJobComesFirst(t *testing.T) {
+	for _, sweepFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sweep first %t", sweepFirst), func(t *testing.T) {
+			e := newReviewEnv(t)
+			key := &write.Key{Value: "review", Fingerprint: "r"}
+			e.unappliedSubmission(t, key)
+			e.lapse(t, key.Value)
+			moves := count(entryTypes(t, e.tender), "DeliverableMoved")
+
+			if sweepFirst {
+				assert.Equal(t, 1, e.sweep(t).Repaired)
+				_, failed := e.runsPass(t)
+				assert.Zero(t, failed)
+			} else {
+				applied, failed := e.runsPass(t)
+				assert.Equal(t, 1, applied)
+				assert.Zero(t, failed)
+				assert.Zero(t, e.sweep(t).Repaired)
+			}
+
+			assert.Equal(t, "in_review", authoringForceState(t, e))
+			assert.Equal(t, moves+1, count(entryTypes(t, e.tender), "DeliverableMoved"))
+			got := authoringRunsFailure(t, e, svcauth.OpStepCompletionUnapplied)
+			require.NotNil(t, got)
+			assert.Equal(t, "replayed", *got)
+		})
+	}
+}
+
+// taskHook runs once ahead of the first task read.
+type taskHook struct {
+	portlc.StepActions
+	once func()
+}
+
+func (h *taskHook) Task(ctx context.Context, id identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	if h.once != nil {
+		once := h.once
+		h.once = nil
+		once()
+	}
+	return h.StepActions.Task(ctx, id, taskID)
 }

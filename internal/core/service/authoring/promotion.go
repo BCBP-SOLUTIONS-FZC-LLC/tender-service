@@ -249,12 +249,20 @@ func (a *Authoring) openPromotion(ctx context.Context, tenantID uuid.UUID, versi
 	return r, json.Unmarshal(plain[0], &r)
 }
 
-// RepairStale finishes the second transaction of a promotion whose request stopped after the call: it repeats the call
-// with the same key, which answers the item it made, and records the promotion (§8.6, §7.6.9 step 9).
+// RepairStale repairs the stale rows of this module: a Deliverable step, and a library promotion (§8.6).
 func (a *Authoring) RepairStale(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
-	if row.ResultType != ResultLibraryPromotion {
-		return port.StaleLeft, nil
+	switch row.ResultType {
+	case ResultStepCompletion, ResultStepDeferral:
+		return a.repairStep(ctx, row)
+	case ResultLibraryPromotion:
+		return a.repairPromotion(ctx, row)
 	}
+	return port.StaleLeft, nil
+}
+
+// repairPromotion finishes the second transaction of a promotion whose request stopped after the call: it repeats the
+// call with the same key, which answers the item it made, and records the promotion (§7.6.9 step 9).
+func (a *Authoring) repairPromotion(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
 	rec, err := a.d.Writes.Pending(ctx, row.TenantID, row.Key)
 	if err != nil || rec == nil || rec.Result != nil || rec.Pending == "" {
 		return port.StaleLeft, err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/rendering"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/companyrecords"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -146,6 +147,8 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		Profiles: extraction.Profiles(cfg, cache, m), Objects: objects, Crypto: crypto, Promotions: authStore,
 		Promoter: companyrecords.New(peer.New("company-records", cr.BaseURL, nil, peer.WithMetrics(m)), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")),
 		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease,
+		// The repair of a Deliverable step reads the task as its actor and renders the artifact a submission renders.
+		Steps: client, Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence).WithTemplates(rendering.Templates(cfg, pool, cache, m)),
 	})
 	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Roles: handoff, Cited: pgdoc.NewStore(pool), Engine: client,
@@ -169,7 +172,7 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
 	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
-		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Repair(handoff, svcauth.ResultLibraryPromotion).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Repair(handoff, svcauth.ResultLibraryPromotion, svcauth.ResultStepCompletion, svcauth.ResultStepDeferral).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
 		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})

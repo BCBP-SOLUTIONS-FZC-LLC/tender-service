@@ -15,12 +15,16 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // replayRig is the authoring runs job with mocks for everything up to the engine's answer. It has no key runner, so a
@@ -289,4 +293,281 @@ func TestCancelClosed_EndsTheRunOnlyWhenTheSubsystemHasNothingLeftToCancel(t *te
 			assert.Equal(t, want, r.ended)
 		})
 	}
+}
+
+// sweptKey is the one idempotency row of a sweep test.
+type sweptKey struct {
+	port.IdempotencyStore
+	rec *idempotency.Record
+}
+
+func (k *sweptKey) Claim(_ context.Context, _ uuid.UUID, _, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	if k.rec == nil {
+		k.rec = &idempotency.Record{Fingerprint: fingerprint, LeaseUntil: lease}
+		return nil, nil
+	}
+	rec := *k.rec
+	return &rec, nil
+}
+
+func (k *sweptKey) Lookup(context.Context, uuid.UUID, string) (*idempotency.Record, error) {
+	if k.rec == nil {
+		return nil, nil
+	}
+	rec := *k.rec
+	return &rec, nil
+}
+
+func (k *sweptKey) Complete(_ context.Context, _ uuid.UUID, _ string, res idempotency.Result) error {
+	k.rec.Result, k.rec.Pending = &res, ""
+	return nil
+}
+
+func (k *sweptKey) Release(context.Context, uuid.UUID, string) error {
+	k.rec = nil
+	return nil
+}
+
+// sweepRig is the stale-lease sweep's repair of one Deliverable step over mocks.
+type sweepRig struct {
+	a                *Authoring
+	store            *authoringmocks.MockStore
+	reads            *authoringmocks.MockReadStore
+	steps            *lifecyclemocks.MockStepActions
+	crypto           *mocks.MockEncrypter
+	tenders          *lifecyclemocks.MockTenderAccess
+	artifacts        *authoringmocks.MockArtifacts
+	keys             *sweptKey
+	tenant, instance uuid.UUID
+	d                authoring.Deliverable
+	rec              stepRecord
+	entries          []string
+}
+
+func newSweepRig(t *testing.T) *sweepRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	r := &sweepRig{
+		store: authoringmocks.NewMockStore(ctrl), reads: authoringmocks.NewMockReadStore(ctrl), steps: lifecyclemocks.NewMockStepActions(ctrl),
+		crypto: mocks.NewMockEncrypter(ctrl), tenders: lifecyclemocks.NewMockTenderAccess(ctrl), artifacts: authoringmocks.NewMockArtifacts(ctrl),
+		tenant: uuid.New(), instance: uuid.New(),
+	}
+	prepare, review := "Eng/Prep", "Eng/Review"
+	r.d = authoring.Deliverable{
+		ID: uuid.New(), TenderID: uuid.New(), StageID: uuid.New(), RecordVersion: 4, State: authoring.DeliverableInReview,
+		Nodes: authoring.NodeKeys{Prepare: &prepare, Review: &review},
+	}
+	r.rec = stepRecord{DeliverableID: r.d.ID, TaskID: uuid.New(), ActorID: uuid.New(), Key: "step-key", Fingerprint: "step-fingerprint"}
+	r.keys = &sweptKey{rec: &idempotency.Record{Fingerprint: r.rec.Fingerprint, Pending: "sealed-request", LeaseUntil: new(time.Unix(0, 0))}}
+	log := mocks.NewMockEvidenceLog(ctrl)
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		r.entries = append(r.entries, d.EntryType)
+		return evidence.Entry{Seq: 1}, nil
+	}).AnyTimes()
+	outbox := mocks.NewMockOutbox(ctrl)
+	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	r.a = New(Deps{
+		Tx: tx, Store: r.store, Reads: r.reads, Steps: r.steps, Crypto: r.crypto, Tenders: r.tenders, Artifacts: r.artifacts,
+		Evidence: log, Outbox: outbox, Writes: write.NewRunner(tx, r.keys),
+	})
+	return r
+}
+
+// request makes the stored request of the claim readable and the rows its repair reads.
+func (r *sweepRig) request(t *testing.T) {
+	t.Helper()
+	raw, err := json.Marshal(r.rec)
+	require.NoError(t, err)
+	r.crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, []port.Protected{{Table: pendingTable, RowID: r.rec.TaskID, Ciphertext: "sealed-request"}}).
+		Return([][]byte{raw}, nil).AnyTimes()
+	r.store.EXPECT().DeliverableByID(gomock.Any(), r.tenant, r.d.ID).Return(r.d, nil).AnyTimes()
+	r.reads.EXPECT().Deliverable(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID).Return(r.d, nil).AnyTimes()
+	r.reads.EXPECT().StageInstance(gomock.Any(), r.tenant, r.d.StageID).Return(&r.instance, nil).AnyTimes()
+}
+
+// moves expects the Deliverable to be locked and moved to the state.
+func (r *sweepRig) moves(to authoring.DeliverableState) {
+	r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.d.TenderID).Return(lifecycle.Tender{ID: r.d.TenderID}, nil)
+	r.store.EXPECT().LockDeliverable(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID).Return(r.d, nil)
+	r.store.EXPECT().MoveDeliverable(gomock.Any(), r.d, to).Return(r.d, nil)
+}
+
+func (r *sweepRig) live(node string) {
+	r.steps.EXPECT().InstanceView(gomock.Any(), gomock.Any(), r.instance).Return(portlc.InstanceView{ID: r.instance, LiveNodes: []string{node}}, nil)
+}
+
+func (r *sweepRig) repair(resultType string) (port.StaleOutcome, error) {
+	return r.a.RepairStale(context.Background(), port.StaleRow{TenantID: r.tenant, Key: r.rec.Key, ResultType: resultType, ResultID: r.rec.TaskID})
+}
+
+func TestRepairStale_SubmissionTheEngineAccepted_MovesTheDeliverableAndCompletesTheKey(t *testing.T) {
+	r := newSweepRig(t)
+	r.d.State = authoring.DeliverableInPreparation
+	r.rec.NodeKey, r.rec.TargetNodeKey = "Eng/Prep", "Eng/Review"
+	r.request(t)
+	r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(assignedTo(r.rec.ActorID, "COMPLETED", true), nil)
+	r.live("Eng/Review")
+	r.moves(authoring.DeliverableInReview)
+
+	outcome, err := r.repair("step_completion")
+
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleRepaired, outcome)
+	assert.Equal(t, []string{authoring.EntryDeliverableMoved}, r.entries)
+	assert.Equal(t, &idempotency.Result{Status: 200, Type: resultDeliverable, ID: r.d.ID}, r.keys.rec.Result)
+}
+
+func TestRepairStale_ReviewStepTheEngineAccepted_RecordsTheOutcomeAndCompletesTheKey(t *testing.T) {
+	cases := []struct {
+		name, resultType, task, target string
+		approved                       bool
+		state                          authoring.DeliverableState
+		section                        authoring.SectionState
+		action                         string
+	}{
+		{"an approve that completes the review", "step_completion", "COMPLETED", "", true, authoring.DeliverableApproved, authoring.SectionApproved, StepCompleted},
+		{"a return", "step_deferral", "DEFERRED", "Eng/Prep", false, authoring.DeliverableInPreparation, authoring.SectionDrafting, StepDeferred},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSweepRig(t)
+			section := authoring.Section{ID: uuid.New(), State: authoring.SectionInReview, TierReached: authoring.TierPrepare,
+				Tiers: []authoring.Tier{authoring.TierPrepare, authoring.TierReview}}
+			version, outcomeID := uuid.New(), uuid.New()
+			r.rec.NodeKey, r.rec.TargetNodeKey = "Eng/Review", tc.target
+			r.rec.Sections = []stepSection{{SectionID: section.ID, ContentVersionID: version}}
+			if !tc.approved {
+				r.rec.SealedComments = []stepComment{{SectionID: section.ID, ID: uuid.New(), Protected: "vault:v1:sealed"}}
+			}
+			r.request(t)
+			r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(assignedTo(r.rec.ActorID, tc.task, true), nil)
+			if tc.target != "" {
+				r.live(tc.target)
+			}
+			r.moves(tc.state)
+			r.reads.EXPECT().Section(gomock.Any(), r.tenant, r.d.TenderID, section.ID).Return(section, nil).AnyTimes()
+			r.store.EXPECT().LockSection(gomock.Any(), r.tenant, r.d.TenderID, section.ID).Return(section, nil)
+			r.store.EXPECT().InsertOutcome(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error) {
+				assert.Equal(t, tc.approved, o.Approved)
+				assert.Equal(t, r.rec.ActorID, o.ActorID, "the outcome is the recorded caller's")
+				o.ID = outcomeID
+				return o, nil
+			})
+			r.store.EXPECT().MoveSection(gomock.Any(), section, tc.section, gomock.Any()).Return(section, nil)
+			if !tc.approved {
+				r.store.EXPECT().InsertComment(gomock.Any(), gomock.Any()).Return(authoring.Comment{ID: uuid.New()}, nil)
+				r.artifacts.EXPECT().Void(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID, authoring.CauseReturned, gomock.Any(), gomock.Any()).Return(uuid.Nil, nil)
+			}
+
+			outcome, err := r.repair(tc.resultType)
+
+			require.NoError(t, err)
+			assert.Equal(t, port.StaleRepaired, outcome)
+			assert.Equal(t, &idempotency.Result{Status: 200, Type: resultOutcome + ":" + tc.action, ID: outcomeID}, r.keys.rec.Result)
+		})
+	}
+}
+
+func TestRepairStale_TaskDoesNotShowTheStepDone_DeletesTheRow(t *testing.T) {
+	for name, task := range map[string]portlc.Task{
+		"still open":           assignedTo(uuid.New(), "READY", false),
+		"completed by another": assignedTo(uuid.New(), "COMPLETED", true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSweepRig(t)
+			r.rec.NodeKey = "Eng/Prep"
+			r.request(t)
+			r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(task, nil)
+
+			outcome, err := r.repair("step_completion")
+
+			require.NoError(t, err)
+			assert.Equal(t, port.StaleReleased, outcome)
+			assert.Nil(t, r.keys.rec, "a retry runs from the start")
+			assert.Empty(t, r.entries)
+		})
+	}
+}
+
+func TestRepairStale_PeerGivesNoAnswer_KeepsTheRow(t *testing.T) {
+	cases := map[string]func(t *testing.T, r *sweepRig){
+		"the engine at the task": func(t *testing.T, r *sweepRig) {
+			r.request(t)
+			r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(portlc.Task{}, &portlc.EngineError{Kind: portlc.EngineUnavailable})
+		},
+		"the engine at the instance": func(t *testing.T, r *sweepRig) {
+			r.request(t)
+			r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(assignedTo(r.rec.ActorID, "COMPLETED", true), nil)
+			r.steps.EXPECT().InstanceView(gomock.Any(), gomock.Any(), r.instance).Return(portlc.InstanceView{}, &portlc.EngineError{Kind: portlc.EngineUnavailable})
+		},
+		"the decryption peer": func(_ *testing.T, r *sweepRig) {
+			r.crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, gomock.Any()).Return(nil, errors.New("transit is down"))
+		},
+	}
+	for name, arm := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newSweepRig(t)
+			r.rec.NodeKey, r.rec.TargetNodeKey = "Eng/Prep", "Eng/Review"
+			arm(t, r)
+
+			outcome, err := r.repair("step_completion")
+
+			require.Error(t, err)
+			assert.Equal(t, port.StaleLeft, outcome)
+			require.NotNil(t, r.keys.rec)
+			assert.Nil(t, r.keys.rec.Result, "the row stays for the next pass")
+		})
+	}
+}
+
+func TestRepairStale_InstanceNotYetAtTheTarget_KeepsTheRow(t *testing.T) {
+	r := newSweepRig(t)
+	r.rec.NodeKey, r.rec.TargetNodeKey = "Eng/Prep", "Eng/Review"
+	r.request(t)
+	r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(assignedTo(r.rec.ActorID, "COMPLETED", true), nil)
+	r.live("Eng/Prep")
+
+	outcome, err := r.repair("step_completion")
+
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleLeft, outcome)
+	require.NotNil(t, r.keys.rec)
+	assert.Nil(t, r.keys.rec.Result)
+}
+
+func TestRepairStale_RowAlreadyCompleted_AppliesNothing(t *testing.T) {
+	stored := idempotency.Result{Status: 200, Type: resultDeliverable, ID: uuid.New()}
+
+	t.Run("before the sweep read it", func(t *testing.T) {
+		r := newSweepRig(t)
+		r.keys.rec.Result = &stored
+
+		outcome, err := r.repair("step_completion")
+
+		require.NoError(t, err)
+		assert.Equal(t, port.StaleLeft, outcome)
+		assert.Empty(t, r.entries)
+	})
+
+	t.Run("by a client retry while the sweep read the task", func(t *testing.T) {
+		r := newSweepRig(t)
+		r.rec.NodeKey = "Eng/Prep"
+		r.request(t)
+		met := false
+		r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).DoAndReturn(func(context.Context, identity.Identity, uuid.UUID) (portlc.Task, error) {
+			r.keys.rec.Result, met = &stored, true
+			return assignedTo(r.rec.ActorID, "COMPLETED", true), nil
+		})
+
+		outcome, err := r.repair("step_completion")
+
+		require.NoError(t, err)
+		require.True(t, met, "the retry completed the row between the engine read and the repair")
+		assert.Equal(t, port.StaleLeft, outcome)
+		assert.Equal(t, &stored, r.keys.rec.Result)
+		assert.Empty(t, r.entries)
+	})
 }
