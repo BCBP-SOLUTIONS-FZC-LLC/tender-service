@@ -388,3 +388,21 @@ func TestServerError_AnswerBody_KeepsItsErrorCodeAndStaysUnavailable(t *testing.
 		})
 	}
 }
+
+func TestRetryAfterOfARefusalIsReadInSeconds(t *testing.T) {
+	for header, want := range map[string]time.Duration{"7": 7 * time.Second, "0": 0, "soon": 0, "": 0} {
+		t.Run(header, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+
+			err := New("catalog", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second})
+
+			var se *StatusError
+			require.ErrorAs(t, err, &se)
+			assert.Equal(t, want, se.RetryAfter)
+		})
+	}
+}

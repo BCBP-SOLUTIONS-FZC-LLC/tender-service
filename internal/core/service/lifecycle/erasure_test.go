@@ -515,6 +515,13 @@ func TestErasureReportsAFailedClaimAndAFailedRequestRead(t *testing.T) {
 
 	_, err = job.RunOnce(context.Background())
 	require.ErrorContains(t, err, "read failed")
+
+	// The strict store and gauge hold no expectation for the age: a failed claim ends the run before it.
+	stuck := lifecyclemocks.NewMockErasureStore(ctrl)
+	stuck.EXPECT().ClaimPrivacyRequests(gomock.Any(), lifecycle.PrivacyKindErasure, erasureRequests, erasureLease).Return(nil, errors.New("claim failed"))
+	n, err := NewErasure(ErasureDeps{Store: stuck, Metrics: lifecyclemocks.NewMockErasureBacklogMetrics(ctrl)}).RunOnce(context.Background())
+	require.Error(t, err)
+	assert.Zero(t, n)
 }
 
 func TestErasureSetsTheOldestPendingAgeAfterTheRun(t *testing.T) {

@@ -161,7 +161,8 @@ func newSarRig(t *testing.T) *sarRig {
 			}
 			return []portlc.PrivacyClaim{{TenantID: r.tenant, RequestID: r.req.ID}}, nil
 		}).AnyTimes()
-	r.store.EXPECT().ClaimExpiredExports(gomock.Any(), gomock.Any()).DoAndReturn(
+	// One run claims at most 100 expired exports (LLD §19.5 step 9).
+	r.store.EXPECT().ClaimExpiredExports(gomock.Any(), 100).DoAndReturn(
 		func(context.Context, int) ([]portlc.PrivacyClaim, error) { return r.expired, r.fail["claim_expired"] }).AnyTimes()
 	r.store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) (lifecycle.PrivacyRequest, error) {

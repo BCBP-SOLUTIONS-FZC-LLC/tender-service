@@ -851,3 +851,14 @@ func TestStepActionRefusalsTheMappingDoesNotNameAreUnmapped(t *testing.T) {
 		}
 	}
 }
+
+func TestACallTheEngineNeverAnswersIsUnavailable(t *testing.T) {
+	e := NewExecution(peer.New("workflow_execution", "http://127.0.0.1:1", nil), time.Second, time.Second, time.Second)
+
+	err := e.Cancel(context.Background(), uuid.New(), portlc.Instance{ID: uuid.New(), RecordVersion: 1})
+
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, portlc.EngineUnavailable, ee.Kind)
+	assert.Equal(t, "UNAVAILABLE", ee.Code)
+}
