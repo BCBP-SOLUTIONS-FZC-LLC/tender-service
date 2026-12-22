@@ -166,16 +166,19 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 				held, err = a.stepBackToPrepare(ctx, id, d, view, key.Value, repeat)
 				return err
 			}
-			if !repeat {
+			was := liveTier(d, view.LiveNodes)
+			// A repeat sends again only while the workflow has not moved: it shows the Deliverable's own step, or none for
+			// an Approved one. No step otherwise is a move the engine is still applying.
+			send := !repeat || (was == 0 && d.State == authoring.DeliverableApproved) || (was != 0 && authoring.LandingState(was) == d.State)
+			if send {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "force-back-"+view.ID.String()+"-"+key.Value); err != nil {
 					return stepError(err)
 				}
 			}
-			was := liveTier(d, view.LiveNodes)
 			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
 				now := liveTier(d, v.LiveNodes)
-				return now != 0 && (repeat || now != was)
-			}, repeat)
+				return now != 0 && (!send || now != was)
+			}, !send)
 			if err != nil {
 				return err
 			}

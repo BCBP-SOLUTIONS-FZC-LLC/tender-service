@@ -862,6 +862,23 @@ func TestSubmitForReview_KeyWhoseLeaseExpired_TakesOverWithoutRepeatingTheComple
 	assert.Equal(t, 1, steps.completeCalls(), "the takeover reads the task back and does not complete it again (§7.3.1 rule 9)")
 }
 
+func TestSubmitForReview_TakeoverOfACompletionThatNeverReachedTheEngine_SendsItAgain(t *testing.T) {
+	e := newReviewEnv(t)
+	_, rv := authoringReady(t, e)
+	steps := &authoringSteps{StepActions: e.engine}
+	api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	path, body := authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": rv}
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", "unsent-key").refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+	e.engine.completeErr = nil
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-key'`, e.id.TenantID)
+
+	got := api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", "unsent-key").ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "in_review", got["state"], "a task still open and held by the caller is completed again (§7.3.1 rule 9)")
+	assert.Equal(t, 2, steps.completeCalls())
+}
+
 func TestSubmitForReview_KeyCompletedByAnotherRequestBetweenClaimAndEffect_AnswersTheReplay(t *testing.T) {
 	e := newReviewEnv(t)
 	_, rv := authoringReady(t, e)

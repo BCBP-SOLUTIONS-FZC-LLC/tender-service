@@ -84,7 +84,10 @@ func TestCompleteStepStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
 	a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
 	step := portlc.Step{ID: uuid.New()}
-	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(portlc.Task{ID: step.ID, Status: "IN_PROGRESS"}, nil).AnyTimes()
+	held := portlc.Task{ID: step.ID, Status: "IN_PROGRESS", RecordVersion: 3, Assignments: []portlc.Assignment{{UserID: id.UserID, Active: true}}}
+	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(held, nil).AnyTimes()
+	steps.EXPECT().CompleteTask(gomock.Any(), id, portlc.Task{ID: step.ID, RecordVersion: 3}, gomock.Any(),
+		"step-"+step.ID.String()+"-"+id.UserID.String()).Return(nil)
 
 	err := a.completeStep(context.Background(), id, step, "prepared", true)
 

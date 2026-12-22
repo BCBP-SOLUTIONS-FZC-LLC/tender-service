@@ -364,9 +364,14 @@ type authoringOutcomeSteps struct {
 	reasons     []string
 	viewErr     error
 	beforeDefer func()
+	// deferErr answers a deferral that never reaches the engine.
+	deferErr error
 }
 
 func (s *authoringOutcomeSteps) DeferTask(ctx context.Context, caller identity.Identity, task portlc.Task, reason, key string) error {
+	if s.deferErr != nil {
+		return s.deferErr
+	}
 	if s.beforeDefer != nil {
 		s.beforeDefer()
 	}
@@ -691,6 +696,33 @@ func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_Defe
 	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
 	assert.Len(t, steps.deferrals(), 1, "the retry only checks the alignment and does not defer again (§7.3.9 step 16)")
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
+}
+
+func TestRecordOutcome_ReturnRetriedAfterTheDeferralNeverReachedTheEngine_DefersAndRecords(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	prepare := e.step("Eng/Prep", e.preparator.UserID)
+	e.engine.afterDefer = []portlc.Step{prepare}
+	steps := &authoringOutcomeSteps{StepActions: e.engine, deferErr: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}}
+	d := e.deps
+	d.Steps = steps
+	svc := svcauth.New(d)
+	key := &write.Key{Value: "unsent-key", Fingerprint: "unsent"}
+	in := svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+		Comments: []svcauth.CommentInput{{Body: "Add the programme."}},
+	}
+	_, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+	require.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+	steps.deferErr = nil
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-key'`, e.id.TenantID)
+
+	res, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+
+	require.NoError(t, err, "a task still open and held by the caller is deferred again (§7.3.1 rule 9)")
+	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
+	assert.Len(t, steps.deferrals(), 1)
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope))
 }
 
 func TestRecordOutcome_LastApproveRetriedAfterTheLeaseExpiredWithTheTaskCompleted_TakesOverAndRecordsTheMove(t *testing.T) {

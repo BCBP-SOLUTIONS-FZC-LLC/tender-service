@@ -379,15 +379,21 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 		Lease:   a.d.Lease,
 		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
-			if !repeat {
-				task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
+			task, send := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}, true
+			if repeat {
+				var err error
+				if task, send, err = a.takenOver(ctx, id, step, portlc.Task.DeferredBy); err != nil {
+					return err
+				}
+			}
+			if send {
 				if err := a.d.Steps.DeferTask(ctx, id, task, firstLine(in.Comments), "defer-"+step.ID.String()+"-"+id.UserID.String()); err != nil {
 					return stepError(err)
 				}
 			}
 			view, err := a.movedView(ctx, id, *instance, portlc.InstanceView{LiveNodes: []string{step.NodeKey}}, func(v portlc.InstanceView) bool {
 				return slices.Contains(v.LiveNodes, node)
-			}, repeat)
+			}, !send)
 			if err != nil {
 				return err
 			}

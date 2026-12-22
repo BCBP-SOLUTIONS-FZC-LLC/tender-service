@@ -587,12 +587,18 @@ type authoringForceSteps struct {
 	forces   int
 	views    int
 	failView int
+	// forceErr answers a force-back that never reaches the engine.
+	forceErr error
 }
 
 func (s *authoringForceSteps) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, key string) error {
 	s.mu.Lock()
 	s.forces++
+	unsent := s.forceErr
 	s.mu.Unlock()
+	if unsent != nil {
+		return unsent
+	}
 	return s.StepActions.ForceBack(ctx, caller, inst, key)
 }
 
@@ -779,6 +785,23 @@ func TestForceBackRoute_ForceableState_LandsTheDeliverableAtTheLiveStep(t *testi
 			}
 		})
 	}
+}
+
+func TestForceBackRoute_TakeoverOfAForceBackThatNeverReachedTheEngine_SendsItAgain(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	steps := &authoringForceSteps{StepActions: e.engine, forceErr: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	path, body := authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e))
+	api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "unsent-force").refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+	steps.forceErr = nil
+	authoringForceExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-force'`, e.id.TenantID)
+
+	got := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "unsent-force").ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "in_preparation", got["state"], "the step the engine never got is sent again (§7.3.12)")
+	assert.Equal(t, 2, steps.forceCalls())
 }
 
 func TestForceBackRoute_NoSectionAboveTheStep_AnswersEmptyArraysNotNull(t *testing.T) {

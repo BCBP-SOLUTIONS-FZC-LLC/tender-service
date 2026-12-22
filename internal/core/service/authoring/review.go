@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,11 +104,36 @@ func (a *Authoring) heldStep(ctx context.Context, id identity.Identity, key *wri
 	return step, true, nil
 }
 
-// completeStep completes the caller's task and reads it back; a repeat after the lease reads it back first and
-// treats a task completed by the same caller as done (§7.3.1 rules 8 to 10).
+// takenOver reads the task before a repeat of a lapsed request (§7.3.1 rule 9): a task the caller already acted on
+// needs no call, one still open and held by the caller takes the call again under the same engine key, and anything else
+// is a conflict.
+func (a *Authoring) takenOver(ctx context.Context, id identity.Identity, step portlc.Step, done func(portlc.Task, uuid.UUID) bool,
+) (portlc.Task, bool, error) {
+	cur, err := a.d.Steps.Task(ctx, id, step.ID)
+	if err != nil {
+		return cur, false, stepError(err)
+	}
+	if done(cur, id.UserID) {
+		return cur, false, nil
+	}
+	held := slices.ContainsFunc(cur.Assignments, func(as portlc.Assignment) bool { return as.Active && as.UserID == id.UserID })
+	if !cur.Open() || !held {
+		return cur, false, errcode.New(errcode.WorkflowStepConflict, "")
+	}
+	return portlc.Task{ID: step.ID, RecordVersion: cmp.Or(step.RecordVersion, cur.RecordVersion)}, true, nil
+}
+
+// completeStep completes the caller's task and reads it back; a repeat after the lease reads it first and
+// sends the completion only when the engine never took it (§7.3.1 rules 8 to 10).
 func (a *Authoring) completeStep(ctx context.Context, id identity.Identity, step portlc.Step, outcome string, repeat bool) error {
-	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
-	if !repeat {
+	task, send := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}, true
+	if repeat {
+		var err error
+		if task, send, err = a.takenOver(ctx, id, step, portlc.Task.AssignmentDone); err != nil {
+			return err
+		}
+	}
+	if send {
 		err := a.d.Steps.CompleteTask(ctx, id, task, map[string]any{"outcome": outcome}, "step-"+step.ID.String()+"-"+id.UserID.String())
 		if err != nil {
 			return stepError(err)
