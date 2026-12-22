@@ -837,9 +837,11 @@ CREATE TABLE submission_package (
   CHECK (kind IN ('main_offer', 'revised_offer')),
   CHECK (envelope IS NULL OR envelope IN ('technical', 'commercial')),
   CHECK (rules_source IN ('tender', 'client', 'none')),
-  CHECK ((state = 'assembled') = (package_hash IS NOT NULL)),
+  CHECK (state <> 'assembled' OR package_hash IS NOT NULL),
+  CHECK (package_hash IS NULL OR state IN ('assembled', 'superseded')),
   CHECK ((package_hash IS NULL) = (object_key IS NULL)),
-  CHECK ((state = 'failed') = (failure_reason IS NOT NULL)),
+  CHECK (state <> 'failed' OR failure_reason IS NOT NULL),
+  CHECK (failure_reason IS NULL OR state IN ('failed', 'superseded')),
   UNIQUE (id, tender_id)
 );
 CREATE TABLE decision_record (
@@ -1379,7 +1381,7 @@ CREATE INDEX submission_record_vendor_package_idx ON submission_record (tenant_i
 CREATE INDEX submission_record_tender_id_kind_sent_at_idx ON submission_record (tenant_id, tender_id, kind, sent_at);
 CREATE INDEX submission_record_package_id_about_document_version_id_idx ON submission_record (tenant_id, package_id, about_document_version_id) WHERE kind = 'vendor_package';
 CREATE INDEX submission_package_tender_idx ON submission_package (tenant_id, tender_id, created_at DESC, id DESC);
-CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state IN ('assembling', 'assembled');
+CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state = 'assembling';
 CREATE INDEX submission_package_due_idx ON submission_package (next_attempt_at) WHERE state = 'assembling';
 CREATE INDEX decision_record_tender_taken_idx ON decision_record (tenant_id, tender_id, taken_at DESC, id DESC);
 CREATE INDEX decision_record_step_retry_idx ON decision_record (tenant_id, sealed_at, id) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
@@ -1819,6 +1821,23 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER artifact_freeze BEFORE UPDATE ON artifact FOR EACH ROW EXECUTE FUNCTION artifact_freeze();
+
+-- Submission package: an assembled row only moves to superseded, and not once a Submission record names it (LLD §3.6).
+CREATE FUNCTION submission_package_freeze() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE moving text[] := ARRAY['state', 'record_version', 'updated_at'];
+BEGIN
+  IF OLD.state <> 'assembled' OR NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.state <> 'superseded' OR to_jsonb(NEW) - moving <> to_jsonb(OLD) - moving THEN
+    RAISE EXCEPTION 'an assembled package never changes except to superseded' USING ERRCODE = '23514';
+  END IF;
+  IF EXISTS (SELECT 1 FROM submission_record r WHERE r.tenant_id = OLD.tenant_id AND r.submission_package_id = OLD.id) THEN
+    RAISE EXCEPTION 'a Submission record names the package' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER submission_package_freeze BEFORE UPDATE ON submission_package FOR EACH ROW EXECUTE FUNCTION submission_package_freeze();
 
 -- Decision: sealed and cancelled rows never change except the step completion time and the redaction.
 CREATE FUNCTION decision_freeze() RETURNS trigger LANGUAGE plpgsql AS $$

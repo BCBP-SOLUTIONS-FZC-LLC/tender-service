@@ -2871,8 +2871,9 @@ func TestRecordMainOfferRefusesAPackageThatIsNotUsable(t *testing.T) {
 // holds a failed check answers SUBMISSION_PACKAGE_CHECKS_FAILED.
 func TestRecordMainOfferRefusesAPackageWithFailedChecks(t *testing.T) {
 	e := newOffpkgEnv(t)
-	pkg, _ := e.pkg(t, e.tender, true, []uuid.UUID{e.artifact})
-	_, err := admin(t).Exec(context.Background(), `UPDATE submission_package SET failed_check_count = 2 WHERE id = $1 AND tenant_id = $2`, pkg, e.id.TenantID)
+	pkg, _ := e.pkg(t, e.tender, false, []uuid.UUID{e.artifact})
+	_, err := admin(t).Exec(context.Background(), `UPDATE submission_package SET state = 'assembled', manifest = '[]', checks = '[]',
+		failed_check_count = 2, object_key = 'k', package_hash = 'h', size_bytes = 1, assembled_at = now() WHERE id = $1 AND tenant_id = $2`, pkg, e.id.TenantID)
 	require.NoError(t, err)
 
 	_, _, err = e.record("failed-checks", pkg)

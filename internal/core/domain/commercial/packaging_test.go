@@ -77,6 +77,11 @@ func TestPackagingRulesValidate(t *testing.T) {
 			assert.Equal(t, c.path, rulesPath(t, err))
 		})
 	}
+
+	both := PackagingRules{MaxFileBytes: i64(1), MaxPackageBytes: i64(1)}
+	for range 100 {
+		require.Equal(t, "rules.max_file_bytes", rulesPath(t, both.Validate(pkgSources, platformMax)), "the field named does not vary")
+	}
 }
 
 func TestParseRules(t *testing.T) {

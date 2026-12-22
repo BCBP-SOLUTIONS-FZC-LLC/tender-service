@@ -178,9 +178,12 @@ func (r PackagingRules) Validate(known Sources, platformMax int64) error {
 			return invalidRules(at+".format", "is not original, pdf or pdf_a")
 		}
 	}
-	for field, v := range map[string]*int64{"rules.max_file_bytes": r.MaxFileBytes, "rules.max_package_bytes": r.MaxPackageBytes} {
-		if v != nil && (*v < MinPackageBytes || *v > platformMax) {
-			return invalidRules(field, "is not between 1 MiB and the platform ceiling")
+	for _, limit := range []struct {
+		path  string
+		value *int64
+	}{{"rules.max_file_bytes", r.MaxFileBytes}, {"rules.max_package_bytes", r.MaxPackageBytes}} {
+		if v := limit.value; v != nil && (*v < MinPackageBytes || *v > platformMax) {
+			return invalidRules(limit.path, "is not between 1 MiB and the platform ceiling")
 		}
 	}
 	for i, f := range r.RequiredForms {

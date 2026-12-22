@@ -13,10 +13,13 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -158,4 +161,138 @@ func TestPackageStoreAttemptsAndClaim(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []uuid.UUID{p.ID}, mine, "only the due assembling package of this tenant is claimed")
+}
+
+// pkgRequestEnv is the package request service over the real stores, beside the service that records the offer.
+type pkgRequestEnv struct {
+	*offpkgEnv
+	packaging *svccomm.Packaging
+}
+
+func newPkgRequestEnv(t *testing.T) *pkgRequestEnv {
+	t.Helper()
+	e := newOffpkgEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	return &pkgRequestEnv{offpkgEnv: e, packaging: svccomm.NewPackaging(svccomm.PackagingDeps{
+		Tx: tx, Store: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), Tenders: e.lock, Checks: e.submissions, Keys: e.keys,
+		Evidence: pgevidence.NewLog(), Writes: write.NewRunner(tx, pgidem.NewStore()), MaxFiles: 10, MaxBytes: 1 << 30,
+	})}
+}
+
+func (e *pkgRequestEnv) request(t *testing.T, key string) commercial.SubmissionPackage {
+	t.Helper()
+	got, _, err := e.packaging.Request(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender,
+		svccomm.NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{e.artifact}})
+	require.NoError(t, err)
+	return got
+}
+
+// stored is the state, package hash and failure reason of a package of the Tender.
+func (e *pkgRequestEnv) stored(t *testing.T, id uuid.UUID) (state, hash, reason string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, coalesce(package_hash, ''), coalesce(failure_reason, '')
+		FROM submission_package WHERE tenant_id = $1 AND tender_id = $2 AND id = $3`, e.id.TenantID, e.tender, id).Scan(&state, &hash, &reason))
+	return state, hash, reason
+}
+
+func (e *pkgRequestEnv) live(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM submission_package WHERE tenant_id = $1 AND tender_id = $2
+		AND state = 'assembling'`, e.id.TenantID, e.tender).Scan(&n))
+	return n
+}
+
+func TestPackageIsRequestedAgainAfterTheFirstIsAssembledOrFailed(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	first := e.request(t, "first")
+	e.assemble(t, first.ID, "archive-1")
+
+	second := e.request(t, "second")
+	state, hash, _ := e.stored(t, first.ID)
+	assert.Equal(t, commercial.PackageSuperseded, state)
+	assert.Equal(t, "package-hash-1", hash, "the purge finds the archive by its row")
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE submission_package SET state = 'failed', failure_reason = 'converter_unavailable'
+		WHERE id = $1 AND tenant_id = $2`, second.ID, e.id.TenantID)
+	require.NoError(t, err)
+	third := e.request(t, "third")
+	state, _, reason := e.stored(t, second.ID)
+	assert.Equal(t, commercial.PackageSuperseded, state)
+	assert.Equal(t, commercial.FailConverter, reason)
+	assert.Equal(t, commercial.PackageAssembling, third.State)
+	assert.Equal(t, 1, e.live(t))
+}
+
+func TestPackageIsRequestedAgainAfterARecordNamesTheFirst(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	named := e.request(t, "first")
+	e.assemble(t, named.ID, "archive-1")
+	_, _, err := e.record("offer", named.ID)
+	require.NoError(t, err)
+	e.activate(t)
+
+	next := e.request(t, "second")
+	e.assemble(t, next.ID, "archive-2")
+	e.request(t, "third")
+
+	state, hash, _ := e.stored(t, named.ID)
+	assert.Equal(t, commercial.PackageAssembled, state, "a package a record names stays assembled beside a later one")
+	assert.Equal(t, "package-hash-1", hash)
+	state, _, _ = e.stored(t, next.ID)
+	assert.Equal(t, commercial.PackageSuperseded, state)
+	assert.Equal(t, 1, e.live(t))
+}
+
+func TestTwoPackageRequestsAtOnceLeaveOneLivePackage(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	var inner commercial.SubmissionPackage
+	// The second request commits after the first one's checks and before it locks the Tender.
+	e.lock.before = func() { inner = e.request(t, "second") }
+	outer := e.request(t, "first")
+
+	require.NotEqual(t, uuid.Nil, inner.ID, "the second request ran between the first one's checks and its lock")
+	state, _, _ := e.stored(t, inner.ID)
+	assert.Equal(t, commercial.PackageSuperseded, state)
+	assert.Equal(t, commercial.PackageAssembling, outer.State)
+	assert.Equal(t, 1, e.live(t))
+}
+
+func TestPackageRequestCopiesTheRuleSetInForceUnderTheTenderLock(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	changed := false
+	e.lock.before = func() {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET packaging_rules = '{"max_file_bytes": 2097152}' WHERE id = $1 AND tenant_id = $2`,
+			e.tender, e.id.TenantID)
+		require.NoError(t, err)
+		changed = true
+	}
+	got := e.request(t, "first")
+
+	require.True(t, changed)
+	assert.Equal(t, commercial.RulesFromTender, got.RulesSource)
+	assert.JSONEq(t, `{"max_file_bytes": 2097152}`, string(got.Rules))
+}
+
+func TestAnAssembledPackageAcceptsOnlyTheMoveToSuperseded(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	named := e.request(t, "first")
+	e.assemble(t, named.ID, "archive-1")
+	_, _, err := e.record("offer", named.ID)
+	require.NoError(t, err)
+	e.activate(t)
+	free := e.request(t, "second")
+	e.assemble(t, free.ID, "archive-2")
+	exec := func(set string, id uuid.UUID) error {
+		_, err := admin(t).Exec(context.Background(), "UPDATE submission_package SET "+set+" WHERE id = $1 AND tenant_id = $2", id, e.id.TenantID)
+		return err
+	}
+
+	for _, set := range []string{"package_hash = 'other'", "object_key = 'other'", "failed_check_count = 2", "next_attempt_at = now()",
+		"state = 'superseded', package_hash = 'other'"} {
+		assert.ErrorContains(t, exec(set, free.ID), "assembled package never changes", set)
+	}
+	assert.ErrorContains(t, exec("state = 'superseded'", named.ID), "a Submission record names the package")
+	require.NoError(t, exec("state = 'superseded'", free.ID))
 }
