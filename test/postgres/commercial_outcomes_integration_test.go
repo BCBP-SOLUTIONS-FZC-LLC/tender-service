@@ -396,6 +396,36 @@ func TestOcDeclineApprovedByTheLastApproverRecordsTheOutcome(t *testing.T) {
 	ocAssertAnnounced(t, d.tender, row)
 }
 
+func TestOcClosingDecisionsKeepTheirReasonCategory(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    sealing.DecisionKind
+		outcome string
+		stage   string
+		state   string
+	}{
+		{"a withdrawal", sealing.KindWithdraw, "withdraw", "", "withdrawn"},
+		{"a declined expression of interest", sealing.KindEOIResponse, "decline", "expression_of_interest", "declined"},
+		{"a declined prequalification", sealing.KindPrequalificationPursue, "decline", "prequalification", "declined"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := ocDecisions(t, "")
+			if tc.stage != "" {
+				insertStage(t, d.id.TenantID, d.tender, tc.stage, false)
+			}
+
+			_, _, err := d.take("oc-close", svcseal.TakeInput{Kind: tc.kind, Outcome: tc.outcome, ReasonCategory: new("no_capacity")})
+			require.NoError(t, err)
+
+			row := ocMustRead(t, d.tender)
+			assert.Equal(t, tc.state, row.FinalState)
+			require.NotNil(t, row.Reason)
+			assert.Equal(t, "no_capacity", *row.Reason)
+		})
+	}
+}
+
 // ocResponses is the response service over the same lifecycle service as the env, with the outcome corrections.
 func ocResponses(t *testing.T, e *ocEnv) *svcseal.Responses {
 	t.Helper()

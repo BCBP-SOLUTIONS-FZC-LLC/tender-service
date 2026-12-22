@@ -101,6 +101,34 @@ func TestLastApprovalCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{step.ID}, e.engine.systemCompleted, "the step is completed through the internal route, as the system caller (§16.2.1)")
 }
 
+func TestLastApprovalWhoseStepCannotBeCompleted_StaysSealed(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      *portlc.EngineError
+		failures []string
+	}{
+		{"an unavailable engine is left for the next attempt", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, nil},
+		{"a refused completion is a terminal failure", &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"},
+			[]string{"INVALID_TASK_STATE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			stage, _ := openDecisionStep(t, e)
+			d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			require.NoError(t, err)
+			e.engine.completeErr = tc.err
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, sealing.DecisionSealed, got.State)
+			assert.Nil(t, got.StepCompletedAt)
+			assert.Equal(t, tc.failures, stepFailures(t, e.tender))
+		})
+	}
+}
+
 func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
 	for _, code := range []string{"INVALID_TASK_STATE", "TASK_NOT_FOUND"} {
 		t.Run(code, func(t *testing.T) {

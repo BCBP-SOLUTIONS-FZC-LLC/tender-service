@@ -58,6 +58,7 @@ func TestDecisionRouteRefusals(t *testing.T) {
 		{"take with an unknown kind", call(h.take, http.MethodPost, "", `{"kind":"maybe","outcome":"bid","rationale":"r"}`, true, tender), "VALIDATION_FAILED"},
 		{"take without an outcome", call(h.take, http.MethodPost, "", `{"kind":"bid","rationale":"r"}`, true, tender), "VALIDATION_FAILED"},
 		{"take without a rationale", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid"}`, true, tender), "VALIDATION_FAILED"},
+		{"take with a blank rationale", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid","rationale":" \t "}`, true, tender), "VALIDATION_FAILED"},
 		{"take with a rationale over 10000", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid","rationale":"`+long+`"}`, true, tender), "VALIDATION_FAILED"},
 		{"take on a malformed Tender", call(h.take, http.MethodPost, "", `{}`, true, gin.Param{Key: "tender_id", Value: "x"}), "TENDER_NOT_FOUND"},
 		{"cancel without a version", call(h.cancel, http.MethodPost, "", `{}`, true, tender, decision), "VALIDATION_FAILED"},

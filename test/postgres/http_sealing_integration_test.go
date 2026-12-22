@@ -1433,6 +1433,9 @@ func TestDecisionTake_RestrictedTender_RefusesByGrant(t *testing.T) {
 			sealingGrantLevel(t, e.decisionEnv, tc.level)
 			e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit."}).
 				refused(t, tc.status, tc.code)
+			for _, action := range []string{"approvals", "cancel"} {
+				e.api.keyed(e.id, http.MethodPost, e.path(uuid.NewString(), action), map[string]any{"record_version": 1}).refused(t, tc.status, tc.code)
+			}
 			assert.Equal(t, "assessing", tenderState(t, e.tender))
 			assert.Zero(t, sealingDecisionRows(t, e.tender), "nothing was written")
 		})
