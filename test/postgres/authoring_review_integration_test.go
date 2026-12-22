@@ -441,6 +441,16 @@ func TestSubmitForReviewFailsWholeOnAnyDependencyFailure(t *testing.T) {
 			svc := e.failing(f)
 
 			var moved svcauth.Moved
+			if c.approve {
+				read := newArmedFaults(t)
+				svcRead := e.failing(read)
+				err := failNamedCall(t, read, "Objects.Get", func() error {
+					_, _, err := svcRead.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: uuid.NewString(), Fingerprint: "r"}, e.tender,
+						e.deliverable, d.RecordVersion)
+					return err
+				})
+				assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err))
+			}
 			failed := e.failEveryStepCall(t, f, "submit", func(attempt int) error {
 				var err error
 				moved, _, err = svc.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("review-%d", attempt), Fingerprint: "r"}, e.tender,

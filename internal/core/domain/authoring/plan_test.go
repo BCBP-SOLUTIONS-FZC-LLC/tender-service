@@ -35,6 +35,23 @@ const offerSkeleton = `"offer_db":{"entries":[
 	{"entry_key":"method","title":"Method","position":2,"section_type":"procedural","tiers":["prepare","review"],"mandatory":true,"dependencies":["scope"]},
 	{"entry_key":"scope","title":"Scope","position":1,"section_type":"descriptive","tiers":["1","2","3"],"mandatory":false}]}`
 
+// A Deliverable key that two Stage types name takes the eligibility of the first in key order (§7.3.14 step 7).
+func TestEligibilityOfAKeyInTwoStageTypesIsTheFirstInKeyOrder(t *testing.T) {
+	entry := func(eligibility string) string {
+		return `{"deliverables":[{"key":"offer","title":"Offer","owning_department":"` + eng.String() + `","eligibility":"` + eligibility + `"}]}`
+	}
+	p, err := profile.Parse([]byte(`{"version":"v3","intake_flow":{"stage_types":{"z_later":` + entry("not_generatable") +
+		`,"a_first":` + entry("generatable") + `}}}`))
+	require.NoError(t, err)
+
+	got, found := authoring.EligibilityOf(p, "offer")
+
+	require.True(t, found)
+	assert.Equal(t, authoring.Generatable, got)
+	_, found = authoring.EligibilityOf(p, "bond")
+	assert.False(t, found)
+}
+
 func nodes(tiers ...string) []authoring.Node {
 	out := make([]authoring.Node, 0, len(tiers))
 	for _, t := range tiers {

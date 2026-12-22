@@ -282,6 +282,7 @@ func TestFileUploadURL_Refused_AnswersItsCodeAndStopsAtTheLastCallMade(t *testin
 		{name: "the encryption of the upload record failing", through: uploadEncrypt, failure: errcode.New(errcode.EncryptionUnavailable, ""),
 			want: errcode.EncryptionUnavailable},
 		{name: "the upload record failing to store on the key row", through: uploadStoreRecord, failure: down, raw: true},
+		{name: "the presign of the upload failing", through: uploadPresign, failure: down, want: errcode.ObjectStoreUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

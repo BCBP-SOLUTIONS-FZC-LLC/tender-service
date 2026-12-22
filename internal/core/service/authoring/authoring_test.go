@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -278,6 +279,50 @@ func TestRecipientsConfirmEveryHolderOfARestrictedTender(t *testing.T) {
 
 	got := a.recipients(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender, authoring.Deliverable{}, steps)
 	assert.Len(t, got, len(holders), "a restricted Tender names its holders only, and every one of them")
+}
+
+// A Section event follows §6.2.3.1: each holder once and never the caller, and on a restricted Tender only holders with
+// a live grant, with no department entry.
+func TestRecipientsOfASectionEvent(t *testing.T) {
+	actor, granted, ungranted, expired := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: uuid.New(), UserID: actor}
+	d := authoring.Deliverable{OwningDepartmentID: uuid.New()}
+	steps := []portlc.Step{{Holders: []uuid.UUID{actor, granted, ungranted}}, {Holders: []uuid.UUID{granted, expired}}}
+	past := time.Now().Add(-time.Hour)
+	grants := map[uuid.UUID]access.Grant{granted: {Level: access.LevelView}, expired: {Level: access.LevelEdit, ExpiresAt: &past}}
+	user := func(u uuid.UUID) map[string]any { return map[string]any{"kind": "user", "id": u.String()} }
+	cases := []struct {
+		name       string
+		restricted bool
+		fail       error
+		want       []map[string]any
+	}{
+		{name: "an ordinary Tender names the department and every other holder once", want: []map[string]any{
+			{"kind": "department", "id": d.OwningDepartmentID.String()}, user(granted), user(ungranted), user(expired),
+		}},
+		{name: "a restricted Tender names the holders with a live grant", restricted: true, want: []map[string]any{user(granted)}},
+		{name: "a restricted Tender whose grant check fails names nobody", restricted: true, fail: errors.New("peer down"),
+			want: []map[string]any{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := mocks.NewMockGrants(gomock.NewController(t))
+			if tc.restricted {
+				g.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Any()).DoAndReturn(
+					func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+						out := make([]access.Grant, len(pairs))
+						for i, p := range pairs {
+							out[i] = grants[p.UserID]
+						}
+						return out, tc.fail
+					})
+			}
+
+			got := New(Deps{Grants: g}).recipients(context.Background(), id, lifecycle.Tender{ID: uuid.New(), Restricted: tc.restricted}, d, steps)
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestSteps_EngineReadRefused_AnswersByTheKindOfTheRefusal(t *testing.T) {

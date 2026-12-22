@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,10 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
@@ -154,6 +157,43 @@ func TestDropUngrantedKeepsEveryGrantedRestrictedItem(t *testing.T) {
 	got := r.dropUngranted(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, items)
 	assert.Len(t, got, 122, "the 120 granted items, the second item of a granted Tender and the unrestricted item stay; the ungranted one goes")
 	assert.Equal(t, []int{50, 50, 21}, g.sizes, "one pair per distinct restricted Tender, in batches the peer takes")
+}
+
+// A restricted item stays only with a live grant at the level of its step; a failed grant check leaves the items of
+// ordinary Tenders.
+func TestDropUngranted_RestrictedItemNeedsALiveGrantAtTheStepsLevel(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name  string
+		step  authoring.Tier
+		grant access.Grant
+		fail  error
+		kept  bool
+	}{
+		{name: "no grant", step: authoring.TierPrepare},
+		{name: "a view grant on a prepare step", step: authoring.TierPrepare, grant: access.Grant{Level: access.LevelView}},
+		{name: "an edit grant on a prepare step", step: authoring.TierPrepare, grant: access.Grant{Level: access.LevelEdit}, kept: true},
+		{name: "an edit grant on an approve step", step: authoring.TierApprove, grant: access.Grant{Level: access.LevelEdit}},
+		{name: "an expired grant", step: authoring.TierReview, grant: access.Grant{Level: access.LevelApprove, ExpiresAt: &past}},
+		{name: "a failed grant check", step: authoring.TierReview, grant: access.Grant{Level: access.LevelApprove}, fail: errors.New("peer down")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := mocks.NewMockGrants(gomock.NewController(t))
+			g.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Len(1)).Return([]access.Grant{tc.grant}, tc.fail)
+			open := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, Step: tc.step}
+			closed := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, Step: tc.step, restricted: true}
+			want := []WorkItem{open}
+			if tc.kept {
+				want = []WorkItem{closed, open}
+			}
+			r := &Reads{d: ReadsDeps{Grants: g}, now: time.Now}
+
+			got := r.dropUngranted(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, []WorkItem{closed, open})
+
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyDepartmentList(t *testing.T) {

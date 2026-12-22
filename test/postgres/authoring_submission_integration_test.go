@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -89,6 +90,20 @@ func TestDraftSubmissionRecordsAVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, authoring.SectionApproved, once.SectionState, "a Section declaring only tier 1 is approved (§7.3.6 step 11)")
 	assert.Equal(t, authoring.DeliverableInPreparation, once.DeliverableState)
+
+	// A version from a draft carries the current version's citations, and a Key Tender Information version the Tender
+	// does not have is recorded as the latest one, here none (§7.3.6 step 8).
+	cited, foreign := uuid.New(), uuid.New()
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+cited.String()+`'::uuid] WHERE id = '`+once.Version.ID.String()+`'`)
+	draft, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, method, "Method, revised.", 0)
+	require.NoError(t, err)
+	s, err := e.reads.Section(e.ctx, e.id, e.tender, method)
+	require.NoError(t, err)
+	next, _, err := e.svc.SubmitDraft(e.ctx, e.preparator, &write.Key{Value: "submit-3", Fingerprint: "submit-3"}, e.tender, method,
+		svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: draft.RecordVersion, KTIVersionID: &foreign})
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{cited}, next.Version.CitedDocumentVersions)
+	assert.Nil(t, next.Version.KTIVersionID)
 }
 
 // submissionHookCrypto runs a hook at its first Encrypt, which a submission calls after its reads and before its
@@ -221,6 +236,27 @@ func TestDraftSubmissionFailsWholeOnAnyDependencyFailure(t *testing.T) {
 
 	_, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Scope of works without the damages clause.", 0)
 	require.NoError(t, err)
+	for _, c := range []struct {
+		target string
+		from   error
+		want   string
+	}{
+		{"Objects.CompleteUpload", errors.New("bucket down"), "OBJECT_STORE_UNAVAILABLE"},
+		{"Crypto.Encrypt", errcode.New(errcode.EncryptionUnavailable, ""), "ENCRYPTION_UNAVAILABLE"},
+	} {
+		named := newArmedFaults(t)
+		named.err = c.from
+		svcN := e.failing(named)
+		err := failNamedCall(t, named, c.target, func() error {
+			e.cache.m = map[string][]byte{}
+			s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			_, _, err = svcN.SubmitDraft(e.ctx, e.preparator, &write.Key{Value: uuid.NewString(), Fingerprint: "named"}, e.tender, scope,
+				svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: 1})
+			return err
+		})
+		assert.Equal(t, c.want, codeName(t, err), c.target)
+	}
 	failed := sweepInSubtest(t, "first", f, tenant, submit("first", 1))
 	for _, call := range []string{"Engine.OpenSteps", "Crypto.Encrypt", "Objects.CompleteUpload", "Store.InsertContentVersion", "Evidence.Append", "Outbox.Enqueue"} {
 		assert.Contains(t, failed, call)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,26 @@ func TestStartRun_Recipients_DefaultToTheStarter(t *testing.T) {
 	}
 }
 
+func TestStartRunRoute_InPreparationIsAcceptedAndItsKeyTakesNoOtherBody(t *testing.T) {
+	e := newAuthHTTP(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+	require.NoError(t, err)
+	path, key := e.path("deliverables", e.deliverable.String(), "automation-runs"), uuid.NewString()
+	start := func(release bool) *apiResponse {
+		return e.api.do(e.preparator, http.MethodPost, path, map[string]any{"auto_release_outline": release}, "Idempotency-Key", key)
+	}
+
+	start(false).ok(t, http.StatusCreated)
+	start(true).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+
+	var runs int
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (SELECT count(*) FROM automation_run WHERE deliverable_id = $1),
+		(SELECT state::text FROM deliverable WHERE id = $1)`, e.deliverable).Scan(&runs, &state))
+	assert.Equal(t, 1, runs)
+	assert.Equal(t, "in_preparation", state, "a start does not move the Deliverable")
+}
+
 func TestStartRefusalsAndPrincipal(t *testing.T) {
 	e := newAutomationEnv(t, errcode.New(errcode.AutomationPrincipalRevoked, ""))
 	_, _, err := e.start(e.preparator, "s1")
@@ -316,6 +337,14 @@ func TestOutlineReleaseAndGenerationEvents(t *testing.T) {
 	require.NoError(t, err, "an outline already approved at the version counts as released (§7.3.18 step 5)")
 	assert.Equal(t, authoring.RunOutlineReleased, released.State())
 	assert.False(t, *released.OutlineAutomatic)
+	// A repeat of the key answers the stored run without asking the subsystem again, which would now refuse it.
+	e.gen.approveErr = errcode.New(errcode.OutlineVersionStale, "")
+	entries := len(entryTypes(t, e.tender))
+	replayed, err := release(e.reviewer, "r3", 2)
+	require.NoError(t, err)
+	assert.Equal(t, released.ID, replayed.ID)
+	assert.Len(t, entryTypes(t, e.tender), entries)
+	e.gen.approveErr = nil
 	_, err = release(e.reviewer, "r4", 3)
 	assert.Equal(t, "OUTLINE_NOT_READY", codeName(t, err))
 

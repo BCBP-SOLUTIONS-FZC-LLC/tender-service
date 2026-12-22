@@ -94,10 +94,36 @@ func TestSaveDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.
 			wantStatus: http.StatusInternalServerError,
 			wantCode:   "INTERNAL_ERROR",
 		},
+		{
+			name: "a text of exactly the bound is saved",
+			body: `{"text":"` + strings.Repeat("a", draftMaxRunes) + `","record_version":0}`,
+			holder: func(cache *mocks.MockCache, _ *authoringmocks.MockReadStore, key string, _ uuid.UUID) {
+				cache.EXPECT().Get(gomock.Any(), key).Return([]byte{byte(domauth.TierPrepare)}, true)
+			},
+			store: func(store *authoringmocks.MockStore, tenant, section, user uuid.UUID) {
+				store.EXPECT().InsertDraft(gomock.Any(), gomock.Any()).Return(
+					domauth.Draft{TenantID: tenant, SectionID: section, SavedBy: user, Protected: "protected", RecordVersion: 1, UpdatedAt: savedAt}, true, nil)
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "a Stage with no live instance has no step holder",
+			body: `{"text":"x","record_version":0}`,
+			holder: func(cache *mocks.MockCache, reads *authoringmocks.MockReadStore, key string, stage uuid.UUID) {
+				cache.EXPECT().Get(gomock.Any(), key).Return(nil, false)
+				reads.EXPECT().StageInstance(gomock.Any(), gomock.Any(), stage).Return(nil, nil)
+				cache.EXPECT().Set(gomock.Any(), key, gomock.Any(), gomock.Any()).AnyTimes()
+			},
+			store:      func(*authoringmocks.MockStore, uuid.UUID, uuid.UUID, uuid.UUID) {},
+			wantStatus: http.StatusForbidden,
+			wantCode:   "NOT_STEP_HOLDER",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var sent struct{ Text string }
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &sent))
 			ctrl := gomock.NewController(t)
 			tx := mocks.NewMockTransactor(ctrl)
 			tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -122,7 +148,7 @@ func TestSaveDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.
 			reads.EXPECT().Deliverable(gomock.Any(), tenant, tender, deliverable.ID).Return(deliverable, nil)
 			tc.holder(cache, reads, svcauth.StepHolderKey(tenant, deliverable.ID, user), deliverable.StageID)
 			if tc.wantStatus == http.StatusOK {
-				crypto.EXPECT().Encrypt(gomock.Any(), tenant, "section_draft", section.ID, []byte("")).Return("protected", nil)
+				crypto.EXPECT().Encrypt(gomock.Any(), tenant, "section_draft", section.ID, []byte(sent.Text)).Return("protected", nil)
 			}
 			tc.store(store, tenant, section.ID, user)
 			svc := svcauth.New(svcauth.Deps{Tx: tx, Store: store, Reads: reads, Tenders: tenders, Cache: cache, Crypto: crypto})
@@ -149,7 +175,7 @@ func TestSaveDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.
 				assert.Equal(t, tc.wantCode, body["errorCode"])
 				return
 			}
-			assert.Equal(t, "", body["text"])
+			assert.Equal(t, sent.Text, body["text"])
 			assert.EqualValues(t, 1, body["record_version"])
 			assert.Equal(t, section.ID.String(), body["section_id"])
 			assert.Equal(t, user.String(), body["saved_by_subject_id"])

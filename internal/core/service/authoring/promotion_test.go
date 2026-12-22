@@ -256,10 +256,11 @@ func TestPromoteToLibraryRecordsThePromotion(t *testing.T) {
 			tc.setup(e)
 			var got portauth.LibraryPromotionCall
 			var gotKey string
+			item := portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}
 			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, _ uuid.UUID, key string, c portauth.LibraryPromotionCall) (portauth.LibraryItem, error) {
 					gotKey, got = key, c
-					return portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil
+					return item, nil
 				})
 			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
 			e.stub()
@@ -274,6 +275,11 @@ func TestPromoteToLibraryRecordsThePromotion(t *testing.T) {
 			assert.Equal(t, authoring.EntryLibraryPromotion, e.entries[0].EntryType)
 			assert.Equal(t, e.tender.ID, e.entries[0].ChainKey)
 			facts := e.entries[0].Payload
+			assert.Equal(t, e.version.ID, facts["content_version_id"])
+			assert.Equal(t, e.section.ID, facts["section_id"])
+			assert.Equal(t, item.ItemID, facts["library_item_id"])
+			assert.Equal(t, item.VersionID, facts["library_item_version_id"])
+			assert.Equal(t, item.VersionNo, facts["library_item_version_no"])
 			assert.Equal(t, tc.replaced, facts["text_replaced"])
 			if tc.replaced {
 				assert.Equal(t, evidence.HashText(text), facts["text_sha256"])
@@ -343,20 +349,25 @@ func TestPromoteToLibraryFailures(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(e *promoEnv)
+		code  errcode.Code
 	}{
 		{"the object cannot be read", func(e *promoEnv) {
 			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(nil, boom)
-		}},
+		}, errcode.ObjectStoreUnavailable},
+		{"the content cannot be decrypted", func(e *promoEnv) {
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Any()).Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+		}, errcode.EncryptionUnavailable},
 		{"the call fails", func(e *promoEnv) {
 			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
 			e.promoter.EXPECT().Promote(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, boom)
-		}},
+		}, errcode.Code{}},
 		{"the text is longer than a library answer", func(e *promoEnv) {
 			long := strings.Repeat("a", MaxPromotionText+1)
 			e.tender.Restricted, e.tender.TerminalAt = true, new(time.Time)
 			e.caller.Roles = []string{identity.RoleTenderAdmin}
 			e.req.Text = &long
-		}},
+		}, errcode.ValidationFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -365,10 +376,30 @@ func TestPromoteToLibraryFailures(t *testing.T) {
 			tc.setup(e)
 			_, _, err := e.run(t)
 			require.Error(t, err)
+			if tc.code != (errcode.Code{}) {
+				assert.ErrorIs(t, err, errcode.New(tc.code, ""))
+			}
 			assert.Empty(t, e.entries)
-			assert.Nil(t, e.keys.rows[e.key.Value].Result)
+			row := e.keys.rows[e.key.Value]
+			assert.Nil(t, row.Result)
+			assert.True(t, strings.HasPrefix(row.Pending, `sealed:{"tender_id":"`+e.tender.ID.String()),
+				"the sealed request stays on the key row for the repair job (§7.6.9 step 7)")
 		})
 	}
+}
+
+func TestPromoteToLibraryWhileTheFirstRequestHoldsTheKeyMakesNoCall(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	lease := time.Now().Add(time.Hour)
+	e.keys.rows[e.key.Value] = &idempotency.Record{Fingerprint: e.key.Fingerprint, LeaseUntil: &lease}
+	// The text is read before the key is claimed; the promoter has no expectation, so a call fails the test.
+	e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil).AnyTimes()
+
+	_, _, err := e.run(t)
+
+	assert.ErrorIs(t, err, errcode.New(errcode.IdempotencyKeyInFlight, ""))
+	assert.Empty(t, e.entries)
 }
 
 func TestPromotionRepairsAStaleRow(t *testing.T) {

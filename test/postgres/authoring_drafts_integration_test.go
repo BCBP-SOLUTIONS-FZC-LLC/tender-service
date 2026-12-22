@@ -121,6 +121,9 @@ func TestDraftSaveReadAndDiscard(t *testing.T) {
 	saved, err = e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Second thoughts.", 1)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), saved.RecordVersion)
+	var stored string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM section_draft WHERE section_id = $1`, scope).Scan(&stored))
+	assert.NotContains(t, stored, "Second thoughts.", "the draft is stored sealed")
 
 	got, err := e.svc.Draft(e.ctx, e.id, e.tender, scope)
 	require.NoError(t, err)

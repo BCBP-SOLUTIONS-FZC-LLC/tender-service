@@ -76,6 +76,18 @@ func TestCommentsThreadResolveAndReopen(t *testing.T) {
 	open, err := e.svc.Comments(e.ctx, e.id, e.tender, scope, portauth.CommentFilter{Limit: 50, Resolved: &unresolved})
 	require.NoError(t, err)
 	assert.Len(t, open.Items, 2)
+
+	var keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'c1'`,
+		e.id.TenantID).Scan(&keys))
+	assert.Equal(t, 1, keys)
+	assert.Equal(t, 2, count(types, "CommentAdded"), "one entry for each comment taken, none for a refused one")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET state = 'abandoned' WHERE id = $1`, scope)
+	require.NoError(t, err)
+	_, err = e.svc.AddComment(e.ctx, e.reviewer, &write.Key{Value: "c5", Fingerprint: "c5"}, e.tender, scope,
+		svcauth.NewComment{CommentInput: svcauth.CommentInput{Body: "Too late."}})
+	assert.Equal(t, "SECTION_STATE_CONFLICT", codeName(t, err), "an abandoned Section takes no comment (§7.3.15 step 2)")
 }
 
 func TestCommentWritesFailWholeOnAnyDependencyFailure(t *testing.T) {

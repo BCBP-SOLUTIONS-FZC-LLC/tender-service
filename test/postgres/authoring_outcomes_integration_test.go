@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,38 @@ import (
 )
 
 // record records an outcome with the given service and key, reading the Section's current record version first.
+// authoringTwoPersonStore answers one outcome insert as the database's two-person rule does, as when another outcome
+// of the same person lands after the check.
+type authoringTwoPersonStore struct {
+	portauth.Store
+	refused *atomic.Bool
+}
+
+func (s authoringTwoPersonStore) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error) {
+	if s.refused.CompareAndSwap(false, true) {
+		return o, authoring.ErrTwoPersonRule
+	}
+	return s.Store.InsertOutcome(ctx, o)
+}
+
+// The approve here is not the last one, so no step is completed before the refusal.
+func TestReviewOutcomeRefusedByTheTwoPersonRuleKeepsNoKey(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _, version, _ := e.twoReviewed(t)
+	deps := e.deps
+	refused := &atomic.Bool{}
+	deps.Store = authoringTwoPersonStore{Store: deps.Store, refused: refused}
+	svc := svcauth.New(deps)
+
+	_, _, err := e.record(t, svc, e.reviewer, "two-person", scope, version, authoring.TierReview, true)
+
+	assert.Equal(t, "TWO_PERSON_RULE_VIOLATION", codeName(t, err))
+	require.True(t, refused.Load())
+	_, replayed, err := e.record(t, svc, e.reviewer, "two-person", scope, version, authoring.TierReview, true)
+	require.NoError(t, err, "the refused request left no key behind")
+	assert.False(t, replayed)
+}
+
 func (e *reviewEnv) record(t *testing.T, svc *svcauth.Authoring, id identity.Identity, key string, section, version uuid.UUID, tier authoring.Tier, approve bool,
 	more ...svcauth.ReturnedSection,
 ) (svcauth.OutcomeResult, bool, error) {
@@ -134,6 +167,13 @@ func TestApproveNodeOutcomesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	svc := e.failing(f)
 
 	// The last review approve renders the artifact before the step completes and records it with the move.
+	read := newArmedFaults(t)
+	svcRead := e.failing(read)
+	err := failNamedCall(t, read, "Objects.Get", func() error {
+		_, _, err := e.record(t, svcRead, e.reviewer, uuid.NewString(), scope, version, authoring.TierReview, true)
+		return err
+	})
+	assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err))
 	var res svcauth.OutcomeResult
 	failed := e.failEveryStepCall(t, f, "review", func(attempt int) error {
 		var err error

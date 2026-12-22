@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -27,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
@@ -128,6 +131,15 @@ func TestFileVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	})
 	assert.Contains(t, failed, "Objects.PresignPut")
 	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploaded.ID), body)
+
+	head := newArmedFaults(t)
+	svcHead := e.failing(head)
+	err := failNamedCall(t, head, "Objects.Head", func() error {
+		_, _, err := svcHead.ConfirmFile(e.ctx, member, &write.Key{Value: uuid.NewString(), Fingerprint: "head"}, e.tender, deliverable,
+			svcauth.FileConfirm{UploadID: uploaded.ID, SHA256: hexSum(body), SectionRecordVersion: 1})
+		return err
+	})
+	assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err))
 
 	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
 		_, _, err := svc.ConfirmFile(e.ctx, member, &write.Key{Value: fmt.Sprintf("confirm-%d", attempt), Fingerprint: "c"}, e.tender, deliverable,
@@ -380,6 +392,62 @@ func TestFileConfirmRoute_TieredSectionHolderWithNoLevelInTheOwningDepartment_Re
 	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a refused confirmation writes no version, entry or event")
 }
 
+// authoringFileMovedStore sends the Deliverable to review just before the confirmation locks it.
+type authoringFileMovedStore struct {
+	portauth.Store
+	admin *pgx.Conn
+}
+
+func (s authoringFileMovedStore) LockDeliverable(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	bounded, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := s.admin.Exec(bounded, `UPDATE deliverable SET state = 'in_review' WHERE id = $1`, deliverableID); err != nil {
+		return authoring.Deliverable{}, err
+	}
+	return s.Store.LockDeliverable(ctx, tenantID, tenderID, deliverableID)
+}
+
+// A filed version takes its Section to the tier its declaration allows, and a Deliverable with no step to move it is
+// approved with it; the version is recorded with its entry and event (§7.3.7).
+func TestFileConfirmRoute_AcceptedFile_MovesTheSectionAndRecordsTheVersion(t *testing.T) {
+	cases := []struct {
+		name        string
+		nodes       bool
+		section     authoringFileSection
+		state       string
+		tier        float64
+		deliverable string
+		moved       int
+	}{
+		{"no tier and no node", false, authoringFileTierless, "approved", 0, "approved", 1},
+		{"a prepare tier only", true, authoringFilePrepare, "approved", 1, "in_preparation", 1},
+		{"a review tier above prepare", true, authoringFileSection{mandatory: true, tiers: []int16{1, 2}}, "in_review", 1, "in_preparation", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, tc.nodes, tc.section)
+			before := authoringFileRowsOf(t, e, s.section)
+
+			got := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
+
+			assert.Equal(t, tc.state, got["section_state"])
+			assert.Equal(t, tc.deliverable, got["deliverable_state"])
+			after := authoringFileRowsOf(t, e, s.section)
+			assert.Equal(t, 1, after.versions)
+			assert.Equal(t, before.content+1, after.content)
+			assert.Equal(t, before.submitted+1, after.submitted)
+			assert.Equal(t, before.moves+tc.moved, after.moves)
+			assert.Equal(t, before.changed+tc.moved, after.changed)
+			events := authoringIssueJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1
+				AND event_type = 'TenderSectionSubmitted'`, e.tender.String())
+			require.Len(t, events, 1)
+			assert.Subset(t, events[0], map[string]any{"section_id": s.section.String(), "deliverable_id": s.deliverable.String(), "is_file": true,
+				"from_generation": false, "section_state": tc.state, "tier_reached": tc.tier, "version_no": 1.0})
+		})
+	}
+}
+
 func TestFileConfirmRoute_Refused_AnswersItsCodeAndWritesNothing(t *testing.T) {
 	setState := func(states ...string) func(*testing.T, *authHTTP, *authoringFileScene) {
 		return func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
@@ -418,6 +486,18 @@ func TestFileConfirmRoute_Refused_AnswersItsCodeAndWritesNothing(t *testing.T) {
 		{"a Section that is no longer in the Deliverable", false, http.StatusConflict, "FILE_UPLOAD_NOT_ALLOWED",
 			func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
 				authoringFileExec(t, `DELETE FROM section WHERE id = $1`, s.section)
+			}},
+		{"an abandoned Section", false, http.StatusConflict, "SECTION_STATE_CONFLICT",
+			func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
+				authoringFileExec(t, `UPDATE section SET state = 'abandoned' WHERE id = $1`, s.section)
+			}},
+		{"a hash that is not the upload's", false, http.StatusUnprocessableEntity, "UPLOAD_HASH_MISMATCH",
+			func(t *testing.T, _ *authHTTP, s *authoringFileScene) { s.content = []byte("another file") }},
+		{"a Deliverable that goes to review between the check and the lock", false, http.StatusConflict, "DELIVERABLE_STATE_CONFLICT",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				authoringFileExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, s.deliverable)
+				conn := admin(t)
+				s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) { d.Store = authoringFileMovedStore{Store: d.Store, admin: conn} })
 			}},
 		{"a closed Tender", false, http.StatusConflict, "TENDER_CLOSED",
 			func(t *testing.T, e *authHTTP, _ *authoringFileScene) { closeTender(t, e.tender) }},
@@ -519,6 +599,18 @@ func TestFileConfirmRoute_SectionRecordVersionNotCurrent_Returns409(t *testing.T
 			assert.Equal(t, "not_started", state)
 		})
 	}
+}
+
+// A refusal under the locks keeps no key, so the same key files the version once the request names the current one.
+func TestFileConfirmRoute_SameKeyAfterAStaleSectionVersion_FilesTheVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	key := uuid.NewString()
+
+	authoringFileConfirm(t, s, 99, key).refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated)
+
+	assert.Equal(t, 1, authoringFileRowsOf(t, e, s.section).versions)
 }
 
 func TestFileConfirmRoute_SameKeyReplayed_AnswersTheFirstVersionAndWritesNothingMore(t *testing.T) {
