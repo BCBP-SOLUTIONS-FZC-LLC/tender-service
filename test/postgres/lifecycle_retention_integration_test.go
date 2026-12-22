@@ -75,6 +75,7 @@ func tenderRows(t *testing.T, db *pgx.Conn, tender uuid.UUID) map[string]int {
 		"evidence_log":     `SELECT count(*) FROM evidence_log WHERE chain_key = $1`,
 		"chain_head":       `SELECT count(*) FROM chain_head WHERE chain_key = $1`,
 		"integrity_check":  `SELECT count(*) FROM integrity_check WHERE chain_key = $1`,
+		"bid_cost_item":    `SELECT count(*) FROM bid_cost_item WHERE tender_id = $1`,
 	}
 	out := map[string]int{}
 	for name, q := range queries {
@@ -128,6 +129,8 @@ func TestRetentionPurgeJob(t *testing.T) {
 		_, _ = admin(t).Exec(context.Background(), `DELETE FROM privacy_request WHERE id = $1`, request)
 	})
 	insertRiskProfile(t, tenant, old, "1")
+	_, err = db.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'bonds', 1)`, tenant, old)
+	require.NoError(t, err)
 	_, err = db.Exec(ctx, `INSERT INTO integrity_check (id, tenant_id, kind, chain_key, started_at, finished_at, result, first_bad_seq)
 		VALUES ($1, $2, 'chain_verification', $3, now(), now(), 'broken', 2)`, uuid.New(), tenant, old)
 	require.NoError(t, err)
@@ -161,7 +164,8 @@ func TestRetentionPurgeJob(t *testing.T) {
 
 	before := tenderRows(t, db, old)
 	for _, table := range []string{"tender", "stage", "deliverable", "section", "content_version", "comment", "review_outcome", "document_version",
-		"submission", "risk_profile", "kti_version", "handover", "privacy_request", "evidence_log", "chain_head", "integrity_check"} {
+		"submission", "risk_profile", "kti_version", "handover", "privacy_request", "evidence_log", "chain_head", "integrity_check",
+		"bid_cost_item"} {
 		assert.Positive(t, before[table], "the seed holds a %s row", table)
 	}
 
@@ -212,6 +216,7 @@ func TestRetentionPurgeJob(t *testing.T) {
 	require.NoError(t, db.QueryRow(ctx, `SELECT payload -> 'counts' FROM evidence_log
 		WHERE chain_key = $1 AND entry_type = 'TenderPurged' AND payload ->> 'tender_id' = $2`, tenant, old.String()).Scan(&counts))
 	assert.EqualValues(t, 1, counts["tender"], "the entry holds the counts removed")
+	assert.EqualValues(t, 1, counts["bid_cost_item"])
 	assert.EqualValues(t, before["document_version"]+1, counts["document_version"], "the Tender's versions and the handover's")
 	var published int
 	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderPurged'`,

@@ -213,6 +213,9 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 		require.NoError(t, err)
 	}
 	request := e.request(t, "user", "subject_user_id", user)
+	// The person's rows are on a restricted Tender, and the job holds no grant on it (LLD §19.4 step 8).
+	_, err = e.db.Exec(ctx, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
 
 	done, err := e.job.RunOnce(ctx)
 

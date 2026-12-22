@@ -134,6 +134,22 @@ func TestDepartureStateMachine(t *testing.T) {
 	require.NoError(t, store.InsertDeparture(ctx, other, lifecycle.DepartureWindowOpen, times))
 	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET export_id = $2 WHERE departing_tenant_id = $1`, other, exportID)
 	require.ErrorContains(t, err, "tenant_departure_export_idx", "one record holds an export id")
+	require.NoError(t, store.InsertDeparture(ctx, uuid.New(), lifecycle.DepartureWindowOpen, times), "any number of records hold no export id")
+	version := func() (v int64, updated time.Time) {
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT record_version, updated_at FROM tenant_departure WHERE departing_tenant_id = $1`,
+			other).Scan(&v, &updated))
+		return v, updated
+	}
+	before, beforeAt := version()
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET last_attempt_at = now() WHERE departing_tenant_id = $1`, other)
+	require.NoError(t, err)
+	after, afterAt := version()
+	assert.Equal(t, before, after, "an attempt alone is no new version")
+	assert.True(t, beforeAt.Equal(afterAt))
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET last_attempt_at = now(), protected = 'c' WHERE departing_tenant_id = $1`, other)
+	require.NoError(t, err)
+	after, _ = version()
+	assert.Equal(t, before+1, after, "any other change is one")
 	d := departureWork(t, store, tenant)
 	assert.Equal(t, lifecycle.DepartureExportReady, d.State)
 	require.NotNil(t, d.ExportID)

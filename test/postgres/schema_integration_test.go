@@ -797,3 +797,14 @@ func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, chain).Scan(&seq))
 	assert.Equal(t, int64(1), seq)
 }
+
+func TestExpiredExportClaimsAreASystemFunctionOfTheLoopAlone(t *testing.T) {
+	var app, loop, purge, definer bool
+	var owner string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT
+		has_function_privilege('tender_app', oid, 'EXECUTE'), has_function_privilege('tender_loop', oid, 'EXECUTE'),
+		has_function_privilege('tender_purge', oid, 'EXECUTE'), prosecdef, proowner::regrole::text
+		FROM pg_proc WHERE proname = 'claim_expired_privacy_exports'`).Scan(&app, &loop, &purge, &definer, &owner))
+	assert.Equal(t, []bool{false, true, false, true}, []bool{app, loop, purge, definer})
+	assert.Equal(t, "tender_system", owner)
+}

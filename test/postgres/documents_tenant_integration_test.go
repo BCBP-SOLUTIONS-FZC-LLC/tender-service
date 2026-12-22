@@ -109,6 +109,10 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	_, inserted, err := store.InsertTenant(ctx, stored(library.ID))
 	require.NoError(t, err)
 	assert.False(t, inserted, "a repeated upload id inserts nothing")
+	rival := stored(library.ID)
+	rival.ID, rival.DocumentID, rival.ObjectKey = uuid.New(), uuid.New(), rival.ObjectKey+"-rival"
+	_, _, err = store.InsertTenant(ctx, rival)
+	require.ErrorIs(t, err, documents.ErrOriginalExists, "a second live original of the same bytes")
 
 	view, err := svc.TenantVersion(ctx, id.TenantID, library.ID)
 	require.NoError(t, err)
