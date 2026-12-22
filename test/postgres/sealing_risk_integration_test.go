@@ -254,6 +254,27 @@ func TestRiskRecomputeAfterAFieldEditedInPlaceStoresANewVersion(t *testing.T) {
 	assert.Equal(t, 2, riskEntries(t, e.tender))
 }
 
+func TestRiskRecompute_FieldThatTurnsOutNotToApply_StoresANewVersionWithoutItsRisk(t *testing.T) {
+	e := newRiskEnv(t)
+	payment := documents.KeyField{Key: "payment_days", Group: "commercial", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+		Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": 45.0}}
+	warranty := documents.KeyField{Key: "warranty_months", Group: "commercial", Outcome: documents.OutcomeNoSupport,
+		Verification: documents.Unverified, Extracts: []documents.Extract{}}
+	insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{Fields: []documents.KeyField{payment, warranty}})
+	missing, _, err := e.recompute("missing")
+	require.NoError(t, err)
+	require.Equal(t, "12.50", missing.Profile.Score, "a missing term is an unknown risk: 1*50 / 4")
+
+	warranty.Outcome = documents.OutcomeNotApplicable
+	insertKey(t, e.id.TenantID, e.tender, 2, documents.KeyInformation{Fields: []documents.KeyField{payment, warranty}})
+	got, _, err := e.recompute("not applicable")
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, got.Profile.VersionNo)
+	assert.Equal(t, "0.00", got.Profile.Score, "a term that does not arise is no risk (§7.4.20 step 7)")
+	assert.Equal(t, []string{"warranty_months does not apply"}, got.Profile.Factors[1].Notes)
+}
+
 func TestRiskProfileNotesAnUnreadableValue(t *testing.T) {
 	e := newRiskEnv(t)
 	e.key(t, "net thirty", 12.0)

@@ -530,6 +530,28 @@ func TestContractRiskBandsAreRiskScoreLimits(t *testing.T) {
 	}
 }
 
+func TestBidAboveTheValueAndTheRiskLimits_OneDirectorAndOneManagingDirectorApprove_Seals(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert,
+		e.id.TenantID, `[{"decision_kind":"bid","min_value":"5000000","approver_role":"director"},{"decision_kind":"bid","min_value":"20000000","approver_role":"managing_director"},
+			{"decision_kind":"bid","min_risk_score":40,"approver_role":"director"},{"decision_kind":"bid","min_risk_score":60,"approver_role":"managing_director"}]`)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 25000000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	insertRiskProfile(t, e.id.TenantID, e.tender, "65.00")
+
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 2, "two limits that name one approver make one slot (§7.4.2 step 14)")
+	first, err := e.approve(e.approver([]string{"director"}, identity.LevelNone), "director", d, nil)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, first.State)
+	got, err := e.approve(e.approver([]string{"managing_director"}, identity.LevelNone), "managing", d, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State, "a company with one Managing Director can approve its largest bids")
+}
+
 func TestBidInAnotherCurrencyIsComparedAtTheCompanysRate(t *testing.T) {
 	cases := []struct {
 		name, rate, converted string

@@ -128,6 +128,80 @@ func TestDecisionsSlots_RiskScoreLimitWithNoRiskProfile_RefusesWhenTheDecisionIs
 	assert.Len(t, slots, 1, "with a Risk Profile version the limit makes its slot")
 }
 
+func TestDecisionsSlots_SeveralLimitsCrossed_MakeOneSlotForEachDifferentApprover(t *testing.T) {
+	t.Parallel()
+	base, dirValue, mdValue, dirScore, mdScore := "AED", "5000000", "20000000", 40.0, 60.0
+	director, managing, approver, reviewer := "director", "managing_director", "approver", "reviewer"
+	finance, legal := uuid.New(), uuid.New()
+	byRole := func(role string, value *string, score *float64) sealing.ApprovalLimit {
+		return sealing.ApprovalLimit{DecisionKind: sealing.KindBid, MinValue: value, MinRiskScore: score, ApproverRole: &role}
+	}
+	byLevel := func(dept uuid.UUID, level string, value *string, score *float64) sealing.ApprovalLimit {
+		return sealing.ApprovalLimit{DecisionKind: sealing.KindBid, MinValue: value, MinRiskScore: score, ApproverDepartmentID: &dept, ApproverRoleLevel: &level}
+	}
+	defaults := []sealing.ApprovalLimit{byRole(director, &dirValue, nil), byRole(managing, &mdValue, nil),
+		byRole(director, nil, &dirScore), byRole(managing, nil, &mdScore)}
+	cases := []struct {
+		name      string
+		value     string
+		score     string
+		limits    []sealing.ApprovalLimit
+		entries   string
+		approvers []string
+		positions [][]int
+	}{
+		{"above every default limit", "25000000", "65", defaults, "", []string{director, managing}, [][]int{{0, 2}, {1, 3}}},
+		{"above the value limits only", "25000000", "10", defaults, "", []string{director, managing}, [][]int{{0}, {1}}},
+		{"above one value limit and every score limit", "6000000", "65", defaults, "", []string{director, managing}, [][]int{{0, 2}, {3}}},
+		{"the same department at the same level", "25000000", "65",
+			[]sealing.ApprovalLimit{byLevel(finance, approver, &dirValue, nil), byLevel(finance, approver, nil, &dirScore)}, "",
+			[]string{finance.String() + "/" + approver}, [][]int{{0, 1}}},
+		{"the same department at another level, and another department", "25000000", "65",
+			[]sealing.ApprovalLimit{byLevel(finance, approver, &dirValue, nil), byLevel(finance, reviewer, &dirValue, nil), byLevel(legal, approver, nil, &dirScore)}, "",
+			[]string{finance.String() + "/" + approver, finance.String() + "/" + reviewer, legal.String() + "/" + approver}, [][]int{{0}, {1}, {2}}},
+		{"a profile entry that names a limit's approver keeps its own slot", "25000000", "10",
+			[]sealing.ApprovalLimit{byLevel(finance, approver, &dirValue, nil)}, `{"department_id":"` + finance.String() + `","role_level":"approver"}`,
+			[]string{finance.String() + "/" + approver, finance.String() + "/" + approver}, [][]int{nil, {0}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			prof, err := profile.Parse([]byte(`{"version":"v1","approvals":{"bid":[` + tc.entries + `]}}`))
+			require.NoError(t, err)
+			profiles := portmocks.NewMockProfileSource(gomock.NewController(t))
+			profiles.EXPECT().Latest(gomock.Any(), e.caller.TenantID).Return(prof, nil)
+			e.store.EXPECT().LimitSettings(gomock.Any(), e.caller.TenantID).Return(sealing.LimitSettings{BaseCurrency: &base, Limits: tc.limits}, nil)
+			svc := NewDecisions(DecisionDeps{Tenders: e.tenders, Store: e.store, Refs: e.refs, Profiles: profiles})
+			dr := &draft{rec: sealing.Decision{TenantID: e.caller.TenantID, Kind: sealing.KindBid},
+				value: &sealing.Money{Amount: tc.value, Currency: &base}, risk: &sealing.RiskRef{Score: tc.score}}
+
+			slots, provenance, err := svc.slots(context.Background(), dr, "")
+
+			require.NoError(t, err)
+			var approvers []string
+			for _, s := range slots {
+				if s.ApproverRole != nil {
+					approvers = append(approvers, *s.ApproverRole)
+					continue
+				}
+				approvers = append(approvers, s.DepartmentID.String()+"/"+*s.RoleLevel)
+			}
+			assert.Equal(t, tc.approvers, approvers, "limits that name the same approver share a slot (§7.4.2 step 14)")
+			require.Len(t, provenance, len(slots), "each slot says what named it (§7.4.2 step 15)")
+			for i, want := range tc.positions {
+				named, _ := provenance[i]["limits"].([]map[string]any)
+				var got []int
+				for _, l := range named {
+					got = append(got, l["position"].(int))
+					assert.Len(t, l["limit_sha256"], 64)
+				}
+				assert.Equal(t, want, got, "slot %d names every limit behind it", i)
+			}
+		})
+	}
+}
+
 func TestDecisionsInputRefs_DocumentVersionRef_MustBeALiveVersionOfTheTender(t *testing.T) {
 	t.Parallel()
 	down := errors.New("database timeout")

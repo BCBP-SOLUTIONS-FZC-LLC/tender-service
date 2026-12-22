@@ -90,6 +90,18 @@ func limitApplies(l sealing.ApprovalLimit, value *sealing.Converted, risk *seali
 	return false
 }
 
+// limitNames holds when the limit's approver is the slot's: the same role, or the same department and level.
+func limitNames(l sealing.ApprovalLimit, s sealing.Slot) bool {
+	return equalPtr(l.ApproverRole, s.ApproverRole) && equalPtr(l.ApproverDepartmentID, s.DepartmentID) && equalPtr(l.ApproverRoleLevel, s.RoleLevel)
+}
+
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // riskProfileRequired answers the refusal of a decision taken with no Risk Profile version while a limit of its kind
 // has a minimum risk score, so no risk-score limit is skipped (§2.12.2).
 func riskProfileRequired(s sealing.LimitSettings, kind sealing.DecisionKind, risk *sealing.RiskRef) error {

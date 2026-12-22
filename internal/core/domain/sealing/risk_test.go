@@ -98,6 +98,19 @@ func TestScoreRiskScoresAFieldNotFoundAsUnknownRisk(t *testing.T) {
 	assert.InDelta(t, 50, none.Score, 0, "nothing found is an unknown risk, not no risk")
 }
 
+func TestScoreRisk_FieldThatDoesNotApply_ScoresZeroAndIsNoted(t *testing.T) {
+	rules := riskRules(profile.RiskFactor{Key: "bonds", FieldKeys: []string{"bond_percent", "advance_percent"}, Weight: 1})
+	positions := []ContractPosition{{FieldKey: "bond_percent", Direction: DirectionAtMost, AcceptedBound: 10}}
+
+	all := ScoreRisk(RiskInputs{Rules: rules, NotApplicable: []string{"advance_percent", "bond_percent"}, Positions: positions})
+	assert.Zero(t, all.Score, "a term that does not arise is no risk (§7.4.20 step 7)")
+	assert.Equal(t, []string{"bond_percent does not apply", "advance_percent does not apply"}, all.Factors[0].Notes)
+
+	one := ScoreRisk(RiskInputs{Rules: rules, NotApplicable: []string{"advance_percent"}, Positions: positions})
+	assert.InDelta(t, 50, one.Score, 0, "the other field was looked for and not found")
+	assert.Equal(t, []string{"bond_percent was not found", "advance_percent does not apply"}, one.Factors[0].Notes)
+}
+
 func TestScoreRiskWithNoWeightScoresZero(t *testing.T) {
 	got := ScoreRisk(RiskInputs{Rules: riskRules(profile.RiskFactor{Key: "f", FieldKeys: []string{"x"}, Weight: 0})})
 	assert.Zero(t, got.Score)
@@ -119,27 +132,30 @@ func TestRiskSignatureChangesWithEachInput(t *testing.T) {
 	in := RiskInputsRecord{Positions: []ContractPosition{{FieldKey: "a", Direction: DirectionAtMost, AcceptedBound: 1}},
 		Deviations: []Deviation{{ID: dev}}, OutcomeIDs: []uuid.UUID{outcome}}
 	values := map[string]any{"payment_days": 75.0, "warranty_months": "30"}
-	base, err := RiskSignature(kti, "r1", values, in)
+	na := []string{"bond_percent"}
+	base, err := RiskSignature(kti, "r1", values, na, in)
 	require.NoError(t, err)
 	assert.Len(t, base, 64)
-	again, err := RiskSignature(kti, "r1", values, in)
+	again, err := RiskSignature(kti, "r1", values, na, in)
 	require.NoError(t, err)
 	assert.Equal(t, base, again)
-	reordered, err := RiskSignature(kti, "r1", map[string]any{"warranty_months": "30", "payment_days": 75.0}, in)
+	reordered, err := RiskSignature(kti, "r1", map[string]any{"warranty_months": "30", "payment_days": 75.0}, na, in)
 	require.NoError(t, err)
 	assert.Equal(t, base, reordered, "the order of the fields does not matter")
 
 	changed := []func() (string, error){
-		func() (string, error) { return RiskSignature(uuid.New(), "r1", values, in) },
-		func() (string, error) { return RiskSignature(kti, "r2", values, in) },
-		func() (string, error) { c := in; c.Positions = nil; return RiskSignature(kti, "r1", values, c) },
-		func() (string, error) { c := in; c.Deviations = nil; return RiskSignature(kti, "r1", values, c) },
-		func() (string, error) { c := in; c.OutcomeIDs = nil; return RiskSignature(kti, "r1", values, c) },
+		func() (string, error) { return RiskSignature(uuid.New(), "r1", values, na, in) },
+		func() (string, error) { return RiskSignature(kti, "r2", values, na, in) },
+		func() (string, error) { c := in; c.Positions = nil; return RiskSignature(kti, "r1", values, na, c) },
+		func() (string, error) { c := in; c.Deviations = nil; return RiskSignature(kti, "r1", values, na, c) },
+		func() (string, error) { c := in; c.OutcomeIDs = nil; return RiskSignature(kti, "r1", values, na, c) },
 		func() (string, error) {
-			return RiskSignature(kti, "r1", map[string]any{"payment_days": 120.0, "warranty_months": "30"}, in)
+			return RiskSignature(kti, "r1", map[string]any{"payment_days": 120.0, "warranty_months": "30"}, na, in)
 		},
-		func() (string, error) { return RiskSignature(kti, "r1", map[string]any{"payment_days": 75.0}, in) },
-		func() (string, error) { return RiskSignature(kti, "r1", nil, in) },
+		func() (string, error) { return RiskSignature(kti, "r1", map[string]any{"payment_days": 75.0}, na, in) },
+		func() (string, error) { return RiskSignature(kti, "r1", nil, na, in) },
+		func() (string, error) { return RiskSignature(kti, "r1", values, nil, in) },
+		func() (string, error) { return RiskSignature(kti, "r1", values, []string{"ld_percent"}, in) },
 	}
 	for i, f := range changed {
 		got, err := f()

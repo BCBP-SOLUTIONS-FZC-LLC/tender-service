@@ -635,8 +635,9 @@ func (s *Decisions) stepHeld(ctx context.Context, id identity.Identity, tenderID
 }
 
 // slots makes the approval slots: the profile's approvers for the kind, narrowed by the Stage type, then one per
-// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft
-// takes the value the limits compared.
+// different approver the applicable limits name, so a role crossed by its value and its risk limit approves once
+// (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft takes the value the limits
+// compared.
 func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]sealing.Slot, []map[string]any, error) {
 	tenantID, kind := dr.rec.TenantID, dr.rec.Kind
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)
@@ -676,18 +677,25 @@ func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]s
 	if err := riskProfileRequired(settings, kind, dr.risk); err != nil {
 		return nil, nil, err
 	}
+	fromProfile := len(slots)
 	for i, l := range settings.Limits {
 		if l.DecisionKind != kind || !limitApplies(l, compared, dr.risk) {
 			continue
 		}
-		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
-		slots = append(slots, slot)
 		c, err := platformseal.Canonical(l)
 		if err != nil {
 			return nil, nil, err
 		}
 		sum := sha256.Sum256(c)
-		provenance = append(provenance, map[string]any{"source": "approval_limit", "position": i, "limit_sha256": hex.EncodeToString(sum[:])})
+		named := map[string]any{"position": i, "limit_sha256": hex.EncodeToString(sum[:])}
+		at := slices.IndexFunc(slots[fromProfile:], func(sl sealing.Slot) bool { return limitNames(l, sl) })
+		if at < 0 {
+			slots = append(slots, sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel})
+			provenance = append(provenance, map[string]any{"source": "approval_limit", "limits": []map[string]any{named}})
+			continue
+		}
+		p := provenance[fromProfile+at]
+		p["limits"] = append(p["limits"].([]map[string]any), named)
 	}
 	return slots, provenance, nil
 }
