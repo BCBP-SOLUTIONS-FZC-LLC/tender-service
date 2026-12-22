@@ -365,6 +365,20 @@ func TestDecisionStepJobLeavesAFreshOrLeasedDecision(t *testing.T) {
 	assert.NotContains(t, e.engine.completed, step.ID)
 }
 
+func TestDecisionStepJobLeavesADecisionOfAStageWithNoStep(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	d, _ := unconfirmedDecision(t, e, 25*time.Hour)
+	asReplica(t, `UPDATE decision_record SET step_key = NULL WHERE id = '`+d.ID.String()+`'`)
+
+	_, err := decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Minute)
+
+	require.NoError(t, err)
+	var leased *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT step_lease_until FROM decision_record WHERE id = $1`, d.ID).Scan(&leased))
+	assert.Nil(t, leased, "a decision that names no step is not claimed (§7.4.9)")
+	assert.Empty(t, stepFailures(t, e.tender), "no failure is recorded for a step that never existed")
+}
+
 func TestDecisionStepJobEndsTheRetriesAfterTwentyFourHours(t *testing.T) {
 	e := newDecisionEnv(t, "")
 	_, step := unconfirmedDecision(t, e, 25*time.Hour)

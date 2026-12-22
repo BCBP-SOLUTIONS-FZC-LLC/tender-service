@@ -2829,7 +2829,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   UPDATE decision_record d SET step_lease_until = now() + p_lease
   WHERE d.id IN (
     SELECT x.id FROM decision_record x
-    WHERE x.state = 'sealed' AND x.stage_id IS NOT NULL AND x.step_completed_at IS NULL
+    WHERE x.state = 'sealed' AND x.stage_id IS NOT NULL AND x.step_key IS NOT NULL AND x.step_completed_at IS NULL
       AND x.sealed_at < now() - interval '30 seconds'
       AND (x.step_lease_until IS NULL OR x.step_lease_until <= now())
       AND NOT EXISTS (SELECT 1 FROM terminal_failure f
