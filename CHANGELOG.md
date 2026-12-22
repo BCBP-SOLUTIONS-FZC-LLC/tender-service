@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A superseded strategy Stage leaves no open Deliverable.** A strategy revision moved the approved Stage to Superseded and left its open Deliverables waiting. They are now abandoned with cause `stage_ended` in the same transaction (LLD §7.1.23 step 9).
 - **The retry of a step completion finishes it.** When the engine took a completion and its answer was lost, the retry with the same key answered `403 NOT_STEP_HOLDER` for good. It now goes on for a task the caller has completed (LLD §7.1.24 step 4, §8.6).
 - **The procurement and evaluation Stages complete.** The Stage row of Subcontractor Procurement or Vendor Bid Evaluation stayed In progress after its last package workflow ended or was cancelled. It now moves to Completed in the same transaction, with `StageMoved` cause `package_workflows_ended` (LLD §7.1.25 item 5).
 - **A refused grant or revoke leaves no key behind.** A revoke of a person who holds no grant kept its `Idempotency-Key`, and the stale-lease sweep then recorded a `GrantRevoked` entry and its events; a refused grant could be announced the same way. A refusal of the first attempt now releases the key (LLD §7.1.29, §8.6).

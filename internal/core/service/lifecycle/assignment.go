@@ -356,6 +356,13 @@ func (a *Assignment) supersedeStrategy(ctx context.Context, id identity.Identity
 			lifecycle.StageMovedFacts(s, lifecycle.StrategySuperseded, lifecycle.CauseStrategyRevision)); err != nil {
 			return err
 		}
+		err := a.stages.Ended(ctx, portauth.StageEnd{
+			TenantID: id.TenantID, TenderID: t.ID, StageID: s.ID, Cause: lifecycle.CauseStrategyRevision,
+			Actor: actorOf(id), TraceID: id.RequestID,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

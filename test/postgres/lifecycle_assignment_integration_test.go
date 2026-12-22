@@ -307,11 +307,19 @@ func TestStrategyAssignmentSupersedesTheApprovedStrategy(t *testing.T) {
 	old := insertStage(t, e.id.TenantID, e.tender, "tender_strategy", false)
 	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET state = 'approved' WHERE id = $1`, old)
 	require.NoError(t, err)
+	open := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+		profile_version, eligibility, owning_department_id, prepare_node_key)
+		VALUES ($1, $2, $3, $4, 'risks', 'Risks', 'v9', 'generatable', $5, 'Old/Prep')`, open, e.id.TenantID, e.tender, old, engDept)
+	require.NoError(t, err)
 
 	_, _, err = e.run("assign-1")
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", readStage(t, old).state, "a new strategy workflow starts the strategy revision (§7.1.21 step 9)")
-	assert.Equal(t, []string{"StageMoved", "StageStarted"}, entryTypes(t, e.tender))
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, open).Scan(&state))
+	assert.Equal(t, "abandoned", state, "the superseded Stage's open Deliverables are abandoned (§7.1.23 step 9)")
+	assert.Equal(t, []string{"StageMoved", "DeliverableMoved", "StageStarted"}, entryTypes(t, e.tender)[:3])
 }
 
 func TestAssigningAWorkflowReturnsEveryStoreAndPeerFailure(t *testing.T) {
