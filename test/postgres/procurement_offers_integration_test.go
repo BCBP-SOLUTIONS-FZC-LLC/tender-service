@@ -63,6 +63,29 @@ func TestOfferRecordedAfterTheCloseStartsTheEvaluationOnce(t *testing.T) {
 	assert.Len(t, r.e.stages.insertedFor(r.pkg), 1, "a later run of the close job starts no second Stage")
 }
 
+func TestOfferRecordedBeforeTheDueDateIsReceivedByThePerson(t *testing.T) {
+	e := newPdlEnv(t)
+	pkg := e.pkg(t, "issued", e.now.Add(time.Hour))
+	inv := e.invitation(t, pkg, "invited")
+	var vendor uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT vendor_id FROM invitation WHERE id = $1`, inv).Scan(&vendor))
+	id := identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}, RequestID: "req-offer"}
+	step, err := e.packages.PrepareOffer(asTenant(e.tenant), id, e.tender, pkg, vendor)
+	require.NoError(t, err)
+
+	require.NoError(t, e.tx.RunInTenantTx(context.Background(), e.tenant, func(ctx context.Context) error { return step(ctx, e.now) }))
+
+	assert.Equal(t, "offer_received", pdlStatus(t, inv))
+	var moves []pdlEntry
+	for _, entry := range pdlEntries(t, e.tender) {
+		if entry.Type == "InvitationMoved" {
+			moves = append(moves, entry)
+		}
+	}
+	require.Len(t, moves, 1)
+	assert.Equal(t, "person", moves[0].Kind)
+}
+
 func TestOfferRecordedBeforeTheCloseLeavesTheEvaluationToTheClose(t *testing.T) {
 	r := prepareOffer(t)
 
