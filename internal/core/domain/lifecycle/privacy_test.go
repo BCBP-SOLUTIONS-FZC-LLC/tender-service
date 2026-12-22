@@ -189,7 +189,7 @@ func TestPrivacyEntriesRefuseAFieldOutsideTheirShape(t *testing.T) {
 			EntryType: entryType, Actor: evidence.Actor{Kind: evidence.ActorSystem}, Payload: map[string]any{"request_id": uuid.New()}}
 		require.NoError(t, evidence.Validate(draft), entryType)
 		draft.Payload["email"] = "a@example.test"
-		require.ErrorIs(t, evidence.Validate(draft), evidence.ErrInvalidEntry, entryType)
+		require.ErrorIs(t, evidence.Validate(draft), evidence.ErrUnknownField, entryType)
 	}
 }
 
