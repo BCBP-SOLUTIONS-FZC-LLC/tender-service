@@ -1939,7 +1939,7 @@ func TestDocumentMoveOfADuplicateWhoseTransactionFailsDeletesNothing(t *testing.
 	assert.NoError(t, err)
 }
 
-func TestDocumentMoveReplayAnswersBeforeTheRoleAndTenderAccessChecks(t *testing.T) {
+func TestDocumentMoveReplaySkipsTheRoleCheckAndNeedsViewAccess(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
@@ -1950,16 +1950,22 @@ func TestDocumentMoveReplayAnswersBeforeTheRoleAndTenderAccessChecks(t *testing.
 	first := documentsMoveCall(api, e.id, key, request).ok(t, http.StatusOK).JSON(t)
 
 	viewer := e.id
-	viewer.Roles = nil
+	viewer.Roles = []string{identity.RoleTenantAdmin}
 	documentsMoveCall(api, viewer, uuid.NewString(), request).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	asViewer := documentsMoveCall(api, viewer, key, request).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, first, asViewer, "a caller who is no longer a Tender Admin gets the recorded source and target")
+	stranger := e.id
+	stranger.Roles = nil
+	documentsMoveCall(api, stranger, key, request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 
 	documentsRestrict(t, src, dst)
 	noGrants := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects, gate: documentsGate(t, documentsGrants{})}))
 	documentsMoveCall(noGrants, e.id, uuid.NewString(), request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
-	assert.Equal(t, first, documentsMoveCall(noGrants, e.id, key, request).ok(t, http.StatusOK).JSON(t),
-		"a caller who has lost access to both Tenders gets the same answer")
+	documentsMoveCall(noGrants, e.id, key, request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	viewGrants := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects,
+		gate: documentsGate(t, documentsGrants{levels: map[uuid.UUID]access.Level{src: access.LevelView, dst: access.LevelView}})}))
+	assert.Equal(t, first, documentsMoveCall(viewGrants, e.id, key, request).ok(t, http.StatusOK).JSON(t),
+		"view access to both Tenders is enough for the recorded answer (§10.3 rule 8)")
 	assert.Len(t, objects.copied(), 1, "no replay copies again")
 }
 
