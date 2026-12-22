@@ -119,7 +119,7 @@ func TestReplayOfACompletedKeyChecksAccess(t *testing.T) {
 		view, step, err := a.AnswerQuestion(ctx, id, key, tender, part, true, 1)
 
 		require.NoError(t, err)
-		assert.Equal(t, version, view.Question.ID)
+		assert.Equal(t, version, view.ID)
 		assert.Equal(t, StepPending, step)
 	})
 }
