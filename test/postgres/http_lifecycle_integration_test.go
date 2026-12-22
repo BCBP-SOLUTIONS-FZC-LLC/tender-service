@@ -1055,12 +1055,18 @@ func TestLifecycleRoutes_RefuseMalformedValues(t *testing.T) {
 		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 		assert.Contains(t, string(r.Body), `"field":"limit"`, query)
 	}
-	for _, body := range []string{`{"user_id":"abc","access_level":"view"}`, `{"user_id":"` + uuid.NewString() + `","access_level":"view","expires_at":"tomorrow"}`} {
-		e.api.keyed(e.admin, http.MethodPost, tender+"/access-grants", json.RawMessage(body)).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	for field, body := range map[string]string{
+		"user_id":    `{"user_id":"abc","access_level":"view"}`,
+		"expires_at": `{"user_id":"` + uuid.NewString() + `","access_level":"view","expires_at":"tomorrow"}`,
+	} {
+		r := e.api.keyed(e.admin, http.MethodPost, tender+"/access-grants", json.RawMessage(body))
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"`+field+`"`)
 	}
 	override := tender + "/workflows/" + uuid.NewString() + "/steps/" + uuid.NewString() + "/assignee-override"
-	e.api.keyed(e.admin, http.MethodPost, override, map[string]any{"new_user_id": "not-a-uuid", "record_version": 1}).
-		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	r := e.api.keyed(e.admin, http.MethodPost, override, map[string]any{"new_user_id": "not-a-uuid", "record_version": 1})
+	r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(r.Body), `"field":"new_user_id"`)
 
 	accept := func(tender, body string) *apiResponse {
 		return e.api.do(e.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/acceptance", body, "Idempotency-Key", uuid.NewString())
