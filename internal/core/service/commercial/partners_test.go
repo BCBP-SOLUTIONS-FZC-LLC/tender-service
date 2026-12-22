@@ -453,6 +453,16 @@ func TestPartnersRolesAndActivity_NameOnlyTheEntriesThatAreNotRemoved(t *testing
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	}
+
+	// The partner list lives in the Tender's commercial row, so no row is no Tender.
+	rowless := newPartnerRig(t)
+	store := commercialmocks.NewMockPartnerStore(gomock.NewController(t))
+	store.EXPECT().Protected(gomock.Any(), rowless.id.TenantID, rowless.tender).Return(nil, commercial.ErrNotFound)
+	rowless.svc.d.Store = store
+	_, err = rowless.svc.IsActivePartner(context.Background(), rowless.id.TenantID, rowless.tender, lead.ID)
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderNotFound, e.Code)
 }
 
 func TestPartnersRoles_TenderWithNoPartner_GivesNone(t *testing.T) {

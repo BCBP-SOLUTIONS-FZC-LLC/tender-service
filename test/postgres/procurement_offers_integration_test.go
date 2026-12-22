@@ -70,6 +70,8 @@ func TestOfferRecordedBeforeTheDueDateIsReceivedByThePerson(t *testing.T) {
 	var vendor uuid.UUID
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT vendor_id FROM invitation WHERE id = $1`, inv).Scan(&vendor))
 	id := identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}, RequestID: "req-offer"}
+	_, err := e.packages.PrepareOffer(asTenant(e.tenant), id, uuid.New(), pkg, vendor)
+	assert.ErrorIs(t, err, errcode.New(errcode.PackageNotFound, ""), "the Package is read within the Tender named")
 	step, err := e.packages.PrepareOffer(asTenant(e.tenant), id, e.tender, pkg, vendor)
 	require.NoError(t, err)
 
