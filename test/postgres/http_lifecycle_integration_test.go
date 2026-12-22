@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -113,6 +114,33 @@ func (a *httpACL) Grant(ctx context.Context, caller identity.Identity, tenderID 
 	return a.fakeACL.Grant(ctx, caller, tenderID, g)
 }
 
+// lifecycleHashCache is a memCache that also keeps hashes, which the dashboard caches its items in.
+type lifecycleHashCache struct {
+	*memCache
+	hashes map[string]map[string][]byte
+}
+
+func (c *lifecycleHashCache) HashGet(_ context.Context, key string, fields []string) map[string][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string][]byte{}
+	for _, f := range fields {
+		if v, ok := c.hashes[key][f]; ok {
+			out[f] = v
+		}
+	}
+	return out
+}
+
+func (c *lifecycleHashCache) HashSet(_ context.Context, key string, values map[string][]byte, _ time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hashes[key] == nil {
+		c.hashes[key] = map[string][]byte{}
+	}
+	maps.Copy(c.hashes[key], values)
+}
+
 // stepActions is the engine's task actions with a switch that leaves a completed task open, as an engine does while
 // other holders of the same task have not finished.
 type stepActions struct {
@@ -159,6 +187,7 @@ type lcHTTP struct {
 	directory directory
 	roads     uuid.UUID
 	bd        uuid.UUID
+	cache     *memCache
 
 	mu        sync.Mutex
 	rejected  []string
@@ -243,7 +272,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	env := &lcHTTP{
 		admin:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin, identity.RoleTenantAdmin}},
 		engine: engine, acl: acl, actions: actions, store: store, tx: tx, catalog: catalog, workflow: catalog.published, directory: dir, roads: roads,
-		bd: bd,
+		bd: bd, cache: cache,
 	}
 	routes := lifecyclehttp.Routes(lifecyclehttp.Services{
 		Tenders:     tenders,
@@ -254,7 +283,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys),
 		Internal:    svclc.NewInternal(tx, store, outbox, grants),
-		Dashboard:   svclc.NewDashboard(standing, store, engine, cache),
+		Dashboard:   svclc.NewDashboard(standing, store, engine, &lifecycleHashCache{memCache: cache, hashes: map[string]map[string][]byte{}}),
 		Steps:       svclc.NewSteps(tenders, engine, actions, nil, profiles, cache, 0),
 		Reject: func(ctx context.Context, id identity.Identity, _ *write.Key, tenderID uuid.UUID, rationale string, category *string) error {
 			env.mu.Lock()
@@ -949,6 +978,41 @@ func TestDashboardBatchRoute(t *testing.T) {
 		many[i] = uuid.NewString()
 	}
 	e.api.do(e.admin, http.MethodGet, "/api/v1/tenders:batch?ids="+strings.Join(many, ","), nil).refused(t, http.StatusBadRequest, "BATCH_TOO_LARGE")
+}
+
+func TestDashboardBatchRoute_ShowsByStepOrStandingAndRechecksAfterASecurityChange(t *testing.T) {
+	e, other := newLCHTTP(t), newLCHTTP(t)
+	id, stage := e.staged(t, "Bridge works")
+	noStep := e.create(t, "Tunnel inspection")
+	foreign := other.create(t, "Elsewhere")
+	holder := e.person()
+	due := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC)
+	e.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: uuid.MustParse(stage["workflow_instance_id"].(string)), NodeKey: "Ops/Check",
+		Status: "READY", DueAt: &due, Holders: []uuid.UUID{holder.UserID}}}
+	items := func(t *testing.T, caller identity.Identity, ids ...string) []map[string]any {
+		t.Helper()
+		return e.api.do(caller, http.MethodGet, "/api/v1/tenders:batch?ids="+strings.Join(ids, ","), nil).ok(t, http.StatusOK).Items(t)
+	}
+
+	got := items(t, holder, id, noStep, foreign)
+	require.Len(t, got, 1, "a Tender of another tenant and one with no standing and no step are left out")
+	assert.Equal(t, id, got[0]["tender_id"])
+	open := got[0]["my_open_steps"].([]any)[0].(map[string]any)
+	assert.Equal(t, "2027-03-01T09:00:00Z", open["due_at"])
+	assert.Equal(t, "Ops/Check", open["node_key"])
+	assert.Equal(t, stage["id"], open["stage_id"])
+	require.Len(t, items(t, e.admin, id, foreign), 1)
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, id)
+	require.NoError(t, err)
+	assert.Len(t, items(t, holder, id), 1, "a fresh cached item is served")
+	e.cache.Set(context.Background(), "tnd:dashx:"+e.admin.TenantID.String()+":"+id, []byte("9999999999999"), time.Minute)
+	assert.Empty(t, items(t, holder, id), "an item older than the security epoch is rebuilt, and the holder has no grant now")
+
+	stranger := e.person(identity.RoleTenderAdmin)
+	e.acl.unavailable[stranger.UserID] = true
+	e.api.do(stranger, http.MethodGet, "/api/v1/tenders:batch?ids="+id, nil).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	assert.Len(t, items(t, stranger, noStep), 1, "a page with no restricted Tender asks for no grant")
 }
 
 func TestInternalLifecycleRoutes(t *testing.T) {
