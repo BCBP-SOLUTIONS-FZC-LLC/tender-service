@@ -445,7 +445,7 @@ func TestPackageStoreLiveStageIsTheUnendedOneOfTheTypeAndThereIsOnlyOne(t *testi
 		var got bool
 		require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
 			var err error
-			got, err = e.list.PackageStore.HasLiveStage(ctx, e.tenant, p.ID, "vendor_bid_evaluation")
+			got, err = e.list.HasLiveStage(ctx, e.tenant, p.ID, "vendor_bid_evaluation")
 			return err
 		}))
 		return got
