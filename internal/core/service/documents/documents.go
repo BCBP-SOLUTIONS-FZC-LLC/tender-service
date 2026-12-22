@@ -186,6 +186,9 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		if err != nil {
 			return nil, false, err
 		}
+		if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return nil, false, err
+		}
 		recorded, err := s.stored(ctx, id.TenantID, items)
 		return recorded, true, err
 	}

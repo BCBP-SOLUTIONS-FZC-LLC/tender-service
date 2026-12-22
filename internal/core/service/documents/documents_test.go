@@ -13,14 +13,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
@@ -251,9 +255,12 @@ func TestRecordReplayOfAnOfferReturnsTheStoredVersionsAndMovesNothing(t *testing
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	store := documentsmocks.NewMockStore(ctrl)
 	offers := documentsmocks.NewMockOfferArrivals(ctrl) // no expected call: a replay must not reach the invitation or the Package
-	d := (&Documents{store: store, writes: write.NewRunner(tx, keys)}).WithOffers(offers)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	d := (&Documents{tenders: tenders, store: store, writes: write.NewRunner(tx, keys)}).WithOffers(offers)
 	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "f",
 		Result: &idempotency.Result{Status: 201, Type: resultVersion, ID: upload}}, nil)
+	// View access is enough for the stored answer (§10.3 rule 8).
+	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
 	stored := documents.Version{ID: upload, TenantID: tenant, PackageID: &pkg, VendorID: &vendor}
 	store.EXPECT().Get(gomock.Any(), tenant, upload).Return(stored, nil)
 
@@ -263,6 +270,61 @@ func TestRecordReplayOfAnOfferReturnsTheStoredVersionsAndMovesNothing(t *testing
 	require.NoError(t, err)
 	assert.True(t, replayed)
 	assert.Equal(t, []documents.Version{stored}, got)
+}
+
+func TestReplayOfACompletedKeyChecksAccess(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender, target, document, version := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	key := &write.Key{Value: "k", Fingerprint: "f"}
+	routes := []struct {
+		name    string
+		tenders []uuid.UUID // the Tenders read at view level; the last one is lost
+		call    func(tenders portlc.TenderAccess, writes *write.Runner) error
+	}{
+		{name: "record documents", tenders: []uuid.UUID{tender}, call: func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := (&Documents{tenders: tenders, writes: writes}).Record(ctx, id, key, tender, nil)
+			return err
+		}},
+		{name: "decide on an addendum", tenders: []uuid.UUID{tender}, call: func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := (&Addenda{tenders: tenders, writes: writes}).Decide(ctx, id, key, tender, document, version, true, nil)
+			return err
+		}},
+		{name: "move a version out of a lost source", tenders: []uuid.UUID{tender}, call: func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := (&Versions{tenders: tenders, writes: writes}).Move(ctx, id, key, tender, document, version, target, "r")
+			return err
+		}},
+		{name: "move a version into a lost target", tenders: []uuid.UUID{tender, target}, call: func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := (&Versions{tenders: tenders, writes: writes}).Move(ctx, id, key, tender, document, version, target, "r")
+			return err
+		}},
+	}
+	for _, r := range routes {
+		t.Run(r.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			keys := mocks.NewMockIdempotencyStore(ctrl)
+			tx := mocks.NewMockTransactor(ctrl)
+			tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "f",
+				Result: &idempotency.Result{Status: 201, Type: resultVersion, ID: version}}, nil)
+			tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+			for i, tid := range r.tenders {
+				var err error
+				if i == len(r.tenders)-1 {
+					err = errcode.New(errcode.TenderNotFound, "")
+				}
+				tenders.EXPECT().Load(gomock.Any(), id, tid, access.LevelView, false).Return(lifecycle.Tender{ID: tid}, err)
+			}
+
+			// No store is wired: reading the stored result would fail the test.
+			err := r.call(tenders, write.NewRunner(tx, keys))
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.TenderNotFound, got.Code)
+		})
+	}
 }
 
 func TestCheckPartners(t *testing.T) {

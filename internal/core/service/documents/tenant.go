@@ -62,6 +62,10 @@ func (s *Documents) TenantRecord(ctx context.Context, id identity.Identity, key 
 		if err != nil {
 			return nil, false, err
 		}
+		// A tenant-level version has no Tender and no user read, so the writer check is the access to it.
+		if err := s.tenantWriter(ctx, id); err != nil {
+			return nil, false, err
+		}
 		recorded, err := s.stored(ctx, id.TenantID, items)
 		return recorded, true, err
 	}

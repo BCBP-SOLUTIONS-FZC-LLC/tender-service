@@ -343,4 +343,15 @@ func TestTenantRecordReplayReturnsTheStoredVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, replayed)
 	assert.Equal(t, []documents.Version{stored}, got)
+
+	// A caller who holds no writer standing now is refused, and nothing stored is read.
+	f.id.Roles = nil
+	f.depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil)
+	keys.EXPECT().Lookup(gomock.Any(), f.id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "f", Result: &idempotency.Result{Status: 201, Type: resultVersion, ID: r.UploadID}}, nil)
+
+	_, _, err = f.docs.TenantRecord(context.Background(), f.id, key, []documents.Recording{r})
+
+	got2, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.RoleInsufficient, got2.Code)
 }

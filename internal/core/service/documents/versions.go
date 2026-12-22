@@ -336,6 +336,11 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 		if err != nil {
 			return Moved{}, false, err
 		}
+		for _, t := range []uuid.UUID{tenderID, targetID} {
+			if _, err := s.tenders.Load(ctx, id, t, access.LevelView, false); err != nil {
+				return Moved{}, false, err
+			}
+		}
 		out, err := s.moved(ctx, id.TenantID, versionID, res.ID)
 		return out, true, err
 	}
