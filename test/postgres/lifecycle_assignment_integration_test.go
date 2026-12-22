@@ -523,6 +523,7 @@ func TestAssignWorkflowRoute_RestrictedTenderGrantBelowEdit_Returns403(t *testin
 	}{
 		{name: "a view grant only", level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT", stages: 0},
 		{name: "an edit grant", level: access.LevelEdit, status: http.StatusCreated, stages: 1},
+		{name: "no grant", level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,6 +544,16 @@ func TestAssignWorkflowRoute_RestrictedTenderGrantBelowEdit_Returns403(t *testin
 			assert.Len(t, lifecycleAssignStages(t, id), tc.stages)
 		})
 	}
+	t.Run("an admin of another tenant", func(t *testing.T) {
+		e, other := newLCHTTP(t), newLCHTTP(t)
+		id := e.accepted(t, "Culvert")
+		e.classified(t, id)
+
+		e.api.keyed(other.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}).
+			refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+		assert.Empty(t, lifecycleAssignStages(t, id))
+	})
 }
 
 func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEndsTheStage(t *testing.T) {
@@ -557,6 +568,7 @@ func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEnd
 		{name: "an override map the engine rejects", engineCode: "OVERRIDE_MAP_INVALID", status: http.StatusUnprocessableEntity, code: "OVERRIDE_MAP_INVALID"},
 		{name: "a version the engine cannot find", engineCode: "VERSION_NOT_FOUND", status: http.StatusNotFound, code: "WORKFLOW_NOT_FOUND"},
 		{name: "a version the engine finds invalid", engineCode: "VERSION_INVALID", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
+		{name: "a version that is not published", engineCode: "VERSION_NOT_PUBLISHED", status: http.StatusConflict, code: "WORKFLOW_NOT_PUBLISHED"},
 		{name: "a code the map does not list", engineCode: "SOMETHING_NEW", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
 	}
 	for _, tc := range cases {
