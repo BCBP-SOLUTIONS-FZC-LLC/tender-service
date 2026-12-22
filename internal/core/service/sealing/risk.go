@@ -116,8 +116,7 @@ func (r *Risk) RecomputeByUser(ctx context.Context, id identity.Identity, key *w
 		if err != nil {
 			return RiskResult{}, false, err
 		}
-		p, err := r.Get(ctx, id, tenderID, nil)
-		return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
+		return r.answered(ctx, id, tenderID, res)
 	}
 	if err := r.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return RiskResult{}, false, err
@@ -155,12 +154,24 @@ func (r *Risk) RecomputeByUser(ctx context.Context, id identity.Identity, key *w
 			return RiskResult{}, false, err
 		}
 		if replayed {
-			p, err := r.Get(ctx, id, tenderID, nil)
-			return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
+			return r.answered(ctx, id, tenderID, res)
 		}
 		return out, false, nil
 	}
 	return RiskResult{}, false, errcode.New(errcode.OptimisticLockConflict, "")
+}
+
+// answered is the replay of a recompute: the version the first call answered, which the stored result names.
+func (r *Risk) answered(ctx context.Context, id identity.Identity, tenderID uuid.UUID, res idempotency.Result) (RiskResult, bool, error) {
+	ref, err := r.d.Store.RiskProfile(ctx, id.TenantID, tenderID, res.ID)
+	if errors.Is(err, sealing.ErrNotFound) {
+		err = errcode.New(errcode.RiskProfileNotFound, "")
+	}
+	if err != nil {
+		return RiskResult{}, true, err
+	}
+	p, err := r.Get(ctx, id, tenderID, &ref.Version)
+	return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
 }
 
 // RiskRecompute is the automatic computation, which the step that stores a Key Tender Information version and every

@@ -214,6 +214,11 @@ func TestRecomputeRiskProfile(t *testing.T) {
 	assert.Equal(t, "100.00", worse.Profile.Score)
 	assert.False(t, worse.Profile.RecommendBid)
 
+	old, replayed, err := e.recompute("first")
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, p.ID, old.Profile.ID, "a repeated key answers the version the first call answered, not the latest")
+
 	closeTender(t, e.tender)
 	_, _, err = e.recompute("closed")
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "§7.4.21 step 2")

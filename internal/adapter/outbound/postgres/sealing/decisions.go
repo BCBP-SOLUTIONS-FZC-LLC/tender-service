@@ -159,7 +159,7 @@ func (s *Store) LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.U
 
 func (s *Store) RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error) {
 	var ref sealing.RiskRef
-	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+	err := s.qt(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		row, err := q.GetRiskProfileRef(ctx, sqlcgen.GetRiskProfileRefParams{TenantID: tenantID, TenderID: tenderID, ID: id})
 		ref = sealing.RiskRef{ID: row.ID, Version: int(row.VersionNo), Score: numeric(row.Score), RuleVersion: row.RuleVersion}
 		return err

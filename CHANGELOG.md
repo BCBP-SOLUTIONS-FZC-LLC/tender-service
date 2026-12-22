@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A repeated risk recompute answers the version its first call answered.** It answered the latest one (LLD §10.3).
 - **A decision sealed by its last approval keeps the Risk Profile version in its sealed record.** A price or contract acceptance lost it, so its record differed from one sealed when taken (LLD §7.4.3 step 1).
 - **Price terms need all three amounts.** A price decision was accepted with a missing or non-numeric margin or contingency, and with a final price such as `1/3` or `1e5`. Each follows the spec's Money pattern, else `422 PRICE_TERMS_INVALID`.
 - **The decision step job takes only a decision that names a step.** A sealed decision of a Stage with no step was claimed, and after 24 hours a failure was recorded for a step that never existed (LLD §7.4.9).
