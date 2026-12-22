@@ -281,8 +281,14 @@ func TestCancelledStageAbandonsItsOpenDeliverables(t *testing.T) {
 	got, _, err := e.run("assign-1")
 	require.NoError(t, err)
 
+	announced := len(lifecycleEvents(t, e.tender.String(), "TenderDepartmentsChanged"))
+
 	_, _, err = e.tenders.CancelStage(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "c"}, e.tender, got.Stage.ID, "wrong workflow")
 	require.NoError(t, err)
+	changed := lifecycleEvents(t, e.tender.String(), "TenderDepartmentsChanged")
+	require.Len(t, changed, announced+1)
+	assert.EqualValues(t, 2, changed[announced]["version"])
+	assert.NotZero(t, changed[announced]["chain_seq"])
 	var state string
 	var version int64
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT d.state::text, t.departments_version FROM deliverable d

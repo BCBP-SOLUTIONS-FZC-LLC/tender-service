@@ -789,6 +789,26 @@ func TestStageBindingRoutes(t *testing.T) {
 	e.api.do(e.person(identity.RoleTenderAdmin), http.MethodPut, bind(published), map[string]any{"stage_type": "bid_preparation"}).
 		refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 
+	other := newLCHTTP(t)
+	assert.Empty(t, other.api.do(other.admin, http.MethodGet, "/api/v1/stage-bindings", nil).ok(t, http.StatusOK).Items(t),
+		"another tenant sees none of the bindings")
+
+	entries := func() int {
+		return lifecycleCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'StageBindingChanged'`, e.admin.TenantID)
+	}
+	assert.Equal(t, 1, entries(), "a refused binding records nothing")
+	again := e.api.do(e.admin, http.MethodPut, bind(published), map[string]any{"stage_type": "bid_preparation"}).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, again["record_version"], "a binding put again is written again")
+	for i, stageType := range []string{"vendor_bid_evaluation", "subcontractor_procurement"} {
+		moved := e.api.do(e.admin, http.MethodPut, bind(published), map[string]any{"stage_type": stageType, "per_package": true}).
+			ok(t, http.StatusOK).JSON(t)
+		assert.Equal(t, published, moved["workflow_id"])
+		assert.Equal(t, stageType, moved["stage_type"])
+		assert.Equal(t, true, moved["per_package"])
+		assert.EqualValues(t, 3+i, moved["record_version"])
+	}
+	assert.Equal(t, 4, entries())
+
 	e.api.do(e.person(identity.RoleTenderAdmin), http.MethodDelete, bind(published), nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	assert.Equal(t, http.StatusNoContent, e.api.do(e.admin, http.MethodDelete, bind(published), nil).Status)
 	assert.Empty(t, e.api.do(e.admin, http.MethodGet, "/api/v1/stage-bindings", nil).ok(t, http.StatusOK).Items(t))

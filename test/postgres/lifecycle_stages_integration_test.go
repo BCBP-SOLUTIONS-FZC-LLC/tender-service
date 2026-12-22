@@ -73,6 +73,8 @@ func TestStageListAndCancel(t *testing.T) {
 	_, replayed, err := svc.CancelStage(ctx, id, &write.Key{Value: "cancel", Fingerprint: "x"}, tid, first, "assigned in error")
 	require.NoError(t, err)
 	assert.True(t, replayed)
+	assert.Len(t, lifecycleEntries(t, tid.String(), "StageCancelled"), 1, "a replay records nothing")
+	assert.Empty(t, lifecycleEvents(t, tid.String(), "TenderDepartmentsChanged"), "no Deliverable was abandoned, so no department changed")
 
 	_, _, err = svc.CancelStage(ctx, id, &write.Key{Value: "again", Fingerprint: "y"}, tid, first, "again")
 	assert.Equal(t, "STAGE_ENDED", codeName(t, err))
