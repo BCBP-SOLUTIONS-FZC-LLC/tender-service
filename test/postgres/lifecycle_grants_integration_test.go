@@ -291,6 +291,20 @@ func TestRevokeOfAnAbsentGrantIsSuccessOnlyOnARepeatAfterATakeover(t *testing.T)
 		_, err := e.request.Revoke(e.ctx, e.id, &write.Key{Value: "first", Fingerprint: "f"}, e.tender, e.user)
 		assert.Equal(t, "GRANT_NOT_FOUND", codeName(t, err))
 		assert.Zero(t, e.outbox(t, "TenderAccessRevoked"))
+		_, held := keyRow(t, e.tenant, "first")
+		assert.False(t, held, "a refused revoke leaves no key for the sweep to read as a revoke that took effect (§8.6)")
+	})
+	t.Run("a refused grant leaves no key", func(t *testing.T) {
+		e := newGrantRepairEnv(t, true)
+		e.held(access.LevelEdit)
+		e.acl.beforeErr = errcode.New(errcode.GrantInvalid, "")
+
+		_, _, err := e.request.Grant(e.ctx, e.id, &write.Key{Value: "refused", Fingerprint: "g"}, e.tender,
+			lifecycle.AccessGrant{UserID: e.user, Level: access.LevelEdit})
+
+		assert.Equal(t, "GRANT_INVALID", codeName(t, err))
+		_, held := keyRow(t, e.tenant, "refused")
+		assert.False(t, held, "the sweep would announce the grant held before as the one this request asked for")
 	})
 	t.Run("a repeat after a takeover finds the grant gone, as the earlier attempt left it", func(t *testing.T) {
 		e := newGrantRepairEnv(t, true)

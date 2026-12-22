@@ -125,6 +125,8 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 			minted, err = s.mint(ctx, id, tenderID, g)
 			return err
 		},
+		// A key left by a refusal would be read by the stale-lease sweep, which finishes a grant the peer holds (§8.6).
+		ReleaseCall: write.Refused,
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
 				return idempotency.Result{}, err
@@ -164,6 +166,8 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 		Lease:   s.lease,
 		Pending: &write.Pending{Type: resultRevoke, ID: userID, Protected: protected},
 		Call:    func(ctx context.Context, repeat bool) error { return s.revoke(ctx, id, tenderID, userID, repeat) },
+		// The sweep reads an absent grant behind a key as a revoke that took effect (§8.6).
+		ReleaseCall: write.Refused,
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			return s.revoked(ctx, id, tenderID, userID, steps)
 		},

@@ -527,6 +527,30 @@ func TestRemoteReleasesTheKeyOfACallerThatHasGone(t *testing.T) {
 	assert.Equal(t, limit, err, "the key is deleted although the request has ended, so a repeat runs at once")
 }
 
+func TestRemoteReleaseCall(t *testing.T) {
+	tenant := uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	missing := errcode.New(errcode.GrantNotFound, "")
+	op := Remote{
+		Lease:       time.Minute,
+		Call:        func(context.Context, bool) error { return missing },
+		ReleaseCall: Refused,
+	}
+
+	r, keys, _ := runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").Return(nil)
+	_, _, err := r.Remote(context.Background(), tenant, key, op)
+	assert.Equal(t, missing, err)
+
+	stale := time.Now().Add(-time.Minute)
+	r, keys, _ = runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: &stale}, nil)
+	keys.EXPECT().TakeOver(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+	_, _, err = r.Remote(context.Background(), tenant, key, op)
+	assert.Equal(t, missing, err, "a refused repeat keeps the key, whose first call may have taken effect")
+}
+
 func TestFinish(t *testing.T) {
 	tenant := uuid.New()
 	key := Key{Value: "k", Fingerprint: "fp"}

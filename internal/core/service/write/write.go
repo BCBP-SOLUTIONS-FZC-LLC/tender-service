@@ -167,6 +167,9 @@ type Remote struct {
 	Serializable bool
 	// Release, when it holds for the effect's error, deletes the key so a retry with it runs again.
 	Release func(error) bool
+	// ReleaseCall is Release for the call's error. It applies to a first attempt only, because after a takeover the
+	// earlier attempt's call may have taken effect.
+	ReleaseCall func(error) bool
 }
 
 // Refused reports a refusal the effect transaction answered. The transaction rolled back, so the answer is final and the
@@ -310,6 +313,9 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return res, replayed, err
 	}
 	if err := op.Call(ctx, repeat); err != nil {
+		if !repeat && op.ReleaseCall != nil && op.ReleaseCall(err) {
+			return res, false, r.releaseRefused(ctx, tenantID, key.Value, err)
+		}
 		return res, false, err
 	}
 	run := r.tx.RunInTx
@@ -336,12 +342,18 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return r.keys.Complete(ctx, tenantID, key.Value, out)
 	})
 	if err != nil && op.Release != nil && op.Release(err) {
-		// The caller may have gone, and a repeat should not wait out the lease.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-		defer cancel()
-		if relErr := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key.Value) }); relErr != nil {
-			return res, false, errors.Join(err, relErr)
-		}
+		return res, false, r.releaseRefused(ctx, tenantID, key.Value, err)
 	}
 	return res, replayed, err
+}
+
+// releaseRefused deletes the key of a refused request and answers the refusal. The caller may have gone, and a repeat
+// should not wait out the lease.
+func (r *Runner) releaseRefused(ctx context.Context, tenantID uuid.UUID, key string, refusal error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	if err := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key) }); err != nil {
+		return errors.Join(refusal, err)
+	}
+	return refusal
 }
