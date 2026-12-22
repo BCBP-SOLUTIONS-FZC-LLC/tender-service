@@ -150,6 +150,108 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 	})
 }
 
+func TestRequestBounds_AnswerTheFailingFieldBeforeAnyService(t *testing.T) {
+	tender := "/api/v1/tenders/" + uuid.NewString()
+	docs := tender + "/documents"
+	doc := docs + "/" + uuid.NewString()
+	field := tender + "/key-information/fields/bid_bond"
+	mark := tender + "/returnables/bid_bond/mark"
+	key := []string{"Idempotency-Key", "k1"}
+	hash := strings.Repeat("a", 64)
+	var rows []refusal
+	invalid := func(method, path, body string, headers []string, fields ...string) {
+		for _, f := range fields {
+			rows = append(rows, refusal{name: method + " " + path + " " + body + " " + f, method: method, path: path, body: body,
+				status: http.StatusBadRequest, code: "VALIDATION_FAILED", field: `"` + f + `"`, headers: headers})
+		}
+	}
+	for _, body := range []string{`{}`, `{"files":null}`} {
+		invalid(http.MethodPost, docs+"/upload-urls", body, nil, "files")
+	}
+	invalid(http.MethodPost, docs+"/upload-urls", `{"files":[null]}`, nil,
+		"files[0].client_file_id", "files[0].name", "files[0].size_bytes", "files[0].media_type", "files[0].sha256")
+	invalid(http.MethodPost, docs+"/archive-upload-urls", `{"name":"a.zip","size_bytes":1}`, nil, "media_type", "sha256")
+	invalid(http.MethodPost, docs, `{"documents":[{"upload_id":"`+uuid.NewString()+`"}]}`, key,
+		"documents[0].name", "documents[0].size_bytes", "documents[0].media_type", "documents[0].sha256")
+	for _, role := range []string{"", "a\\u0007b"} {
+		invalid(http.MethodPost, docs, `{"documents":[{"upload_id":"`+uuid.NewString()+
+			`","name":"a.pdf","size_bytes":1,"media_type":"a/b","sha256":"`+hash+`","document_role":"`+role+`"}]}`, key, "documents[0].document_role")
+	}
+	for _, v := range []string{"0", "-1", "abc", "1.5", ""} {
+		invalid(http.MethodGet, tender+"/key-information?version_no="+v, "", nil, "version_no")
+	}
+	for _, v := range []string{"0", "101", "-1", "abc"} {
+		invalid(http.MethodGet, tender+"/key-information/versions?limit="+v, "", nil, "limit")
+		invalid(http.MethodGet, doc+"/versions?limit="+v, "", nil, "limit")
+		invalid(http.MethodGet, docs+"?limit="+v, "", nil, "limit")
+	}
+	for _, v := range []string{`"field_revision":0`, `"kti_version_no":0,"field_revision":0`, `"kti_version_no":-1,"field_revision":0`} {
+		invalid(http.MethodPatch, field, `{`+v+`,"change":"confirm"}`, nil, "kti_version_no")
+		invalid(http.MethodPut, mark, `{`+v+`,"status":"supplied"}`, nil, "kti_version_no")
+	}
+	for _, v := range []string{`"kti_version_no":1`, `"kti_version_no":1,"field_revision":-1`} {
+		invalid(http.MethodPatch, field, `{`+v+`,"change":"confirm"}`, nil, "field_revision")
+		invalid(http.MethodPut, mark, `{`+v+`,"status":"supplied"}`, nil, "field_revision")
+	}
+	invalid(http.MethodPatch, field, `{"kti_version_no":1,"field_revision":0}`, nil, "change")
+	for _, v := range []string{``, `,"status":null`, `,"status":""`, `,"status":"done"`} {
+		invalid(http.MethodPut, mark, `{"kti_version_no":1,"field_revision":0`+v+`}`, nil, "status")
+	}
+	invalid(http.MethodPost, "/api/v1/tenant-documents/upload-urls", `{"files":[],"extra":1}`, nil, "extra")
+
+	encode := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	for _, cursor := range []string{"!!!", encode("x"), encode(`{"i":"` + uuid.Nil.String() + `","a":"2026-01-01T00:00:00Z"}`), encode(`{"i":"` + uuid.NewString() + `"}`)} {
+		rows = append(rows, refusal{name: "a list cursor " + cursor, method: http.MethodGet, path: docs + "?cursor=" + cursor,
+			status: http.StatusBadRequest, code: "INVALID_CURSOR"})
+	}
+	version := uuid.NewString()
+	for name, path := range map[string]string{
+		"document": docs + "/x/versions/" + version, "version": doc + "/versions/x",
+	} {
+		for _, action := range []string{"/restore", "/move", "/retry"} {
+			rows = append(rows, refusal{name: action + " of a malformed " + name, method: http.MethodPost, path: path + action, body: `{}`,
+				status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND", headers: key})
+		}
+	}
+	serveRefusals(t, rows)
+}
+
+// The boundaries of one file of an upload or recording request (OpenAPI UploadUrlRequest).
+func TestUploadFileBounds(t *testing.T) {
+	media := "a/" + strings.Repeat("b", 253)
+	good := func() uploadJSON {
+		id, name, size, mt, hash := strings.Repeat("é", 100), strings.Repeat("é", 500), int64(1), media, strings.Repeat("0f", 32)
+		return uploadJSON{ClientFileID: &id, Name: &name, SizeBytes: &size, MediaType: &mt, SHA256: &hash}
+	}
+	_, bad := good().upload("", true)
+	assert.Empty(t, bad, "every value at its upper bound, and the smallest size, is accepted")
+	for name, c := range map[string]struct {
+		change func(*uploadJSON)
+		field  string
+	}{
+		"a client file id of 101":  {func(u *uploadJSON) { s := strings.Repeat("é", 101); u.ClientFileID = &s }, "client_file_id"},
+		"a name of 501":            {func(u *uploadJSON) { s := strings.Repeat("é", 501); u.Name = &s }, "name"},
+		"an empty name":            {func(u *uploadJSON) { s := ""; u.Name = &s }, "name"},
+		"a name with a control":    {func(u *uploadJSON) { s := "a\x07b"; u.Name = &s }, "name"},
+		"a name that is not UTF-8": {func(u *uploadJSON) { s := "a\xffb"; u.Name = &s }, "name"},
+		"a negative size":          {func(u *uploadJSON) { n := int64(-1); u.SizeBytes = &n }, "size_bytes"},
+		"a media type of 256":      {func(u *uploadJSON) { s := media + "b"; u.MediaType = &s }, "media_type"},
+		"an upper-case media type": {func(u *uploadJSON) { s := "Application/pdf"; u.MediaType = &s }, "media_type"},
+		"a media type of 3 parts":  {func(u *uploadJSON) { s := "a/b/c"; u.MediaType = &s }, "media_type"},
+		"a media type of 1 part":   {func(u *uploadJSON) { s := "zip"; u.MediaType = &s }, "media_type"},
+		"a hash of 63":             {func(u *uploadJSON) { s := strings.Repeat("a", 63); u.SHA256 = &s }, "sha256"},
+		"a hash of 65":             {func(u *uploadJSON) { s := strings.Repeat("a", 65); u.SHA256 = &s }, "sha256"},
+		"a hash that is not hex":   {func(u *uploadJSON) { s := strings.Repeat("g", 64); u.SHA256 = &s }, "sha256"},
+	} {
+		u := good()
+		c.change(&u)
+		_, bad := u.upload("", true)
+		if assert.Len(t, bad, 1, name) {
+			assert.Equal(t, c.field, bad[0].Field, name)
+		}
+	}
+}
+
 func TestRecordingOfAVendorOfferFromPhase2_HalfAPair_NamesTheMissingField(t *testing.T) {
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
