@@ -43,6 +43,21 @@ func (m *MockResponseStore) EXPECT() *MockResponseStoreMockRecorder {
 	return m.recorder
 }
 
+// InLastAward mocks base method.
+func (m *MockResponseStore) InLastAward(ctx context.Context, tenantID, tenderID, responseID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InLastAward", ctx, tenantID, tenderID, responseID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InLastAward indicates an expected call of InLastAward.
+func (mr *MockResponseStoreMockRecorder) InLastAward(ctx, tenantID, tenderID, responseID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InLastAward", reflect.TypeOf((*MockResponseStore)(nil).InLastAward), ctx, tenantID, tenderID, responseID)
+}
+
 // InsertResponse mocks base method.
 func (m *MockResponseStore) InsertResponse(ctx context.Context, r sealing.Response) error {
 	m.ctrl.T.Helper()

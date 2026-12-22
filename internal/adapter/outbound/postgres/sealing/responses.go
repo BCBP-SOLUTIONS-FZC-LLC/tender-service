@@ -119,6 +119,16 @@ func (s *Store) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, e
 	return recorded, err
 }
 
+func (s *Store) InLastAward(ctx context.Context, tenantID, tenderID, responseID uuid.UUID) (bool, error) {
+	var last bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		last, err = q.InLastAward(ctx, sqlcgen.InLastAwardParams{TenantID: tenantID, TenderID: tenderID, ResponseID: responseID})
+		return err
+	})
+	return last, err
+}
+
 func (s *Store) LiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	var live bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

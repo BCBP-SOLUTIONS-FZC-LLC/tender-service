@@ -977,16 +977,50 @@ func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (G
 	return i, err
 }
 
+const inLastAward = `-- name: InLastAward :one
+WITH RECURSIVE last_award AS (
+  (SELECT f.id AS award_id FROM counterparty_response f
+   WHERE f.tenant_id = $1 AND f.tender_id = $3 AND f.kind = 'award'
+     AND f.supersedes_response_id IS NULL
+   ORDER BY f.created_at DESC, f.id DESC
+   LIMIT 1)
+  UNION ALL
+  SELECT c.id FROM counterparty_response c
+  JOIN last_award l ON c.supersedes_response_id = l.award_id
+  WHERE c.tenant_id = $1
+)
+SELECT (count(*) > 0)::boolean AS last FROM counterparty_response r
+JOIN last_award ON r.id = last_award.award_id
+WHERE r.tenant_id = $1 AND r.id = $2
+`
+
+type InLastAwardParams struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	ResponseID uuid.UUID `db:"response_id"`
+	TenderID   uuid.UUID `db:"tender_id"`
+}
+
+// Whether the response belongs to the Tender's last award. A correction keeps the place of the response it corrects, so the
+// last award is the chain whose first response was recorded last (LLD §7.4.19 step 5).
+func (q *Queries) InLastAward(ctx context.Context, arg InLastAwardParams) (bool, error) {
+	row := q.db.QueryRow(ctx, inLastAward, arg.TenantID, arg.ResponseID, arg.TenderID)
+	var last bool
+	err := row.Scan(&last)
+	return last, err
+}
+
 const insertCounterpartyResponse = `-- name: InsertCounterpartyResponse :one
 INSERT INTO counterparty_response (
   id, tenant_id, tender_id, kind, submission_id, document_version_id, received_at, recorded_by_subject_id, favourable,
   award_kind, awarded_on, contract_value, currency, reason_category, competitors, requested_valid_until,
-  supersedes_response_id, protected
+  supersedes_response_id, protected, created_at
 ) VALUES (
   $1, $2, $3, $4, $5,
   $6, $7, $8, $9,
   $10, $11, $12, $13, $14,
-  $15::jsonb, $16, $17, $18
+  $15::jsonb, $16, $17, $18,
+  -- The insert follows the Tender lock, so this orders responses as recorded; now() is when the transaction began.
+  clock_timestamp()
 ) RETURNING id, created_at
 `
 

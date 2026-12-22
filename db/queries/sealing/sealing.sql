@@ -433,12 +433,14 @@ WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(id);
 INSERT INTO counterparty_response (
   id, tenant_id, tender_id, kind, submission_id, document_version_id, received_at, recorded_by_subject_id, favourable,
   award_kind, awarded_on, contract_value, currency, reason_category, competitors, requested_valid_until,
-  supersedes_response_id, protected
+  supersedes_response_id, protected, created_at
 ) VALUES (
   sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.narg(submission_id),
   sqlc.narg(document_version_id), sqlc.arg(received_at), sqlc.arg(recorded_by_subject_id), sqlc.narg(favourable),
   sqlc.narg(award_kind), sqlc.narg(awarded_on), sqlc.narg(contract_value), sqlc.narg(currency), sqlc.narg(reason_category),
-  sqlc.arg(competitors)::jsonb, sqlc.narg(requested_valid_until), sqlc.narg(supersedes_response_id), sqlc.narg(protected)
+  sqlc.arg(competitors)::jsonb, sqlc.narg(requested_valid_until), sqlc.narg(supersedes_response_id), sqlc.narg(protected),
+  -- The insert follows the Tender lock, so this orders responses as recorded; now() is when the transaction began.
+  clock_timestamp()
 ) RETURNING id, created_at;
 
 -- name: GetCurrentAwardResponse :one
@@ -457,6 +459,24 @@ SELECT EXISTS (
   WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AND r.kind = 'award' AND r.favourable
     AND r.award_kind = 'letter_of_award' AND r.id <> sqlc.arg(except_id)
 ) AS recorded;
+
+-- name: InLastAward :one
+-- Whether the response belongs to the Tender's last award. A correction keeps the place of the response it corrects, so the
+-- last award is the chain whose first response was recorded last (LLD §7.4.19 step 5).
+WITH RECURSIVE last_award AS (
+  (SELECT f.id AS award_id FROM counterparty_response f
+   WHERE f.tenant_id = sqlc.arg(tenant_id) AND f.tender_id = sqlc.arg(tender_id) AND f.kind = 'award'
+     AND f.supersedes_response_id IS NULL
+   ORDER BY f.created_at DESC, f.id DESC
+   LIMIT 1)
+  UNION ALL
+  SELECT c.id FROM counterparty_response c
+  JOIN last_award l ON c.supersedes_response_id = l.award_id
+  WHERE c.tenant_id = sqlc.arg(tenant_id)
+)
+SELECT (count(*) > 0)::boolean AS last FROM counterparty_response r
+JOIN last_award ON r.id = last_award.award_id
+WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(response_id);
 
 -- name: GetCurrentResponseOfKind :one
 SELECT r.id, r.kind, r.favourable, r.requested_valid_until, r.received_at FROM counterparty_response r

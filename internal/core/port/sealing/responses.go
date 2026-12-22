@@ -25,6 +25,9 @@ type ResponseStore interface {
 	// LetterOfAwardRecorded reports whether the Tender holds a favourable letter of award other than the named response,
 	// superseded or not.
 	LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error)
+	// InLastAward reports whether the award response belongs to the Tender's last award: the one recorded last, where a
+	// correction keeps the place of the response it corrects.
+	InLastAward(ctx context.Context, tenantID, tenderID, responseID uuid.UUID) (bool, error)
 }
 
 // ConditionRecorder is the post-bid register's side of a favourable conditional award, which opens a post-bid item

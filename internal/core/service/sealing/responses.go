@@ -130,11 +130,16 @@ func awardFacts(r sealing.Response) *lifecycle.AwardFacts {
 	return a
 }
 
-// correctOutcome hands a superseding award to the outcome record, when the Tender has one (§7.4.19 step 5).
+// correctOutcome hands an award that supersedes the Tender's last award to the outcome record, when the Tender has one
+// (§7.4.19 step 5).
 func (s *Responses) correctOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
 	award := awardFacts(rec)
 	if s.d.Outcomes == nil || award == nil {
 		return nil
+	}
+	last, err := s.d.Store.InLastAward(ctx, rec.TenantID, rec.TenderID, rec.ID)
+	if err != nil || !last {
+		return err
 	}
 	return s.d.Outcomes.CorrectAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
 		rec.TenantID, rec.TenderID, *award, rec.ReasonCategory)

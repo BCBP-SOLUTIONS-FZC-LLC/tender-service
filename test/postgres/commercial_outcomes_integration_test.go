@@ -607,6 +607,61 @@ func TestOcSupersedingAwardUpdatesTheRecord(t *testing.T) {
 	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
 }
 
+// correctAward corrects an award, keeping its favourable flag and award kind.
+func (e *ocEnv) correctAward(t *testing.T, svc *svcseal.Responses, of svcseal.Response, value *string) svcseal.Response {
+	t.Helper()
+	in := svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: of.Favourable, AwardKind: of.AwardKind, AwardedOn: new("2026-12-08"),
+		ContractValue: value, ReceivedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)}
+	if value != nil {
+		in.Currency = new("AED")
+	}
+	got, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, of.ID, svcseal.CorrectInput{ResponseInput: in})
+	require.NoError(t, err)
+	return got
+}
+
+// conditional records a conditional award, which leaves the Tender Submitted.
+func (e *ocEnv) conditional(t *testing.T, svc *svcseal.Responses) svcseal.Response {
+	t.Helper()
+	return e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("conditional_award"),
+		AwardedOn: new("2026-12-01"), Text: sealing.ResponseText{Notes: new("subject to a bond")}})
+}
+
+func TestOcCorrectionOfAnEarlierAwardLeavesTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	earlier := e.conditional(t, svc)
+	ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+	events := len(ocEvents(t, e.tender))
+	entries, _ := ocWritten(t, e.tender)
+
+	first := e.correctAward(t, svc, earlier, nil)
+	e.correctAward(t, svc, first, nil)
+
+	assert.Equal(t, won, ocMustRead(t, e.tender), "only a correction of the last award updates the record (§7.4.19 step 5)")
+	assert.Len(t, ocEvents(t, e.tender), events)
+	after, _ := ocWritten(t, e.tender)
+	assert.Equal(t, entries, after)
+	assert.Equal(t, earlier.ID, *first.SupersedesID, "the correction itself is recorded")
+}
+
+func TestOcRepeatedCorrectionsOfTheLastAwardUpdateTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	earlier := e.conditional(t, svc)
+	award := ocWon(t, e, svc, "AED")
+	e.correctAward(t, svc, earlier, nil)
+
+	first := e.correctAward(t, svc, award, new("2400000.00"))
+	assert.Equal(t, "2400000.00", *ocMustRead(t, e.tender).Awarded, "a correction of an earlier award recorded since does not make it the last")
+	e.correctAward(t, svc, first, new("2300000.00"))
+
+	assert.Equal(t, "2300000.00", *ocMustRead(t, e.tender).Awarded)
+}
+
 func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
 	ocBidCost(t, e)

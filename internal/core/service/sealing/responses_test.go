@@ -140,6 +140,25 @@ func TestResponsesAwardSecurities(t *testing.T) {
 	})
 }
 
+func TestResponsesCorrectOutcome(t *testing.T) {
+	down := errors.New("database down")
+	for name, c := range map[string]struct {
+		last bool
+		err  error
+	}{
+		"a correction of an earlier award leaves the record": {},
+		"a failed read of the last award is answered":        {err: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAwardEnv(t, awardCases()[0], false)
+			e.svc.WithOutcomes(commercialmocks.NewMockOutcomeEffects(gomock.NewController(t)))
+			e.store.EXPECT().InLastAward(gomock.Any(), e.caller.TenantID, e.rec.TenderID, e.rec.ID).Return(c.last, c.err)
+
+			require.ErrorIs(t, e.svc.correctOutcome(context.Background(), e.caller, e.rec), c.err)
+		})
+	}
+}
+
 func TestResponsesAwardFacts_AwardResponse_CarriesWhatTheOutcomeRecordKeeps(t *testing.T) {
 	award := sealing.Response{Kind: sealing.ResponseAward, AwardedOn: new("2026-12-03"), ContractValue: new("10.00"), Currency: new("AED"),
 		Competitors: []sealing.Competitor{{Name: "Acme", Price: new("9.00"), Currency: new("AED"), Rank: new(1)}}}
