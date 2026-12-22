@@ -1418,9 +1418,9 @@ components:
             `409 OPTIMISTIC_LOCK_CONFLICT`.
         hours:
           type: string
-          pattern: ^-?\d{1,7}(\.\d{1,2})?$
+          pattern: ^\d{1,7}(\.\d{1,2})?$
           nullable: true
-          description: Hours spent on the bid. Null clears it.
+          description: Hours spent on the bid, zero or more. Null clears it.
         currency:
           type: string
           pattern: ^[A-Z]{3}$
@@ -9934,7 +9934,7 @@ components:
           description: Pipeline field set by Tender / Business Development.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
           type: string
@@ -10080,7 +10080,7 @@ components:
           description: Copied from Key Tender Information.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
@@ -10164,12 +10164,12 @@ components:
           description: Pipeline and analytics field.
         bid_cost_hours:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Effort spent on the bid, entered by Tender / Business Development.
         bid_cost_amount:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Cost of the bid, the sum of `categories`. Null when no category is set.
         bid_cost_currency:
@@ -10379,7 +10379,7 @@ components:
           description: Pipeline field set by Tender / Business Development.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
@@ -10527,7 +10527,7 @@ components:
           description: Copied from Key Tender Information.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:

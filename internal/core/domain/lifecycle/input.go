@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	money    = regexp.MustCompile(`^-?\d{1,16}(\.\d{1,2})?$`)
-	hours    = regexp.MustCompile(`^-?\d{1,7}(\.\d{1,2})?$`)
+	money    = regexp.MustCompile(`^\d{1,16}(\.\d{1,2})?$`)
+	hours    = regexp.MustCompile(`^\d{1,7}(\.\d{1,2})?$`)
 	currency = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
@@ -166,7 +166,7 @@ func (v *validator) amount(valueField, currencyField string, value, cur *string)
 		return
 	}
 	if value != nil && !money.MatchString(*value) {
-		v.fail(valueField, "is not a decimal with at most two places")
+		v.fail(valueField, "is not a decimal of zero or more with at most two places")
 	}
 	if cur != nil && !currency.MatchString(*cur) {
 		v.fail(currencyField, "is not an ISO 4217 code")

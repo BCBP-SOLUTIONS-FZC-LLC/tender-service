@@ -584,18 +584,29 @@ func TestTenderEditRoute_TwoEditsWithTheSameRecordVersion_OneSucceedsAndTheOther
 
 func lifecycleBidCostPath(tender string) string { return "/api/v1/tenders/" + tender + "/bid-cost" }
 
-func TestBidCostRoute_NegativeHours_Returns200StoringAndReturningThem(t *testing.T) {
+func TestBidCostRoute_HoursWithNoCategory_StoresThemWithNoAmount(t *testing.T) {
 	e := newLifecycleCreateEnv(t)
 	id, version := lifecycleFileTender(t, e)
 
 	got := e.api.do(e.admin, http.MethodPut, lifecycleBidCostPath(id),
-		map[string]any{"record_version": version, "hours": "-5", "currency": "AED"}).ok(t, http.StatusOK).JSON(t)
+		map[string]any{"record_version": version, "hours": "5", "currency": "AED"}).ok(t, http.StatusOK).JSON(t)
 
-	assert.Equal(t, "-5.00", got["bid_cost_hours"])
+	assert.Equal(t, "5.00", got["bid_cost_hours"])
 	assert.Nil(t, got["bid_cost_amount"], "no category is set, so there is no amount")
 	read := e.api.do(e.admin, http.MethodGet, lifecycleEditPath(id), nil).ok(t, http.StatusOK).JSON(t)
-	assert.Equal(t, "-5.00", read["bid_cost_hours"], "the negative value is stored")
 	assert.Equal(t, "AED", read["bid_cost_currency"], "a currency may be held before any category")
+}
+
+func TestBidCostRoute_NegativeHours_Returns400AndStoresNothing(t *testing.T) {
+	e := newLifecycleCreateEnv(t)
+	id, version := lifecycleFileTender(t, e)
+
+	e.api.do(e.admin, http.MethodPut, lifecycleBidCostPath(id),
+		map[string]any{"record_version": version, "hours": "-5"}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	read := e.api.do(e.admin, http.MethodGet, lifecycleEditPath(id), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Nil(t, read["bid_cost_hours"])
+	assert.EqualValues(t, version, read["record_version"])
 }
 
 func TestBidCostRoute_TenderOfAnotherTenant_Returns404AndLeavesTheCostUnset(t *testing.T) {

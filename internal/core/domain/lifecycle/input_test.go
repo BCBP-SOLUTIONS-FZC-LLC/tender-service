@@ -40,6 +40,8 @@ func TestNewTenderValidate(t *testing.T) {
 		{name: "control character", in: NewTender{Title: "a\x07b"}, fields: []string{"title"}},
 		{name: "value without currency", in: NewTender{Title: "x", EstimatedValue: ptr("10.00")}, fields: []string{"estimated_value"}},
 		{name: "bad money and currency", in: NewTender{Title: "x", EstimatedValue: ptr("1.234"), EstimatedValueCurrency: ptr("usd")}, fields: []string{"estimated_value", "estimated_value_currency"}},
+		{name: "value below zero", in: NewTender{Title: "x", EstimatedValue: ptr("-0.01"), EstimatedValueCurrency: ptr("USD")}, fields: []string{"estimated_value"}},
+		{name: "value of zero", in: NewTender{Title: "x", EstimatedValue: ptr("0"), EstimatedValueCurrency: ptr("USD")}},
 		{name: "percent over 100", in: NewTender{Title: "x", WinProbabilityPct: ptr(101)}, fields: []string{"win_probability_pct"}},
 		{name: "bad date", in: NewTender{Title: "x", ExpectedIssueDate: ptr("2026-13-01")}, fields: []string{"expected_issue_date"}},
 		{name: "empty client reference", in: NewTender{Title: "x", ClientReference: ptr("")}, fields: []string{"client_reference"}},
@@ -106,6 +108,7 @@ func TestPatchValidate(t *testing.T) {
 		{name: "value set without currency", p: Patch{EstimatedValue: Field[string]{Set: true, Value: ptr("1")}}, fields: []string{"estimated_value"}},
 		{name: "value and currency cleared together", p: Patch{EstimatedValue: Field[string]{Set: true}, EstimatedValueCurrency: Field[string]{Set: true}}},
 		{name: "value and currency set", p: Patch{EstimatedValue: Field[string]{Set: true, Value: ptr("1.5")}, EstimatedValueCurrency: Field[string]{Set: true, Value: &cur}}},
+		{name: "value below zero", p: Patch{EstimatedValue: Field[string]{Set: true, Value: ptr("-1.5")}, EstimatedValueCurrency: Field[string]{Set: true, Value: &cur}}, fields: []string{"estimated_value"}},
 		{name: "sector over 64", p: Patch{Sector: Field[string]{Set: true, Value: ptr(string(make([]rune, 65)))}}, fields: []string{"sector"}},
 	}
 	for _, tt := range tests {
