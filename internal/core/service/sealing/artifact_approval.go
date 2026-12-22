@@ -64,6 +64,8 @@ type ready struct {
 	reuse    *port.SealedInfo
 	// packages is the plan of the package workflows a package list approval starts; nil for any other Deliverable.
 	packages any
+	// completed marks a step an earlier attempt already completed, so this one makes no completion call.
+	completed bool
 }
 
 // sealState is what the peer calls produced: the seal to record and the citations the artifact freezes.
@@ -100,6 +102,9 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 			var err error
 			if st.seal, st.cited, err = s.seal(ctx, id, r); err != nil {
 				return err
+			}
+			if st.attached = r.completed; st.attached {
+				return nil
 			}
 			st.attached, err = s.advance(ctx, id, r, in.Outcome)
 			return err
@@ -197,6 +202,9 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	}
 	done := s.stage("step_read")
 	r.step, err = s.approvalStep(ctx, id, r.d)
+	if e, ok := errcode.As(err); ok && e.Code == errcode.StepNotOpen {
+		r.step, r.completed, err = s.completedStep(ctx, id, r.artifact.ID, err)
+	}
 	done()
 	if err != nil {
 		return r, err
@@ -270,6 +278,31 @@ func (s *ArtifactService) approvalStep(ctx context.Context, id identity.Identity
 		return portlc.Step{}, errcode.New(errcode.NotStepHolder, "")
 	}
 	return steps[i], nil
+}
+
+// completedStep is the approval step the caller completed in an attempt whose write failed: the artifact's sealed
+// object names the task and the caller, and the engine holds the caller's completion (§7.4.13 step 34). Otherwise it
+// answers the refusal it was given.
+func (s *ArtifactService) completedStep(ctx context.Context, id identity.Identity, artifactID uuid.UUID, refusal error) (portlc.Step, bool, error) {
+	info, err := s.d.Sealed.HeadSealed(ctx, sealing.SealedKey(id.TenantID, artifactID))
+	if errors.Is(err, port.ErrObjectMissing) {
+		return portlc.Step{}, false, refusal
+	}
+	if err != nil {
+		return portlc.Step{}, false, err
+	}
+	taskID, err := uuid.Parse(info.Metadata[metaTask])
+	if err != nil || info.Metadata[metaApprover] != id.UserID.String() {
+		return portlc.Step{}, false, refusal
+	}
+	task, err := s.d.Steps.Task(ctx, id, taskID)
+	if err != nil {
+		return portlc.Step{}, false, approvalEngineError(err)
+	}
+	if !task.CompletedBy(id.UserID) {
+		return portlc.Step{}, false, refusal
+	}
+	return portlc.Step{ID: taskID}, true, nil
 }
 
 // existingSeal finds a sealed object a failed attempt left under the artifact's key. The same approver on the same

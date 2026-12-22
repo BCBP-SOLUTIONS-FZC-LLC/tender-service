@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A Deliverable approval the engine took is finished by a retry.** When the write after the completion failed, the retry answered `409 STEP_NOT_OPEN` (LLD §7.4.13 step 34).
 - **A repeated risk recompute answers the version its first call answered.** It answered the latest one (LLD §10.3).
 - **A decision sealed by its last approval keeps the Risk Profile version in its sealed record.** A price or contract acceptance lost it, so its record differed from one sealed when taken (LLD §7.4.3 step 1).
 - **Price terms need all three amounts.** A price decision was accepted with a missing or non-numeric margin or contingency, and with a final price such as `1/3` or `1e5`. Each follows the spec's Money pattern, else `422 PRICE_TERMS_INVALID`.

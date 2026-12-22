@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -534,6 +535,44 @@ func TestApprovalOfAStepThatIsNotOpenIsRefused(t *testing.T) {
 			assert.NotContains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
 		})
 	}
+}
+
+// sealingOutboxDownOnce fails the first event it is given, which rolls the approval's write back.
+type sealingOutboxDownOnce struct {
+	port.Outbox
+	failed *bool
+}
+
+func (o sealingOutboxDownOnce) Enqueue(ctx context.Context, events ...port.Event) error {
+	if !*o.failed {
+		*o.failed = true
+		return errors.New("outbox down")
+	}
+	return o.Outbox.Enqueue(ctx, events...)
+}
+
+func TestApprovalRetriedAfterTheEngineAcceptedItAndTheWriteFailedIsFinished(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Outbox = sealingOutboxDownOnce{Outbox: e.deps.Outbox, failed: new(bool)}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	step := *e.approveStep()
+
+	_, _, err := e.approve(e.signer(), "first")
+	require.ErrorContains(t, err, "outbox down")
+	require.Contains(t, e.engine.completed, step.ID, "the engine accepted the approval")
+	require.Equal(t, "rendered", artifactState(t, e.artifact))
+
+	other := e.signer()
+	other.UserID = uuid.New()
+	_, _, err = e.approve(other, "other")
+	assert.Equal(t, "STEP_NOT_OPEN", codeName(t, err), "only the approver who completed the step finishes it")
+
+	got, _, err := e.approve(e.signer(), "second")
+
+	require.NoError(t, err, "a retry finishes the approval (§7.4.13 step 34)")
+	assert.Equal(t, e.artifact, got.Artifact.ID)
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+	assert.Equal(t, 1, e.sealed.puts, "the sealed object of the first attempt is used")
 }
 
 // useNativeFile turns the Deliverable's artifact into a native file and returns the file's hash.
