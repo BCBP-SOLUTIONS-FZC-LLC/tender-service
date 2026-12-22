@@ -144,6 +144,29 @@ func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
 	}
 }
 
+func TestStepRetryOfADecisionWithAStoredTaskKeepsThatTaskID(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	stage, step := openDecisionStep(t, e)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+	require.NoError(t, err)
+	stored := func() (id uuid.UUID) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT step_task_id FROM decision_record WHERE id = $1`, got.ID).Scan(&id))
+		return id
+	}
+	require.Equal(t, step.ID, stored())
+
+	reissued := uuid.New()
+	e.engine.steps[0].ID = reissued
+	e.engine.completeErr = nil
+	done, err := e.svc.RetryStep(e.ctx, e.id.TenantID, got.ID)
+
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.Contains(t, e.engine.completed, reissued, "the retry completes the task that is open now")
+	assert.Equal(t, step.ID, stored(), "the task id stored by the first attempt is not rewritten")
+}
+
 func TestStepGoneFromTheOpenListIsReadFromItsStoredTask(t *testing.T) {
 	other := uuid.New()
 	tests := []struct {

@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -13,15 +14,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -469,6 +475,80 @@ func TestDecisionsWaitingOnMe(t *testing.T) {
 	items, _, err = e.svc.WaitingOnMe(e.ctx, board, nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, items, "a filled slot never appears (§7.4.8 step 5)")
+}
+
+func TestWaitingOnMe_RestrictedRowWithoutAnApproveGrant_LeavesTheOtherRows(t *testing.T) {
+	expired := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name    string
+		granted bool
+		level   access.Level
+		until   *time.Time
+	}{
+		{"no grant", false, access.LevelNone, nil},
+		{"a grant below approve", true, access.LevelEdit, nil},
+		{"an expired approve grant", true, access.LevelApprove, &expired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			_, _, err := e.take("restricted", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err)
+			other := uuid.New()
+			require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+			setTenderState(t, other, "assessing")
+			withEstimate(t, other)
+			open, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "other", Fingerprint: "other"}, other,
+				svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Strong fit."})
+			require.NoError(t, err)
+			asReplica(t, "UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = '"+e.tender.String()+"'")
+			e.granted, e.grantAt, e.grantUntil = map[uuid.UUID]bool{e.tender: tc.granted}, tc.level, tc.until
+
+			items, _, err := e.svc.WaitingOnMe(e.ctx, e.approver(nil, identity.LevelApprover), nil, 10)
+
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, open.ID, items[0].DecisionID)
+		})
+	}
+}
+
+func TestLastApproval_StageTriggerCheckFails_StillAnswers200(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(gomock.NewController(t))
+	profiles.EXPECT().Latest(gomock.Any(), e.id.TenantID).Return(profile.Profile{}, errInjected)
+	logger := &recordLog{}
+	pool := tenantPool(t, postgres.RoleApp)
+	e.svc.WithStageTriggers(svclc.NewStageTriggers(postgres.NewTransactor(pool), pglc.NewStore(pool), profiles, postgres.NewOutbox(), logger))
+
+	got := e.api.keyed(e.approver(nil, identity.LevelApprover), http.MethodPost, e.path(d.ID.String(), "approvals"),
+		map[string]any{"record_version": d.RecordVersion}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "sealed", got["state"])
+	assert.Equal(t, 1, logger.count(), "the failed check is logged")
+	assert.Empty(t, triggerNotices(t, e.tender))
+	assert.Equal(t, "active", tenderState(t, e.tender))
+}
+
+func TestApprovalOnARestrictedTender_GrantLookupDown_Answers503(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	asReplica(t, "UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = '"+e.tender.String()+"'")
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	down := sealingChecksDownGrants{errcode.New(errcode.TenderACLUnavailable, "")}
+	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sealingDepts{}, down, store), store, nil, nil, nil, nil))
+
+	e.api.keyed(e.approver(nil, identity.LevelApprover), http.MethodPost, e.path(d.ID.String(), "approvals"),
+		map[string]any{"record_version": d.RecordVersion}).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+
+	var filled, keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE approved_at IS NOT NULL) FROM decision_approval WHERE decision_id = $1`, d.ID).Scan(&filled))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key <> 'bid'`, e.id.TenantID).Scan(&keys))
+	assert.Zero(t, filled)
+	assert.Zero(t, keys, "nothing is claimed")
 }
 
 func TestWaitingOnMe_CancelledDecision_LeavesNoSlot(t *testing.T) {

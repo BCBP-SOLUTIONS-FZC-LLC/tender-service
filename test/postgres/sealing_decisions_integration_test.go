@@ -130,8 +130,12 @@ type decisionEnv struct {
 	granted map[uuid.UUID]bool
 	// grantAt, when set, is the level those Tenders' grant has instead of approve.
 	grantAt access.Level
-	keys    *decisionKeys
-	limit   *int
+	// grantUntil, when set, is when those Tenders' grant expires.
+	grantUntil *time.Time
+	keys       *decisionKeys
+	limit      *int
+	// onEntitlements runs once, while the checks of a bid read the entitlements and before its key is claimed.
+	onEntitlements func()
 	// inactive makes the tenant's entitlements answer a state that takes no new bid.
 	inactive bool
 	id       identity.Identity
@@ -210,7 +214,7 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 			out := make([]access.Grant, len(pairs))
 			for i, p := range pairs {
 				if e.granted[p.TenderID] {
-					out[i] = access.Grant{Level: cmp.Or(e.grantAt, access.LevelApprove)}
+					out[i] = access.Grant{Level: cmp.Or(e.grantAt, access.LevelApprove), ExpiresAt: e.grantUntil}
 				}
 			}
 			return out, nil
@@ -225,6 +229,10 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
 	ents.EXPECT().Get(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (port.Entitlements, error) {
+		if f := e.onEntitlements; f != nil {
+			e.onEntitlements = nil
+			f()
+		}
 		if e.inactive {
 			return port.Entitlements{State: "suspended"}, nil
 		}
@@ -3031,6 +3039,54 @@ func TestDecisionWhoseSealFails_AnswersItsCodeAndKeepsOnlyTheLeasedKey(t *testin
 			assert.Equal(t, "assessing", tenderState(t, e.tender))
 		})
 	}
+}
+
+func TestDecisionTakenForAnotherKind_HoldsNoPricingHandoff(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	e.svc.WithPricing(commercialmocks.NewMockPricingReads(gomock.NewController(t)))
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+
+	require.NoError(t, err, "no pricing read is expected, so any call fails the test")
+	assert.NotContains(t, got.Inputs, "pricing_handoff_id")
+	assert.NotContains(t, got.Inputs, "cost_build_up")
+}
+
+// countingTriggers counts the stage trigger checks a decision runs.
+type countingTriggers struct {
+	portlc.StageTriggers
+	decisions int
+}
+
+func (c *countingTriggers) Decision(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) {
+	c.decisions++
+}
+
+func TestDecisionTake_PeerCompletesTheKeyBeforeTheClaim_ReplaysItAndRunsNothingAfter(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	stage, _ := openDecisionStep(t, e)
+	triggers := &countingTriggers{}
+	e.svc.WithStageTriggers(triggers)
+	in := svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")}
+	var peer svcseal.Decision
+	e.onEntitlements = func() {
+		// The peer's completion fails, so a completion by the replaying call would show on the decision.
+		e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+		var err error
+		peer, _, err = e.take("bid", in)
+		require.NoError(t, err)
+		e.engine.completeErr = nil
+	}
+
+	got, replayed, err := e.take("bid", in)
+
+	require.NoError(t, err)
+	require.NotEqual(t, uuid.Nil, peer.ID, "the peer committed between the replay lookup and the claim")
+	assert.True(t, replayed)
+	assert.Equal(t, peer.ID, got.ID)
+	assert.Nil(t, got.StepCompletedAt, "the replaying call completes no step")
+	assert.Equal(t, 1, triggers.decisions, "only the peer's seal runs the stage trigger check")
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender))
 }
 
 func TestDecisionRefusedByItsChecks_SignsNothingAndLeavesTheKeyFree(t *testing.T) {
