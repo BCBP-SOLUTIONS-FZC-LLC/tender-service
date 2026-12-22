@@ -216,6 +216,8 @@ type LimitSettings struct {
 	BaseCurrency         *string
 	Rates                []ExchangeRate
 	SingleSeniorApprover bool
+	// RecordVersion is the version of the settings row all of it was read from.
+	RecordVersion int64
 }
 
 // Converted is a value in the base currency, with the rate that converted it; Rate is nil for a value already in it.
@@ -225,25 +227,15 @@ type Converted struct {
 	Rate     *ExchangeRate
 }
 
-// ToBase answers the value in the base currency, rounded to two decimals, or false when it cannot be converted.
-func (s LimitSettings) ToBase(v Money) (Converted, bool) {
-	if s.BaseCurrency == nil || v.Currency == nil {
+// Convert answers the amount in the base currency at the rate, rounded to two decimals, or false when the amount or the
+// rate is no usable number.
+func (r ExchangeRate) Convert(amount, base string) (Converted, bool) {
+	value, okValue := new(big.Rat).SetString(amount)
+	rate, okRate := new(big.Rat).SetString(r.Rate)
+	if !okValue || !okRate || rate.Sign() <= 0 {
 		return Converted{}, false
 	}
-	if *v.Currency == *s.BaseCurrency {
-		return Converted{Amount: v.Amount, Currency: *s.BaseCurrency}, true
-	}
-	i := slices.IndexFunc(s.Rates, func(r ExchangeRate) bool { return r.Currency == *v.Currency })
-	if i < 0 {
-		return Converted{}, false
-	}
-	used := s.Rates[i]
-	amount, okAmount := new(big.Rat).SetString(v.Amount)
-	rate, okRate := new(big.Rat).SetString(used.Rate)
-	if !okAmount || !okRate || rate.Sign() <= 0 {
-		return Converted{}, false
-	}
-	return Converted{Amount: amount.Mul(amount, rate).FloatString(2), Currency: *s.BaseCurrency, Rate: &used}, true
+	return Converted{Amount: value.Mul(value, rate).FloatString(2), Currency: base, Rate: &r}, true
 }
 
 // HasLimit reports whether any limit of the kind exists.

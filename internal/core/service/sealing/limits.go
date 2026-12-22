@@ -1,12 +1,15 @@
 package sealing
 
 import (
+	"context"
 	"math/big"
+	"slices"
 	"strconv"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 )
 
 // decisionValue answers the value a decision of the kind compares with the value limits (§2.12.2), or nil when it has
@@ -29,8 +32,9 @@ func decisionValue(t lifecycle.Tender, kind sealing.DecisionKind, terms *PriceTe
 }
 
 // comparedValue answers the value in the base currency that the kind's value limits compare, nil when the kind has none,
-// and refuses a value that is missing or cannot be converted, so no value limit is skipped (§2.12.2).
-func comparedValue(s sealing.LimitSettings, kind sealing.DecisionKind, v *sealing.Money) (*sealing.Converted, error) {
+// and refuses a value that is missing or cannot be converted, so no value limit is skipped (§2.12.2). It runs before the
+// decision's transaction, because the source of the rate may be a peer.
+func comparedValue(ctx context.Context, rates portseal.RateSource, s sealing.LimitSettings, kind sealing.DecisionKind, v *sealing.Money) (*sealing.Converted, error) {
 	switch {
 	case !s.HasValueLimit(kind):
 		return nil, nil
@@ -38,12 +42,35 @@ func comparedValue(s sealing.LimitSettings, kind sealing.DecisionKind, v *sealin
 		return nil, errcode.New(errcode.ContractValueRequired, "")
 	case v == nil:
 		return nil, errcode.New(errcode.EstimateRequired, "")
+	case s.BaseCurrency == nil || v.Currency == nil:
+		return nil, errcode.New(errcode.CurrencyRateUnavailable, "")
+	case *v.Currency == *s.BaseCurrency:
+		return &sealing.Converted{Amount: v.Amount, Currency: *s.BaseCurrency}, nil
 	}
-	got, ok := s.ToBase(*v)
+	rate, err := rates.Rate(ctx, s, *v.Currency)
+	if err != nil {
+		return nil, err
+	}
+	if rate == nil {
+		return nil, errcode.New(errcode.CurrencyRateUnavailable, "")
+	}
+	got, ok := rate.Convert(v.Amount, *s.BaseCurrency)
 	if !ok {
 		return nil, errcode.New(errcode.CurrencyRateUnavailable, "")
 	}
 	return &got, nil
+}
+
+// tenantRates answers the rates the company entered in its own settings (§2.18.9).
+type tenantRates struct{}
+
+func (tenantRates) Rate(_ context.Context, s sealing.LimitSettings, currency string) (*sealing.ExchangeRate, error) {
+	i := slices.IndexFunc(s.Rates, func(r sealing.ExchangeRate) bool { return r.Currency == currency })
+	if i < 0 {
+		return nil, nil
+	}
+	used := s.Rates[i]
+	return &used, nil
 }
 
 // limitApplies holds when the value is above the limit's value or the latest score is above its score (§2.18.9).

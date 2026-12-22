@@ -30,29 +30,26 @@ func TestHasLimit_AnyLimitOfTheKindCounts(t *testing.T) {
 	assert.False(t, s.HasLimit(KindBid), "no limit of the kind")
 }
 
-func TestToBase_AnAmountIsConvertedAtTheCompanysRate(t *testing.T) {
+func TestExchangeRateConvert_AnAmountIsConvertedAtTheCompanysRate(t *testing.T) {
 	inr := ExchangeRate{Currency: "INR", Rate: "0.044", AsOf: "2026-12-01", Source: "Finance"}
 	third := ExchangeRate{Currency: "JPY", Rate: "0.02345678", AsOf: "2026-12-01", Source: "Finance"}
-	broken := ExchangeRate{Currency: "USD", Rate: "0", AsOf: "2026-12-01", Source: "Finance"}
-	s := LimitSettings{BaseCurrency: new("AED"), Rates: []ExchangeRate{inr, third, broken}}
+	half := ExchangeRate{Currency: "KWD", Rate: "0.125", AsOf: "2026-12-01", Source: "Finance"}
 	tests := []struct {
-		name string
-		s    LimitSettings
-		v    Money
-		want *Converted
+		name   string
+		r      ExchangeRate
+		amount string
+		want   *Converted
 	}{
-		{"the base currency needs no rate", s, Money{"5000000.00", new("AED")}, &Converted{Amount: "5000000.00", Currency: "AED"}},
-		{"another currency at its rate", s, Money{"50000000", new("INR")}, &Converted{Amount: "2200000.00", Currency: "AED", Rate: &inr}},
-		{"the amount is rounded to two decimals", s, Money{"100", new("JPY")}, &Converted{Amount: "2.35", Currency: "AED", Rate: &third}},
-		{"a currency with no rate", s, Money{"5", new("EUR")}, nil},
-		{"a rate that is not above zero", s, Money{"5", new("USD")}, nil},
-		{"an amount that is no number", s, Money{"a lot", new("INR")}, nil},
-		{"an amount with no currency", s, Money{Amount: "5"}, nil},
-		{"no base currency", LimitSettings{Rates: s.Rates}, Money{"5", new("INR")}, nil},
+		{"an amount at its rate", inr, "50000000", &Converted{Amount: "2200000.00", Currency: "AED", Rate: &inr}},
+		{"the amount is rounded to two decimals", third, "100", &Converted{Amount: "2.35", Currency: "AED", Rate: &third}},
+		{"a half is rounded away from zero", half, "1", &Converted{Amount: "0.13", Currency: "AED", Rate: &half}},
+		{"a rate that is not above zero", ExchangeRate{Currency: "USD", Rate: "0"}, "5", nil},
+		{"a rate that is no number", ExchangeRate{Currency: "USD", Rate: "par"}, "5", nil},
+		{"an amount that is no number", inr, "a lot", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := tc.s.ToBase(tc.v)
+			got, ok := tc.r.Convert(tc.amount, "AED")
 			if tc.want == nil {
 				assert.False(t, ok, "§2.12.2: a value that cannot be compared is never passed as one that can")
 				return

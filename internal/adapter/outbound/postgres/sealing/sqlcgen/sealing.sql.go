@@ -202,6 +202,16 @@ func (q *Queries) CountSealedRevisedOfferMakes(ctx context.Context, arg CountSea
 	return makes, err
 }
 
+const ensureDecisionSettings = `-- name: EnsureDecisionSettings :exec
+INSERT INTO tenant_settings (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING
+`
+
+// A tenant with no settings row gets one with the defaults, so a decision has a row to lock (§7.6.14 step 1).
+func (q *Queries) EnsureDecisionSettings(ctx context.Context, tenantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureDecisionSettings, tenantID)
+	return err
+}
+
 const fillDecisionApproval = `-- name: FillDecisionApproval :one
 UPDATE decision_approval
 SET approved_by_subject_id = $1, approved_at = $2, auth_time = $3,
@@ -691,7 +701,8 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 
 const getLimitSettings = `-- name: GetLimitSettings :one
 SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
-  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver,
+  COALESCE(ts.record_version, 1)::bigint AS record_version
 FROM (SELECT $1::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id
 `
 
@@ -700,11 +711,13 @@ type GetLimitSettingsRow struct {
 	BaseCurrency         pgtype.Text     `db:"base_currency"`
 	ExchangeRates        json.RawMessage `db:"exchange_rates"`
 	SingleSeniorApprover bool            `db:"single_senior_approver"`
+	RecordVersion        int64           `db:"record_version"`
 }
 
 // The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
 // read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
-// currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
+// currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1). The
+// record version of a missing row is the one a new row starts with.
 func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
 	var i GetLimitSettingsRow
@@ -713,6 +726,7 @@ func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (Get
 		&i.BaseCurrency,
 		&i.ExchangeRates,
 		&i.SingleSeniorApprover,
+		&i.RecordVersion,
 	)
 	return i, err
 }
@@ -2518,6 +2532,18 @@ type SetDecisionStepTaskParams struct {
 func (q *Queries) SetDecisionStepTask(ctx context.Context, arg SetDecisionStepTaskParams) error {
 	_, err := q.db.Exec(ctx, setDecisionStepTask, arg.StepTaskID, arg.TenantID, arg.ID)
 	return err
+}
+
+const shareSettingsVersion = `-- name: ShareSettingsVersion :one
+SELECT record_version FROM tenant_settings WHERE tenant_id = $1 FOR SHARE
+`
+
+// The settings row stays as it is until the decision commits: a settings write waits for the lock (§7.4.2 step 18).
+func (q *Queries) ShareSettingsVersion(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, shareSettingsVersion, tenantID)
+	var record_version int64
+	err := row.Scan(&record_version)
+	return record_version, err
 }
 
 const stageStepHasDecision = `-- name: StageStepHasDecision :one

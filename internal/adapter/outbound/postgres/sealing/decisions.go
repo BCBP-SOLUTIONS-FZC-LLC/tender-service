@@ -178,7 +178,7 @@ func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.
 	if err != nil {
 		return sealing.LimitSettings{}, err
 	}
-	out := sealing.LimitSettings{SingleSeniorApprover: row.SingleSeniorApprover}
+	out := sealing.LimitSettings{SingleSeniorApprover: row.SingleSeniorApprover, RecordVersion: row.RecordVersion}
 	if row.BaseCurrency.Valid {
 		out.BaseCurrency = &row.BaseCurrency.String
 	}
@@ -186,6 +186,19 @@ func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.
 		return out, err
 	}
 	return out, json.Unmarshal(row.ApprovalLimits, &out.Limits)
+}
+
+func (s *Store) ShareSettingsVersion(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	var version int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		if err := q.EnsureDecisionSettings(ctx, tenantID); err != nil {
+			return err
+		}
+		var err error
+		version, err = q.ShareSettingsVersion(ctx, tenantID)
+		return err
+	})
+	return version, err
 }
 
 func (s *Store) FavourableAwardValue(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.Money, error) {

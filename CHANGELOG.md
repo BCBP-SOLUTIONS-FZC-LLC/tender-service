@@ -4,8 +4,13 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Fixed
+
+- **A decision commits only against the approval limits it was checked with.** A bid, price or contract acceptance decision could commit with the approvers of limits, a base currency or rates that an administrator had just replaced. The decision now locks the settings row when it commits and starts again from its checks when the row changed, at most three times. New code: `409 DECISION_SETTINGS_CHANGED`, retryable with the same `Idempotency-Key` (LLD 0.38 §7.4.2 step 18, §10.2 rule 9).
+
 ### Changed
 
+- The exchange rate of a decision comes through one port, still from the company's own list, so another source can take its place (LLD §7.4.2 step 14, B27).
 - LLD 0.37: the submission package download reads the archive under the package's object key (LLD §7.4.27 step 4). The end-to-end suite now runs the reconciler's erasure and subject access jobs over the built binary.
 
 ### Added

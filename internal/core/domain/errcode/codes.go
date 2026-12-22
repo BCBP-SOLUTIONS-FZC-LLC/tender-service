@@ -49,6 +49,7 @@ var (
 	DecisionNotFound                 = register("DECISION_NOT_FOUND", 404, false)
 	DecisionOutcomeInvalid           = register("DECISION_OUTCOME_INVALID", 422, false)
 	DecisionReferenceInvalid         = register("DECISION_REFERENCE_INVALID", 422, false)
+	DecisionSettingsChanged          = register("DECISION_SETTINGS_CHANGED", 409, true)
 	DeliverableAbandoned             = register("DELIVERABLE_ABANDONED", 409, false)
 	DeliverableBelongsToPackage      = register("DELIVERABLE_BELONGS_TO_PACKAGE", 409, false)
 	DeliverableNotAwaitingApproval   = register("DELIVERABLE_NOT_AWAITING_APPROVAL", 409, false)
