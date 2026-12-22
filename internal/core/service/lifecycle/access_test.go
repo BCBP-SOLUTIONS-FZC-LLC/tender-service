@@ -144,3 +144,39 @@ func TestContractsApproverNeedsTheApproverLevel(t *testing.T) {
 	approver := identity.Identity{TenantID: uuid.New(), Departments: map[uuid.UUID]identity.Level{contracts: identity.LevelApprover}}
 	require.NoError(t, a.RequireContractsApprover(context.Background(), approver))
 }
+
+func TestStandingOnAnUnrestrictedTenderByDepartment(t *testing.T) {
+	bd, working := uuid.New(), uuid.New()
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockStore(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{TenderBD: bd}, nil).AnyTimes()
+	a := NewAccess(depts, mocks.NewMockGrants(ctrl), store)
+	in := func(dept uuid.UUID) identity.Identity {
+		return identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dept: identity.LevelPreparator}}
+	}
+	tender := lifecycle.Tender{ID: uuid.New()}
+	ctx := context.Background()
+
+	// The store has no expectation yet: Tender/BD is broad and reads no working department.
+	require.NoError(t, a.Standing(ctx, in(bd), tender, access.LevelEdit, true))
+	member := in(working)
+	store.EXPECT().WorkingDepartments(gomock.Any(), member.TenantID, tender.ID).Return([]uuid.UUID{working}, nil).Times(2)
+	for _, need := range []access.Level{access.LevelView, access.LevelEdit} {
+		require.NoError(t, a.Standing(ctx, member, tender, need, false), "a working department has standing at %v", need)
+	}
+}
+
+func TestNoStepIsReadWithoutAStepClientOrATender(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	a := NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), lifecyclemocks.NewMockStore(ctrl))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+
+	held, err := a.holdsStepOf(context.Background(), id, []uuid.UUID{uuid.New()})
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	// The engine has no expectation: no Tender, no call.
+	held, err = a.WithSteps(lifecyclemocks.NewMockWorkflowEngine(ctrl)).holdsStepOf(context.Background(), id, nil)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+}
