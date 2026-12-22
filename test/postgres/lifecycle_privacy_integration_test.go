@@ -17,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -88,11 +89,24 @@ func TestPrivacyRequestsAreFiledWithEvidenceAndEvent(t *testing.T) {
 	assert.Equal(t, 1, e.rows(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderErasureRequested'`, e.id.TenantID.String()))
 	assert.Equal(t, 1, e.rows(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND entry_type = 'ErasureRequested'`, e.id.TenantID))
 
+	events := lifecycleEvents(t, e.id.TenantID.String(), "TenderErasureRequested")
+	require.Len(t, events, 1)
+	for field, want := range map[string]any{
+		"request_id": first.ID.String(), "subject_kind": lifecycle.SubjectUser, "subject_id": e.id.UserID.String(), "reference": "E-1",
+		"requested_by_subject_id": e.id.UserID.String(), "basis": lifecycle.BasisDataSubject,
+	} {
+		assert.Equal(t, want, events[0][field], field)
+	}
+	assert.NotEmpty(t, events[0]["requested_at"])
+
 	unknown := uuid.New()
-	_, _, err = e.svc.RequestErasure(e.ctx, e.id, e.key(), lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectUser, UserID: &unknown, Basis: lifecycle.BasisDataSubject, Reference: "E-2"})
+	refused := e.key()
+	_, _, err = e.svc.RequestErasure(e.ctx, e.id, refused, lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectUser, UserID: &unknown, Basis: lifecycle.BasisDataSubject, Reference: "E-2"})
 	code, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, errcode.ErasureSubjectUnknown, code.Code)
+	assert.Zero(t, e.rows(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`, e.id.TenantID, refused.Value),
+		"a refused request keeps no key, so the corrected request can use it")
 
 	versionIn := lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectDocumentVersion, TenderID: &e.tender, DocumentVersionID: &cited, LegalDeterminationRef: ptrTo("L-1"),
 		Basis: lifecycle.BasisLegalInstruction, Reference: "E-3"}
@@ -123,6 +137,35 @@ func TestPrivacyRequestsAreFiledWithEvidenceAndEvent(t *testing.T) {
 	code, ok = errcode.As(err)
 	require.True(t, ok)
 	assert.Equal(t, errcode.PrivacyRequestNotFound, code.Code)
+}
+
+type prvFailingOutbox struct{}
+
+func (prvFailingOutbox) Enqueue(context.Context, ...port.Event) error { return errInjected }
+
+func TestErasureRequestWhoseEntryOrEventCannotBeWrittenLeavesNothing(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	for name, deps := range map[string]svclc.PrivacyDeps{
+		"the evidence entry": {Evidence: lifecycleFailingEvidence{pgevidence.NewLog()}, Outbox: postgres.NewOutbox()},
+		"the event":          {Evidence: pgevidence.NewLog(), Outbox: prvFailingOutbox{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPrvEnv(t)
+			deps.Tx, deps.Store, deps.Writes = tx, pglc.NewStore(pool), write.NewRunner(tx, pgidem.NewStore())
+			version := insertDocumentVersion(t, e.id.TenantID, e.tender)
+
+			_, _, err := svclc.NewPrivacy(deps).RequestErasure(e.ctx, e.id, e.key(), lifecycle.ErasureInput{
+				SubjectKind: lifecycle.SubjectDocumentVersion, TenderID: &e.tender, DocumentVersionID: &version,
+				LegalDeterminationRef: ptrTo("L-1"), Basis: lifecycle.BasisLegalInstruction, Reference: "E-1",
+			})
+
+			require.Error(t, err)
+			assert.Zero(t, e.rows(t, `SELECT count(*) FROM privacy_request WHERE tenant_id = $1`, e.id.TenantID))
+			assert.Zero(t, e.rows(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1`, e.id.TenantID))
+			assert.Zero(t, e.rows(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID))
+		})
+	}
 }
 
 func TestPrivacyRequestsOfAnotherTenantAreNotFound(t *testing.T) {

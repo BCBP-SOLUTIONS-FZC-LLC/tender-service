@@ -53,6 +53,10 @@ func TestPrivacyRouteRefusals(t *testing.T) {
 		refusal{name: "a download of a malformed request", method: http.MethodGet, path: access + "/x/export", status: 404, code: "PRIVACY_REQUEST_NOT_FOUND"},
 		refusal{name: "a filing without a fresh sign-in", method: http.MethodPost, path: erasure, body: `{}`, status: 401, code: "FRESH_AUTHENTICATION_REQUIRED",
 			headers: append([]string{"x-auth-time", refusalClock.Add(-2 * time.Hour).Format(time.RFC3339)}, key...)},
+		refusal{name: "a subject access filing with a stale sign-in", method: http.MethodPost, path: access, body: `{}`, status: 401,
+			code: "FRESH_AUTHENTICATION_REQUIRED", headers: append([]string{"x-auth-time", refusalClock.Add(-2 * time.Hour).Format(time.RFC3339)}, key...)},
+		refusal{name: "a subject access filing with no sign-in time", method: http.MethodPost, path: access, body: `{}`, status: 401,
+			code: "FRESH_AUTHENTICATION_REQUIRED", headers: append([]string{"x-auth-time", ""}, key...)},
 	)
 	prvServeRefusals(t, rows)
 }
@@ -181,6 +185,11 @@ func TestPrivacyRoutesFileAndReadRequests(t *testing.T) {
 
 	notAdmin := a.call(http.MethodGet, "/api/v1/privacy/erasure-requests/"+id, "", "tender_admin")
 	assert.Equal(t, http.StatusForbidden, notAdmin.Code)
+
+	long := a.call(http.MethodPost, "/api/v1/privacy/erasure-requests",
+		`{"subject_kind":"user","user_id":"`+user.String()+`","basis":"data_subject_request","reference":"`+strings.Repeat("r", 101)+`"}`, "tenant_admin")
+	assert.Equal(t, http.StatusBadRequest, long.Code, long.Body.String())
+	assert.Contains(t, long.Body.String(), `"field":"reference"`)
 }
 
 func TestPrivacyRoutesFileASubjectAccessRequest(t *testing.T) {
@@ -193,6 +202,20 @@ func TestPrivacyRoutesFileASubjectAccessRequest(t *testing.T) {
 	require.NoError(t, json.Unmarshal(filed.Body.Bytes(), &got))
 	assert.Equal(t, "subject_access", got["kind"])
 	assert.Nil(t, got["export_expires_at"])
+
+	id := got["id"].(string)
+	wrongKind := a.call(http.MethodGet, "/api/v1/privacy/erasure-requests/"+id, "", "tenant_admin")
+	assert.Equal(t, http.StatusNotFound, wrongKind.Code, "a subject access request is not read as an erasure request")
+	assert.Contains(t, wrongKind.Body.String(), "PRIVACY_REQUEST_NOT_FOUND")
+
+	old := httptest.NewRequest(http.MethodGet, "/api/v1/privacy/subject-access-requests/"+id, nil)
+	for h, v := range map[string]string{"x-tenant-id": a.tenant.String(), "x-user-id": a.user.String(), "x-tenant-roles": "tenant_admin",
+		"x-auth-time": refusalClock.Add(-48 * time.Hour).Format(time.RFC3339)} {
+		old.Header.Set(h, v)
+	}
+	w := httptest.NewRecorder()
+	a.router.ServeHTTP(w, old)
+	assert.Equal(t, http.StatusOK, w.Code, "a read needs no fresh sign-in: %s", w.Body.String())
 }
 
 func TestPrivacyRoutesStreamTheExport(t *testing.T) {
