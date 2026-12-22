@@ -872,6 +872,29 @@ func TestDocumentRecordingReplaysAfterTheTenderCloses(t *testing.T) {
 	assert.Equal(t, first[0].ID, again[0].ID)
 }
 
+func TestDocumentRecordingRepeatedByACallerWhoLostAccess_AnswersTheTenderAsAbsent(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	key := &write.Key{Value: "r", Fingerprint: "r"}
+	_, _, err = svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err)
+
+	lost := id
+	lost.Roles = nil
+	got, _, err := svc.Record(ctx, lost, key, d.ID, items)
+
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	assert.Empty(t, got, "no stored version is answered")
+}
+
 func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	f := newArmedFaults(t)
 	replay := func(t *testing.T) func() error {

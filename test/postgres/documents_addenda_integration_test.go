@@ -401,6 +401,10 @@ func TestAddendumDecisionReplayAndRaces(t *testing.T) {
 	require.NotNil(t, first.StageID)
 	assert.Equal(t, first.StageID, again.StageID, "the same key answers the stored decision")
 	assert.Equal(t, 1, plain.generic.starts, "a replay starts nothing")
+	lost := plain.id
+	lost.Roles = nil
+	_, _, err = plain.add.Decide(plain.ctx, lost, key, plain.tender, plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a caller who lost access does not get the stored decision")
 	_, _, err = plain.add.Decide(plain.ctx, plain.id, &write.Key{Value: key.Value, Fingerprint: "another body"}, plain.tender,
 		plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
 	assert.Equal(t, "IDEMPOTENCY_KEY_REUSED", codeName(t, err), "a key used with another body is refused")
