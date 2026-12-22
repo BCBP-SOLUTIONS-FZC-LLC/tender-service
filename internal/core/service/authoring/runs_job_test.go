@@ -13,6 +13,8 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -185,4 +187,84 @@ func TestReplayUnapplied_ClaimFails_ReturnsTheError(t *testing.T) {
 	_, err := r.a.replayUnapplied(context.Background(), RunsConfig{Batch: 10, Lease: time.Minute})
 
 	assert.ErrorIs(t, err, boom)
+}
+
+// runRig is one live run of the authoring runs job over mocks, with the reason the job ends it with.
+type runRig struct {
+	a     *Authoring
+	gen   *authoringmocks.MockGeneration
+	run   authoring.Run
+	ref   portauth.Ref
+	ended string
+}
+
+func newRunRig(t *testing.T) *runRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store := authoringmocks.NewMockStore(ctrl)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	cache := mocks.NewMockCache(ctrl)
+	log := mocks.NewMockEvidenceLog(ctrl)
+	generation := "gen-1"
+	tenant := uuid.New()
+	d := authoring.Deliverable{ID: uuid.New(), TenantID: tenant, TenderID: uuid.New()}
+	r := &runRig{
+		gen: authoringmocks.NewMockGeneration(ctrl),
+		run: authoring.Run{ID: uuid.New(), TenantID: tenant, DeliverableID: d.ID, StartedBy: uuid.New(), GenerationID: &generation},
+	}
+	r.ref = portauth.Ref{TenantID: tenant, ID: r.run.ID}
+	store.EXPECT().Run(gomock.Any(), tenant, r.run.ID).Return(r.run, nil).AnyTimes()
+	store.EXPECT().DeliverableByID(gomock.Any(), tenant, d.ID).Return(d, nil).AnyTimes()
+	tenders.EXPECT().Lock(gomock.Any(), tenant, d.TenderID).Return(lifecycle.Tender{ID: d.TenderID}, nil).AnyTimes()
+	cache.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil, false).AnyTimes()
+	store.EXPECT().EndRun(gomock.Any(), r.run, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, run authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+			r.ended = reason
+			run.EndedAt, run.EndReason = &at, &reason
+			return run, nil
+		}).AnyTimes()
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil).AnyTimes()
+	r.a = New(Deps{Tx: tx, Store: store, Tenders: tenders, Cache: cache, Evidence: log, Generation: r.gen})
+	return r
+}
+
+func TestReadQuiet_UnreadableRun(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		wantEnded string
+		wantQuiet int
+	}{
+		{"a run the subsystem no longer has ends as internal", errors.Join(portauth.ErrRunUnknown, errcode.New(errcode.GenerationNotFound, "")), authoring.EndInternal, 0},
+		{"any other failed read leaves the run for the next pass", errcode.New(errcode.LlmUnavailable, ""), "", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.gen.EXPECT().Run(gomock.Any(), r.ref.TenantID, "gen-1").Return(portauth.RunState{}, tt.err)
+			quiet := 0
+
+			changed, err := r.a.readQuiet(context.Background(), r.ref, RunsConfig{QuietBound: time.Minute}, &quiet)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantEnded, r.ended)
+			assert.Equal(t, tt.wantEnded != "", changed)
+			assert.Equal(t, tt.wantQuiet, quiet)
+		})
+	}
+}
+
+func TestCancelClosed_RunTheSubsystemNoLongerHas_EndsAsCancelled(t *testing.T) {
+	r := newRunRig(t)
+	r.gen.EXPECT().CancelRun(gomock.Any(), r.ref.TenantID, gomock.Any(), "gen-1", "closure:"+r.run.ID.String()).
+		Return(errors.Join(portauth.ErrRunUnknown, errcode.New(errcode.LlmUnavailable, "")))
+
+	changed, err := r.a.cancelClosed(context.Background(), r.ref)
+
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, authoring.EndCancelled, r.ended)
 }

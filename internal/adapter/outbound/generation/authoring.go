@@ -129,7 +129,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 		Timeout: c.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
-		return portauth.RunState{}, c.generationError(err, errcode.GenerationNotFound)
+		return portauth.RunState{}, runError(err, c.generationError(err, errcode.GenerationNotFound))
 	}
 	return portauth.RunState{
 		GenerationID: out.GenerationID, ArtefactID: out.ArtefactID, Status: out.Status, OutlineState: out.Outline.State,
@@ -167,7 +167,17 @@ func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth
 		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{},
 	})
-	return c.generationError(err, errcode.LlmUnavailable)
+	return runError(err, c.generationError(err, errcode.LlmUnavailable))
+}
+
+// runError marks the subsystem's coded 404 on a run route as ErrRunUnknown. A bare 404, a proxy's, is not one.
+// The subsystem names a run it does not have ARTEFACT_NOT_FOUND as well.
+func runError(err, mapped error) error {
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound && (se.Code == "GENERATION_NOT_FOUND" || se.Code == "ARTEFACT_NOT_FOUND") {
+		return errors.Join(portauth.ErrRunUnknown, mapped)
+	}
+	return mapped
 }
 
 // SectionVersion reads a generated Section version's text and its version's groundedness for the Section: the

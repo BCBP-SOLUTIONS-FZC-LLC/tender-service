@@ -547,7 +547,11 @@ func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *wr
 		res, _, err = a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease: a.d.Lease,
 			Call: func(ctx context.Context, _ bool) error {
-				return a.d.Generation.CancelRun(ctx, id.TenantID, portauth.CallerOf(id), *r.GenerationID, key.Value)
+				err := a.d.Generation.CancelRun(ctx, id.TenantID, portauth.CallerOf(id), *r.GenerationID, key.Value)
+				if errors.Is(err, portauth.ErrRunUnknown) {
+					return nil // nothing is left to cancel (§7.3.19 step 9)
+				}
+				return err
 			},
 			Effect: func(ctx context.Context) (idempotency.Result, error) {
 				return idempotency.Result{Status: http.StatusOK, Type: resultRun, ID: r.ID},

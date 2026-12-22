@@ -431,6 +431,26 @@ func TestCancelRun_StoredRefusalKey_RepeatsTheRefusal(t *testing.T) {
 	assert.Equal(t, 409, got.Code.Status())
 }
 
+func TestCancelRun_RunTheSubsystemNoLongerHas_EndsItAsCancelled(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCancelEnv(t)
+	after := e.ended(e.run)
+	e.freshKey()
+	e.loadsTender()
+	e.readsRun(e.run, &after)
+	e.claims(2)
+	e.gen.EXPECT().CancelRun(gomock.Any(), e.tenant, portauth.CallerOf(e.starter), e.generationID, authoringCancelKey).
+		Return(errors.Join(portauth.ErrRunUnknown, errcode.New(errcode.LlmUnavailable, "")))
+	e.store.EXPECT().EndRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(after, nil)
+	e.appends()
+	e.keys.EXPECT().Complete(gomock.Any(), e.tenant, authoringCancelKey, idempotency.Result{Status: 200, Type: resultRun, ID: e.run.ID}).Return(nil)
+
+	got, err := e.cancel(e.starter, e.run.RecordVersion)
+
+	require.NoError(t, err, "an accepted cancel")
+	assert.Equal(t, authoring.RunEnded, got.State())
+}
+
 func TestCancelRun_RunStartedAfterItWasRead_CancelsItAtTheGenerationSubsystem(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringCancelEnv(t)

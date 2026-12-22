@@ -371,6 +371,10 @@ func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsCon
 		return false, nil
 	}
 	s, err := a.d.Generation.Run(ctx, ref.TenantID, *r.GenerationID)
+	if errors.Is(err, portauth.ErrRunUnknown) {
+		// The subsystem purged the run, so its end is unknown and stored as internal (§7.3.19 steps 5 and 9).
+		s, err = portauth.RunState{Status: "failed"}, nil
+	}
 	if err != nil {
 		*quiet += count(!waiting)
 		return false, nil //nolint:nilerr // the run stays live and the next pass reads it again
@@ -431,7 +435,7 @@ func (a *Authoring) cancelClosed(ctx context.Context, ref portauth.Ref) (bool, e
 	}
 	if r.GenerationID != nil {
 		err := a.d.Generation.CancelRun(ctx, ref.TenantID, principalCaller(r), *r.GenerationID, "closure:"+r.ID.String())
-		if e, ok := errcode.As(err); err != nil && (!ok || e.Code == errcode.LlmUnavailable) {
+		if e, ok := errcode.As(err); err != nil && !errors.Is(err, portauth.ErrRunUnknown) && (!ok || e.Code == errcode.LlmUnavailable) {
 			return false, nil
 		}
 	}
