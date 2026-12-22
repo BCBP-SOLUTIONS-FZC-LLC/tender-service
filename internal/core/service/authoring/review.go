@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -42,6 +43,8 @@ const (
 	StepNone      = "none"
 	StepCompleted = "completed"
 	StepDeferred  = "deferred"
+
+	recordTimeout = 2 * time.Second
 )
 
 // conflictCodes are the engine answers to a step action that mean the step moved (§16.2.1).
@@ -265,7 +268,10 @@ func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op stri
 ) error {
 	tenderID, deliverableID := d.TenderID, d.ID
 	rec := recordOf(id, key, d, step, plan)
-	_ = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
+	// The request's deadline may be what failed the transaction, and the record is written all the same (§8.6).
+	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	_ = a.d.Tx.RunInTx(recording, func(ctx context.Context) error {
 		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
 			ID: a.newID(), TenantID: id.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &deliverableID,
 			Inputs:   inputsOf(rec),

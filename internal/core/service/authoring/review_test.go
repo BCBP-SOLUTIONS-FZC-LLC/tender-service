@@ -169,6 +169,36 @@ func TestUnappliedStepIsRecorded(t *testing.T) {
 	}
 }
 
+func TestUnappliedStepIsRecordedAfterTheRequestsDeadline(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	// The transaction refuses an ended context, as the database library does.
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			_, bounded := ctx.Deadline()
+			assert.True(t, bounded, "the record is written under a bound of its own")
+			return fn(ctx)
+		})
+	failures := lifecyclemocks.NewMockFailureRecorder(ctrl)
+	var recorded []portlc.TerminalFailure
+	failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+		recorded = append(recorded, f)
+		return nil
+	}).AnyTimes()
+	a := New(Deps{Tx: tx, Failures: failures})
+	ended, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+
+	err := a.unapplied(ended, identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, OpStepCompletionUnapplied, nil,
+		authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, portlc.Step{ID: uuid.New()}, stepPlan{}, context.DeadlineExceeded)
+
+	assertCode(t, err, errcode.InternalError)
+	assert.Len(t, recorded, 1, "the deadline that failed the transaction does not stop its record (§8.6)")
+}
+
 func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	reads := authoringmocks.NewMockReadStore(ctrl)
