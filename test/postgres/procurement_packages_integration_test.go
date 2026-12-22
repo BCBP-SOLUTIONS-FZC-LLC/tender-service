@@ -64,7 +64,25 @@ func (s *pkgsStages) EndPackageStages(context.Context, identity.Identity, uuid.U
 	return nil
 }
 
+// pkgsListHook runs after once, between the first read of the package list and what follows it.
+type pkgsListHook struct {
+	portproc.PackageStore
+	after func()
+}
+
+func (h *pkgsListHook) ApprovedPackageListCandidates(ctx context.Context, tenantID, tenderID uuid.UUID) (
+	[]portproc.PackageListDeliverable, error,
+) {
+	got, err := h.PackageStore.ApprovedPackageListCandidates(ctx, tenantID, tenderID)
+	if after := h.after; after != nil {
+		h.after = nil
+		after()
+	}
+	return got, err
+}
+
 type pkgsEnv struct {
+	list   *pkgsListHook
 	svc    *svcproc.Packages
 	stages *pkgsStages
 	tenant uuid.UUID
@@ -94,9 +112,10 @@ func newPkgsEnv(t *testing.T) *pkgsEnv {
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
-	e := &pkgsEnv{stages: &pkgsStages{}, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
+	e := &pkgsEnv{stages: &pkgsStages{}, tenant: tenant, tender: tender, ctx: asTenant(tenant),
+		list: &pkgsListHook{PackageStore: pgproc.NewStore(pool)}}
 	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
-		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
+		Tx: tx, Store: e.list, Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: depts, Profiles: profiles, Stages: e.stages, Evidence: log, Writes: writes,
 	})
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{pkgsProcDept: identity.LevelPreparator}}
@@ -221,6 +240,23 @@ func TestPackagesCreateAfterThePackageListApprovalStartsThePackageWorkflow(t *te
 	require.Len(t, e.stages.planned, 1)
 	assert.Equal(t, portlc.ServiceStart{StageType: "subcontractor_procurement", PackageID: &p.ID, Cause: "package_created"}, e.stages.planned[0])
 	assert.Equal(t, 1, e.stages.inserted, "the Stage is inserted in the creation transaction (§7.5.1 step 12)")
+}
+
+func TestPackagesCreateDuringThePackageListApprovalStartsThePackageWorkflow(t *testing.T) {
+	e := newPkgsEnv(t)
+	approved := false
+	e.list.after = func() {
+		e.approvePackageList(t, "pkg_list")
+		approved = true
+	}
+
+	p := e.create(t, "Steelwork")
+
+	require.True(t, approved, "the approval commits between the read and the creation transaction")
+	require.Len(t, e.stages.planned, 1, "the creation plans again (§7.5.1 step 12)")
+	assert.Equal(t, &p.ID, e.stages.planned[0].PackageID)
+	assert.Equal(t, 1, e.stages.inserted)
+	assert.Equal(t, 1, pkgsCount(t, `SELECT count(*) FROM package WHERE tender_id = $1`, e.tender))
 }
 
 func TestPackagesCreateAfterAnotherApprovedDeliverableStartsNoWorkflow(t *testing.T) {

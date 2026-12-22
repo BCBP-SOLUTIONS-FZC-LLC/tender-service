@@ -4,6 +4,7 @@ package procurement
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,6 +51,8 @@ const (
 	resultPackage = "package"
 	// insertTries bounds the retries of a creation whose ordinal a concurrent creation took (§7.5.1 step 4).
 	insertTries = 3
+	// planTries bounds the plans of a package workflow made again because the package list moved (§7.5.1 step 12).
+	planTries = 3
 	// rolePackageList is the profile role that names the package list Deliverable (§7.4.13 step 32).
 	rolePackageList = "package_list"
 )
@@ -99,29 +102,62 @@ func (s *Packages) Create(ctx context.Context, id identity.Identity, key *write.
 		return procurement.Package{}, false, err
 	}
 	packageID := s.newID()
-	start, err := s.packageStage(ctx, id, t, packageID, procurement.CausePackageCreated)
+	var res idempotency.Result
+	var replayed bool
+	err = s.planned(ctx, id, t, packageID, procurement.CausePackageCreated, func(start *portlc.ServicePlan, listUnmoved listCheck) error {
+		for try := 1; ; try++ {
+			res, replayed, err = s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+				return s.insert(ctx, id, tenderID, packageID, in, start, listUnmoved)
+			})
+			if errors.Is(err, procurement.ErrOrdinalTaken) && try < insertTries {
+				continue
+			}
+			return err
+		}
+	})
 	if err != nil {
 		return procurement.Package{}, false, err
 	}
+	got, err := s.read(ctx, id.TenantID, tenderID, res.ID)
+	return got, replayed, err
+}
+
+// listCheck reads the package list again under the Tender lock and fails when it is no longer what a plan was based on.
+type listCheck func(ctx context.Context) error
+
+var errPackageListMoved = errors.New("the package list changed since it was read")
+
+// planned plans a Package's package workflow and runs write with the plan. An approval that commits in between would
+// leave the Package without its workflow, so a package list found changed under the lock is planned again (§7.5.1
+// step 12).
+func (s *Packages) planned(ctx context.Context, id identity.Identity, t lifecycle.Tender, packageID uuid.UUID, cause string,
+	write func(*portlc.ServicePlan, listCheck) error,
+) error {
 	for try := 1; ; try++ {
-		res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-			return s.insert(ctx, id, tenderID, packageID, in, start)
-		})
-		if errors.Is(err, procurement.ErrOrdinalTaken) && try < insertTries {
-			continue
-		}
+		start, seen, err := s.packageStage(ctx, id, t, packageID, cause)
 		if err != nil {
-			return procurement.Package{}, false, err
+			return err
 		}
-		got, err := s.read(ctx, id.TenantID, tenderID, res.ID)
-		return got, replayed, err
+		err = write(start, func(ctx context.Context) error {
+			now, err := s.d.Store.ApprovedPackageListCandidates(ctx, id.TenantID, t.ID)
+			if err == nil && !slices.Equal(now, seen) {
+				return errPackageListMoved
+			}
+			return err
+		})
+		if !errors.Is(err, errPackageListMoved) {
+			return err
+		}
+		if try == planTries {
+			return errcode.New(errcode.OptimisticLockConflict, "")
+		}
 	}
 }
 
 // insert locks the Tender, inserts the Package, appends PackageMoved and, after the package list approval, inserts its
 // package workflow Stage (§7.5.1 steps 4 to 6 and 12).
 func (s *Packages) insert(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, in procurement.NewPackage,
-	start *portlc.ServicePlan,
+	start *portlc.ServicePlan, listUnmoved listCheck,
 ) (idempotency.Result, error) {
 	locked, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 	if err != nil {
@@ -129,6 +165,9 @@ func (s *Packages) insert(ctx context.Context, id identity.Identity, tenderID, p
 	}
 	if locked.State.Closed() {
 		return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+	}
+	if err := listUnmoved(ctx); err != nil {
+		return idempotency.Result{}, err
 	}
 	p, err := s.d.Store.Insert(ctx, packageID, id.TenantID, tenderID, in)
 	if errors.Is(err, procurement.ErrPackageLimit) {
@@ -149,30 +188,31 @@ func (s *Packages) insert(ctx context.Context, id identity.Identity, tenderID, p
 }
 
 // packageStage plans a Package's package workflow before the transaction that inserts it; nil before the package list
-// approval, which starts one for every drafting Package itself (§7.5.1 step 12, §7.5.4 step 8).
+// approval, which starts one for every drafting Package itself (§7.5.1 step 12, §7.5.4 step 8). It also returns the
+// approved candidates the answer was read from.
 func (s *Packages) packageStage(ctx context.Context, id identity.Identity, t lifecycle.Tender, packageID uuid.UUID, cause string) (
-	*portlc.ServicePlan, error,
+	*portlc.ServicePlan, []portproc.PackageListDeliverable, error,
 ) {
-	approved, err := s.packageListApproved(ctx, id.TenantID, t.ID)
+	candidates, err := s.d.Store.ApprovedPackageListCandidates(ctx, id.TenantID, t.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	approved, err := s.packageListApproved(ctx, id.TenantID, candidates)
 	if err != nil || !approved {
-		return nil, err
+		return nil, candidates, err
 	}
 	plan, err := s.d.Stages.PlanService(ctx, id, t, portlc.ServiceStart{
 		StageType: lifecycle.StageSubcontractorProcurement, PackageID: &packageID, Cause: cause,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &plan, nil
+	return &plan, candidates, nil
 }
 
 // packageListApproved reports whether an approved Deliverable of a Stage-level procurement Stage is the one its pinned
 // profile version names package_list.
-func (s *Packages) packageListApproved(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
-	candidates, err := s.d.Store.ApprovedPackageListCandidates(ctx, tenantID, tenderID)
-	if err != nil {
-		return false, err
-	}
+func (s *Packages) packageListApproved(ctx context.Context, tenantID uuid.UUID, candidates []portproc.PackageListDeliverable) (bool, error) {
 	for _, c := range candidates {
 		prof, err := s.d.Profiles.Pinned(ctx, tenantID, c.ProfileVersion)
 		if err != nil {

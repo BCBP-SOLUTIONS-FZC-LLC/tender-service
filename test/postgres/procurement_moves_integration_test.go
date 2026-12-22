@@ -68,6 +68,7 @@ func (s *mvsStages) EndPackageStages(_ context.Context, _ identity.Identity, _, 
 }
 
 type mvsEnv struct {
+	list           *pkgsListHook
 	svc            *svcproc.Packages
 	stages         *mvsStages
 	tx             port.Transactor
@@ -98,9 +99,10 @@ func newMvsEnv(t *testing.T) *mvsEnv {
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
-	e := &mvsEnv{stages: &mvsStages{}, tx: tx, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
+	e := &mvsEnv{stages: &mvsStages{}, tx: tx, tenant: tenant, tender: tender, ctx: asTenant(tenant),
+		list: &pkgsListHook{PackageStore: pgproc.NewStore(pool)}}
 	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
-		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
+		Tx: tx, Store: e.list, Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: mocks.NewMockDepartmentDirectory(ctrl), Profiles: profiles, Stages: e.stages,
 		Invitations: invitations, Evidence: log, Writes: writes,
 	})
@@ -352,6 +354,27 @@ func TestPackagesRetenderFromUnderEvaluationEndsTheEvaluationAndStartsANewRound(
 	require.NoError(t, err)
 	assert.True(t, replayed)
 	assert.Equal(t, 2, again.Round, "the replay raises no second round")
+}
+
+func TestPackagesRetenderDuringThePackageListApprovalStartsTheNewRoundsWorkflow(t *testing.T) {
+	e := newMvsEnv(t)
+	pkg := e.pkg(t, e.tender, "offers_received", mvsPast)
+	approved := false
+	e.list.after = func() {
+		e.approvePackageList(t)
+		approved = true
+	}
+
+	got, _, err := e.svc.Retender(e.ctx, e.proc, e.key(), e.tender, pkg,
+		procurement.Retender{RecordVersion: e.version(t, pkg), OfferDueAt: &mvsDue})
+
+	require.NoError(t, err)
+	require.True(t, approved, "the approval commits between the read and the re-tender transaction")
+	assert.Equal(t, 2, got.Round)
+	require.Len(t, e.stages.planned, 1, "the re-tender plans again (§7.5.4 step 8)")
+	assert.Equal(t, "package_retendered", e.stages.planned[0].Cause)
+	assert.Equal(t, 1, e.stages.inserted)
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'PackageRetendered'`, e.tender))
 }
 
 func TestPackagesRetenderFromSelectedWithdrawsTheSelection(t *testing.T) {
