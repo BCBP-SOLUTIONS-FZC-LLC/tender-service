@@ -850,6 +850,63 @@ func TestTerminalFailureRoutes(t *testing.T) {
 	assert.Len(t, e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?state=all", nil).ok(t, http.StatusOK).Items(t), 2)
 }
 
+func TestTerminalFailureRoutes_AnswerByTheGrantOnARestrictedTender(t *testing.T) {
+	e, other := newLCHTTP(t), newLCHTTP(t)
+	id := e.accepted(t, "Depot")
+	tender := uuid.MustParse(id)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	require.NoError(t, err)
+	hidden := insertFailure(t, e.tx, e.store, e.admin.TenantID, &tender, nil, "archive_expansion")
+	plain := insertFailure(t, e.tx, e.store, e.admin.TenantID, nil, nil, "archive_expansion")
+	none, viewer, down := e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin)
+	e.acl.grants[viewer.UserID] = lifecycle.AccessGrant{UserID: viewer.UserID, Level: access.LevelView}
+	e.acl.unavailable[down.UserID] = true
+	path := "/api/v1/terminal-failures/" + hidden.String()
+	routes := func(caller identity.Identity, status int, code string) {
+		e.api.do(caller, http.MethodGet, path, nil).refused(t, status, code)
+		for _, verb := range []string{"/replay", "/dismiss"} {
+			e.api.keyed(caller, http.MethodPost, path+verb, map[string]any{}).refused(t, status, code)
+		}
+	}
+	listed := func(caller identity.Identity, query string) []any {
+		var ids []any
+		for _, item := range e.api.do(caller, http.MethodGet, "/api/v1/terminal-failures"+query, nil).ok(t, http.StatusOK).Items(t) {
+			ids = append(ids, item["id"])
+		}
+		return ids
+	}
+
+	routes(none, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	routes(other.admin, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	routes(down, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	routes(e.person(identity.RoleTenantAdmin), http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.Equal(t, []any{plain.String()}, listed(none, ""), "a failure of no Tender is never hidden")
+	assert.Empty(t, listed(other.admin, "?state=all"))
+	e.api.do(down, http.MethodGet, "/api/v1/terminal-failures", nil).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	for _, q := range []string{"limit=101", "limit=abc"} {
+		r := e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?"+q, nil)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"limit"`)
+	}
+	e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?limit=0&cursor=e30", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+
+	assert.ElementsMatch(t, []any{hidden.String(), plain.String()}, listed(viewer, "?limit=100"))
+	assert.Equal(t, []any{hidden.String()}, listed(viewer, "?tender_id="+id))
+	e.api.do(viewer, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	e.api.keyed(viewer, http.MethodPost, path+"/replay", map[string]any{}).refused(t, http.StatusUnprocessableEntity, "REPLAY_NOT_SUPPORTED")
+	e.api.keyed(viewer, http.MethodPost, path+"/dismiss", map[string]any{}).ok(t, http.StatusOK)
+	e.api.keyed(viewer, http.MethodPost, path+"/dismiss", map[string]any{}).refused(t, http.StatusConflict, "TERMINAL_FAILURE_RESOLVED")
+
+	for _, item := range e.api.do(viewer, http.MethodGet, "/api/v1/terminal-failures?state=all", nil).ok(t, http.StatusOK).Items(t) {
+		if item["id"] == hidden.String() {
+			assert.Equal(t, lifecycle.ResolutionDismissed, item["resolution"])
+		} else {
+			assert.Contains(t, item, "resolution")
+			assert.Nil(t, item["resolution"], "an open record has no resolution")
+		}
+	}
+}
+
 func TestDepartmentSharingRoutes(t *testing.T) {
 	e := newLCHTTP(t)
 	id := e.accepted(t, "Bridge works")
