@@ -257,14 +257,36 @@ func TestReadQuiet_UnreadableRun(t *testing.T) {
 	}
 }
 
-func TestCancelClosed_RunTheSubsystemNoLongerHas_EndsAsCancelled(t *testing.T) {
-	r := newRunRig(t)
-	r.gen.EXPECT().CancelRun(gomock.Any(), r.ref.TenantID, gomock.Any(), "gen-1", "closure:"+r.run.ID.String()).
-		Return(errors.Join(portauth.ErrRunUnknown, errcode.New(errcode.LlmUnavailable, "")))
+func TestCancelClosed_EndsTheRunOnlyWhenTheSubsystemHasNothingLeftToCancel(t *testing.T) {
+	unavailable := errcode.New(errcode.LlmUnavailable, "")
+	tests := []struct {
+		name string
+		err  error
+		ends bool
+	}{
+		{"an accepted cancel", nil, true},
+		{"a run the subsystem no longer has", errors.Join(portauth.ErrRunUnknown, unavailable), true},
+		{"a run the subsystem reports ended", errors.Join(portauth.ErrRunEnded, unavailable), true},
+		{"an unreachable subsystem", unavailable, false},
+		{"a quota refusal", errcode.New(errcode.GenerationQuotaExhausted, ""), false},
+		{"a tenant that is not active", errcode.New(errcode.TenantNotActive, ""), false},
+		{"an internal error", errcode.New(errcode.InternalError, ""), false},
+		{"an error with no code", errors.New("boom"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.gen.EXPECT().CancelRun(gomock.Any(), r.ref.TenantID, gomock.Any(), "gen-1", "closure:"+r.run.ID.String()).Return(tt.err)
 
-	changed, err := r.a.cancelClosed(context.Background(), r.ref)
+			changed, err := r.a.cancelClosed(context.Background(), r.ref)
 
-	require.NoError(t, err)
-	assert.True(t, changed)
-	assert.Equal(t, authoring.EndCancelled, r.ended)
+			require.NoError(t, err)
+			assert.Equal(t, tt.ends, changed)
+			want := ""
+			if tt.ends {
+				want = authoring.EndCancelled
+			}
+			assert.Equal(t, want, r.ended)
+		})
+	}
 }

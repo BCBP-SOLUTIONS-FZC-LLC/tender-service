@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A refused cancel no longer ends the run of a closed Tender.** A quota refusal, `TENANT_NOT_ACTIVE` or an internal error recorded the run as cancelled while the generation service still ran it. It now ends only when the cancel is accepted or the service reports the run ended or unknown (LLD §7.3.26 item 6).
 - **A run the generation service no longer has now ends.** It stayed live for ever, so its Deliverable refused a new run and a profile move. The quiet-run read ends it with reason `internal`, and the closure cascade and a person's cancel end it as cancelled (LLD §7.3.19).
 - **Erasing a person's texts reaches the notes of counterparty responses.** The database guard on the responses gave the erasure role the old row back, so the request completed and counted each note as redacted while the note stayed, and a person with 100 or more notes kept the job running without end. The guard now lets the redaction through (LLD §19.4 step 3).
 - **A sealing request ends no later than its key lease.** The decision, rejection, Deliverable render and approval, Submission, correction and Package issue routes ran for up to `REQUEST_DEADLINE` (30 s) while their `Idempotency-Key` was leased for `SEALING_REQUEST_DEADLINE` (10 s), so a retry could take the key over while the first request still signed. They now run under the sealing deadline (LLD §10.3 rule 5, §12.10).

@@ -167,7 +167,12 @@ func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth
 		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{},
 	})
-	return runError(err, c.generationError(err, errcode.LlmUnavailable))
+	mapped := c.generationError(err, errcode.LlmUnavailable)
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusConflict && se.Code == "WORKFLOW_STATE_CONFLICT" {
+		return errors.Join(portauth.ErrRunEnded, mapped) // the run is in no state a cancel is valid for
+	}
+	return runError(err, mapped)
 }
 
 // runError marks the subsystem's coded 404 on a run route as ErrRunUnknown. A bare 404, a proxy's, is not one.

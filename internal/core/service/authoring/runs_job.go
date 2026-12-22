@@ -435,8 +435,8 @@ func (a *Authoring) cancelClosed(ctx context.Context, ref portauth.Ref) (bool, e
 	}
 	if r.GenerationID != nil {
 		err := a.d.Generation.CancelRun(ctx, ref.TenantID, principalCaller(r), *r.GenerationID, "closure:"+r.ID.String())
-		if e, ok := errcode.As(err); err != nil && !errors.Is(err, portauth.ErrRunUnknown) && (!ok || e.Code == errcode.LlmUnavailable) {
-			return false, nil
+		if err != nil && !errors.Is(err, portauth.ErrRunUnknown) && !errors.Is(err, portauth.ErrRunEnded) {
+			return false, nil // the subsystem still runs it, so the next pass asks again
 		}
 	}
 	return true, a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {

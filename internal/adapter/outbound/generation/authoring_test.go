@@ -386,6 +386,11 @@ func TestCancelRunSendsTheKeyAndMapsRefusals(t *testing.T) {
 		assert.Equal(t, tc.want, e.Code, tc.code)
 	}
 
+	status, code = http.StatusConflict, "WORKFLOW_STATE_CONFLICT"
+	assert.ErrorIs(t, cancel(), portauth.ErrRunEnded, "the subsystem refuses a cancel of a run that has ended")
+	status, code = http.StatusConflict, "TENDER_CLOSED"
+	assert.NotErrorIs(t, cancel(), portauth.ErrRunEnded)
+
 	status, code = http.StatusTooManyRequests, "QUOTA_EXHAUSTED"
 	err := cancel()
 	e, ok := errcode.As(err)
