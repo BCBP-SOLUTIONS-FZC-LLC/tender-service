@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An addendum goes to a Package's vendors once.** Two issues of the same addendum sent together could both be recorded. The second now answers `409 ISSUE_NOT_PROPOSED` and stores nothing (LLD §7.5.2).
 - **A decision commits only against the approval limits it was checked with.** A bid, price or contract acceptance decision could commit with the approvers of limits, a base currency or rates that an administrator had just replaced. The decision now locks the settings row when it commits and starts again from its checks when the row changed, at most three times. New code: `409 DECISION_SETTINGS_CHANGED`, retryable with the same `Idempotency-Key` (LLD 0.38 §7.4.2 step 18, §10.2 rule 9).
 - **Approval limits that name the same approver ask for one approval.** A bid above both the value and the risk-score limit of the Managing Director needed two approvals of that role from two people, so a company with one Managing Director could not approve it. It now needs one, and the decision's inputs list every limit behind a slot under `limits` (LLD 0.38 §2.12.2, §7.4.2 steps 14 and 15).
 - **A term that does not apply to a Tender no longer raises its risk score.** A `not_applicable` field scored 50 like a missing one. It scores 0 and is noted, and a field that turns out not to apply makes a new Risk Profile version (LLD 0.38 §7.4.20 steps 5 and 7).

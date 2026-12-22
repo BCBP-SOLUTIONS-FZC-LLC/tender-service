@@ -192,3 +192,37 @@ func TestPackagesApplyIssueRefusesAnInvitationThatChangedSinceTheCheck(t *testin
 		})
 	}
 }
+
+func TestPackagesApplyIssueRefusesAnAddendumThatWentSinceTheCheck(t *testing.T) {
+	e := newMvsEnv(t)
+	pkg := e.pkg(t, e.tender, "issued", mvsDue)
+	invitation := e.invitation(t, pkg, "invited")
+	doc := insertDocumentVersion(t, e.tenant, e.tender)
+	version := e.version(t, pkg)
+	_, err := e.svc.CheckIssue(e.ctx, e.proc, e.tender, pkg, version, []uuid.UUID{invitation}, &doc)
+	require.NoError(t, err)
+	issRecord(t, e, pkg, &doc)
+	record := issRecord(t, e, pkg, &doc)
+
+	err = e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.ApplyIssue(ctx, e.proc, e.tender, pkg, version, []uuid.UUID{invitation}, &doc, record)
+	})
+
+	assert.Equal(t, "ISSUE_NOT_PROPOSED", codeName(t, err),
+		"an addendum issue keeps the Package's record version, so the check is repeated under the Package lock (§7.5.2)")
+}
+
+func TestPackagesApplyIssueDoesNotCountTheRecordBeingWritten(t *testing.T) {
+	e := newMvsEnv(t)
+	pkg := e.pkg(t, e.tender, "issued", mvsDue)
+	invitation := e.invitation(t, pkg, "invited")
+	doc := insertDocumentVersion(t, e.tenant, e.tender)
+	version := e.version(t, pkg)
+	record := issRecord(t, e, pkg, &doc)
+
+	err := e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.ApplyIssue(ctx, e.proc, e.tender, pkg, version, []uuid.UUID{invitation}, &doc, record)
+	})
+
+	require.NoError(t, err)
+}
