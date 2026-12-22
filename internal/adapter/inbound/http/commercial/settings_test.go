@@ -221,6 +221,18 @@ func TestSettingsPatchAnswersAReasonOutsideASwitchOffWithItsField(t *testing.T) 
 	assert.Contains(t, w.Body.String(), "two_person_rule_off_reason", "the 422 names the failing setting (§7.6.14 step 3)")
 }
 
+func TestSettingsPatchAnswers422NamingTheSettingOutOfRange(t *testing.T) {
+	for field, value := range map[string]string{"deleted_document_retention_days": "0", "record_retention_years": "51"} {
+		// The store has no expectation: nothing is read or written.
+		w := waiverServe(t, uuid.New(), http.MethodPatch, `{"record_version":1,"`+field+`":`+value+`}`,
+			func(*commercialmocks.MockSettingsStore, *mocks.MockEncrypter) {})
+
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), `"errorCode":"SETTING_OUT_OF_RANGE"`)
+		assert.Contains(t, w.Body.String(), `"field":"`+field+`"`)
+	}
+}
+
 func TestSettingsGetShowsTheWaiverReasonOnlyWhenThereIsOne(t *testing.T) {
 	open, tenant := uuid.New(), uuid.New()
 	sealed := []port.Protected{{Table: "two_person_rule_waiver", RowID: open, Ciphertext: "vault:v1:x"}}

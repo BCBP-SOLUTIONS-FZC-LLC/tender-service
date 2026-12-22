@@ -232,6 +232,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 		return p, nil
 	})
 	stored := pkghPackage(h.tender, commercial.PackageAssembling)
+	stored.Envelope = new("technical")
 	h.store.EXPECT().Get(gomock.Any(), h.tenant, h.tender, gomock.Any()).Return(stored, nil)
 
 	w := h.do(http.MethodPost, h.base(), `{"kind":"main_offer","artifact_ids":["`+art.String()+`","`+art.String()+`"]}`, "Idempotency-Key", "k1")
@@ -240,6 +241,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 	got := decodeBody(t, w)
 	assert.Equal(t, stored.ID.String(), got["id"])
 	assert.Equal(t, "assembling", got["state"])
+	assert.Equal(t, "technical", got["envelope"])
 	assert.NotContains(t, got, "manifest")
 	assert.NotContains(t, got, "checks")
 }
@@ -338,6 +340,9 @@ func TestPackageJSONOptionalFields(t *testing.T) {
 	failed := full
 	failed.State = commercial.PackageFailed
 	assert.NotContains(t, keys(packageJSON(failed, true)), "manifest", "only an assembled package shows its manifest")
+	assert.NotContains(t, keys(packageJSON(failed, true)), "checks")
+	assert.Equal(t, "failed", packageJSON(failed, true)["state"])
+	assert.Equal(t, &reason, packageJSON(failed, true)["failure_reason"])
 	assert.Equal(t, []uuid.UUID{}, packageJSON(base, true)["artifact_ids"])
 }
 

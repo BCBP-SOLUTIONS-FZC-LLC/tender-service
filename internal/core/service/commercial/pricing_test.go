@@ -780,6 +780,9 @@ func TestPricingReturn(t *testing.T) {
 			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{State: lifecycle.StateActive}, nil)
 			r.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), r.id).Return(errcode.New(errcode.RoleInsufficient, ""))
 		}},
+		{name: "a caller with no standing on the Tender", want: errcode.TenderNotFound, setup: func(r *prRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+		}},
 		{name: "a caller without edit standing", want: errcode.GrantLevelInsufficient, setup: func(r *prRig) {
 			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
 		}},
