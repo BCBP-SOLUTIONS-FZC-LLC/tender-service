@@ -2912,6 +2912,65 @@ func documentsPurgeKeyRows(t *testing.T, tenant uuid.UUID, key string) int {
 	return n
 }
 
+// documentsCountingWriter runs afterCount once a purge has counted the sharers of its object, or fails the mark.
+type documentsCountingWriter struct {
+	portdoc.VersionWriter
+	afterCount func()
+	markFail   error
+}
+
+func (w *documentsCountingWriter) ObjectSharers(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error) {
+	n, err := w.VersionWriter.ObjectSharers(ctx, tenantID, versionID, objectKey)
+	if hook := w.afterCount; hook != nil {
+		w.afterCount = nil
+		hook()
+	}
+	return n, err
+}
+
+func (w *documentsCountingWriter) MarkPurged(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	if w.markFail != nil {
+		return documents.Version{}, w.markFail
+	}
+	return w.VersionWriter.MarkPurged(ctx, tenantID, versionID)
+}
+
+// The object is deleted before the transaction and its sharers are counted outside it (§7.2.8 step 3).
+func TestDocumentPurge_FailureAfterTheDeleteAndTwoPurgesAtOnce(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	objects := &documentsPurgeObjects{ObjectStore: e.objects}
+	writer := &documentsCountingWriter{markFail: errors.New("database gone")}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects, writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
+		writer.VersionWriter = w
+		return writer
+	}}))
+	version, document := e.insert(t, documentsPurgeRow{objectKey: "obj-" + uuid.NewString()})
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	require.Len(t, objects.calls(), 1, "the object is gone")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.False(t, deleted)
+	writer.markFail = nil
+	documentsPurgeCall(api, e.caller, document, version, key).ok(t, http.StatusOK)
+
+	shared := "obj-" + uuid.NewString()
+	first, firstDoc := e.insert(t, documentsPurgeRow{objectKey: shared})
+	second, secondDoc := e.insert(t, documentsPurgeRow{objectKey: shared})
+	before := len(objects.calls())
+	writer.afterCount = func() { documentsPurgeCall(api, e.caller, secondDoc, second, uuid.NewString()).ok(t, http.StatusOK) }
+	documentsPurgeCall(api, e.caller, firstDoc, first, uuid.NewString()).ok(t, http.StatusOK)
+
+	assert.Nil(t, writer.afterCount, "the second purge ran between the count and the transaction of the first")
+	assert.Len(t, objects.calls(), before, "each counted the other, so neither deleted the object")
+	for _, v := range []uuid.UUID{first, second} {
+		purged, _ := documentsPurgeState(t, v)
+		assert.True(t, purged)
+	}
+}
+
 func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(t *testing.T) {
 	deleted := []string{documents.EntryDeleted, documents.EntryPurged}
 	cases := []struct {
