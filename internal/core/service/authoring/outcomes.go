@@ -149,7 +149,12 @@ func (a *Authoring) reviewed(ctx context.Context, id identity.Identity, tg targe
 		return nil, err
 	}
 	out := make([]reviewed, 0, len(all))
+	named := map[uuid.UUID]bool{}
 	for _, r := range all {
+		if named[r.SectionID] {
+			return nil, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "additional_returns", Message: "names a Section once"})
+		}
+		named[r.SectionID] = true
 		s := tg.section
 		if r.SectionID != s.ID {
 			s, err = a.d.Reads.Section(ctx, id.TenantID, tg.tender.ID, r.SectionID)

@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A return that names a Section twice is refused before the engine is called**, with `400 VALIDATION_FAILED` on `additional_returns`. The engine took the step back and the write then always failed.
 - **An optional Section nobody submitted holds nothing back.** It blocked the end of the review and the approval (LLD §2.9.3, §7.3.8).
 - **A retry sends a workflow step the engine never got.** After a lapsed lease, a completion answered 503 on every retry, and a return or force-back answered `409 DELIVERABLE_STEP_MISALIGNED` for good. The retry now reads the task first and sends the call again under the same engine key while the caller still holds it (LLD §7.3.1 rule 9).
 - **A Deliverable approval the engine took is finished by a retry.** When the write after the completion failed, the retry answered `409 STEP_NOT_OPEN` (LLD §7.4.13 step 34).

@@ -743,6 +743,27 @@ func TestRecordOutcome_ReturnRetriedAfterTheDeferralNeverReachedTheEngine_Defers
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope))
 }
 
+func TestRecordOutcome_ReturnThatNamesASectionTwice_IsRefusedBeforeTheEngine(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	steps := &authoringOutcomeSteps{StepActions: e.engine}
+	d := e.deps
+	d.Steps = steps
+	comments := []svcauth.CommentInput{{Body: "Add the programme."}}
+
+	_, _, err := svcauth.New(d).RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "twice", Fingerprint: "twice"}, e.tender, scope, svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope), Comments: comments,
+		AdditionalReturns: []svcauth.ReturnedSection{{SectionID: scope, ContentVersionID: version, Comments: comments}},
+	})
+
+	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err))
+	refusal, ok := errcode.As(err)
+	require.True(t, ok)
+	require.Len(t, refusal.Fields, 1)
+	assert.Equal(t, "additional_returns", refusal.Fields[0].Field)
+	assert.Empty(t, steps.deferrals(), "the engine takes no step back")
+}
+
 func TestRecordOutcome_LastApproveRetriedAfterTheLeaseExpiredWithTheTaskCompleted_TakesOverAndRecordsTheMove(t *testing.T) {
 	e := newReviewEnv(t)
 	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
