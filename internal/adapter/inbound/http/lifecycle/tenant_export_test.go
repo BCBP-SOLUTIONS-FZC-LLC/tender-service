@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,8 @@ type teAPI struct {
 	token  string
 	plain  []byte
 	events []port.Event
+	// enqueueErr, when set, fails every enqueue.
+	enqueueErr error
 }
 
 func newTEAPI(t *testing.T) *teAPI {
@@ -87,6 +90,9 @@ func newTEAPI(t *testing.T) *teAPI {
 		}).AnyTimes()
 	outbox := mocks.NewMockOutbox(ctrl)
 	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, ev ...port.Event) error {
+		if a.enqueueErr != nil {
+			return a.enqueueErr
+		}
 		a.events = append(a.events, ev...)
 		return nil
 	}).AnyTimes()
@@ -227,6 +233,41 @@ func TestTenantExportRoutesStreamToTheHolderOfTheLinkWithNoSession(t *testing.T)
 		"an unknown export")
 	assert.Equal(t, http.StatusNotFound, a.public("/api/v1/public/tenant-exports/x/parts/part-0001.zip/content", `{"token":"`+a.token+`"}`).Code,
 		"an export id that is not an id")
+}
+
+func TestTenantExportRoutesRefuseABodyThatCarriesNoToken(t *testing.T) {
+	a := newTEAPI(t)
+	path := "/api/v1/public/tenant-exports/" + a.export.String() + "/parts/part-0001.zip/content"
+
+	for _, body := range []string{`{}`, `{"token":"` + a.token + `="}`, `{"token":"` + a.token + `A"}`, `{"token":12}`, `{`,
+		`{"token":"` + a.token + `"}{}`} {
+		w := a.public(path, body)
+		assert.Equal(t, http.StatusBadRequest, w.Code, body)
+		assert.Contains(t, w.Body.String(), "VALIDATION_FAILED", body)
+	}
+	assert.Empty(t, a.events)
+}
+
+func TestTenantExportRoutesRecordOneSpanForSeveralRanges(t *testing.T) {
+	a := newTEAPI(t)
+
+	w := a.user(http.MethodGet, "/api/v1/tenant-export/parts/part-0001.zip/content", "tenant_admin", "Range", "bytes=0-9,100-109")
+
+	require.Equal(t, http.StatusPartialContent, w.Code)
+	assert.Contains(t, w.Header().Get("Content-Type"), "multipart/byteranges")
+	require.Len(t, a.events, 1)
+	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelInterface, 0, 109), a.events[0].Payload)
+}
+
+func TestTenantExportRoutesStreamNoByteWhenTheDownloadCannotBeRecorded(t *testing.T) {
+	a := newTEAPI(t)
+	a.enqueueErr = errors.New("outbox down")
+
+	w := a.user(http.MethodGet, "/api/v1/tenant-export/parts/part-0001.zip/content", "tenant_admin")
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), "INTERNAL_ERROR")
+	assert.NotContains(t, w.Body.String(), "0123456789")
 }
 
 func TestTenantExportRoutesMintALinkForTheDispatcherOnly(t *testing.T) {

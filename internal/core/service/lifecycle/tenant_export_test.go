@@ -266,6 +266,44 @@ func TestTenantExportsRefuseALinkThatDoesNotMatch(t *testing.T) {
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "no link has been minted")
 }
 
+func TestTenantExportsEndTheEarlierLinkWhenANewOneIsMinted(t *testing.T) {
+	r := newTERig(t)
+	r.svc.d.PerMinute = 100
+	r.crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, gomock.Any()).Return([][]byte{[]byte("owner@example.com")}, nil)
+	r.store.EXPECT().SetExportToken(gomock.Any(), r.tenant, r.export, gomock.Any(), "").DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, sum, _ string) (bool, error) {
+			r.row.ExportTokenSHA256 = sum
+			return true, nil
+		})
+
+	minted, err := r.svc.Link(context.Background(), r.tenant, r.export, nil)
+	require.NoError(t, err)
+
+	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", r.token, "203.0.113.9")
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "the token of the earlier link")
+	_, fragment, _ := strings.Cut(minted.Link, "#")
+	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", fragment, "203.0.113.9")
+	require.NoError(t, err)
+}
+
+func TestTenantExportsServeNoPartOutsideAReadyExport(t *testing.T) {
+	r := newTERig(t)
+	r.svc.d.PerMinute = 100
+	refused := func(why string, name string) {
+		_, err := r.svc.ByLink(context.Background(), r.export, name, r.token, "203.0.113.9")
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "by link: %s", why)
+		_, err = r.svc.Part(context.Background(), r.admin(), name)
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "in the interface: %s", why)
+	}
+	refused("a part the export does not list", "part-0002.zip")
+	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
+		r.row.State = state
+		refused(state, "part-0001.zip")
+	}
+	r.row.State, r.row.ExportID = lifecycle.DepartureExportReady, nil
+	refused("no export id", "part-0001.zip")
+}
+
 func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 	r := newTERig(t)
 	other, _, err := lifecycle.NewLinkToken(append(make([]byte, 31), 1))
@@ -279,6 +317,11 @@ func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 
 	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", r.token, "198.51.100.1")
 	assert.Equal(t, errcode.RateLimited, teCode(t, err), "the export's own limit covers every client address")
+
+	elsewhere := uuid.New()
+	r.store.EXPECT().DepartureByExport(gomock.Any(), elsewhere).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
+	_, err = r.svc.ByLink(context.Background(), elsewhere, "part-0001.zip", r.token, "203.0.113.9")
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "the same address has its own allowance for another export")
 }
 
 func TestTenantExportsRecordADownloadEvent(t *testing.T) {

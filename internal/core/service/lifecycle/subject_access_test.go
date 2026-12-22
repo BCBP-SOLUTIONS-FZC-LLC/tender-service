@@ -479,6 +479,12 @@ func TestSubjectExportDownload(t *testing.T) {
 			at := r.job.now().Add(-time.Minute)
 			r.req.ExportExpiresAt = &at
 		}, want: errcode.PrivacyRequestNotFound},
+		{name: "an export at the instant it expires", setup: func(r *sarRig) {
+			at := r.job.now()
+			r.req.ExportExpiresAt = &at
+		}, want: errcode.PrivacyRequestNotFound},
+		{name: "an export with no expiry", setup: func(r *sarRig) { r.req.ExportExpiresAt = nil }},
+		{name: "a completed request with no export key", setup: func(r *sarRig) { r.req.ExportObjectKey = nil }, want: errcode.PrivacyRequestNotFound},
 		{name: "a request still pending", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyPending }, want: errcode.PrivacyRequestNotFound},
 		{name: "an expired request", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyExpired }, want: errcode.PrivacyRequestNotFound},
 		{name: "an erasure request", setup: func(r *sarRig) { r.req.Kind = lifecycle.PrivacyKindErasure }, want: errcode.PrivacyRequestNotFound},
