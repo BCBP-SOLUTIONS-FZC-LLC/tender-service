@@ -283,10 +283,15 @@ func TestRecordRefusals(t *testing.T) {
 		{"an unknown submission", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply, SubmissionID: &missing}, "SUBMISSION_REFERENCE_INVALID"},
 		{"an unknown document", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply, DocumentVersionID: &missing}, "DOCUMENT_REFERENCE_INVALID"},
 	}
+	writes := tenderWrites(t, e.tender)
+	before := writes()
 	for i, tt := range tests {
-		_, _, err := e.record("refused-"+string(rune('a'+i)), tt.in)
+		key := "refused-" + string(rune('a'+i))
+		_, _, err := e.record(key, tt.in)
 		assert.Equal(t, tt.code, codeName(t, err), tt.name)
+		assert.Zero(t, sealingKeyRows(t, e.id.TenantID, key), "%s: a refusal before the claim leaves no key row", tt.name)
 	}
+	assert.Equal(t, before, writes(), "no evidence entry and no event")
 	var count int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&count))
 	assert.Zero(t, count, "a refused response writes nothing")
@@ -393,6 +398,76 @@ func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersRes
 	fixed, _, err := e.correct("extension-later", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-04-01")})
 	require.NoError(t, err)
 	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
+}
+
+func TestCorrectResponse_KindAndFavourableOfTheSupersededResponse(t *testing.T) {
+	t.Run("absent values are taken from it", func(t *testing.T) {
+		e := newRespEnv(t, "active", "submitted")
+		first, _, err := e.record("first", respAward(true))
+		require.NoError(t, err)
+
+		got, _, err := e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{
+			AwardKind: new("letter_of_award"), AwardedOn: new("2026-12-03"), ContractValue: new("2600000.00"), Currency: new("AED")}})
+
+		require.NoError(t, err)
+		assert.Equal(t, sealing.ResponseAward, got.Kind)
+		require.NotNil(t, got.Favourable)
+		assert.True(t, *got.Favourable)
+	})
+	t.Run("a favourable value on a response that has none is a mismatch", func(t *testing.T) {
+		e := newRespEnv(t)
+		outcomes := &outcomeFake{}
+		e.svc.WithOutcomes(outcomes)
+		first, _, err := e.record("eoi", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply})
+		require.NoError(t, err)
+
+		_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{SameFavourable: new(true)})
+		assert.Equal(t, "SUPERSEDE_MISMATCH", codeName(t, err))
+
+		_, _, err = e.correct("fix-2", first.ID, svcseal.CorrectInput{})
+		require.NoError(t, err)
+		assert.Empty(t, outcomes.calls, "a response that is no award never reaches the outcome record")
+	})
+}
+
+func TestRecordAwardOnAWonTender_NeedsNoBidCostAndMovesNothing(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	_, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET bid_cost_hours = NULL, bid_cost_amount = NULL, bid_cost_currency = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	_, _, err = e.record("second", respAward(true))
+
+	require.NoError(t, err)
+	assert.Equal(t, "won", tenderState(t, e.tender))
+}
+
+func TestRecordValidityExtensionRequest_LeavesTheTenderSubmitted(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+
+	got, replayed, err := e.record("v", svcseal.ResponseInput{Kind: sealing.ResponseValidityExtensionReq, RequestedValidUntil: new("2027-12-31")})
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, "2027-12-31", *got.RequestedValidUntil)
+	assert.Equal(t, "submitted", tenderState(t, e.tender))
+}
+
+func TestRecordProfileReadFailsAfterTheCommit_AnswersTheResponseWithTheAnswerFailed(t *testing.T) {
+	f := newFaults()
+	f.target = "Profiles.Latest#1"
+	e := newRespEnvWith(t, f, "active", "submitted")
+	f.armed = true
+
+	got, _, err := e.record("award", respAward(true))
+
+	require.NoError(t, err)
+	require.NotNil(t, got.WorkflowCompletion)
+	assert.Equal(t, "failed", *got.WorkflowCompletion)
+	open, all := answerFailures(t, got.ID)
+	assert.Equal(t, 1, open)
+	assert.Equal(t, 1, all)
 }
 
 // outcomeFake records the standing awards handed to the outcome record, one list for each call.
@@ -598,9 +673,18 @@ func TestResponseEventRecipients(t *testing.T) {
 			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2, bd_owner_user_id = $3 WHERE id = $1`, e.tender, tt.restricted, tt.bdOwner)
 			require.NoError(t, err)
 
-			_, _, err = e.record("recipients", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply})
+			first, _, err := e.record("recipients", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply})
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tt.want(e.id.UserID), eventRecipients(t, e.tender, "TenderSubmissionResponseReceived"), "§6.2.4.3")
+
+			_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{})
+			require.NoError(t, err)
+			var raw []byte
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'recipients')::text::bytea FROM outbox_events
+				WHERE ordering_key = $1 AND payload::jsonb -> 'data' ->> 'supersedes_response_id' = $2`, e.tender.String(), first.ID.String()).Scan(&raw))
+			var corrected []map[string]string
+			require.NoError(t, json.Unmarshal(raw, &corrected))
+			assert.ElementsMatch(t, tt.want(e.id.UserID), corrected, "a correction names the same recipients")
 		})
 	}
 }
@@ -1062,6 +1146,9 @@ func TestCorrectionRouteRefusesTheBody(t *testing.T) {
 			elsewhere, _ := e.sibling(t)
 			body["document_version_id"] = insertDocumentVersion(t, e.id.TenantID, elsewhere).String()
 		}, "DOCUMENT_REFERENCE_INVALID"},
+		{"a submission that is not a current record of the Tender", func(_ *testing.T, _ *sealingCorrection, body map[string]any) {
+			body["submission_id"] = uuid.NewString()
+		}, "SUBMISSION_REFERENCE_INVALID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1077,6 +1164,32 @@ func TestCorrectionRouteRefusesTheBody(t *testing.T) {
 			assert.Equal(t, before, writes())
 		})
 	}
+}
+
+func TestResponseTexts_AreStoredSealedAndLeaveOnlyTheirHash(t *testing.T) {
+	// The fake seals every text as base64 of an empty object, which the pass-through decrypt can still open.
+	e := newSealingCorrection(t, sealingCorrectionOpts{crypto: &sealingCrypto{sealed: "e30="}})
+	in := respAward(true)
+	in.Text = sealing.ResponseText{CounterpartyReason: new("Best technical score."), Notes: new("Called the client.")}
+
+	first, _, err := e.record("first", in)
+	require.NoError(t, err)
+	second, _, err := e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: in})
+	require.NoError(t, err)
+
+	for _, id := range []uuid.UUID{first.ID, second.ID} {
+		var row string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT row_to_json(r)::text FROM counterparty_response r WHERE id = $1`, id).Scan(&row))
+		assert.Contains(t, row, "e30=")
+		assert.NotContains(t, row, "Best technical score.")
+		assert.NotContains(t, row, "Called the client.")
+	}
+	var written string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT
+		(SELECT string_agg(payload::text, ' ') FROM evidence_log WHERE chain_key = $1) ||
+		(SELECT string_agg(payload::text, ' ') FROM outbox_events WHERE ordering_key = $1::text)`, e.tender).Scan(&written))
+	assert.NotContains(t, written, "Best technical score.")
+	assert.NotContains(t, written, "Called the client.")
 }
 
 func TestCorrectionRouteStoresNoTextAsNothing(t *testing.T) {

@@ -30,6 +30,8 @@ func TestSubmissionRouteRefusals(t *testing.T) {
 		{"record with an unknown kind", call(h.record, http.MethodPost, "", `{"kind":"memo","channel":"email","sent_at":"2026-12-01T09:30:00Z"}`, true, tender), "VALIDATION_FAILED"},
 		{"record without a channel", call(h.record, http.MethodPost, "", `{"kind":"client_letter","sent_at":"2026-12-01T09:30:00Z"}`, true, tender), "VALIDATION_FAILED"},
 		{"record without a time", call(h.record, http.MethodPost, "", `{"kind":"client_letter","channel":"email"}`, true, tender), "VALIDATION_FAILED"},
+		{"record with a channel over 32 characters", call(h.record, http.MethodPost, "",
+			`{"kind":"client_letter","channel":"`+strings.Repeat("c", 33)+`","sent_at":"2026-12-01T09:30:00Z"}`, true, tender), "VALIDATION_FAILED"},
 		{"record with an unknown field", call(h.record, http.MethodPost, "", `{`+valid+`,"extra":1}`, true, tender), "VALIDATION_FAILED"},
 		{"record with an unknown envelope", call(h.record, http.MethodPost, "", `{`+valid+`,"envelope":"legal"}`, true, tender), "VALIDATION_FAILED"},
 		{"record with a bad input hash", call(h.record, http.MethodPost, "", `{`+valid+`,"external_inputs":[{"name":"a","hash":"abc"}]}`, true, tender), "VALIDATION_FAILED"},

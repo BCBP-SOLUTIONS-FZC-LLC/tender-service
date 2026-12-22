@@ -826,6 +826,97 @@ func TestSubmissionsCorrect_RecordWithoutAPackageNamingNone_RequiresOne(t *testi
 	r.refused(t, err, errcode.SubmissionPackageRequired)
 }
 
+func TestSubmissionsCorrect_PackageThatDoesNotFit_RefusesAsARecordWould(t *testing.T) {
+	cases := []struct {
+		name string
+		pkg  func(p *portcomm.OfferPackage)
+		read error
+		want errcode.Code
+	}{
+		{"an unknown package", func(*portcomm.OfferPackage) {}, portcomm.ErrPackageNotFound, errcode.SubmissionPackageNotReady},
+		{"a package of another Tender", func(p *portcomm.OfferPackage) { p.TenderID = uuid.New() }, nil, errcode.SubmissionPackageNotReady},
+		{"a package of another kind", func(p *portcomm.OfferPackage) { p.Kind = string(sealing.SubmissionRevisedOffer) }, nil, errcode.SubmissionPackageMismatch},
+		{"a package of another envelope", func(p *portcomm.OfferPackage) { p.Envelope = new("technical") }, nil, errcode.SubmissionPackageMismatch},
+		{"a package of other artifacts", func(p *portcomm.OfferPackage) { p.ArtifactIDs = []uuid.UUID{uuid.New()} }, nil, errcode.SubmissionPackageMismatch},
+		{"a package with a failed check", func(p *portcomm.OfferPackage) { p.Failed = 1 }, nil, errcode.SubmissionPackageChecksFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSubPkgRig(t, true)
+			old := subPkgOld(r, uuid.New())
+			next := r.pkg()
+			tc.pkg(&next)
+			r.reader.EXPECT().OfferPackage(gomock.Any(), r.id.TenantID, next.ID).Return(next, tc.read)
+
+			_, err := r.correct(old, r.offer(&next.ID))
+
+			r.refused(t, err, tc.want)
+		})
+	}
+}
+
+func TestSubmissionsCorrect_PackageSupersededBeforeTheWrite_AnswersNotReadyAndStoresNoRecord(t *testing.T) {
+	r := newSubPkgRig(t, true)
+	old := subPkgOld(r, uuid.New())
+	next := r.pkg()
+	superseded := next
+	superseded.Assembled = false
+	r.locks(nil, 0)
+	gomock.InOrder(
+		r.reader.EXPECT().OfferPackage(gomock.Any(), r.id.TenantID, next.ID).Return(next, nil),
+		r.reader.EXPECT().OfferPackage(gomock.Any(), r.id.TenantID, next.ID).Return(superseded, nil),
+	)
+
+	_, err := r.correct(old, r.offer(&next.ID))
+
+	requireCode(t, err, errcode.SubmissionPackageNotReady)
+	assert.Empty(t, r.inserted)
+}
+
+func TestSubmissionsCorrect_ReferenceTheRecordKindMayNotCarry_RefusesBeforeAnythingIsSealed(t *testing.T) {
+	cases := []struct {
+		name   string
+		reader bool
+		kind   sealing.SubmissionKind
+		body   func(b *sealing.SubmissionBody)
+	}{
+		{"a submission package on a client letter", true, sealing.SubmissionClientLetter,
+			func(b *sealing.SubmissionBody) { b.SubmissionPackageID = new(uuid.New()) }},
+		{"a submission package with Client Packaging not deployed", false, sealing.SubmissionMainOffer,
+			func(b *sealing.SubmissionBody) { b.SubmissionPackageID = new(uuid.New()) }},
+		{"invitations", false, sealing.SubmissionMainOffer,
+			func(b *sealing.SubmissionBody) { b.InvitationIDs = []uuid.UUID{uuid.New()} }},
+		{"Register items on a kind other than a clarification", false, sealing.SubmissionMainOffer,
+			func(b *sealing.SubmissionBody) { b.RegisterItemIDs = []uuid.UUID{uuid.New()} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSubPkgRig(t, tc.reader)
+			old := subPkgOld(r, uuid.New())
+			old.Kind, old.SubmissionPackageID, old.SubmissionPackageHash = tc.kind, nil, nil
+			body := r.offer(nil)
+			tc.body(&body)
+
+			_, err := r.correct(old, body)
+
+			r.refused(t, err, errcode.SubmissionReferenceInvalid)
+		})
+	}
+}
+
+func TestSubmissionsCorrect_RevisedOffer_KeepsTheRevisedRecordWithoutTheCurrentOfferCheck(t *testing.T) {
+	r := newSubPkgRig(t, false)
+	old := subPkgOld(r, uuid.New())
+	// The rig answers no read of the current offer, so such a read fails the test.
+	old.Kind, old.RevisesID, old.SubmissionPackageID, old.SubmissionPackageHash = sealing.SubmissionRevisedOffer, new(uuid.New()), nil, nil
+
+	_, err := r.correct(old, r.offer(nil))
+
+	require.NoError(t, err)
+	require.Len(t, r.inserted, 1)
+	assert.Equal(t, old.RevisesID, r.inserted[0].RevisesID)
+}
+
 func TestSubmissionsCheckPackageRequest(t *testing.T) {
 	technical := "technical"
 	two := documents.KeyInformation{Fields: []documents.KeyField{{Key: sealing.FieldEnvelopes, Outcome: documents.OutcomeFound,

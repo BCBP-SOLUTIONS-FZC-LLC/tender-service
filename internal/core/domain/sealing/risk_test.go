@@ -117,6 +117,12 @@ func TestScoreRiskWithNoWeightScoresZero(t *testing.T) {
 	assert.NotNil(t, got.Factors[0].DeviationIDs, "never null")
 }
 
+func TestRecommendBidAtOrBelowTheThreshold(t *testing.T) {
+	assert.True(t, RecommendBid(39.99, 40))
+	assert.True(t, RecommendBid(40, 40), "a score equal to the threshold bids (§7.4.20 step 9)")
+	assert.False(t, RecommendBid(40.01, 40))
+}
+
 func TestReadNumberRefusesWhatIsNotFinite(t *testing.T) {
 	for _, v := range []any{"NaN", "Inf", "1e999", nil, true, []any{1}, "  ", json.Number("x")} {
 		_, ok := readNumber(v)

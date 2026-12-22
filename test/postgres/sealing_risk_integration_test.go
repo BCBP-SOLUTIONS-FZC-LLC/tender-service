@@ -118,6 +118,25 @@ func (e *riskEnv) recompute(key string) (svcseal.RiskResult, bool, error) {
 	return e.svc.RecomputeByUser(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender)
 }
 
+func TestRecomputeRiskProfileByAUser_RunsInEveryOpenState(t *testing.T) {
+	for _, state := range []string{"received", "active", "submitted", "won", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			e := newRiskEnv(t)
+			e.key(t, 75.0, "30")
+			held := "NULL"
+			if state == "on_hold" {
+				held = "'assessing'"
+			}
+			asReplica(t, "UPDATE tender SET state = '"+state+"', held_from_state = "+held+" WHERE id = '"+e.tender.String()+"'")
+
+			got, _, err := e.recompute("r")
+
+			require.NoError(t, err)
+			assert.True(t, got.Recomputed)
+		})
+	}
+}
+
 func riskEntries(t *testing.T, tender uuid.UUID) int {
 	t.Helper()
 	n := 0

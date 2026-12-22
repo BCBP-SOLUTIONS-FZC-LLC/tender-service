@@ -370,9 +370,19 @@ func TestRecordMainOffer(t *testing.T) {
 	packaged.SubmissionPackageID = &missing
 	_, _, err = e.record("packaged", packaged)
 	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "Client Packaging is phase 2")
+	ofPackage := e.offer()
+	ofPackage.PackageID = &missing
+	_, _, err = e.record("of-package", ofPackage)
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "only the Package issue route names a Package")
 	assert.Empty(t, e.sealed.objects, "a refused record stores nothing")
+	attached, about := e.document(t, "unknown"), e.document(t, "unknown")
+	offer := e.offer()
+	offer.AttachmentVersions, offer.AboutDocumentVersion = []uuid.UUID{attached}, &about
+	for _, v := range []uuid.UUID{e.proof, attached, about} {
+		require.False(t, documentCited(t, v), "a refused record cites nothing")
+	}
 
-	got, replayed, err := e.record("offer", e.offer())
+	got, replayed, err := e.record("offer", offer)
 	require.NoError(t, err)
 	assert.False(t, replayed)
 	assert.Equal(t, sealing.SubmissionMainOffer, got.Kind)
@@ -399,9 +409,15 @@ func TestRecordMainOffer(t *testing.T) {
 	assert.Subset(t, outboxTypes(t, e.tender.String()), []string{"TenderSubmissionIssued", "TenderSubmitted"})
 	types := entryTypes(t, e.tender)
 	assert.Contains(t, types, "SubmissionRecorded")
-	var cited bool
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT cited FROM document_version WHERE id = $1`, e.proof).Scan(&cited))
-	assert.True(t, cited, "the proof is cited (step 20)")
+	for _, v := range []uuid.UUID{e.proof, attached, about} {
+		assert.True(t, documentCited(t, v), "a named version is cited (step 20)")
+	}
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionRecorded'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"submission_id": got.ID.String(), "kind": "main_offer", "channel": "portal",
+		"sealed_hash": got.SealedHash, "seal_key_version": float64(got.SealKeyVersion)})
+	assert.NotEmpty(t, entries[0]["sent_at"])
+	assert.NotContains(t, entries[0], "envelope", "no envelope was sent")
 
 	again, replayed, err := e.record("offer", e.offer())
 	require.NoError(t, err)
@@ -1001,6 +1017,9 @@ func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	assert.Equal(t, id, got.ID, "the record id is the key's, so a repeat finds the object")
 	assert.Equal(t, plainHash, got.SealedHash, "the stored object is reused with the plaintext hash its metadata carries (§7.4.15 step 14)")
 	assert.Equal(t, 5, got.SealKeyVersion)
+	version, profile := sealColumns(t, "submission_record", got.ID)
+	assert.Equal(t, 1, version, "an object whose metadata names no seal version reads as version 1")
+	assert.Equal(t, "platform", profile, "and no TSA profile as platform")
 	assert.Len(t, e.sealed.objects, 1)
 }
 
@@ -1107,6 +1126,17 @@ func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
 				},
 			}
 		}, "ISSUE_NOT_PROPOSED", "ISSUE_NOT_PROPOSED"},
+		{"a Package issue on a Tender that no longer takes one", func(t *testing.T, e *subEnv) lateAttempt {
+			e.activate(t)
+			pkg := sealingPackage(t, e, 31)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(uuid.New())
+			return lateAttempt{
+				record: func(key string) (sealing.Submission, bool, error) { return e.issue(key, pkg, body) },
+				late:   func() { setState(t, e, "on_hold") },
+				undo:   func() { setState(t, e, "active") },
+			}
+		}, "SUBMISSION_NOT_ALLOWED_IN_STATE", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1400,6 +1430,12 @@ func TestCorrectionRefusalsStoreNothing(t *testing.T) {
 	tests := []refusal{
 		{"an envelope on a record that has none", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
 			in.SameEnvelope = &technical
+		}), "CORRECTION_MISMATCH", 422},
+		{"a Package on a record that has none", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
+			in.SamePackage = &missing
+		}), "CORRECTION_MISMATCH", 422},
+		{"a group on a record that has none", onOffer(func(_ *testing.T, _ *subEnv, in *svcseal.CorrectionInput) {
+			in.SameGroup = &missing
 		}), "CORRECTION_MISMATCH", 422},
 		{"an envelope other than the record's", func(t *testing.T, e *subEnv) (sealing.Submission, svcseal.CorrectionInput) {
 			e.activate(t)
@@ -2581,10 +2617,19 @@ func TestIssuePackage_RecordsAVendorPackageRecordWithTheVendorsAndWritesThePacka
 	va, vb := uuid.New(), uuid.New()
 	e.packages.vendors = []uuid.UUID{va, vb}
 
-	got, replayed, err := e.issue("issue", pkg, subIssueBody(a, b))
+	attached := e.document(t, "unknown")
+	body := subIssueBody(a, b)
+	body.AttachmentVersions = []uuid.UUID{attached}
+
+	got, replayed, err := e.issue("issue", pkg, body)
 
 	require.NoError(t, err)
 	assert.False(t, replayed)
+	assert.True(t, documentCited(t, attached), "a named document is cited")
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionRecorded'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"submission_id": got.ID.String(), "kind": "vendor_package", "channel": "email"})
+	assert.Contains(t, eventRecipients(t, e.tender, "TenderSubmissionIssued"), map[string]string{"kind": "user", "id": e.id.UserID.String()})
 	assert.Equal(t, sealing.SubmissionVendorPackage, got.Kind)
 	require.NotNil(t, got.PackageID)
 	assert.Equal(t, pkg, *got.PackageID)
@@ -2663,6 +2708,18 @@ func TestIssuePackage_Refusals(t *testing.T) {
 			}},
 		{name: "an unknown channel", code: "VALIDATION_FAILED",
 			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) { b.Channel = "fax" }},
+		{name: "a time of sending in the future", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) { b.SentAt = time.Now().Add(time.Hour) }},
+		{name: "more than 100 attachments", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				for range 101 {
+					b.AttachmentVersions = append(b.AttachmentVersions, uuid.New())
+				}
+			}},
+		{name: "an attachment that is not a document of the Tender", code: "SUBMISSION_REFERENCE_INVALID",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				b.AttachmentVersions = []uuid.UUID{uuid.New()}
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
