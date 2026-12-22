@@ -21,6 +21,7 @@ import (
 
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -28,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // decisionsHTTP is the Decisions service of the decision env behind the real router.
@@ -1440,6 +1442,138 @@ func TestDecisionTake_RestrictedTender_RefusesByGrant(t *testing.T) {
 			assert.Zero(t, sealingDecisionRows(t, e.tender), "nothing was written")
 		})
 	}
+}
+
+// sealingGate is every sealing route over services that hold only the Tender access check and the key runner, so a
+// request the check admits would reach a nil dependency.
+func sealingGate(t *testing.T, level access.Level) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	depts := sealingDepts{sys: access.SystemDepartments{TenderBD: uuid.New()}}
+	gate := svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, sealingFixedGrants{level: level}, store), store, nil, nil, nil, nil))
+	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
+	return newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{
+		Artifacts:   svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: gate, Writes: writes}),
+		Decisions:   svcseal.NewDecisions(svcseal.DecisionDeps{Tenders: gate, Writes: writes}),
+		Responses:   svcseal.NewResponses(svcseal.ResponseDeps{Tenders: gate, Writes: writes}),
+		Risk:        svcseal.NewRisk(svcseal.RiskDeps{Tenders: gate, Writes: writes}),
+		Submissions: svcseal.NewSubmissions(svcseal.SubmissionDeps{Tenders: gate, Writes: writes}),
+	}))
+}
+
+// sealingGateRoutes are the Tender-scoped sealing routes with a well-formed request and the grant level each needs.
+func sealingGateRoutes() []struct {
+	method, path string
+	body         map[string]any
+	needs        access.Level
+} {
+	id := uuid.NewString()
+	deliverable, artifacts := "/deliverables/"+id, "/artifacts/"+id
+	decision, response, submission := "/decisions/"+id, "/counterparty-responses/"+id, "/submissions/"+id
+	version := map[string]any{"record_version": 1}
+	record := map[string]any{"kind": "client_letter", "channel": "email", "sent_at": "2026-12-01T09:30:00Z"}
+	return []struct {
+		method, path string
+		body         map[string]any
+		needs        access.Level
+	}{
+		{http.MethodGet, deliverable + "/artifacts", nil, access.LevelView},
+		{http.MethodPost, deliverable + "/artifacts", nil, access.LevelApprove},
+		{http.MethodPost, deliverable + "/approval", map[string]any{"artifact_id": id, "rendered_hash": strings.Repeat("a", 64)}, access.LevelApprove},
+		{http.MethodGet, deliverable + "/approval-checks", nil, access.LevelView},
+		{http.MethodGet, artifacts, nil, access.LevelView},
+		{http.MethodGet, artifacts + "/content", nil, access.LevelView},
+		{http.MethodGet, "/decisions", nil, access.LevelView},
+		{http.MethodPost, "/decisions", map[string]any{"kind": "bid", "outcome": "bid", "rationale": "r"}, access.LevelApprove},
+		{http.MethodGet, decision, nil, access.LevelView},
+		{http.MethodPost, decision + "/cancel", version, access.LevelApprove},
+		{http.MethodPost, decision + "/approvals", version, access.LevelApprove},
+		{http.MethodGet, "/counterparty-responses", nil, access.LevelView},
+		{http.MethodPost, "/counterparty-responses", map[string]any{"kind": "eoi_reply", "received_at": "2026-12-01T09:30:00Z"}, access.LevelEdit},
+		{http.MethodGet, response, nil, access.LevelView},
+		{http.MethodPost, response + "/correction", map[string]any{"received_at": "2026-12-01T09:30:00Z"}, access.LevelEdit},
+		{http.MethodGet, "/risk-profile", nil, access.LevelView},
+		{http.MethodGet, "/risk-profile/versions", nil, access.LevelView},
+		{http.MethodPost, "/risk-profile/recompute", nil, access.LevelEdit},
+		{http.MethodGet, "/submissions", nil, access.LevelView},
+		{http.MethodPost, "/submissions", record, access.LevelEdit},
+		{http.MethodGet, submission, nil, access.LevelView},
+		{http.MethodGet, submission + "/content", nil, access.LevelView},
+		{http.MethodPost, submission + "/correction", record, access.LevelEdit},
+	}
+}
+
+func TestSealingRoutes_TenderTheCallerMayNotReach_AnswerByTheAccessCheck(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	_, restricted := acceptedTender(t)
+	asReplica(t, "UPDATE tender SET restricted = true, tenant_id = '"+tenant.String()+"' WHERE id = '"+restricted.String()+"'")
+	admin := func(tenantID uuid.UUID) identity.Identity {
+		return identity.Identity{TenantID: tenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin},
+			AuthTime: time.Now().UTC().Format(time.RFC3339)}
+	}
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender uuid.UUID
+		level  access.Level
+		status int
+		code   string
+	}{
+		{"a Tender of another tenant", admin(uuid.New()), tender, access.LevelApprove, http.StatusNotFound, "TENDER_NOT_FOUND"},
+		{"a restricted Tender with no grant", admin(tenant), restricted, access.LevelNone, http.StatusNotFound, "TENDER_NOT_FOUND"},
+		{"a restricted Tender with a grant below the route's level", admin(tenant), restricted, access.LevelView, http.StatusForbidden,
+			"GRANT_LEVEL_INSUFFICIENT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := sealingGate(t, tc.level)
+			for _, r := range sealingGateRoutes() {
+				if tc.code == "GRANT_LEVEL_INSUFFICIENT" && r.needs == access.LevelView {
+					continue
+				}
+				path := "/api/v1/tenders/" + tc.tender.String() + r.path
+				var res *apiResponse
+				if r.method == http.MethodGet {
+					res = api.do(tc.caller, r.method, path, nil)
+				} else {
+					res = api.keyed(tc.caller, r.method, path, r.body)
+				}
+				t.Run(r.method+" "+r.path, func(t *testing.T) { res.refused(t, tc.status, tc.code) })
+			}
+		})
+	}
+}
+
+func TestSealingRoutes_CallerWithNoStandingOnTheTender_AnswerTenderNotFound(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	nobody := identity.Identity{TenantID: tenant, UserID: uuid.New(), AuthTime: time.Now().UTC().Format(time.RFC3339)}
+	api := sealingGate(t, access.LevelNone)
+	for _, r := range sealingGateRoutes() {
+		if r.method != http.MethodGet && !strings.HasSuffix(r.path, "/approval") && !strings.HasSuffix(r.path, "/approvals") {
+			continue
+		}
+		path := "/api/v1/tenders/" + tender.String() + r.path
+		t.Run(r.method+" "+r.path, func(t *testing.T) {
+			if r.method == http.MethodGet {
+				api.do(nobody, r.method, path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+				return
+			}
+			api.keyed(nobody, r.method, path, r.body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+		})
+	}
+}
+
+func TestArtifactRoutes_DeliverableOrArtifactOfAnotherTender_Answers404(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	other := uuid.New()
+	require.NoError(t, insertTender(asTenant(e.id.TenantID), tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+	base := "/api/v1/tenders/" + other.String()
+
+	e.api.do(e.id, http.MethodGet, base+"/artifacts/"+e.artifact.String(), nil).refused(t, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+	e.api.do(e.id, http.MethodGet, base+"/artifacts/"+e.artifact.String()+"/content", nil).refused(t, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+	e.api.keyed(e.id, http.MethodPost, base+"/deliverables/"+e.deliverable.String()+"/artifacts", nil).
+		refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
 }
 
 // sealingGetGrants answers every user the same grant level on every Tender.
