@@ -275,7 +275,8 @@ func (s *Invitations) offerReceived(ctx context.Context, tenantID, tenderID, pac
 		}
 		return time.Time{}, err
 	}
-	if doc.PackageID == nil || *doc.PackageID != packageID || doc.VendorID == nil || *doc.VendorID != inv.VendorID {
+	if doc.DeletedAt != nil || doc.PurgedAt != nil || doc.PackageID == nil || *doc.PackageID != packageID || doc.VendorID == nil ||
+		*doc.VendorID != inv.VendorID {
 		return time.Time{}, invalid
 	}
 	return doc.ReceivedAt, nil

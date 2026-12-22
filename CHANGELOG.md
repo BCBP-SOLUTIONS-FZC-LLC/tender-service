@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A deleted offer document is refused.** Moving an invitation to `offer_received` accepted a deleted or purged document. It now answers `422 DOCUMENT_REFERENCE_INVALID` (LLD §7.6.2 step 11).
 - **A retry that overlaps its first partner request answers the first entry.** When the first request committed while the retry was reading the partner list, the retry added its partner again and answered `422 PARTNER_RULE_VIOLATED`. It now reads the key once more and answers `201` with the first entry (LLD §7.6.11 step 2a).
 - **A repeated commercial request is answered only to a caller who still has access.** A repeat with the same `Idempotency-Key` of a vendor invitation, a security request or a pricing hand-off answered after the caller had lost the Tender. It now needs view access, and a repeat of an invitation deleted since answers `404 INVITATION_NOT_FOUND` (LLD §10.3 rule 8).
 - **A repeated authoring request is answered only to a caller who still has access.** A repeat with the same `Idempotency-Key` of a submission, a force-back, reopening, profile move or abandonment, a run start, outline release or cancel, a participation answer, a review outcome or a library promotion answered after the caller had lost the Tender. A repeat now needs view access; a clarification is read as the caller stands, so a confidential or discarded item answers `404 CLARIFICATION_NOT_FOUND`; and a file upload link, a new permission to upload, needs edit access (LLD §10.3 rule 8).
