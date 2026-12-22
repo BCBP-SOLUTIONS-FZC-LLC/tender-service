@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A damaged subject access export answers `503 ENCRYPTION_UNAVAILABLE`.** A truncated or tampered export answered `500 INTERNAL_ERROR`. An export too short to hold its key is now counted as tampered too (LLD §16.16 rule 5).
 - **Correcting an earlier award leaves the outcome record.** A correction of an award that was not the last one replaced a won Tender's awarded value, reason, close date and competitors. Only a correction of the last award recorded updates the record now (LLD §7.4.19 step 5).
 - **An addendum goes to a Package's vendors once.** Two issues of the same addendum sent together could both be recorded. The second now answers `409 ISSUE_NOT_PROPOSED` and stores nothing (LLD §7.5.2).
 - **A decision commits only against the approval limits it was checked with.** A bid, price or contract acceptance decision could commit with the approvers of limits, a base currency or rates that an administrator had just replaced. The decision now locks the settings row when it commits and starts again from its checks when the row changed, at most three times. New code: `409 DECISION_SETTINGS_CHANGED`, retryable with the same `Idempotency-Key` (LLD 0.38 §7.4.2 step 18, §10.2 rule 9).

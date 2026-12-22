@@ -549,6 +549,8 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 		tenant uuid.UUID
 		// storeErr, when set, is what the store answers for the request read.
 		storeErr error
+		// cause, when set, stays in the answered error.
+		cause error
 	}{
 		{name: "an unknown request", reqID: uuid.New(), want: errcode.PrivacyRequestNotFound},
 		{name: "another tenant's request", reqID: r.req.ID, tenant: uuid.New(), want: errcode.PrivacyRequestNotFound, objects: func() port.ObjectStore {
@@ -567,17 +569,22 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 			o.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(&brokenReader{}), nil)
 			return o
 		}},
-		{name: "an object that is no export", reqID: r.req.ID, plain: "not an export", objects: func() port.ObjectStore {
+		{name: "an object that is no export", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: envelope.ErrTampered, objects: func() port.ObjectStore {
 			o := mocks.NewMockObjectStore(ctrl)
 			o.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(strings.NewReader("ab")), nil)
 			return o
 		}},
-		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, keys: func() port.KeyService {
+		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: errKeysDown, keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errors.New("keys down"))
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errKeysDown)
 			return k
 		}},
-		{name: "a key that does not open the document", reqID: r.req.ID, plain: "subject access export", keys: func() port.KeyService {
+		{name: "an unwrap the key service refuses as a service defect", reqID: r.req.ID, want: errcode.InternalError, cause: errKeysDown, keys: func() port.KeyService {
+			k := mocks.NewMockKeyService(ctrl)
+			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errcode.Wrap(errcode.InternalError, "", errKeysDown))
+			return k
+		}},
+		{name: "a key that does not open the document", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: envelope.ErrTampered, keys: func() port.KeyService {
 			k := mocks.NewMockKeyService(ctrl)
 			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
 			return k
@@ -624,12 +631,17 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 				e, ok := errcode.As(err)
 				require.True(t, ok, "%v", err)
 				assert.Equal(t, c.want, e.Code)
+				if c.cause != nil {
+					assert.ErrorIs(t, err, c.cause, "the cause stays in the error")
+				}
 				return
 			}
 			assert.ErrorContains(t, err, c.plain)
 		})
 	}
 }
+
+var errKeysDown = errors.New("keys down")
 
 type brokenReader struct{}
 
@@ -678,6 +690,16 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.ErrorIs(t, err, envelope.ErrTampered)
 	})
+	t.Run("an export too short to hold its wrapped key is counted once", func(t *testing.T) {
+		for _, body := range []string{"ab", "\x00\x00\x01\x00short"} {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			m.EXPECT().DecryptFailure("tampered").Times(1)
+			objects := mocks.NewMockObjectStore(ctrl)
+			objects.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(strings.NewReader(body)), nil)
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+			require.ErrorIs(t, err, errcode.New(errcode.EncryptionUnavailable, ""))
+		}
+	})
 	t.Run("a clean export is not counted", func(t *testing.T) {
 		m := mocks.NewMockMetrics(gomock.NewController(t))
 		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
@@ -697,6 +719,8 @@ func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
 	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
 	_, err = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
 	assert.ErrorContains(t, err, "keeps no size or hash")
+	_, isCode := errcode.As(err)
+	assert.False(t, isCode, "a damaged row is a 500")
 }
 
 func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
