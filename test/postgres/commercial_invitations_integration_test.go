@@ -43,6 +43,7 @@ type invsEnv struct {
 	// granted are the restricted Tenders the Tender ACL fake grants view on.
 	granted map[uuid.UUID]bool
 	keys    int
+	deps    svccomm.InvitationDeps
 }
 
 func newInvsEnv(t *testing.T) *invsEnv {
@@ -66,14 +67,22 @@ func newInvsEnv(t *testing.T) *invsEnv {
 			}
 			return out, nil
 		}).AnyTimes()
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, tender, _ uuid.UUID, _ bool) (access.Grant, error) {
+			if e.granted[tender] {
+				return access.Grant{Level: access.LevelView}, nil
+			}
+			return access.Grant{}, nil
+		}).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
-	e.svc = svccomm.NewInvitations(svccomm.InvitationDeps{
+	e.deps = svccomm.InvitationDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: pgdoc.NewStore(pool),
 		Tenders: svclc.NewGate(tenders), SysDepts: sysDepts, Evidence: log, Writes: writes,
-	})
+	}
+	e.svc = svccomm.NewInvitations(e.deps)
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{invsProcDept: identity.LevelPreparator}}
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
 	e.client = uuid.New()
@@ -502,6 +511,270 @@ func TestInvitationsHistoryRefusals(t *testing.T) {
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
 	_, _, err = e.svc.History(e.ctx, e.proc, uuid.New(), nil, 50)
 	assert.Equal(t, "VENDOR_NOT_FOUND", codeName(t, err))
+}
+
+// holdRow takes a row lock on a second connection, starts each call, waits until as many statements wait on the lock,
+// runs change in the holding transaction, commits and returns the calls' errors.
+func holdRow(t *testing.T, lockSQL string, id uuid.UUID, change string, calls ...func() error) []error {
+	t.Helper()
+	bg := context.Background()
+	tx, err := admin(t).Begin(bg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(bg) })
+	var holder int
+	require.NoError(t, tx.QueryRow(bg, `SELECT pg_backend_pid()`).Scan(&holder))
+	_, err = tx.Exec(bg, lockSQL, id)
+	require.NoError(t, err)
+	done := make([]chan error, len(calls))
+	for i, call := range calls {
+		done[i] = make(chan error, 1)
+		go func() { done[i] <- call() }()
+	}
+	observer := admin(t)
+	require.Eventually(t, func() bool {
+		var n int
+		return observer.QueryRow(bg, `WITH RECURSIVE w(pid) AS (
+				SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))
+				UNION SELECT a.pid FROM pg_stat_activity a JOIN w ON w.pid = ANY(pg_blocking_pids(a.pid)))
+			SELECT count(*) FROM w`, holder).Scan(&n) == nil && n >= len(calls)
+	}, 30*time.Second, 20*time.Millisecond, "the calls never waited on the held row")
+	if change != "" {
+		_, err = tx.Exec(bg, change, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit(bg))
+	out := make([]error, len(calls))
+	for i := range done {
+		select {
+		case out[i] = <-done[i]:
+		case <-time.After(30 * time.Second):
+			t.Fatal("a call did not return after the row was released")
+		}
+	}
+	return out
+}
+
+func TestInvitationsWritesAndReadsRefuseAccessAndAClosedTender(t *testing.T) {
+	const lockTender = `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`
+	routes := []struct {
+		name string
+		// write is false for the list, which a view grant and a closed Tender allow.
+		write bool
+		call  func(e *invsEnv, inv commercial.Invitation) error
+	}{
+		{name: "list", call: func(e *invsEnv, _ commercial.Invitation) error {
+			_, _, err := e.svc.List(e.ctx, e.proc, e.tender, e.pkg, portcomm.InvitationFilter{Limit: 10})
+			return err
+		}},
+		{name: "create", write: true, call: func(e *invsEnv, inv commercial.Invitation) error {
+			_, _, err := e.svc.Create(e.ctx, e.proc, e.key(), e.tender, e.pkg, inv.VendorID)
+			return err
+		}},
+		{name: "offer", write: true, call: func(e *invsEnv, inv commercial.Invitation) error {
+			_, err := e.svc.SetOffer(e.ctx, e.proc, e.tender, e.pkg, inv.ID, inv.RecordVersion, "10", "AED")
+			return err
+		}},
+		{name: "status", write: true, call: func(e *invsEnv, inv commercial.Invitation) error {
+			_, err := e.svc.SetStatus(e.ctx, e.proc, e.tender, e.pkg, inv.ID, inv.RecordVersion,
+				svccomm.StatusChange{To: commercial.InvitationWithdrawn, WithdrawnReason: new(commercial.WithdrawnByCompany)})
+			return err
+		}},
+		{name: "remove", write: true, call: func(e *invsEnv, inv commercial.Invitation) error {
+			return e.svc.Remove(e.ctx, e.proc, e.tender, e.pkg, inv.ID)
+		}},
+	}
+	for _, r := range routes {
+		t.Run(r.name, func(t *testing.T) {
+			e := newInvsEnv(t)
+			inv := e.invite(t, e.vendor(t, "A", false))
+			// The create case offers a vendor that is not yet on the round.
+			if r.name == "create" {
+				inv.VendorID = e.vendor(t, "B", false)
+			}
+			before := e.current(t, inv.ID)
+			untouched := func() {
+				assert.Equal(t, before, e.current(t, inv.ID))
+				assert.Equal(t, 1, invsCount(t, `SELECT count(*) FROM invitation WHERE package_id = $1`, e.pkg))
+			}
+			exec := func(sql string) {
+				_, err := admin(t).Exec(context.Background(), sql, e.tender)
+				require.NoError(t, err)
+			}
+
+			if r.write {
+				errs := holdRow(t, lockTender, e.tender, `UPDATE tender SET state = 'lost' WHERE id = $1`, func() error { return r.call(e, inv) })
+				assert.Equal(t, "TENDER_CLOSED", codeName(t, errs[0]), "closed between the check and the lock")
+				assert.Equal(t, "TENDER_CLOSED", codeName(t, r.call(e, inv)), "closed before the call")
+				untouched()
+			}
+
+			exec(`UPDATE tender SET restricted = true WHERE id = $1`)
+			assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, r.call(e, inv)), "no grant on a restricted Tender")
+			e.granted[e.tender] = true
+			if r.write {
+				assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, r.call(e, inv)), "a view grant")
+			}
+			untouched()
+		})
+	}
+}
+
+func TestInvitationsCreateRefusesAPackageThatMovedOnBeforeTheLock(t *testing.T) {
+	e := newInvsEnv(t)
+	vendor := e.vendor(t, "A", false)
+
+	errs := holdRow(t, `SELECT 1 FROM package WHERE id = $1 FOR UPDATE`, e.pkg, `UPDATE package SET state = 'abandoned', abandon_reason = 'by_user' WHERE id = $1`, func() error {
+		_, _, err := e.svc.Create(e.ctx, e.proc, e.key(), e.tender, e.pkg, vendor)
+		return err
+	})
+
+	assert.Equal(t, "PACKAGE_STATE_INVALID", codeName(t, errs[0]))
+	assert.Zero(t, invsCount(t, `SELECT count(*) FROM invitation WHERE package_id = $1`, e.pkg))
+}
+
+func TestInvitationsConcurrentCreatesOfOneVendorLeaveOneRow(t *testing.T) {
+	e := newInvsEnv(t)
+	vendor := e.vendor(t, "A", false)
+	create := func(key string) func() error {
+		return func() error {
+			_, _, err := e.svc.Create(e.ctx, e.proc, &write.Key{Value: key, Fingerprint: key}, e.tender, e.pkg, vendor)
+			return err
+		}
+	}
+
+	errs := holdRow(t, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, e.tender, "", create("first"), create("second"))
+
+	if errs[0] == nil {
+		errs[0], errs[1] = errs[1], errs[0]
+	}
+	assert.Equal(t, "DUPLICATE_INVITATION", codeName(t, errs[0]))
+	require.NoError(t, errs[1])
+	assert.Equal(t, 1, invsCount(t, `SELECT count(*) FROM invitation WHERE package_id = $1`, e.pkg))
+}
+
+func TestInvitationsMovesOfAnUnknownInvitationFindNothing(t *testing.T) {
+	e := newInvsEnv(t)
+	inv := e.invite(t, e.vendor(t, "A", false))
+	otherPkg := e.insertPackage(t, e.tender)
+	calls := map[string]func(pkg, invitation uuid.UUID) error{
+		"offer": func(pkg, invitation uuid.UUID) error {
+			_, err := e.svc.SetOffer(e.ctx, e.proc, e.tender, pkg, invitation, 1, "10", "AED")
+			return err
+		},
+		"a move": func(pkg, invitation uuid.UUID) error {
+			_, err := e.svc.SetStatus(e.ctx, e.proc, e.tender, pkg, invitation, 1, svccomm.StatusChange{To: commercial.InvitationAcknowledged})
+			return err
+		},
+		"an offer received": func(pkg, invitation uuid.UUID) error {
+			_, err := e.svc.SetStatus(e.ctx, e.proc, e.tender, pkg, invitation, 1, svccomm.StatusChange{To: commercial.InvitationOfferReceived})
+			return err
+		},
+	}
+	targets := map[string][2]uuid.UUID{
+		"an unknown invitation":       {e.pkg, uuid.New()},
+		"another Package":             {otherPkg, inv.ID},
+		"an unknown Package":          {uuid.New(), inv.ID},
+		"a Package of another Tender": {e.insertPackage(t, insertOtherTender(t, e.tenant)), inv.ID},
+	}
+	for route, call := range calls {
+		for target, ids := range targets {
+			assert.Equal(t, "INVITATION_NOT_FOUND", codeName(t, call(ids[0], ids[1])), "%s of %s", route, target)
+		}
+	}
+	assert.Equal(t, inv.RecordVersion, e.current(t, inv.ID).RecordVersion)
+}
+
+func insertOtherTender(t *testing.T, tenant uuid.UUID) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), id, tenant))
+	return id
+}
+
+func TestInvitationsAFailedEntryCommitsNothing(t *testing.T) {
+	e := newInvsEnv(t)
+	inv := e.invite(t, e.vendor(t, "A", false))
+	e.issue(t, inv.ID, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
+	before := e.current(t, inv.ID)
+	deps := e.deps
+	deps.Evidence = lifecycleFailingEvidence{}
+	broken := svccomm.NewInvitations(deps)
+	key := &write.Key{Value: "failed-entry", Fingerprint: "failed-entry"}
+	drafting, vendor := e.insertPackage(t, e.tender), e.vendor(t, "B", false)
+
+	_, _, err := broken.Create(e.ctx, e.proc, key, e.tender, drafting, vendor)
+	require.ErrorContains(t, err, "evidence log unavailable")
+	_, err = broken.SetStatus(e.ctx, e.proc, e.tender, e.pkg, inv.ID, before.RecordVersion,
+		svccomm.StatusChange{To: commercial.InvitationAcknowledged})
+	require.ErrorContains(t, err, "evidence log unavailable")
+
+	assert.Equal(t, before, e.current(t, inv.ID))
+	assert.Zero(t, invsCount(t, `SELECT count(*) FROM invitation WHERE vendor_id = $1`, vendor))
+	assert.Zero(t, invsCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'failed-entry'`, e.tenant))
+}
+
+func TestInvitationsRemoveKeepsAWithdrawnInvitationAndHistoryIsNewestFirst(t *testing.T) {
+	e := newInvsEnv(t)
+	vendor := e.vendor(t, "A", false)
+	older := e.invite(t, vendor)
+	_, err := admin(t).Exec(context.Background(), `UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'company_withdrew' WHERE id = $1`, older.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, "INVITATION_NOT_REMOVABLE", codeName(t, e.svc.Remove(e.ctx, e.proc, e.tender, e.pkg, older.ID)), "withdrawn before the issue")
+
+	second := e.insertPackage(t, e.tender)
+	newer, _, err := e.svc.Create(e.ctx, e.proc, e.key(), e.tender, second, vendor)
+	require.NoError(t, err)
+	restricted := insertOtherTender(t, e.tenant)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, restricted)
+	require.NoError(t, err)
+	hidden := uuid.Must(uuid.NewV7())
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO invitation (id, tenant_id, package_id, vendor_id, round) VALUES ($1, $2, $3, $4, 1)`,
+		hidden, e.tenant, e.insertPackage(t, restricted), vendor)
+	require.NoError(t, err)
+
+	items, next, err := e.svc.History(e.ctx, e.bd, vendor, nil, 50)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.Nil(t, next)
+	assert.Equal(t, []uuid.UUID{newer.ID, older.ID}, []uuid.UUID{items[0].InvitationID, items[1].InvitationID}, "newest first")
+
+	page, next, err := e.svc.History(e.ctx, e.bd, vendor, nil, 2)
+	require.NoError(t, err)
+	require.Len(t, page, 1, "the hidden invitation leaves the page shorter than the limit")
+	assert.Equal(t, newer.ID, page[0].InvitationID)
+	require.NotNil(t, next)
+	assert.Equal(t, newer.ID, *next, "the cursor is the last row read")
+}
+
+func TestInvitationStoreMarksAnOfferOnAnOpenInvitation(t *testing.T) {
+	due := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		from, to commercial.InvitationStatus
+		arrived  time.Time
+	}{
+		{commercial.InvitationAcknowledged, commercial.InvitationOfferReceived, due},
+		{commercial.InvitationNoResponse, commercial.InvitationLate, due.Add(time.Minute)},
+	}
+	for _, c := range cases {
+		t.Run(string(c.from), func(t *testing.T) {
+			e := newInvsEnv(t)
+			vendor := e.vendor(t, "A", false)
+			inv := e.invite(t, vendor)
+			e.issue(t, inv.ID, due)
+			for _, status := range []commercial.InvitationStatus{commercial.InvitationAcknowledged, c.from} {
+				_, err := admin(t).Exec(context.Background(), `UPDATE invitation SET status = $2 WHERE id = $1 AND status <> $2`, inv.ID, status)
+				require.NoError(t, err)
+			}
+
+			got, from, err := e.deps.Store.(*pgcomm.Store).MarkOfferArrived(e.ctx, e.tenant, e.pkg, vendor, c.arrived)
+
+			require.NoError(t, err)
+			assert.Equal(t, c.from, from)
+			assert.Equal(t, c.to, got.Status)
+			assert.Equal(t, inv.ID, got.ID)
+		})
+	}
 }
 
 func TestInvitationsReadOfAnotherTendersPackageFindsNothing(t *testing.T) {
