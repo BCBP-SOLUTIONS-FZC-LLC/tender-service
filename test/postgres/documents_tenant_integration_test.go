@@ -55,6 +55,12 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	assert.Nil(t, library.TenderID)
 	assert.Nil(t, library.AnnouncedAt, "a version is announced after its encryption")
 
+	// Recorded again before the encryption: these duplicates take the original's key when it is encrypted.
+	earlyLibrary := tenantDocsRecord(t, svc, objects, id, "k-lib-early", documents.PurposeLibraryItem, []byte("approved answer"))
+	earlyPrequal := tenantDocsRecord(t, svc, objects, id, "k-pre-early", documents.PurposeVendorPrequalification, []byte("vendor form"))
+	require.NotNil(t, earlyLibrary.DuplicateOfID)
+	require.Nil(t, earlyLibrary.AnnouncedAt)
+
 	loop := tenantPool(t, postgres.RoleLoop)
 	lcStore := pglc.NewStore(loop)
 	logger := mocks.NewMockLogger(gomock.NewController(t))
@@ -73,6 +79,19 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	}
 	assert.NotNil(t, announced(library.ID), "a library item is announced with no Tender")
 	assert.Nil(t, announced(prequal.ID), "a vendor prequalification document is not handed to ingestion")
+	assert.NotNil(t, announced(earlyLibrary.ID), "the duplicate copy announces a library item")
+	assert.Nil(t, announced(earlyPrequal.ID), "and not a vendor prequalification duplicate")
+	store := pgdoc.NewStore(pool)
+	stored := func(versionID uuid.UUID) documents.Version {
+		v, err := store.Get(ctx, id.TenantID, versionID)
+		require.NoError(t, err)
+		return v
+	}
+	encrypted := func(v documents.Version) []any {
+		return []any{v.ObjectVersionID, v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt}
+	}
+	require.NotNil(t, stored(library.ID).WrappedDataKey)
+	assert.Equal(t, encrypted(stored(library.ID)), encrypted(stored(earlyLibrary.ID)))
 	var events int
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentVersionReceived'
@@ -85,6 +104,11 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	require.NotNil(t, dup.DuplicateOfID)
 	assert.Equal(t, library.ID, *dup.DuplicateOfID)
 	assert.NotNil(t, announced(dup.ID))
+	assert.Equal(t, encrypted(stored(library.ID)), encrypted(stored(dup.ID)), "a later duplicate inherits at once")
+	assert.Equal(t, stored(library.ID).ObjectKey, stored(dup.ID).ObjectKey)
+	_, inserted, err := store.InsertTenant(ctx, stored(library.ID))
+	require.NoError(t, err)
+	assert.False(t, inserted, "a repeated upload id inserts nothing")
 
 	view, err := svc.TenantVersion(ctx, id.TenantID, library.ID)
 	require.NoError(t, err)
@@ -95,6 +119,13 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	require.Error(t, err)
 	_, err = svc.TenantVersion(ctx, uuid.New(), library.ID)
 	require.Error(t, err, "another tenant's version is not found")
+	for _, sql := range []string{`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`,
+		`UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`} {
+		_, err = admin(t).Exec(context.Background(), sql, prequal.ID)
+		require.NoError(t, err)
+	}
+	_, err = store.TenantView(ctx, id.TenantID, prequal.ID)
+	require.ErrorIs(t, err, documents.ErrNotFound, "a purged version is not found")
 }
 
 func TestTenantDocumentRecordingBounds_DuplicatesBatchAndTheCallersStanding(t *testing.T) {
