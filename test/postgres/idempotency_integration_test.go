@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 func TestIdempotencyKeyLifecycle(t *testing.T) {
@@ -165,4 +167,88 @@ func TestReleasedKeyRunsAgainButACompletedOneStays(t *testing.T) {
 	rec := claim("done")
 	require.NotNil(t, rec, "a completed key is never released")
 	assert.Equal(t, &result, rec.Result)
+}
+
+// Two keyed writes at once: the second waits on the key insert of the first, then replays it, or runs when the first
+// rolled back (§10.3 rule 4).
+func TestIdempotencyASecondWriteWaitsForTheFirst(t *testing.T) {
+	cases := []struct {
+		name     string
+		firstErr error
+	}{
+		{name: "the first commits and the second replays it"},
+		{name: "the first rolls back and the second runs", firstErr: errPoisoned},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := tenantPool(t, postgres.RoleApp)
+			runner := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
+			tenant := uuid.New()
+			key := &write.Key{Value: "k", Fingerprint: "fp"}
+			ctx, cancel := context.WithTimeout(asTenant(tenant), 30*time.Second)
+			defer cancel()
+			results := []idempotency.Result{{Status: 201, Type: "tender", ID: uuid.New()}, {Status: 201, Type: "tender", ID: uuid.New()}}
+			backend, release := make(chan int, 1), make(chan struct{})
+			type outcome struct {
+				res      idempotency.Result
+				replayed bool
+				err      error
+			}
+			first, second := make(chan outcome, 1), make(chan outcome, 1)
+			go func() {
+				res, replayed, err := runner.Local(ctx, tenant, key, func(ctx context.Context) (idempotency.Result, error) {
+					var pid int
+					tx, ok := postgres.TxFrom(ctx)
+					if !ok {
+						return idempotency.Result{}, postgres.ErrNoTx
+					}
+					if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+						return idempotency.Result{}, err
+					}
+					backend <- pid
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return idempotency.Result{}, ctx.Err()
+					}
+					return results[0], tc.firstErr
+				})
+				first <- outcome{res, replayed, err}
+			}()
+			var pid int
+			select {
+			case pid = <-backend:
+			case got := <-first:
+				t.Fatalf("the first write ended early: %v", got.err)
+			}
+			var ran atomic.Bool
+			go func() {
+				res, replayed, err := runner.Local(ctx, tenant, key, func(context.Context) (idempotency.Result, error) {
+					ran.Store(true)
+					return results[1], nil
+				})
+				second <- outcome{res, replayed, err}
+			}()
+			require.Eventually(t, func() bool {
+				var waiting int
+				err := admin(t).QueryRow(context.Background(),
+					`SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting)
+				return err == nil && waiting == 1
+			}, 10*time.Second, 10*time.Millisecond, "the second write waits on the first")
+			assert.False(t, ran.Load())
+			close(release)
+
+			one, two := <-first, <-second
+			require.ErrorIs(t, one.err, tc.firstErr)
+			require.NoError(t, two.err)
+			if tc.firstErr == nil {
+				assert.True(t, two.replayed)
+				assert.Equal(t, results[0], two.res)
+				assert.False(t, ran.Load())
+				return
+			}
+			assert.False(t, two.replayed)
+			assert.Equal(t, results[1], two.res)
+		})
+	}
 }
