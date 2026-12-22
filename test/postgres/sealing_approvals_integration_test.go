@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -232,6 +233,27 @@ func TestSealedApprovalRebuildsFromItsRow(t *testing.T) {
 	var risk sealing.RiskRef
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT version_no FROM risk_profile WHERE tender_id = $1`, e.tender).Scan(&risk.Version))
 	requireSealRebuilds(t, e, got, &risk)
+}
+
+func TestPriceSealedByItsLastApprovalKeepsTheRiskProfileVersion(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	deliverable := decisionDeliverable(t, e)
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
+		`[{"decision_kind":"price","min_risk_score":0,"approver_role":"board"}]`)
+	require.NoError(t, err)
+	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
+	d, _, err := e.take("price", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "1250.50", Currency: "AED"}})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 1)
+
+	got, err := e.approve(e.approver([]string{"board"}, identity.LevelNone), "a1", d, nil)
+
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionSealed, got.State)
+	requireSealRebuilds(t, e, got, &sealing.RiskRef{Version: 1})
 }
 
 func TestApprovalRefusals(t *testing.T) {
