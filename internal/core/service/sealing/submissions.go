@@ -233,11 +233,37 @@ func (s *Submissions) Correct(ctx context.Context, id identity.Identity, key *wr
 	}
 	body := in.SubmissionBody
 	body.Kind, body.Envelope, body.GroupID, body.PackageID, body.RevisesID = old.Kind, old.Envelope, old.GroupID, old.PackageID, old.RevisesID
-	p, err := s.prepare(ctx, id, key, t, body, &old, nil)
+	issue, err := s.correctedIssue(ctx, t, old, body)
+	if err != nil {
+		return sealing.Submission{}, false, err
+	}
+	p, err := s.prepare(ctx, id, key, t, body, &old, issue)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
 	return s.commit(ctx, id, key, t, p)
+}
+
+// correctedIssue is the Package side a correction of a vendor_package record restates, nil for another kind. It is sealed
+// with the record and writes nothing to the Package (§7.4.16 step 4).
+func (s *Submissions) correctedIssue(ctx context.Context, t lifecycle.Tender, old sealing.Submission, body sealing.SubmissionBody) (*packageIssue, error) {
+	if old.Kind != sealing.SubmissionVendorPackage || old.PackageID == nil {
+		return nil, nil
+	}
+	if n := len(body.InvitationIDs); n == 0 || n != distinctCount(body.InvitationIDs) {
+		return nil, errcode.New(errcode.SubmissionReferenceInvalid, "").WithFields(errcode.FieldError{
+			Field: "invitation_ids", Message: "names at least one invitation, each once",
+		})
+	}
+	vendors, err := s.d.Packages.CorrectionVendors(ctx, t.TenantID, t.ID, *old.PackageID, body.InvitationIDs)
+	if err != nil {
+		return nil, err
+	}
+	issue := &packageIssue{packageID: *old.PackageID, vendors: vendors}
+	if body.AboutDocumentVersion != nil {
+		issue.roles, err = s.d.Packages.IssueRoles(ctx, t.TenantID)
+	}
+	return issue, err
 }
 
 // mismatch is a body that tries to change what a correction takes from the record it corrects (§7.4.16 step 3).
@@ -301,6 +327,11 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only the Package issue route names a Package or invitations")
 	}
 	if about := body.AboutDocumentVersion; issue != nil && about != nil && !slices.Contains(issue.roles, p.documents[*about].Role) {
+		if corrects != nil {
+			return p, errcode.New(errcode.SubmissionReferenceInvalid, "").WithFields(errcode.FieldError{
+				Field: "about_document_version_id", Message: "is not a client addendum or clarification",
+			})
+		}
 		return p, errcode.New(errcode.IssueNotProposed, "the document is not a client addendum or clarification")
 	}
 	if err := s.checkRevises(ctx, t, body, corrects); err != nil {
@@ -872,7 +903,7 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	} else if err != nil {
 		return idempotency.Result{}, err
 	}
-	if p.issue != nil {
+	if p.issue != nil && p.corrects == nil {
 		if err := s.d.Packages.ApplyIssue(ctx, id, rec.TenderID, p.issue.packageID, p.issue.version, b.InvitationIDs, b.AboutDocumentVersion,
 			rec.ID); err != nil {
 			return idempotency.Result{}, err

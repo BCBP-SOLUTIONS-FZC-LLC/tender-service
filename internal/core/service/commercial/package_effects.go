@@ -51,14 +51,26 @@ func (s *Invitations) WithdrawSelected(ctx context.Context, actor evidence.Actor
 
 // IssueVendors checks the invitations an issue names and answers their vendors, in order (§7.4.15 step 10).
 func (s *Invitations) IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error) {
+	return s.vendorsOf(ctx, tenantID, tenderID, packageID, ids, "names an invitation that is not invited or acknowledged in the current round",
+		func(inv commercial.Invitation) bool {
+			return inv.Round == round && (inv.Status == commercial.InvitationInvited || inv.Status == commercial.InvitationAcknowledged)
+		})
+}
+
+// RecordVendors answers the vendors of the invitations a corrected vendor_package record names (§7.4.16 step 4).
+func (s *Invitations) RecordVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	return s.vendorsOf(ctx, tenantID, tenderID, packageID, ids, "names an invitation that is not of the record's Package",
+		func(commercial.Invitation) bool { return true })
+}
+
+func (s *Invitations) vendorsOf(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, ids []uuid.UUID, refusal string,
+	admits func(commercial.Invitation) bool,
+) ([]uuid.UUID, error) {
 	vendors := make([]uuid.UUID, len(ids))
 	for i, id := range ids {
 		inv, err := s.d.Store.GetInvitation(ctx, tenantID, tenderID, packageID, id)
-		if errors.Is(err, commercial.ErrNotFound) || (err == nil && (inv.Round != round ||
-			(inv.Status != commercial.InvitationInvited && inv.Status != commercial.InvitationAcknowledged))) {
-			return nil, errcode.New(errcode.SubmissionReferenceInvalid, "").WithFields(errcode.FieldError{
-				Field: "invitation_ids", Message: "names an invitation that is not invited or acknowledged in the current round",
-			})
+		if errors.Is(err, commercial.ErrNotFound) || (err == nil && !admits(inv)) {
+			return nil, errcode.New(errcode.SubmissionReferenceInvalid, "").WithFields(errcode.FieldError{Field: "invitation_ids", Message: refusal})
 		}
 		if err != nil {
 			return nil, err

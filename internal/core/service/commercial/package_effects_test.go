@@ -27,6 +27,14 @@ func TestInvitationEffectsPassOnADependencyFailure(t *testing.T) {
 			_, err := r.svc.IssueVendors(context.Background(), r.tenant, r.tender.ID, r.pkg.ID, 1, []uuid.UUID{r.inv.ID, r.inv.ID})
 			return err
 		},
+		"RecordVendors": func(r *ivRig) error {
+			r.inv.Status, r.inv.Round = commercial.InvitationWithdrawn, 1
+			vendors, err := r.svc.RecordVendors(context.Background(), r.tenant, r.tender.ID, r.pkg.ID, []uuid.UUID{r.inv.ID})
+			if err == nil {
+				assert.Equal(t, []uuid.UUID{r.inv.VendorID}, vendors, "§7.4.16 step 4 any status")
+			}
+			return err
+		},
 		"MarkIssued": func(r *ivRig) error {
 			return r.svc.MarkIssued(context.Background(), r.tenant, r.pkg.ID, 1, []uuid.UUID{r.inv.ID}, uuid.New())
 		},

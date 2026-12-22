@@ -59,6 +59,11 @@ func (s *Packages) unsent(ctx context.Context, tenantID, packageID uuid.UUID, ab
 	return nil
 }
 
+// CorrectionVendors answers the vendors of the invitations a corrected issue names, in order (§7.4.16 step 4).
+func (s *Packages) CorrectionVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, invitationIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return s.d.Invitations.RecordVendors(ctx, tenantID, tenderID, packageID, invitationIDs)
+}
+
 // IssueRoles reads the document roles of client addenda and clarifications from the latest profile (§7.5.6 step 1).
 func (s *Packages) IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)

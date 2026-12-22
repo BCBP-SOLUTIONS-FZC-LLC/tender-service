@@ -274,6 +274,9 @@ func (i *pkInv) WithdrawSelected(context.Context, evidence.Actor, string, uuid.U
 func (i *pkInv) IssueVendors(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, int, []uuid.UUID) ([]uuid.UUID, error) {
 	return i.r.vendors, i.r.step()
 }
+func (i *pkInv) RecordVendors(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return i.r.vendors, i.r.step()
+}
 func (i *pkInv) MarkIssued(context.Context, uuid.UUID, uuid.UUID, int, []uuid.UUID, uuid.UUID) error {
 	return i.r.step()
 }

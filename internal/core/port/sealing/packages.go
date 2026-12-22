@@ -18,6 +18,9 @@ type PackageIssuer interface {
 	// ApplyIssue writes the Package side in the record's transaction, after the Tender lock.
 	ApplyIssue(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, version int64, invitationIDs []uuid.UUID,
 		about *uuid.UUID, submissionID uuid.UUID) error
+	// CorrectionVendors answers the vendors of the invitations a correction of the Package's record names, in order (§7.4.16
+	// step 4).
+	CorrectionVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, invitationIDs []uuid.UUID) ([]uuid.UUID, error)
 	// IssueRoles answers the document roles an issue may pass on to vendors (§7.5.6 step 1).
 	IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error)
 }

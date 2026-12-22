@@ -72,6 +72,21 @@ func (mr *MockPackageIssuerMockRecorder) CheckIssue(ctx, id, tenderID, packageID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckIssue", reflect.TypeOf((*MockPackageIssuer)(nil).CheckIssue), ctx, id, tenderID, packageID, version, invitationIDs, about)
 }
 
+// CorrectionVendors mocks base method.
+func (m *MockPackageIssuer) CorrectionVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, invitationIDs []uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CorrectionVendors", ctx, tenantID, tenderID, packageID, invitationIDs)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CorrectionVendors indicates an expected call of CorrectionVendors.
+func (mr *MockPackageIssuerMockRecorder) CorrectionVendors(ctx, tenantID, tenderID, packageID, invitationIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CorrectionVendors", reflect.TypeOf((*MockPackageIssuer)(nil).CorrectionVendors), ctx, tenantID, tenderID, packageID, invitationIDs)
+}
+
 // IssueRoles mocks base method.
 func (m *MockPackageIssuer) IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
 	m.ctrl.T.Helper()

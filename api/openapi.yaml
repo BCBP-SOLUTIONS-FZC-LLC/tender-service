@@ -9116,7 +9116,9 @@ components:
             type: string
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Ids of the Invitation records.
+          description: For a vendor_package, the invitations the issue went to. At least one, each once and
+            each of the record's Package, in any round and status, otherwise `422 SUBMISSION_REFERENCE_INVALID`.
+            No other kind names one.
         clarification_item_ids:
           type: array
           items:
@@ -18852,6 +18854,7 @@ paths:
         - SUBMISSION_REFERENCE_INVALID
         '503':
         - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - SEALING_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
         - TIMESTAMP_UNAVAILABLE

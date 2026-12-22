@@ -79,6 +79,9 @@ type InvitationEffects interface {
 	// IssueVendors answers the vendor of each named invitation, in order. Each is an invitation of the Package's round in
 	// status invited or acknowledged, otherwise SUBMISSION_REFERENCE_INVALID naming invitation_ids (§7.4.15 step 10).
 	IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error)
+	// RecordVendors answers the vendor of each named invitation of the Package, of any round and status, in order, otherwise
+	// SUBMISSION_REFERENCE_INVALID naming invitation_ids (§7.4.16 step 4).
+	RecordVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	// MarkIssued sets the issuing record on the named invitations that have none (§7.4.15 step 19).
 	MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
 	CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error
