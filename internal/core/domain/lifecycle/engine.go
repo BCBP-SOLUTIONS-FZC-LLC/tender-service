@@ -133,6 +133,11 @@ func NextEngineAction(s EngineStage, status InstanceStatus) EngineAction {
 	return ActionNone
 }
 
+// OwesOnlyBaseDate reports an instance whose posture is applied and whose base date is still to move.
+func (s EngineStage) OwesOnlyBaseDate() bool {
+	return s.InstanceID != nil && s.Applied != nil && *s.Applied == s.Wanted && !sameTime(s.BaseDate, s.BaseDateApplied)
+}
+
 func sameTime(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == b

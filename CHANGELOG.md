@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A failed base-date move is recorded as one.** When the instance could not be read, the failure of a base-date move was recorded as `stage_resume` or `stage_pause`; it is now `stage_base_date` (LLD §7.1.20).
 - **A Stage a person cancelled is not answered as a refused start.** A workflow assignment whose new Stage was cancelled before the start was recorded answered `422` as if the engine had refused it. Only a Stage cancelled with cause `start_refused` is; another is answered as it stands (LLD §7.1.21 step 16).
 - **An override of an unknown node is refused first.** It was checked after the Deliverable set was resolved, so another refusal could answer instead of `422 OVERRIDE_MAP_INVALID` (LLD §7.1.21 steps 5 and 6).
 - **A superseded strategy Stage leaves no open Deliverable.** A strategy revision moved the approved Stage to Superseded and left its open Deliverables waiting. They are now abandoned with cause `stage_ended` in the same transaction (LLD §7.1.23 step 9).

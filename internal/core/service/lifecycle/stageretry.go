@@ -404,6 +404,9 @@ func (r *StageRetry) lockedResult(ctx context.Context, st lifecycle.EngineStage,
 }
 
 func operation(st lifecycle.EngineStage) string {
+	if st.OwesOnlyBaseDate() {
+		return OpStageBaseDate
+	}
 	switch st.Wanted {
 	case lifecycle.PosturePaused:
 		return OpStagePause

@@ -392,6 +392,26 @@ func TestStageRetryFailedReadOfInstance(t *testing.T) {
 	f.run(t)
 }
 
+func TestStageRetryFailedBaseDateMoveIsRecordedAsSuch(t *testing.T) {
+	for _, posture := range []lifecycle.Posture{lifecycle.PostureRunning, lifecycle.PosturePaused} {
+		f := newRetryFixture(t)
+		base, old := f.now.Add(48*time.Hour), f.now.Add(24*time.Hour)
+		f.stage.BaseDate, f.stage.BaseDateApplied = &base, &old
+		id, applied := uuid.New(), posture
+		f.stage.InstanceID, f.stage.Wanted, f.stage.Applied = &id, posture, &applied
+		f.stage.Attempts = 23
+		f.claims()
+		f.engine.EXPECT().Instance(gomock.Any(), gomock.Any(), id).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+		f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(24, nil)
+		f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec portlc.TerminalFailure) error {
+			assert.Equal(t, OpStageBaseDate, rec.Operation, posture)
+			return nil
+		})
+		f.entries(t, lifecycle.EntryFailureRecord)
+		f.run(t)
+	}
+}
+
 func TestStageRetryLogsAFailedStageAndGoesOn(t *testing.T) {
 	f := newRetryFixture(t)
 	f.claims()
