@@ -30,13 +30,8 @@ type OutcomeStore interface {
 // OutcomeEffects is the Commercial module's side of an award response that changes a record already written. It runs in
 // the caller's transaction, after the Tender row lock, and makes no peer call (LLD §7.4.18 step 8, §7.4.19 step 5, §10.2).
 type OutcomeEffects interface {
-	// LaterAward updates the Tender's outcome record, when it has one, from a letter of award recorded on a Tender that is
-	// already Won. A value, reason category or competitors list the letter does not state keeps what the record holds
-	// (§7.6.12 rule 11).
-	LaterAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
-		reasonCategory *string) error
-	// CorrectAward updates the Tender's outcome record, when it has one, with the superseding award's value, currency,
-	// reason category, competitors and close date, and writes the entry and the event of §7.6.12.
-	CorrectAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
-		reasonCategory *string) error
+	// ReadAwards updates the Tender's outcome record, when it has one, from the standing awards in rank order. It takes
+	// each fact from the first award that states it and writes the entry and the event of §7.6.12 only when a fact
+	// changed. With no award it leaves the record as it is (§7.6.12 rules 6 and 11).
+	ReadAwards(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, awards []lifecycle.AwardFacts) error
 }

@@ -977,47 +977,6 @@ func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (G
 	return i, err
 }
 
-const inRecordAward = `-- name: InRecordAward :one
-WITH RECURSIVE chain AS (
-  SELECT f.id AS first_id, f.created_at AS first_at, f.id AS award_id, 0 AS correction, f.favourable, f.award_kind
-  FROM counterparty_response f
-  WHERE f.tenant_id = $1 AND f.tender_id = $3 AND f.kind = 'award'
-    AND f.supersedes_response_id IS NULL
-  UNION ALL
-  SELECT l.first_id, l.first_at, c.id, l.correction + 1, c.favourable, c.award_kind
-  FROM counterparty_response c
-  JOIN chain l ON c.supersedes_response_id = l.award_id
-  WHERE c.tenant_id = $1
-), record_award AS (
-  SELECT h.first_id FROM chain h
-  WHERE NOT EXISTS (SELECT 1 FROM chain n WHERE n.first_id = h.first_id AND n.correction > h.correction)
-    AND h.award_kind IS DISTINCT FROM 'conditional_award'
-  ORDER BY CASE WHEN h.favourable AND h.award_kind = 'letter_of_award' THEN 0 WHEN h.favourable THEN 1 ELSE 2 END,
-    h.first_at DESC, h.first_id DESC
-  LIMIT 1
-)
-SELECT (count(*) > 0)::boolean AS rests FROM counterparty_response r
-JOIN chain ON r.id = chain.award_id
-JOIN record_award ON record_award.first_id = chain.first_id
-WHERE r.tenant_id = $1 AND r.id = $2
-`
-
-type InRecordAwardParams struct {
-	TenantID   uuid.UUID `db:"tenant_id"`
-	ResponseID uuid.UUID `db:"response_id"`
-	TenderID   uuid.UUID `db:"tender_id"`
-}
-
-// Whether the response belongs to the award the outcome record rests on: the last favourable letter of award, else the last
-// favourable letter of intent, else the unfavourable award, each as its latest correction states it and in the order of the
-// first responses. A conditional award never is (LLD §7.6.12 rule 6).
-func (q *Queries) InRecordAward(ctx context.Context, arg InRecordAwardParams) (bool, error) {
-	row := q.db.QueryRow(ctx, inRecordAward, arg.TenantID, arg.ResponseID, arg.TenderID)
-	var rests bool
-	err := row.Scan(&rests)
-	return rests, err
-}
-
 const insertCounterpartyResponse = `-- name: InsertCounterpartyResponse :one
 INSERT INTO counterparty_response (
   id, tenant_id, tender_id, kind, submission_id, document_version_id, received_at, recorded_by_subject_id, favourable,
@@ -2615,6 +2574,106 @@ func (q *Queries) StageStepHasDecision(ctx context.Context, arg StageStepHasDeci
 	var decided bool
 	err := row.Scan(&decided)
 	return decided, err
+}
+
+const standingAwards = `-- name: StandingAwards :many
+WITH RECURSIVE chain AS (
+  SELECT f.id AS first_id, f.created_at AS first_at, f.id AS award_id, 0 AS correction, f.favourable, f.award_kind
+  FROM counterparty_response f
+  WHERE f.tenant_id = $1 AND f.tender_id = $2 AND f.kind = 'award'
+    AND f.supersedes_response_id IS NULL
+  UNION ALL
+  SELECT l.first_id, l.first_at, c.id, l.correction + 1, c.favourable, c.award_kind
+  FROM counterparty_response c
+  JOIN chain l ON c.supersedes_response_id = l.award_id
+  WHERE c.tenant_id = $1
+), ranked AS (
+  SELECT h.first_id, h.first_at, h.award_id,
+    CASE WHEN h.favourable AND h.award_kind = 'letter_of_award' THEN 0 WHEN h.favourable THEN 1 ELSE 2 END AS place
+  FROM chain h
+  WHERE NOT EXISTS (SELECT 1 FROM chain n WHERE n.first_id = h.first_id AND n.correction > h.correction)
+    AND h.award_kind IS DISTINCT FROM 'conditional_award'
+), standing AS (
+  SELECT DISTINCT ON (place) place, award_id FROM ranked ORDER BY place, first_at DESC, first_id DESC
+)
+SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, r.workflow_completion, false AS superseded FROM standing s
+JOIN counterparty_response r ON r.id = s.award_id
+WHERE r.tenant_id = $1
+ORDER BY s.place
+`
+
+type StandingAwardsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type StandingAwardsRow struct {
+	ID                   uuid.UUID       `db:"id"`
+	TenantID             uuid.UUID       `db:"tenant_id"`
+	TenderID             uuid.UUID       `db:"tender_id"`
+	Kind                 ResponseKind    `db:"kind"`
+	SubmissionID         pgtype.UUID     `db:"submission_id"`
+	DocumentVersionID    pgtype.UUID     `db:"document_version_id"`
+	ReceivedAt           time.Time       `db:"received_at"`
+	RecordedBySubjectID  uuid.UUID       `db:"recorded_by_subject_id"`
+	Favourable           pgtype.Bool     `db:"favourable"`
+	AwardKind            NullAwardKind   `db:"award_kind"`
+	AwardedOn            pgtype.Date     `db:"awarded_on"`
+	ContractValue        pgtype.Numeric  `db:"contract_value"`
+	Currency             pgtype.Text     `db:"currency"`
+	ReasonCategory       pgtype.Text     `db:"reason_category"`
+	Competitors          json.RawMessage `db:"competitors"`
+	RequestedValidUntil  pgtype.Date     `db:"requested_valid_until"`
+	SupersedesResponseID pgtype.UUID     `db:"supersedes_response_id"`
+	Protected            pgtype.Text     `db:"protected"`
+	CreatedAt            time.Time       `db:"created_at"`
+	WorkflowCompletion   pgtype.Text     `db:"workflow_completion"`
+	Superseded           bool            `db:"superseded"`
+}
+
+// The awards the outcome record is read from, in rank order: the last favourable letter of award, the last favourable
+// letter of intent and the unfavourable award, each as its latest correction states it and in the order of the first
+// responses. A conditional award never is (LLD §7.6.12 rule 6).
+func (q *Queries) StandingAwards(ctx context.Context, arg StandingAwardsParams) ([]StandingAwardsRow, error) {
+	rows, err := q.db.Query(ctx, standingAwards, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StandingAwardsRow{}
+	for rows.Next() {
+		var i StandingAwardsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.Kind,
+			&i.SubmissionID,
+			&i.DocumentVersionID,
+			&i.ReceivedAt,
+			&i.RecordedBySubjectID,
+			&i.Favourable,
+			&i.AwardKind,
+			&i.AwardedOn,
+			&i.ContractValue,
+			&i.Currency,
+			&i.ReasonCategory,
+			&i.Competitors,
+			&i.RequestedValidUntil,
+			&i.SupersedesResponseID,
+			&i.Protected,
+			&i.CreatedAt,
+			&i.WorkflowCompletion,
+			&i.Superseded,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one

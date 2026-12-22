@@ -733,6 +733,63 @@ func TestOcConditionalAwardOfAWonTenderIsNeverTheRecordsAward(t *testing.T) {
 	assert.Equal(t, row, ocMustRead(t, e.tender))
 }
 
+func TestOcCorrectedAwardWithoutAValueKeepsTheLetterOfIntentsValue(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	e.intent(t, svc)
+	award := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20")})
+
+	e.correctAward(t, svc, award, nil)
+
+	row := ocMustRead(t, e.tender)
+	require.NotNil(t, row.Awarded, "a value the letter of award does not state comes from the letter of intent (rule 6)")
+	assert.Equal(t, "2000000.00", *row.Awarded)
+	assert.Equal(t, "best_value", *row.Reason)
+	assert.JSONEq(t, ocCompetitorsJSON, row.Competitors)
+	assert.Equal(t, "2026-12-08", row.ClosedOn, "the close date comes from the first award")
+}
+
+func TestOcLetterOfAwardCorrectedIntoAConditionalAwardFallsBackToTheNextAward(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	e.intent(t, svc)
+	award := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20"), ContractValue: new("2500000.50"), Currency: new("USD"), ReasonCategory: new("technical_score")})
+
+	_, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, award.ID, svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{
+		Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("conditional_award"), AwardedOn: new("2026-12-20"),
+		ContractValue: new("2500000.50"), Currency: new("USD"), ReceivedAt: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)}})
+	require.NoError(t, err)
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, "2000000.00", *row.Awarded, "a conditional award is never the record's award (rule 6)")
+	assert.Equal(t, "AED", *row.Currency)
+	assert.Equal(t, "100000.00", *row.Estimated)
+	assert.Equal(t, "best_value", *row.Reason)
+	assert.Equal(t, "2026-12-03", row.ClosedOn)
+	assert.Equal(t, 3, ocAssertAnnounced(t, e.tender, row))
+}
+
+func TestOcCorrectionThatChangesNoFactWritesNothing(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	award := ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+
+	_, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, award.ID, svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{
+		Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"), AwardedOn: new("2026-12-03"),
+		ContractValue: new("2500000.50"), Currency: new("AED"), ReasonCategory: new("best_value"), Competitors: ocCompetitors(),
+		ReceivedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}})
+	require.NoError(t, err)
+
+	assert.Equal(t, won, ocMustRead(t, e.tender))
+	assert.Equal(t, 1, ocAssertAnnounced(t, e.tender, won), "no fact changed, so no OutcomeWritten (rule 11)")
+}
+
 func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
 	ocBidCost(t, e)

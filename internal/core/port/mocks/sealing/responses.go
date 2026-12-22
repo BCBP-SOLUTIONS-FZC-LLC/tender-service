@@ -43,21 +43,6 @@ func (m *MockResponseStore) EXPECT() *MockResponseStoreMockRecorder {
 	return m.recorder
 }
 
-// InRecordAward mocks base method.
-func (m *MockResponseStore) InRecordAward(ctx context.Context, tenantID, tenderID, responseID uuid.UUID) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InRecordAward", ctx, tenantID, tenderID, responseID)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// InRecordAward indicates an expected call of InRecordAward.
-func (mr *MockResponseStoreMockRecorder) InRecordAward(ctx, tenantID, tenderID, responseID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InRecordAward", reflect.TypeOf((*MockResponseStore)(nil).InRecordAward), ctx, tenantID, tenderID, responseID)
-}
-
 // InsertResponse mocks base method.
 func (m *MockResponseStore) InsertResponse(ctx context.Context, r sealing.Response) error {
 	m.ctrl.T.Helper()
@@ -145,6 +130,21 @@ func (m *MockResponseStore) SettleFailedCompletion(ctx context.Context, tenantID
 func (mr *MockResponseStoreMockRecorder) SettleFailedCompletion(ctx, tenantID, id, completion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SettleFailedCompletion", reflect.TypeOf((*MockResponseStore)(nil).SettleFailedCompletion), ctx, tenantID, id, completion)
+}
+
+// StandingAwards mocks base method.
+func (m *MockResponseStore) StandingAwards(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.Response, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StandingAwards", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]sealing.Response)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StandingAwards indicates an expected call of StandingAwards.
+func (mr *MockResponseStoreMockRecorder) StandingAwards(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StandingAwards", reflect.TypeOf((*MockResponseStore)(nil).StandingAwards), ctx, tenantID, tenderID)
 }
 
 // MockConditionRecorder is a mock of ConditionRecorder interface.

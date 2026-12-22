@@ -123,39 +123,34 @@ func awardFacts(r sealing.Response) *lifecycle.AwardFacts {
 	if r.Kind != sealing.ResponseAward || r.AwardedOn == nil {
 		return nil
 	}
-	a := &lifecycle.AwardFacts{AwardedOn: *r.AwardedOn, Value: r.ContractValue, Currency: r.Currency}
+	a := &lifecycle.AwardFacts{AwardedOn: *r.AwardedOn, Value: r.ContractValue, Currency: r.Currency, ReasonCategory: r.ReasonCategory}
 	for _, c := range r.Competitors {
 		a.Competitors = append(a.Competitors, lifecycle.Competitor{Name: c.Name, Price: c.Price, Currency: c.Currency, Rank: c.Rank})
 	}
 	return a
 }
 
-// laterOutcome hands a letter of award recorded on a Won Tender to the outcome record. The move to Won wrote the record
-// from an earlier response, so this one moves nothing (§7.4.18 step 8).
-func (s *Responses) laterOutcome(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Response) error {
-	if s.d.Outcomes == nil || cur.State != lifecycle.StateWon || !letterOfAward(rec) {
+// readOutcome hands the standing awards to the outcome record after an award response or a correction of one
+// (§7.4.18 step 8, §7.4.19 step 5).
+func (s *Responses) readOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
+	if s.d.Outcomes == nil || rec.Kind != sealing.ResponseAward {
 		return nil
 	}
-	return s.d.Outcomes.LaterAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
-		rec.TenantID, rec.TenderID, *awardFacts(rec), rec.ReasonCategory)
-}
-
-// correctOutcome hands a correction of the outcome record's award to the record, when the Tender has one (§7.4.19
-// step 5).
-func (s *Responses) correctOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
-	award := awardFacts(rec)
-	if s.d.Outcomes == nil || award == nil {
-		return nil
-	}
-	rests, err := s.d.Store.InRecordAward(ctx, rec.TenantID, rec.TenderID, rec.ID)
-	if err != nil || !rests {
+	rows, err := s.d.Store.StandingAwards(ctx, rec.TenantID, rec.TenderID)
+	if err != nil {
 		return err
 	}
-	return s.d.Outcomes.CorrectAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
-		rec.TenantID, rec.TenderID, *award, rec.ReasonCategory)
+	var awards []lifecycle.AwardFacts
+	for _, r := range rows {
+		if a := awardFacts(r); a != nil {
+			awards = append(awards, *a)
+		}
+	}
+	return s.d.Outcomes.ReadAwards(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		rec.TenantID, rec.TenderID, awards)
 }
 
-// WithOutcomes names the Commercial side of a superseding award. It is set after construction because Commercial is
+// WithOutcomes names the Commercial side of an award response. It is set after construction because Commercial is
 // built after the responses.
 func (s *Responses) WithOutcomes(o portcomm.OutcomeEffects) *Responses {
 	s.d.Outcomes = o
@@ -237,7 +232,7 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 			AwardKind: rec.AwardKind, ReasonCategory: rec.ReasonCategory, Award: awardFacts(rec), Holders: holders}); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.laterOutcome(ctx, id, cur, rec); err != nil {
+		if err := s.readOutcome(ctx, id, rec); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
@@ -649,7 +644,7 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.correctOutcome(ctx, id, rec); err != nil {
+		if err := s.readOutcome(ctx, id, rec); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)

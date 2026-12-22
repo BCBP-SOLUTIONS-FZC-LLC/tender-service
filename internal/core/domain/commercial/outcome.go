@@ -61,7 +61,7 @@ func (o Outcome) HasBidCostCategories() bool {
 	return len(o.BidCostByCategory) > 0 && string(o.BidCostByCategory) != "{}"
 }
 
-// OutcomeAward is what a superseding award response sets on the record (LLD §7.6.12 rule 11). EstimatedValue and
+// OutcomeAward is what the standing awards set on the record (LLD §7.6.12 rule 11). EstimatedValue and
 // Currency carry the one-currency rule of rule 7 already applied. ClosedOn is nil to keep the stored date.
 type OutcomeAward struct {
 	AwardedValue   *string

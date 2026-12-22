@@ -395,19 +395,14 @@ func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersRes
 	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
 }
 
-// outcomeFake records the superseding awards handed to the outcome record.
+// outcomeFake records the standing awards handed to the outcome record, one list for each call.
 type outcomeFake struct {
-	awards  []lifecycle.AwardFacts
-	reasons []*string
-	err     error
+	calls [][]lifecycle.AwardFacts
+	err   error
 }
 
-func (o *outcomeFake) LaterAward(context.Context, evidence.Actor, string, uuid.UUID, uuid.UUID, lifecycle.AwardFacts, *string) error {
-	return o.err
-}
-
-func (o *outcomeFake) CorrectAward(_ context.Context, _ evidence.Actor, _ string, _, _ uuid.UUID, a lifecycle.AwardFacts, reason *string) error {
-	o.awards, o.reasons = append(o.awards, a), append(o.reasons, reason)
+func (o *outcomeFake) ReadAwards(_ context.Context, _ evidence.Actor, _ string, _, _ uuid.UUID, a []lifecycle.AwardFacts) error {
+	o.calls = append(o.calls, a)
 	return o.err
 }
 
@@ -417,16 +412,17 @@ func TestCorrectResponse_SupersedingAward_HandsItsFactsToTheOutcomeRecord(t *tes
 	e.svc.WithOutcomes(outcomes)
 	first, _, err := e.record("first", respAward(true))
 	require.NoError(t, err)
-	assert.Empty(t, outcomes.awards, "a recording hands nothing to the outcome record")
+	require.Len(t, outcomes.calls, 1, "a recorded award is read again (§7.4.18 step 8)")
 
 	fixed := respAward(true)
 	fixed.ContractValue, fixed.ReasonCategory = new("2600000.00"), new("best_value")
 	_, _, err = e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: fixed})
 	require.NoError(t, err)
-	require.Len(t, outcomes.awards, 1, "a superseding award updates the outcome record (§7.4.19 step 5)")
-	assert.Equal(t, "2026-12-03", outcomes.awards[0].AwardedOn)
-	assert.Equal(t, "2600000.00", *outcomes.awards[0].Value)
-	assert.Equal(t, "best_value", *outcomes.reasons[0])
+	require.Len(t, outcomes.calls, 2, "a superseding award is read again (§7.4.19 step 5)")
+	require.Len(t, outcomes.calls[1], 1, "the superseded award no longer stands")
+	assert.Equal(t, "2026-12-03", outcomes.calls[1][0].AwardedOn)
+	assert.Equal(t, "2600000.00", *outcomes.calls[1][0].Value)
+	assert.Equal(t, "best_value", *outcomes.calls[1][0].ReasonCategory)
 
 	outcomes.err = errors.New("the outcome record is down")
 	page, _, err := e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
