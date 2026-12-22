@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -924,6 +925,139 @@ func TestTerminalFailureRoutes_AnswerByTheGrantOnARestrictedTender(t *testing.T)
 			assert.Contains(t, item, "resolution")
 			assert.Nil(t, item["resolution"], "an open record has no resolution")
 		}
+	}
+}
+
+func TestTenderCreateRoute_ValuesAtTheirBounds(t *testing.T) {
+	e := newLCHTTP(t)
+	long := func(n int) string { return strings.Repeat("é", n) }
+	created := func(extra map[string]any) *apiResponse {
+		body := map[string]any{"title": "Bridge works"}
+		maps.Copy(body, extra)
+		return e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", body)
+	}
+	for name, c := range map[string]struct {
+		body  map[string]any
+		field string
+	}{
+		"a title of 301 characters":            {map[string]any{"title": long(301)}, "title"},
+		"a control character in the title":     {map[string]any{"title": "a\u0000b"}, "title"},
+		"a control character in the reference": {map[string]any{"client_reference": "a\u0007b"}, "client_reference"},
+		"a control character in the sector":    {map[string]any{"sector": "a\u0007b"}, "sector"},
+		"a control character in the region":    {map[string]any{"region": "a\u0007b"}, "region"},
+		"an empty client reference":            {map[string]any{"client_reference": ""}, "client_reference"},
+		"a client reference of 201 characters": {map[string]any{"client_reference": long(201)}, "client_reference"},
+		"a day that does not exist":            {map[string]any{"expected_issue_date": "2027-02-30"}, "expected_issue_date"},
+		"a date with slashes":                  {map[string]any{"expected_issue_date": "01/02/2027"}, "expected_issue_date"},
+		"a timestamp for a date":               {map[string]any{"expected_issue_date": "2027-02-01T00:00:00Z"}, "expected_issue_date"},
+		"a currency without a value":           {map[string]any{"estimated_value_currency": "AED"}, "estimated_value"},
+		"a probability below 0":                {map[string]any{"win_probability_pct": -1}, "win_probability_pct"},
+		"a probability above 100":              {map[string]any{"win_probability_pct": 101}, "win_probability_pct"},
+	} {
+		r := created(c.body)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"`+c.field+`"`, name)
+	}
+	for _, key := range []string{strings.Repeat("k", 256), "a\u0001b"} {
+		e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "T"}, "Idempotency-Key", key).
+			refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE tenant_id = $1`, e.admin.TenantID), "a refused request files nothing")
+
+	for _, body := range []map[string]any{
+		{"title": "  " + long(300) + "  ", "client_reference": long(200), "win_probability_pct": 100},
+		{"client_reference": "r", "win_probability_pct": 0, "expected_issue_date": "2000-01-01"},
+		{"client_reference": nil, "expected_issue_date": nil, "win_probability_pct": nil},
+	} {
+		created(body).ok(t, http.StatusCreated)
+	}
+	e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "T"}, "Idempotency-Key", strings.Repeat("k", 255)).
+		ok(t, http.StatusCreated)
+}
+
+func TestTenderListRoute_OrderFiltersAndPageBounds(t *testing.T) {
+	e := newLCHTTP(t)
+	client, owner := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Client', 'owner', 1, 0)`, client, e.admin.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at, client_id, bd_owner_user_id)
+		SELECT gen_random_uuid(), $1, 'Seed ' || n, '2026-01-01T00:00:00Z',
+			CASE WHEN n <= 3 THEN $2::uuid END, CASE WHEN n <= 2 THEN $3::uuid END
+		FROM generate_series(1, 51) n`, e.admin.TenantID, client, owner)
+	require.NoError(t, err)
+	list := func(query string) []map[string]any {
+		return e.api.do(e.admin, http.MethodGet, "/api/v1/tenders"+query, nil).ok(t, http.StatusOK).Items(t)
+	}
+	ids := func(items []map[string]any) []string {
+		var out []string
+		for _, i := range items {
+			out = append(out, i["id"].(string))
+		}
+		return out
+	}
+
+	all := ids(list("?limit=100"))
+	require.Len(t, all, 51)
+	assert.True(t, slices.IsSortedFunc(all, func(a, b string) int { return strings.Compare(b, a) }), "equal received_at is broken by id, descending")
+	for _, q := range []string{"", "?limit=", "?cursor="} {
+		assert.Equal(t, all[:50], ids(list(q)), "the default page of %q", q)
+	}
+	assert.Len(t, list("?limit=1"), 1)
+	assert.Len(t, list("?client_id="+client.String()), 3)
+	assert.Len(t, list("?client_id="+client.String()+"&bd_owner_user_id="+owner.String()), 2)
+	assert.Len(t, list("?state=received&state=assessing&client_id="+client.String()), 3)
+	assert.Empty(t, list("?state=assessing&client_id="+client.String()))
+	list("?q=" + url.QueryEscape(strings.Repeat("é", 2)))
+	list("?q=" + url.QueryEscape(strings.Repeat("é", 100)))
+
+	cursor := func(raw string) string { return "?cursor=" + base64.RawURLEncoding.EncodeToString([]byte(raw)) }
+	for query, code := range map[string]string{
+		"?limit=0": "VALIDATION_FAILED", "?limit=101": "VALIDATION_FAILED", "?q=a": "VALIDATION_FAILED",
+		"?q=" + url.QueryEscape(strings.Repeat("é", 101)): "VALIDATION_FAILED",
+		cursor("abc"): "INVALID_CURSOR", cursor("{}"): "INVALID_CURSOR",
+		cursor(`{"r":"2026-01-01T00:00:00Z","i":"` + uuid.Nil.String() + `"}`): "INVALID_CURSOR",
+		cursor(`{"r":"0001-01-01T00:00:00Z","i":"` + uuid.NewString() + `"}`):  "INVALID_CURSOR",
+	} {
+		e.api.do(e.admin, http.MethodGet, "/api/v1/tenders"+query, nil).refused(t, http.StatusBadRequest, code)
+	}
+}
+
+func TestLifecycleRoutes_RefuseMalformedValues(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.create(t, "Bridge works")
+	tender := "/api/v1/tenders/" + id
+	cursor := func(raw string) string { return "?cursor=" + base64.RawURLEncoding.EncodeToString([]byte(raw)) }
+
+	for _, query := range []string{cursor("abc"), cursor(`{"r":"2026-01-01T00:00:00Z","i":"` + uuid.Nil.String() + `"}`), cursor("{}")} {
+		e.api.do(e.admin, http.MethodGet, tender+"/workflows"+query, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	}
+	for _, query := range []string{"?cursor=!!!", cursor("abc"), cursor("-1"), cursor("99999999999999999999")} {
+		e.api.do(e.admin, http.MethodGet, tender+"/access-grants"+query, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	}
+	for _, query := range []string{"?limit=0", "?limit=101", "?limit=-1", "?limit=abc"} {
+		r := e.api.do(e.admin, http.MethodGet, tender+"/access-grants"+query, nil)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"limit"`, query)
+	}
+	for _, body := range []string{`{"user_id":"abc","access_level":"view"}`, `{"user_id":"` + uuid.NewString() + `","access_level":"view","expires_at":"tomorrow"}`} {
+		e.api.keyed(e.admin, http.MethodPost, tender+"/access-grants", json.RawMessage(body)).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	override := tender + "/workflows/" + uuid.NewString() + "/steps/" + uuid.NewString() + "/assignee-override"
+	e.api.keyed(e.admin, http.MethodPost, override, map[string]any{"new_user_id": "not-a-uuid", "record_version": 1}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	accept := func(tender, body string) *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/acceptance", body, "Idempotency-Key", uuid.NewString())
+	}
+	for _, body := range []string{"", "x", `{} {}`, `{"note":1}`} {
+		accept(id, body).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	assert.Equal(t, "received", lifecycleTenderState(t, uuid.MustParse(id)))
+	for _, body := range []string{`null`, `{"note":null}`} {
+		accepted := e.create(t, "Accepted")
+		accept(accepted, body).ok(t, http.StatusOK)
+		assert.NotContains(t, lifecycleEntries(t, accepted, "TenderMoved")[0], "text_sha256", body)
 	}
 }
 
