@@ -46,6 +46,8 @@ type settingsEnv struct {
 	// tenantAdmin, owner, tenderAdmin, approver, reviewer and nobody are the callers of the routes.
 	tenantAdmin, owner, tenderAdmin, approver, reviewer, nobody identity.Identity
 	deps                                                        svccomm.SettingsDeps
+	// noContracts answers a tenant that has no Contracts department.
+	noContracts bool
 }
 
 // settingsRoles answers the Catalog roles read from the env: not served while roles is nil, an outage while down.
@@ -72,7 +74,13 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
-	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: commBDDept, Contracts: commContractsDept}, nil).AnyTimes()
+	var e *settingsEnv
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		if e.noContracts {
+			return access.SystemDepartments{TenderBD: commBDDept}, nil
+		}
+		return access.SystemDepartments{TenderBD: commBDDept, Contracts: commContractsDept}, nil
+	}).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
@@ -80,7 +88,7 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 	prof, err := profile.Parse([]byte(`{"version":"7","compliance":{"risk_rules":{"rule_version":"r1","factors":[
 		{"key":"liability","field_keys":["liability_cap","indirect_loss"],"weight":2},{"key":"payment","field_keys":["payment_terms"],"weight":1}]}}}`))
 	require.NoError(t, err)
-	e := &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
+	e = &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
 	dirs := mocks.NewMockDepartmentDirectory(ctrl)
 	dirs.EXPECT().Active(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (map[uuid.UUID]string, error) {
 		if e.down {

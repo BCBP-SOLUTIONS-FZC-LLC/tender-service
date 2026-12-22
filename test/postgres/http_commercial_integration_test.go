@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	commercialhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
 // complianceHTTP is the Compliance service behind the real router.
@@ -122,6 +124,53 @@ func TestComplianceRoutesRefuseWhatTheRoleOrTheFieldsForbid(t *testing.T) {
 	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusConflict, "TENDER_CLOSED")
 }
 
+func TestComplianceRoutesAnswerOnlyTheCallersTenderAndTenant(t *testing.T) {
+	e, other := newComplianceHTTP(t), newComplianceHTTP(t)
+	matrix := map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
+	mine := e.post(t, matrix, false)
+	id := mine["id"].(string)
+	sibling := insertOtherTender(t, e.tenant)
+	byID := []struct {
+		method, part string
+		body         map[string]any
+	}{
+		{method: http.MethodGet},
+		{method: http.MethodPatch, body: map[string]any{"record_version": 1, "requirement": "changed"}},
+		{method: http.MethodPost, part: "withdraw", body: map[string]any{"record_version": 1}},
+		{method: http.MethodPost, part: "restore", body: map[string]any{"record_version": 1}},
+	}
+	for _, c := range byID {
+		parts := []string{id}
+		if c.part != "" {
+			parts = append(parts, c.part)
+		}
+		// The item of one Tender under another Tender of the tenant, then the whole path from another tenant.
+		underSibling := "/api/v1/tenders/" + sibling.String() + "/compliance-items/" + id
+		if c.part != "" {
+			underSibling += "/" + c.part
+		}
+		e.api.do(e.admin, c.method, underSibling, c.body).refused(t, http.StatusNotFound, "COMPLIANCE_ITEM_NOT_FOUND")
+		e.api.do(other.admin, c.method, e.path(parts...), c.body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+	e.api.keyed(other.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	items := e.api.do(e.admin, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, items, 1)
+	assert.Equal(t, mine, items[0], "nothing changed the item")
+}
+
+func TestComplianceRoutesOnARestrictedTenderNeedAGrant(t *testing.T) {
+	e := newComplianceHTTP(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	matrix := map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
+
+	e.api.do(e.admin, http.MethodGet, e.path(), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.grant = access.Grant{Level: access.LevelView}
+	assert.Empty(t, e.api.do(e.admin, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t))
+	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+}
+
 func TestComplianceRoutesUpdateWithdrawAndRestore(t *testing.T) {
 	e := newComplianceHTTP(t)
 	pkg, section, clarification := uuid.New(), uuid.New(), uuid.New()
@@ -167,6 +216,12 @@ func TestComplianceRoutesUpdateWithdrawAndRestore(t *testing.T) {
 	assert.Nil(t, back["withdrawn_by_user_id"])
 	e.api.do(e.contracts, http.MethodPost, e.path(id, "restore"), map[string]any{"record_version": back["record_version"]}).
 		refused(t, http.StatusConflict, "COMPLIANCE_ITEM_STATE_INVALID")
+
+	matrix := e.post(t, map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}, false)
+	byAdmin := e.api.do(e.admin, http.MethodPatch, e.path(matrix["id"].(string)), map[string]any{
+		"record_version": matrix["record_version"], "requirement": "Warranty of twelve years",
+	}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "Warranty of twelve years", byAdmin["requirement"], "a Tender Admin updates a matrix item")
 }
 
 // settingsHTTP is the Settings service behind the real router.
@@ -442,6 +497,18 @@ func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.
 			e.api.do(e.tenantAdmin, http.MethodGet, path, nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 			assert.Equal(t, 1, settingsRows(t, e.tenant), "the refused read leaves the one settings row")
 		})
+	}
+}
+
+func TestSettingsRoutesOfATenantWithNoContractsDepartment(t *testing.T) {
+	e := newSettingsHTTP(t)
+	e.noContracts = true
+	for _, path := range []string{"/api/v1/tenant-settings", "/api/v1/company-positions"} {
+		e.api.do(e.approver, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	}
+	body := map[string]any{"record_version": 1, "positions": []any{}}
+	for _, caller := range []identity.Identity{e.approver, e.tenderAdmin} {
+		e.api.do(caller, http.MethodPut, "/api/v1/company-positions", body).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	}
 }
 
