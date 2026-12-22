@@ -152,7 +152,7 @@ func TestResponsesCorrectOutcome(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newAwardEnv(t, awardCases()[0], false)
 			e.svc.WithOutcomes(commercialmocks.NewMockOutcomeEffects(gomock.NewController(t)))
-			e.store.EXPECT().InLastAward(gomock.Any(), e.caller.TenantID, e.rec.TenderID, e.rec.ID).Return(c.last, c.err)
+			e.store.EXPECT().InRecordAward(gomock.Any(), e.caller.TenantID, e.rec.TenderID, e.rec.ID).Return(c.last, c.err)
 
 			require.ErrorIs(t, e.svc.correctOutcome(context.Background(), e.caller, e.rec), c.err)
 		})

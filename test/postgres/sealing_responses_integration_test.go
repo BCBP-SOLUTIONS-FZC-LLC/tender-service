@@ -402,6 +402,10 @@ type outcomeFake struct {
 	err     error
 }
 
+func (o *outcomeFake) LaterAward(context.Context, evidence.Actor, string, uuid.UUID, uuid.UUID, lifecycle.AwardFacts, *string) error {
+	return o.err
+}
+
 func (o *outcomeFake) CorrectAward(_ context.Context, _ evidence.Actor, _ string, _, _ uuid.UUID, a lifecycle.AwardFacts, reason *string) error {
 	o.awards, o.reasons = append(o.awards, a), append(o.reasons, reason)
 	return o.err

@@ -117,10 +117,25 @@ func (s *Outcomes) insert(ctx context.Context, actor evidence.Actor, traceID str
 	})
 }
 
-// CorrectAward updates the record from a superseding award response (§7.6.12 rule 11). The close date follows the award
-// only while the record is Won or Contracted, because a closed state keeps the date of its move (rule 4).
+// CorrectAward updates the record from a superseding award response, which states the award in full (§7.6.12 rule 11).
 func (s *Outcomes) CorrectAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
 	reasonCategory *string,
+) error {
+	return s.updateAward(ctx, actor, traceID, tenantID, tenderID, a, reasonCategory, false)
+}
+
+// LaterAward updates the record from a letter of award recorded on a Tender that is already Won (§7.6.12 rule 11).
+func (s *Outcomes) LaterAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
+	reasonCategory *string,
+) error {
+	return s.updateAward(ctx, actor, traceID, tenantID, tenderID, a, reasonCategory, true)
+}
+
+// updateAward writes an award onto the record. With keepUnstated, what the award does not state stays as recorded. The
+// close date follows the award only while the record is Won or Contracted, because a closed state keeps the date of its
+// move (rule 4).
+func (s *Outcomes) updateAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
+	reasonCategory *string, keepUnstated bool,
 ) error {
 	o, err := s.d.Store.Outcome(ctx, tenantID, tenderID)
 	if errors.Is(err, commercial.ErrNotFound) {
@@ -137,6 +152,17 @@ func (s *Outcomes) CorrectAward(ctx context.Context, actor evidence.Actor, trace
 	upd.EstimatedValue, upd.AwardedValue, upd.Currency = commercial.Values(estimate, estimateCurrency, a.Value, a.Currency)
 	if upd.Competitors, err = json.Marshal(orEmpty(a.Competitors)); err != nil {
 		return err
+	}
+	if keepUnstated {
+		if reasonCategory == nil {
+			upd.ReasonCategory = o.ReasonCategory
+		}
+		if a.Value == nil {
+			upd.EstimatedValue, upd.AwardedValue, upd.Currency = o.EstimatedValue, o.AwardedValue, o.Currency
+		}
+		if len(a.Competitors) == 0 {
+			upd.Competitors = o.Competitors
+		}
 	}
 	if o.FinalState == string(lifecycle.StateWon) || o.FinalState == string(lifecycle.StateContracted) {
 		upd.ClosedOn = &a.AwardedOn

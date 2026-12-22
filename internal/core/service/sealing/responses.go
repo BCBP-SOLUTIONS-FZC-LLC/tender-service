@@ -130,15 +130,25 @@ func awardFacts(r sealing.Response) *lifecycle.AwardFacts {
 	return a
 }
 
-// correctOutcome hands an award that supersedes the Tender's last award to the outcome record, when the Tender has one
-// (§7.4.19 step 5).
+// laterOutcome hands a letter of award recorded on a Won Tender to the outcome record. The move to Won wrote the record
+// from an earlier response, so this one moves nothing (§7.4.18 step 8).
+func (s *Responses) laterOutcome(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Response) error {
+	if s.d.Outcomes == nil || cur.State != lifecycle.StateWon || !letterOfAward(rec) {
+		return nil
+	}
+	return s.d.Outcomes.LaterAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		rec.TenantID, rec.TenderID, *awardFacts(rec), rec.ReasonCategory)
+}
+
+// correctOutcome hands a correction of the outcome record's award to the record, when the Tender has one (§7.4.19
+// step 5).
 func (s *Responses) correctOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
 	award := awardFacts(rec)
 	if s.d.Outcomes == nil || award == nil {
 		return nil
 	}
-	last, err := s.d.Store.InLastAward(ctx, rec.TenantID, rec.TenderID, rec.ID)
-	if err != nil || !last {
+	rests, err := s.d.Store.InRecordAward(ctx, rec.TenantID, rec.TenderID, rec.ID)
+	if err != nil || !rests {
 		return err
 	}
 	return s.d.Outcomes.CorrectAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
@@ -225,6 +235,9 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		}
 		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable,
 			AwardKind: rec.AwardKind, ReasonCategory: rec.ReasonCategory, Award: awardFacts(rec), Holders: holders}); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.laterOutcome(ctx, id, cur, rec); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {

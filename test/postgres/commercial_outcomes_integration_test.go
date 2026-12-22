@@ -662,6 +662,77 @@ func TestOcRepeatedCorrectionsOfTheLastAwardUpdateTheRecord(t *testing.T) {
 	assert.Equal(t, "2300000.00", *ocMustRead(t, e.tender).Awarded)
 }
 
+// intent records a letter of intent with a value, which moves a Submitted Tender to Won.
+func (e *ocEnv) intent(t *testing.T, svc *svcseal.Responses) svcseal.Response {
+	t.Helper()
+	return e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_intent"),
+		AwardedOn: new("2026-12-03"), ContractValue: new("2000000.00"), Currency: new("AED"), ReasonCategory: new("best_value"),
+		Competitors: ocCompetitors()})
+}
+
+func TestOcLetterOfAwardAfterALetterOfIntentUpdatesTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	intent := e.intent(t, svc)
+	won := ocMustRead(t, e.tender)
+
+	e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20"), ContractValue: new("2500000.50"), Currency: new("USD"), ReasonCategory: new("technical_score"),
+		Competitors: []sealing.Competitor{{Name: "Gamma Co", Rank: new(2)}}})
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, won.ID, row.ID)
+	assert.Equal(t, "won", row.FinalState)
+	assert.Equal(t, "2500000.50", *row.Awarded)
+	assert.Equal(t, "USD", *row.Currency)
+	assert.Nil(t, row.Estimated, "the one-currency rule (rule 7)")
+	assert.Equal(t, "technical_score", *row.Reason)
+	assert.JSONEq(t, `[{"name":"Gamma Co","rank":2}]`, row.Competitors)
+	assert.Equal(t, "2026-12-20", row.ClosedOn)
+	assert.EqualValues(t, won.Version+1, row.Version)
+	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+
+	e.correctAward(t, svc, intent, new("1.00"))
+	assert.Equal(t, row, ocMustRead(t, e.tender), "the record rests on the letter of award, not the letter of intent (rule 6)")
+}
+
+func TestOcLetterOfAwardWithoutAValueKeepsWhatTheRecordHolds(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	e.intent(t, svc)
+	won := ocMustRead(t, e.tender)
+
+	e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20")})
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, won.Awarded, row.Awarded)
+	assert.Equal(t, won.Currency, row.Currency)
+	assert.Equal(t, won.Estimated, row.Estimated)
+	assert.Equal(t, won.Reason, row.Reason)
+	assert.JSONEq(t, ocCompetitorsJSON, row.Competitors)
+	assert.Equal(t, "2026-12-20", row.ClosedOn)
+	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+}
+
+func TestOcConditionalAwardOfAWonTenderIsNeverTheRecordsAward(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	award := ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+
+	conditional := e.conditional(t, svc)
+	assert.Equal(t, won, ocMustRead(t, e.tender))
+	e.correctAward(t, svc, award, new("2400000.00"))
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, "2400000.00", *row.Awarded, "a conditional award recorded since does not replace the letter of award")
+	e.correctAward(t, svc, conditional, new("1.00"))
+	assert.Equal(t, row, ocMustRead(t, e.tender))
+}
+
 func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
 	ocBidCost(t, e)

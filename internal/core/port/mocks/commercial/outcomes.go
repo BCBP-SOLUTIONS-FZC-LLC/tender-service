@@ -184,3 +184,17 @@ func (mr *MockOutcomeEffectsMockRecorder) CorrectAward(ctx, actor, traceID, tena
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CorrectAward", reflect.TypeOf((*MockOutcomeEffects)(nil).CorrectAward), ctx, actor, traceID, tenantID, tenderID, a, reasonCategory)
 }
+
+// LaterAward mocks base method.
+func (m *MockOutcomeEffects) LaterAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts, reasonCategory *string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LaterAward", ctx, actor, traceID, tenantID, tenderID, a, reasonCategory)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LaterAward indicates an expected call of LaterAward.
+func (mr *MockOutcomeEffectsMockRecorder) LaterAward(ctx, actor, traceID, tenantID, tenderID, a, reasonCategory any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LaterAward", reflect.TypeOf((*MockOutcomeEffects)(nil).LaterAward), ctx, actor, traceID, tenantID, tenderID, a, reasonCategory)
+}

@@ -460,22 +460,31 @@ SELECT EXISTS (
     AND r.award_kind = 'letter_of_award' AND r.id <> sqlc.arg(except_id)
 ) AS recorded;
 
--- name: InLastAward :one
--- Whether the response belongs to the Tender's last award. A correction keeps the place of the response it corrects, so the
--- last award is the chain whose first response was recorded last (LLD §7.4.19 step 5).
-WITH RECURSIVE last_award AS (
-  (SELECT f.id AS award_id FROM counterparty_response f
-   WHERE f.tenant_id = sqlc.arg(tenant_id) AND f.tender_id = sqlc.arg(tender_id) AND f.kind = 'award'
-     AND f.supersedes_response_id IS NULL
-   ORDER BY f.created_at DESC, f.id DESC
-   LIMIT 1)
+-- name: InRecordAward :one
+-- Whether the response belongs to the award the outcome record rests on: the last favourable letter of award, else the last
+-- favourable letter of intent, else the unfavourable award, each as its latest correction states it and in the order of the
+-- first responses. A conditional award never is (LLD §7.6.12 rule 6).
+WITH RECURSIVE chain AS (
+  SELECT f.id AS first_id, f.created_at AS first_at, f.id AS award_id, 0 AS correction, f.favourable, f.award_kind
+  FROM counterparty_response f
+  WHERE f.tenant_id = sqlc.arg(tenant_id) AND f.tender_id = sqlc.arg(tender_id) AND f.kind = 'award'
+    AND f.supersedes_response_id IS NULL
   UNION ALL
-  SELECT c.id FROM counterparty_response c
-  JOIN last_award l ON c.supersedes_response_id = l.award_id
+  SELECT l.first_id, l.first_at, c.id, l.correction + 1, c.favourable, c.award_kind
+  FROM counterparty_response c
+  JOIN chain l ON c.supersedes_response_id = l.award_id
   WHERE c.tenant_id = sqlc.arg(tenant_id)
+), record_award AS (
+  SELECT h.first_id FROM chain h
+  WHERE NOT EXISTS (SELECT 1 FROM chain n WHERE n.first_id = h.first_id AND n.correction > h.correction)
+    AND h.award_kind IS DISTINCT FROM 'conditional_award'
+  ORDER BY CASE WHEN h.favourable AND h.award_kind = 'letter_of_award' THEN 0 WHEN h.favourable THEN 1 ELSE 2 END,
+    h.first_at DESC, h.first_id DESC
+  LIMIT 1
 )
-SELECT (count(*) > 0)::boolean AS last FROM counterparty_response r
-JOIN last_award ON r.id = last_award.award_id
+SELECT (count(*) > 0)::boolean AS rests FROM counterparty_response r
+JOIN chain ON r.id = chain.award_id
+JOIN record_award ON record_award.first_id = chain.first_id
 WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(response_id);
 
 -- name: GetCurrentResponseOfKind :one
