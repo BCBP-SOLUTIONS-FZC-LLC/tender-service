@@ -3,6 +3,7 @@ package write
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -149,6 +150,27 @@ func TestLocal(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRefused(t *testing.T) {
+	refusal := errcode.New(errcode.IssueNotProposed, "")
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a coded refusal":                {refusal, true},
+		"a reference refusal":            {errcode.New(errcode.SubmissionReferenceInvalid, ""), true},
+		"a wrapped refusal":              {fmt.Errorf("apply: %w", refusal), true},
+		"a code of 500 and above":        {errcode.New(errcode.EncryptionUnavailable, ""), false},
+		"an unclear commit":              {errors.New("commit: connection reset"), false},
+		"a joined error":                 {errors.Join(refusal, errors.New("rollback failed")), false},
+		"a joined error under a wrapper": {fmt.Errorf("tx: %w", errors.Join(refusal, errors.New("x"))), false},
+		"no error":                       {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, c.want, Refused(c.err))
+		})
+	}
+}
 
 func TestLapsedActsOn(t *testing.T) {
 	t.Parallel()

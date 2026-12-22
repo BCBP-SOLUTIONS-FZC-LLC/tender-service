@@ -5,6 +5,7 @@ package write
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -166,6 +167,18 @@ type Remote struct {
 	Serializable bool
 	// Release, when it holds for the effect's error, deletes the key so a retry with it runs again.
 	Release func(error) bool
+}
+
+// Refused reports a refusal the effect transaction answered. The transaction rolled back, so the answer is final and the
+// key is released for a retry (LLD §10.3). A code of 500 and above, an unclear commit and a joined error keep the key,
+// because the effect may have committed.
+func Refused(err error) bool {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		return false
+	}
+	e, ok := errcode.As(err)
+	return ok && e.Code.Status() < http.StatusInternalServerError
 }
 
 // Pending is the result type and the row id a call-then-commit request records at its claim.

@@ -693,19 +693,12 @@ func nonNil[T any](v []T) []T {
 	return v
 }
 
-// refusedSubmission reports a refusal of the effect transaction, after which the key is released so a retry runs again.
-func refusedSubmission(err error) bool {
-	e, ok := errcode.As(err)
-	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.SubmissionNotAllowedInState, errcode.EnvelopeInvalid,
-		errcode.SubmissionAlreadyCorrected, errcode.OptimisticLockConflict, errcode.PackageStateInvalid, errcode.OfferDueDateRequired, errcode.SubmissionPackageNotReady}, e.Code)
-}
-
 // commit seals and stores the record outside any transaction, then writes it (§7.4.15 steps 14 to 22).
 func (s *Submissions) commit(ctx context.Context, id identity.Identity, key *write.Key, t lifecycle.Tender, p preparedRecord) (sealing.Submission, bool, error) {
 	var out stored
 	res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   s.d.Lease,
-		Release: refusedSubmission,
+		Release: write.Refused,
 		Call: func(ctx context.Context, repeat bool) error {
 			var err error
 			out, err = s.store(ctx, id, p, repeat)

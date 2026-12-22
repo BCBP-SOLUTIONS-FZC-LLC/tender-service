@@ -1090,6 +1090,23 @@ func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
 				},
 			}
 		}, "SUBMISSION_ALREADY_CORRECTED", "SUBMISSION_ALREADY_CORRECTED"},
+		{"an addendum another issue took first", func(t *testing.T, e *subEnv) lateAttempt {
+			e.activate(t)
+			pkg := sealingPackage(t, e, 31)
+			invitation, addendum := uuid.New(), e.document(t, documents.RoleAddendum)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(invitation)
+			body.AboutDocumentVersion = &addendum
+			return lateAttempt{
+				record: func(key string) (sealing.Submission, bool, error) { return e.issue(key, pkg, body) },
+				late: func() {
+					_, _, err := e.issue("rival", pkg, body)
+					require.NoError(t, err, "another issue of the addendum commits first")
+					e.packages.checkErr = errcode.New(errcode.IssueNotProposed, "")
+					e.packages.applyErr = e.packages.checkErr
+				},
+			}
+		}, "ISSUE_NOT_PROPOSED", "ISSUE_NOT_PROPOSED"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

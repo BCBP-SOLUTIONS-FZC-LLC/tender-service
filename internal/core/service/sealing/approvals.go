@@ -75,7 +75,7 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 		res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease:        s.d.Lease,
 			Serializable: a.last && a.d.Kind == sealing.KindBid,
-			Release:      func(err error) bool { return errors.Is(err, errSlotsChanged) || refusedInTx(err) },
+			Release:      func(err error) bool { return errors.Is(err, errSlotsChanged) || write.Refused(err) },
 			Call: func(ctx context.Context, _ bool) error {
 				if !a.last {
 					return nil

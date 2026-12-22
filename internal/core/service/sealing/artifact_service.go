@@ -319,7 +319,7 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 	var rendered portauth.Rendered
 	res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   s.d.Lease,
-		Release: refusedRender,
+		Release: write.Refused,
 		Call: func(ctx context.Context, _ bool) error {
 			var err error
 			rendered, err = s.d.Artifacts.Render(ctx, id.TenantID, d.ID, src)
@@ -353,11 +353,4 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 	}
 	got, err := s.artifact(ctx, id.TenantID, tenderID, res.ID)
 	return got, replayed, err
-}
-
-// refusedRender reports a refusal of the effect transaction, after which the key is released so a retry runs again
-// (§7.4.10).
-func refusedRender(err error) bool {
-	e, ok := errcode.As(err)
-	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.DeliverableNotFound, errcode.DeliverableNotAwaitingApproval}, e.Code)
 }

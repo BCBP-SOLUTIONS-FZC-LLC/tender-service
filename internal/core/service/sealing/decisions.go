@@ -266,7 +266,7 @@ func (s *Decisions) attempt(ctx context.Context, id identity.Identity, key *writ
 	return s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:        s.d.Lease,
 		Serializable: sealed && in.Kind == sealing.KindBid,
-		Release:      refusedInTx,
+		Release:      write.Refused,
 		Call: func(ctx context.Context, _ bool) error {
 			if !sealed {
 				return nil
@@ -299,15 +299,6 @@ func (s *Decisions) Reject(ctx context.Context, id identity.Identity, key *write
 		return errcode.New(errcode.AcceptanceNotReceived, "")
 	}
 	return err
-}
-
-// refusedInTx reports a refusal of the effect transaction, after which the key is released so a retry runs again
-// (§7.4.2 step 18, §7.4.4 step 6).
-func refusedInTx(err error) bool {
-	e, ok := errcode.As(err)
-	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.TenderOnHold, errcode.DecisionNotAllowedInState,
-		errcode.DecisionAlreadyTaken, errcode.DecisionSettingsChanged, errcode.TenderLimitReached, errcode.AcceptanceNotReceived, errcode.DecisionNotAwaitingApproval,
-		errcode.ApprovalSlotFilled, errcode.PackageStateInvalid, errcode.SelectedOfferMissing}, e.Code)
 }
 
 // check runs steps 1 to 16 of §7.4.2 before anything is sealed.
