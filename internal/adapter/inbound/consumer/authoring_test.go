@@ -40,6 +40,13 @@ func TestForceRoutedAlignmentRefusesWhatItCannotRead(t *testing.T) {
 	keys, err = align.Apply(ctx, testEvent("WorkflowInstanceForceRouted", tenant, `{"direction":"back","business_key":"a-company","subject_id":"`+tender.String()+`"}`), []string{"Eng/Prep"})
 	require.NoError(t, err)
 	assert.Empty(t, keys, "an instance of another kind of subject aligns nothing")
+	nobody := testEvent("WorkflowInstanceForceRouted", uuid.Nil, `{"direction":"back"}`)
+	live, err = align.Prepare(ctx, nobody)
+	require.NoError(t, err)
+	assert.Nil(t, live, "an event about no tenant reads no live instance")
+	keys, err = align.Apply(ctx, nobody, live)
+	require.NoError(t, err)
+	assert.Empty(t, keys, "and aligns nothing")
 }
 
 func TestForceRoutedAlignmentReturnsTheStoreFailure(t *testing.T) {
@@ -181,8 +188,16 @@ func TestMembershipRevokedDeletesThePreferencesAndRecipient(t *testing.T) {
 }
 
 func TestMergeKeepsModuleOrder(t *testing.T) {
-	first, second := Handler{}, Handler{}
-	out := Merge(map[string][]Handler{"T": {first}}, map[string][]Handler{"T": {second}, "U": {first}})
-	assert.Len(t, out["T"], 2)
+	named := func(key string) Handler {
+		return Invalidate(func(Event) []string { return []string{key} })
+	}
+	out := Merge(map[string][]Handler{"T": {named("first")}}, map[string][]Handler{"T": {named("second")}, "U": {named("other")}})
+	var ran []string
+	for _, h := range out["T"] {
+		keys, err := h.Apply(context.Background(), Event{}, nil)
+		require.NoError(t, err)
+		ran = append(ran, keys...)
+	}
+	assert.Equal(t, []string{"first", "second"}, ran, "both modules' handlers run, in the order given")
 	assert.Len(t, out["U"], 1)
 }
