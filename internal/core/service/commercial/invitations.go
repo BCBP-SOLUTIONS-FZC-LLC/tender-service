@@ -225,6 +225,8 @@ func (s *Invitations) SetStatus(ctx context.Context, id identity.Identity, tende
 			return err
 		}
 		switch {
+		case inv.Round != p.Round:
+			return errcode.New(errcode.InvitationStateInvalid, "").With("status", string(inv.Status))
 		case inv.SelectedAt != nil:
 			return errcode.New(errcode.InvitationSelected, "")
 		case !commercial.UserMove(inv.Status, c.To), commercial.NeedsIssue(c.To) && inv.IssuedSubmissionID == nil:
