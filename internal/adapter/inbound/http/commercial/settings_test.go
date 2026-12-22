@@ -319,3 +319,19 @@ func TestSettingsGetLimitsAndPositionsAnswerTheirListAndTheRecordVersion(t *test
 	require.Len(t, got["positions"], 1)
 	assert.Equal(t, "liability_cap", got["positions"].([]any)[0].(map[string]any)["field_key"])
 }
+
+func TestSettingsRatesBodyRefusalsNameTheField(t *testing.T) {
+	const rates = "/api/v1/exchange-rates"
+	serveRefusals(t, []refusal{
+		{name: "a body that does not parse", method: http.MethodPut, path: rates, body: `{"record_version":`, status: 400, code: "VALIDATION_FAILED"},
+		{name: "an unknown field in the body", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[],"colour":"red"}`, status: 400, code: "VALIDATION_FAILED", field: "colour"},
+		{name: "an unknown field in a rate", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"currency":"INR","rate":"0.044","as_of":"2026-12-01","source":"Finance","colour":"red"}]}`, status: 400, code: "VALIDATION_FAILED", field: "colour"},
+		{name: "no record version", method: http.MethodPut, path: rates, body: `{"rates":[]}`, status: 400, code: "VALIDATION_FAILED", field: "record_version"},
+		{name: "no rates list", method: http.MethodPut, path: rates, body: `{"record_version":1}`, status: 400, code: "VALIDATION_FAILED", field: "rates"},
+		{name: "a rate without currency", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"rate":"0.044","as_of":"2026-12-01","source":"Finance"}]}`, status: 400, code: "VALIDATION_FAILED", field: "rates[0].currency"},
+		{name: "a rate without rate", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"currency":"INR","as_of":"2026-12-01","source":"Finance"}]}`, status: 400, code: "VALIDATION_FAILED", field: "rates[0].rate"},
+		{name: "a rate without as_of", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"currency":"INR","rate":"0.044","source":"Finance"}]}`, status: 400, code: "VALIDATION_FAILED", field: "rates[0].as_of"},
+		{name: "a rate without source", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"currency":"INR","rate":"0.044","as_of":"2026-12-01"}]}`, status: 400, code: "VALIDATION_FAILED", field: "rates[0].source"},
+		{name: "a rate that is a number", method: http.MethodPut, path: rates, body: `{"record_version":1,"rates":[{"currency":"INR","rate":0.044,"as_of":"2026-12-01","source":"Finance"}]}`, status: 400, code: "VALIDATION_FAILED"},
+	})
+}

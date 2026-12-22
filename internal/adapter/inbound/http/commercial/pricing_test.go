@@ -36,6 +36,9 @@ func TestPricingRequestsRefusedBeforeTheService(t *testing.T) {
 	full := `{"record_version":1,"priced_deliverable_id":"` + uuid.NewString() + `","direct_cost":"10.00","indirect_cost":"2.00","risk_cost":"0.00","currency":"AED"}`
 	swap := func(from, to string) string { return strings.Replace(full, from, to, 1) }
 	serveRefusals(t, []refusal{
+		{name: "a list limit of 0", method: http.MethodGet, path: base + "?limit=0", status: 400, code: "VALIDATION_FAILED", field: "limit"},
+		{name: "a list limit that is not a number", method: http.MethodGet, path: base + "?limit=abc", status: 400, code: "VALIDATION_FAILED",
+			field: "limit"},
 		{name: "a creation without a key", method: http.MethodPost, path: base, body: `{"boq_document_version_id":"` + boq + `"}`, status: 400,
 			code: "IDEMPOTENCY_KEY_REQUIRED"},
 		{name: "a creation without a bill of quantities", method: http.MethodPost, path: base, body: `{}`, status: 400, code: "VALIDATION_FAILED",

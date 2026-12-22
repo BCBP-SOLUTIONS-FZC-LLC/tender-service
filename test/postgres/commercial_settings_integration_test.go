@@ -965,3 +965,27 @@ func TestSettingsStoreAnswersNotFoundForATenantWithNoSettingsOrWaiver(t *testing
 	err = store.CloseWaiver(ctx, tenant, uuid.New(), time.Now())
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "closing a waiver that is not open changes no row")
 }
+
+func TestExchangeRatesTakeTwoHundredAndCheckTheVersionFirst(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	rates := make([]commercial.ExchangeRate, 200)
+	for i := range rates {
+		code := string([]byte{'B', byte('A' + i/26), byte('A' + i%26)})
+		rates[i] = commercial.ExchangeRate{Currency: code, Rate: "1.5", AsOf: "2026-12-01", Source: "Finance"}
+	}
+
+	got, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 2, rates)
+	require.NoError(t, err)
+	assert.Len(t, got.ExchangeRates, 200)
+	stored, err := e.svc.Rates(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Len(t, stored.ExchangeRates, 200)
+
+	bad := []commercial.ExchangeRate{{Currency: "USD", Rate: "0", AsOf: "2026-12-01", Source: "Finance"}}
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 2, bad)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a stale version answers before the rates are judged (§7.6.14 step 19)")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, got.RecordVersion, bad)
+	assert.Equal(t, "EXCHANGE_RATE_INVALID", codeName(t, err))
+}

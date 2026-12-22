@@ -24,7 +24,9 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
@@ -746,4 +748,34 @@ func TestComplianceItemsList_ItemsOfAnotherTenderOrTenant_AreNotListed(t *testin
 	rows, err = e.deps.Store.List(e.ctx, foreign.tenant, foreign.tender, portcomm.ComplianceFilter{Limit: 10, IncludeWithdrawn: true})
 	require.NoError(t, err)
 	assert.Empty(t, rows, "row-level security hides another tenant's items even when its ids are named")
+}
+
+type commLostKey struct{ openCrypto }
+
+func (commLostKey) Decrypt(context.Context, uuid.UUID, []port.Protected) ([][]byte, error) {
+	return nil, errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+func TestComplianceMovesWhileTheKeyServiceIsDownWriteNothing(t *testing.T) {
+	e := newCommEnv(t)
+	live := e.create(t, e.contracts, e.deviation())
+	gone := e.create(t, e.contracts, e.deviation())
+	gone, err := e.svc.Withdraw(e.ctx, e.contracts, e.tender, gone.ID, gone.RecordVersion)
+	require.NoError(t, err)
+	deps := e.deps
+	deps.Crypto = commLostKey{}
+	down := svccomm.NewCompliance(deps)
+	entries := len(entryTypes(t, e.tender))
+
+	_, err = down.Withdraw(e.ctx, e.contracts, e.tender, live.ID, live.RecordVersion)
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err), "§5.2.0 a route that decrypts")
+	_, err = down.Restore(e.ctx, e.contracts, e.tender, gone.ID, gone.RecordVersion)
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err), "§5.2.0 a route that decrypts")
+
+	assert.Len(t, entryTypes(t, e.tender), entries)
+	for id, version := range map[uuid.UUID]int64{live.ID: live.RecordVersion, gone.ID: gone.RecordVersion} {
+		var got int64
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM compliance_item WHERE id = $1`, id).Scan(&got))
+		assert.Equal(t, version, got)
+	}
 }

@@ -147,6 +147,8 @@ func TestPackagingRefusalsBeforeAnyService(t *testing.T) {
 		{name: "request with another kind", method: http.MethodPost, path: base, body: `{"kind":"correction","artifact_ids":["` + uuid.NewString() + `"]}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "kind"},
 		{name: "request with another envelope", method: http.MethodPost, path: base, body: `{"kind":"main_offer","envelope":"x","artifact_ids":["` + uuid.NewString() + `"]}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "envelope"},
 		{name: "request without artifacts", method: http.MethodPost, path: base, body: `{"kind":"revised_offer"}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "artifact_ids"},
+		{name: "request with a body that does not parse", method: http.MethodPost, path: base, body: `{"kind":`, headers: key, status: 400, code: "VALIDATION_FAILED"},
+		{name: "request with an artifact id that is no id", method: http.MethodPost, path: base, body: `{"kind":"main_offer","artifact_ids":["x"]}`, headers: key, status: 400, code: "VALIDATION_FAILED"},
 		{name: "list with a bad limit", method: http.MethodGet, path: base + "?limit=0", status: 400, code: "VALIDATION_FAILED", field: "limit"},
 		{name: "list with a bad cursor", method: http.MethodGet, path: base + "?cursor=%25", status: 400, code: "INVALID_CURSOR"},
 	})

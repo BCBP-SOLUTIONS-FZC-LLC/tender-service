@@ -549,3 +549,46 @@ func TestContractPositionRoutes(t *testing.T) {
 		assert.Contains(t, string(missing.Body), field)
 	}
 }
+
+func TestApprovalLimitsBodyIsJudgedBeforeTheRole(t *testing.T) {
+	e := newSettingsHTTP(t)
+	e.api.do(e.approver, http.MethodPut, "/api/v1/approval-limits", map[string]any{"record_version": 1}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+}
+
+func TestComplianceRoutesRefuseFieldsOfTheOtherKindAndBodiesBeforeRoles(t *testing.T) {
+	e := newComplianceHTTP(t)
+	section, clarification := uuid.New(), uuid.New()
+	commOwn(t, e.tenant, e.tender, uuid.New(), section, clarification)
+	matrix := e.post(t, map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}, false)
+	deviation := e.post(t, map[string]any{
+		"from_contract_review": true, "statement": "deviates", "requirement": "Liability is capped",
+		"section_id": section, "handling": "clarify", "clarification_item_id": clarification,
+		"position_result": "beyond", "qualification_wording": "Cap at the contract value", "company_statement": "We accept 150%",
+	}, true)
+	matrixID, deviationID := matrix["id"].(string), deviation["id"].(string)
+	cases := []struct {
+		name, id, pointer string
+		patch             map[string]any
+	}{
+		{name: "a position result on a matrix item", id: matrixID, pointer: "position_result", patch: map[string]any{"position_result": "beyond"}},
+		{name: "a handling on a matrix item", id: matrixID, pointer: "handling", patch: map[string]any{"handling": "accept"}},
+		{name: "a clarification item kept past clarify", id: deviationID, pointer: "clarification_item_id",
+			patch: map[string]any{"handling": "accept"}},
+	}
+	for _, c := range cases {
+		c.patch["record_version"] = 1
+		got := e.api.do(e.admin, http.MethodPatch, e.path(c.id), c.patch)
+		got.refused(t, http.StatusUnprocessableEntity, "COMPLIANCE_FIELDS_INVALID")
+		assert.Contains(t, string(got.Body), `"field":"`+c.pointer+`"`, c.name)
+	}
+
+	// The Tender/BD user may not write a contract-review item; a bad body still answers first (§12.4 order 3).
+	e.api.do(e.bd, http.MethodPatch, e.path(deviationID), map[string]any{"record_version": 1, "statement": "maybe"}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.do(e.bd, http.MethodPost, e.path(deviationID, "withdraw"), map[string]any{}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	same := e.api.do(e.admin, http.MethodPatch, e.path(matrixID), map[string]any{"record_version": 1, "statement": "complies"}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "complies", same["statement"], "a value equal to the stored one is accepted")
+}
