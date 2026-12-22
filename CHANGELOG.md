@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A tenant deletion is done only on `204`.** A peer's `200` or `202` counted as deleted, so the departure went on while the peer still held data. The departure job now repeats the call until it answers `204` (LLD §19.6).
 - **A refused competitor says which entry it is.** A counterparty response or its correction named `competitors.name`, `.price`, `.currency` or `.rank` with no index; it now names `competitors[1].price` (LLD §9.1 rule 7).
 - **The waiting-decisions list names its own limit range.** A limit of 0, above 100 or not a number answered "is not between 1 and 100"; the route takes at most 50.
 - **A re-index that gets no answer is counted as `error`.** An Ingestion timeout or 5xx was counted as `failure`, which is for a refusal by Ingestion (LLD §13.4).

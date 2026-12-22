@@ -42,7 +42,7 @@ func New(p *peer.Client, suffix string, timeout time.Duration, absentIsDone bool
 func (c *Client) DeleteTenantData(ctx context.Context, tenantID uuid.UUID) error {
 	err := c.peer.Do(ctx, peer.Call{
 		Method: http.MethodDelete, Path: "/api/v1/internal/tenants/" + tenantID.String() + c.suffix, Tenant: tenantID,
-		Caller: peer.System, Timeout: c.timeout,
+		Caller: peer.System, Timeout: c.timeout, Only: http.StatusNoContent,
 	})
 	var se *peer.StatusError
 	if c.absent && errors.As(err, &se) && se.Status == http.StatusNotFound {

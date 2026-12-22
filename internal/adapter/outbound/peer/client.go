@@ -124,6 +124,8 @@ type Call struct {
 	KeepErrorBody bool
 	// MaxBytes bounds a []byte answer in place of maxBody.
 	MaxBytes int64
+	// Only is the one status below 300 the call accepts; any other answers a StatusError. Zero accepts them all.
+	Only int
 }
 
 // Raw is a request body sent as is, with its media type. A Response of type *[]byte reads the answer as is.
@@ -212,7 +214,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		return ErrNotModified
 	case resp.StatusCode >= 500:
 		return c.serverError(resp)
-	case resp.StatusCode >= 300:
+	case resp.StatusCode >= 300, call.Only != 0 && resp.StatusCode != call.Only:
 		return c.statusError(resp, call.KeepErrorBody)
 	}
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
