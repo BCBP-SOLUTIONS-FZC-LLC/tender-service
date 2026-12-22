@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A refused competitor says which entry it is.** A counterparty response or its correction named `competitors.name`, `.price`, `.currency` or `.rank` with no index; it now names `competitors[1].price` (LLD §9.1 rule 7).
 - **The waiting-decisions list names its own limit range.** A limit of 0, above 100 or not a number answered "is not between 1 and 100"; the route takes at most 50.
 - **A re-index that gets no answer is counted as `error`.** An Ingestion timeout or 5xx was counted as `failure`, which is for a refusal by Ingestion (LLD §13.4).
 - **A refused cancel no longer ends the run of a closed Tender.** A quota refusal, `TENANT_NOT_ACTIVE` or an internal error recorded the run as cancelled while the generation service still ran it. It now ends only when the cancel is accepted or the service reports the run ended or unknown (LLD §7.3.26 item 6).

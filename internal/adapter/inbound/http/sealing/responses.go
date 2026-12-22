@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -142,11 +143,12 @@ func (b responseBody) validate(withKind bool) error {
 	if len(b.Competitors) > 50 {
 		bad = append(bad, &errcode.FieldError{Field: "competitors", Message: "has more than 50 entries"})
 	}
-	for _, comp := range b.Competitors {
-		bad = append(bad, web.Optional("competitors.name", &comp.Name, 200), patternField("competitors.price", comp.Price, moneyPattern),
-			patternField("competitors.currency", comp.Currency, currencyPattern))
+	for i, comp := range b.Competitors {
+		field := fmt.Sprintf("competitors[%d].", i)
+		bad = append(bad, web.Optional(field+"name", &comp.Name, 200), patternField(field+"price", comp.Price, moneyPattern),
+			patternField(field+"currency", comp.Currency, currencyPattern))
 		if comp.Rank != nil && *comp.Rank < 1 {
-			bad = append(bad, &errcode.FieldError{Field: "competitors.rank", Message: "is at least 1"})
+			bad = append(bad, &errcode.FieldError{Field: field + "rank", Message: "is at least 1"})
 		}
 	}
 	return web.Fields(bad...)
