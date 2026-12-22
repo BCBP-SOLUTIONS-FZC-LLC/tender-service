@@ -794,6 +794,11 @@ func TestListDepartmentsRoute_AccessOrTenderReadRefuses_Returns404AndReadsNoDepa
 
 			assert.Zero(t, working.Load(), "no working department is read before standing")
 			assert.Zero(t, dir.names.Load(), "no name is looked up before standing")
+
+			if tc.restricted {
+				e.level = access.LevelView
+				e.api.do(e.admin, http.MethodGet, tc.path(e), nil).ok(t, http.StatusOK)
+			}
 		})
 	}
 }
