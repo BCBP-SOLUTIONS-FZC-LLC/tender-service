@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -193,6 +195,35 @@ func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, src.File, "a Section past the first page is part of the artifact")
 	assert.Equal(t, []uuid.UUID{versionID}, src.Versions)
+}
+
+func TestRenderSource_SectionContentThatCannotBeRead_AnswersObjectStoreUnavailable(t *testing.T) {
+	for name, get := range map[string]struct {
+		body io.ReadCloser
+		err  error
+	}{
+		"the store does not answer": {err: errors.New("store down")},
+		"the body breaks off":       {body: io.NopCloser(iotest.ErrReader(errors.New("connection reset")))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			reads, objects := authoringmocks.NewMockReadStore(ctrl), mocks.NewMockObjectStore(ctrl)
+			a := New(Deps{Reads: reads, Objects: objects})
+			tenant, version := uuid.New(), uuid.New()
+			d := authoring.Deliverable{ID: uuid.New()}
+			reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).
+				Return([]authoring.Section{{ID: uuid.New(), CurrentContentVersionID: &version}}, nil)
+			reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{version}).
+				Return(map[uuid.UUID]authoring.ContentVersion{version: {ID: version, ObjectKey: "content/1"}}, nil)
+			objects.EXPECT().Get(gomock.Any(), "content/1", "").Return(get.body, get.err)
+
+			_, err := a.renderSource(context.Background(), tenant, d)
+
+			e, ok := errcode.As(err)
+			require.True(t, ok, "want a coded error, got %v", err)
+			assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+		})
+	}
 }
 
 // numberedSections is count Sections at positions from, from+1 and so on.
