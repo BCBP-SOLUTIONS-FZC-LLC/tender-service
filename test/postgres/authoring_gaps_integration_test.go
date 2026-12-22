@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -711,4 +712,113 @@ func TestResolveGap_RacingResolutions_OneWinsAndOneConflicts(t *testing.T) {
 	assert.Equal(t, gap.RecordVersion+1, row.Version)
 	assert.Equal(t, 1, count(entryTypes(t, e.tender), "GapClosed"), "only the winner closed the gap")
 	assert.Equal(t, 1, count(outboxTypes(t, e.tender.String()), "TenderGapResolved"), "only the winner enqueued the event")
+}
+
+// Who may resolve a gap depends on the action (§7.3.20 steps 6 to 8): supplied and not in scope need a member of a
+// working department, which a Tender Admin's role does not give.
+func TestResolveGapRoute_CallerWithoutTheStandingForTheAction_Answers403(t *testing.T) {
+	e := newAuthHTTP(t)
+	gap := authoringResolveInsertGap(t, e.id.TenantID, e.tender, "bond")
+	admin := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	// A restricted Tender's edit grant gives a caller with no department the Tender and no role on it.
+	granted := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}
+	api := e.authoringAccessAPI(t, access.Grant{Level: access.LevelEdit})
+	cases := []struct {
+		name   string
+		who    identity.Identity
+		action string
+	}{
+		{"supplied by a Tender Admin in no working department", admin, "supplied"},
+		{"not in scope by a Tender Admin in no working department", admin, "not_in_scope"},
+		{"supplied with a grant and no department", granted, "supplied"},
+		{"not in scope with a grant and no department", granted, "not_in_scope"},
+		{"awaiting with a grant and no department", granted, "awaiting_external_input"},
+		{"reopen with a grant and no department", granted, "reopen"},
+	}
+	before := authoringResolveRowOf(t, gap)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api.keyed(tc.who, http.MethodPost, authoringResolvePath(e, gap), authoringResolveBody(tc.action, nil)).
+				refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+		})
+	}
+	assert.Equal(t, before, authoringResolveRowOf(t, gap))
+}
+
+func TestResolveGapRoute_AnUnknownRegisterItemFailsEveryAction(t *testing.T) {
+	e := newAuthHTTP(t)
+	gap := authoringResolveInsertGap(t, e.id.TenantID, e.tender, "bond")
+	before := authoringResolveRowOf(t, gap)
+
+	for _, action := range []string{"supplied", "not_in_scope", "awaiting_external_input"} {
+		e.api.keyed(e.preparator, http.MethodPost, authoringResolvePath(e, gap),
+			authoringResolveBody(action, map[string]any{"clarification_item_id": uuid.New()})).refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+	}
+
+	assert.Equal(t, before, authoringResolveRowOf(t, gap))
+}
+
+// A note sent with a move to or from Awaiting external input is neither stored nor refused (§7.3.20 step 10). A refusal
+// under the lock keeps no key, so the same key runs again with the current version.
+func TestResolveGapRoute_AwaitAndReopen_KeepTheStoredTextAndTakeARetryAfterAStaleVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	gap := authoringResolveInsertGap(t, e.id.TenantID, e.tender, "bond")
+	text := func() (s string) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM gap WHERE id = $1`, gap).Scan(&s))
+		return s
+	}
+	stored := text()
+	move := func(action string, version int64, key string) *apiResponse {
+		return e.api.do(e.preparator, http.MethodPost, authoringResolvePath(e, gap),
+			map[string]any{"action": action, "record_version": version, "note": "Waiting for the client."}, "Idempotency-Key", key)
+	}
+
+	move("awaiting_external_input", 1, uuid.NewString()).ok(t, http.StatusOK)
+	assert.Equal(t, stored, text())
+
+	key := uuid.NewString()
+	move("reopen", 1, key).refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	got := move("reopen", 2, key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "open", got["state"])
+	assert.Equal(t, stored, text())
+}
+
+func TestGapListRoute_LimitCursorAndFilters(t *testing.T) {
+	e := newAuthHTTP(t)
+	for i := range 51 {
+		authoringGapListInsert(t, e.id.TenantID, e.tender, fmt.Sprintf("subject-%d", i), authoring.GapText{Description: "Missing."})
+	}
+	list := func(t *testing.T, query string) *apiResponse {
+		t.Helper()
+		return e.api.do(e.id, http.MethodGet, e.path("gaps")+query, nil).ok(t, http.StatusOK)
+	}
+	all := authoringGapListIDs(t, list(t, "?limit=100"))
+	require.Len(t, all, 51)
+	list(t, "?limit=100").lastPage(t)
+	for _, tc := range []struct {
+		name, query string
+		want        []string
+		more        bool
+	}{
+		{"no limit", "", all[:50], true},
+		{"an empty limit", "?limit=", all[:50], true},
+		{"a limit of one", "?limit=1", all[:1], true},
+		{"an empty cursor", "?limit=1&cursor=", all[:1], true},
+		{"the last gap as the cursor", "?cursor=" + web.EncodeID(uuid.MustParse(all[50])), nil, false},
+		{"filters that exclude each other", "?state=closed&open_only=true", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := list(t, tc.query)
+
+			assert.Equal(t, tc.want, authoringGapListIDs(t, resp))
+			if tc.more {
+				assert.NotEmpty(t, resp.Next(t))
+			} else {
+				resp.lastPage(t)
+			}
+		})
+	}
+	// The query is checked before the Tender is read, so it says nothing of whether the Tender exists.
+	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/gaps?limit=0", nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 }
