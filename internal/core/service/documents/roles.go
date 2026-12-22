@@ -236,7 +236,7 @@ func retryOutcome(err error) string {
 	if err == nil {
 		return "success"
 	}
-	if _, refused := errcode.As(err); refused {
+	if e, coded := errcode.As(err); coded && e.Code != errcode.IngestionUnavailable {
 		return "failure"
 	}
 	return "error"
