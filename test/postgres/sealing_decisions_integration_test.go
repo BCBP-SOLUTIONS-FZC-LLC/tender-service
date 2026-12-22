@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -1949,6 +1950,19 @@ func TestPriceDecisionChecksItsDeliverableAndTerms(t *testing.T) {
 	zero.FinalPrice = "0"
 	assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price("p6", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: &zero})),
 		"a final price that is not positive")
+	for i, change := range []func(*svcseal.PriceTerms){
+		func(p *svcseal.PriceTerms) { p.Margin = "" },
+		func(p *svcseal.PriceTerms) { p.Contingency = "" },
+		func(p *svcseal.PriceTerms) { p.Margin = "ten" },
+		func(p *svcseal.PriceTerms) { p.Contingency = "5.125" },
+		func(p *svcseal.PriceTerms) { p.FinalPrice = "1/3" },
+		func(p *svcseal.PriceTerms) { p.FinalPrice = "1e5" },
+	} {
+		bad := *terms
+		change(&bad)
+		assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price(fmt.Sprintf("bad%d", i), svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: &bad})),
+			"an amount that is missing or not Money: %+v", bad)
+	}
 
 	got, _, err := e.take("p7", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable, PriceTerms: terms})
 	require.NoError(t, err)
@@ -1993,7 +2007,7 @@ func TestPriceDecisionComparesItsFinalPrice(t *testing.T) {
 	valueLimit(t, e, "price", "500000")
 	price := func(key, final, currency string) (svcseal.Decision, error) {
 		got, _, err := e.take(key, svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
-			PriceTerms: &svcseal.PriceTerms{FinalPrice: final, Currency: currency}})
+			PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: final, Currency: currency}})
 		return got, err
 	}
 
@@ -2017,7 +2031,7 @@ func TestPriceThatGrewPastTheLimitNeedsTheDirector(t *testing.T) {
 	valueLimit(t, e, "price", "5000000")
 
 	got, _, err := e.take("p", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
-		PriceTerms: &svcseal.PriceTerms{FinalPrice: "8000000", Currency: "AED"}})
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "8000000", Currency: "AED"}})
 	require.NoError(t, err)
 	assert.Len(t, got.Slots, 1, "an estimate of 3 million that becomes a price of 8 million (§2.12.4)")
 }
@@ -2563,7 +2577,7 @@ func TestDecisionTake_TenantWithNoSettingsRow_TakesTheDecisionOnTheDefaults(t *t
 	require.NoError(t, err)
 
 	_, _, err = e.take("price", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
-		PriceTerms: &svcseal.PriceTerms{FinalPrice: "600000", Currency: "AED"}})
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "600000", Currency: "AED"}})
 	require.NoError(t, err, "the default limits name no price")
 	assert.Equal(t, 1, e.keys.signs, "the row the decision creates holds the version its checks assumed")
 	var rows int

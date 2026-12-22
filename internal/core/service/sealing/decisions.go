@@ -439,7 +439,7 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		if err := s.roledDeliverable(ctx, id, dr, in, "compiled_offer", "bid_preparation", false); err != nil {
 			return "", err
 		}
-		if in.PriceTerms == nil || !positive(in.PriceTerms.FinalPrice) {
+		if !validPriceTerms(in.PriceTerms) {
 			return "", errcode.New(errcode.PriceTermsInvalid, "")
 		}
 		makes, err := s.d.Store.SealedRevisedOfferMakes(ctx, id.TenantID, dr.t.ID)
@@ -697,6 +697,11 @@ func approvalProvenance(prof profile.Profile, kind sealing.DecisionKind, a profi
 		p["stage_type"] = a.StageType
 	}
 	return p
+}
+
+// validPriceTerms reports whether the three amounts follow the Money pattern and the final price is positive.
+func validPriceTerms(p *PriceTerms) bool {
+	return p != nil && sealing.IsMoney(p.Margin) && sealing.IsMoney(p.Contingency) && sealing.IsMoney(p.FinalPrice) && positive(p.FinalPrice)
 }
 
 func positive(amount string) bool {

@@ -53,6 +53,14 @@ func TestResponseFieldsValidate(t *testing.T) {
 	assert.Error(t, request.Validate(nil), "a validity request names its date")
 }
 
+func TestIsMoney(t *testing.T) {
+	for s, want := range map[string]bool{
+		"0": true, "-12.5": true, "1250.50": true, "": false, "ten": false, "1/3": false, "1e5": false, "5.125": false, "12345678901234567": false,
+	} {
+		assert.Equal(t, want, IsMoney(s), s)
+	}
+}
+
 func TestResponseAllowedIn(t *testing.T) {
 	yes, no := true, false
 	assert.True(t, ResponseAllowedIn(ResponseAward, &yes, lifecycle.StateSubmitted))

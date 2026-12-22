@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Price terms need all three amounts.** A price decision was accepted with a missing or non-numeric margin or contingency, and with a final price such as `1/3` or `1e5`. Each follows the spec's Money pattern, else `422 PRICE_TERMS_INVALID`.
 - **The decision step job takes only a decision that names a step.** A sealed decision of a Stage with no step was claimed, and after 24 hours a failure was recorded for a step that never existed (LLD §7.4.9).
 - **The approval repair releases the row of a voided artifact.** It answered the retry as a successful approval (LLD §7.4.14 step 2).
 - **A validity extension is accepted for the request it was taken on.** When another request arrived while the decision waited, its approval took the new request's date. It now answers `422 DECISION_REFERENCE_INVALID`, as a revised offer does (LLD §7.4.6 step 8).
