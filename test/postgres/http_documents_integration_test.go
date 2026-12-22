@@ -700,6 +700,84 @@ func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
 	assert.Nil(t, purged["name"], "a purged version keeps no name")
 }
 
+func TestDocumentRoutesDeleteAndRestore_PathsEventsKeysAndRetention(t *testing.T) {
+	e, foreign := newDocsHTTP(t), newDocsHTTP(t)
+	v := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)
+	theirs := foreign.recordOver(t, "their.pdf", []byte("their drawing"), nil)
+	second := e.versionsEnv.tender(t)
+	tenantLevel := insertDocumentVersion(t, e.id.TenantID, e.tender)
+	var tenantDoc uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `UPDATE document_version SET tender_id = NULL, tenant_level = true,
+		tenant_purpose = 'library_item' WHERE id = $1 RETURNING document_id`, tenantLevel).Scan(&tenantDoc))
+	path := func(tender uuid.UUID, document, version any) string {
+		return fmt.Sprintf("/api/v1/tenders/%v/documents/%v/versions/%v", tender, document, version)
+	}
+	call := func(method, p string) *apiResponse {
+		if method == http.MethodPost {
+			p += "/restore"
+		}
+		return e.api.keyed(e.id, method, p, nil)
+	}
+
+	before := tenantRows(t, e.id.TenantID)
+	member := e.id
+	member.Roles = nil
+	for _, method := range []string{http.MethodDelete, http.MethodPost} {
+		for name, p := range map[string]string{
+			"an unknown version":           path(e.tender, v["document_id"], uuid.New()),
+			"another document":             path(e.tender, uuid.New(), v["version_id"]),
+			"another Tender's version":     path(second, v["document_id"], v["version_id"]),
+			"another tenant's version":     path(e.tender, theirs["document_id"], theirs["version_id"]),
+			"a version that has no Tender": path(e.tender, tenantDoc, tenantLevel),
+		} {
+			r := call(method, p)
+			r.refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+			assert.NotContains(t, string(r.Body), "their.pdf", name)
+		}
+		call(method, path(foreign.tender, theirs["document_id"], theirs["version_id"])).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+	e.api.keyed(member, http.MethodPost, path(uuid.New(), v["document_id"], v["version_id"])+"/restore", nil).
+		refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "no refusal writes anything")
+
+	version := path(e.tender, v["document_id"], v["version_id"])
+	key := uuid.NewString()
+	gone := e.api.do(e.id, http.MethodDelete, version, map[string]any{"reason": "filed twice"}, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, v["version_id"], gone["version_id"])
+	var days float64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT round(extract(epoch FROM purge_due_at - deleted_at) / 86400) FROM document_version WHERE id = $1`, v["version_id"]).Scan(&days))
+	assert.EqualValues(t, 30, days, "a tenant with no setting keeps a deleted version the default days")
+	events := lifecycleEvents(t, e.tender.String(), "TenderDocumentDeleted")
+	require.Len(t, events, 1)
+	assert.Equal(t, e.tender.String(), events[0]["tender_id"])
+	assert.Equal(t, v["document_id"], events[0]["document_id"])
+	assert.Equal(t, v["version_id"], events[0]["document_version_id"])
+	assert.Equal(t, "person", events[0]["deleted_reason"])
+	entries := lifecycleEntries(t, e.tender.String(), documents.EntryDeleted)
+	require.Len(t, entries, 1)
+	assert.EqualValues(t, 1, entries[0]["version_no"])
+	assert.NotEmpty(t, entries[0]["text_sha256"])
+	assert.NotEmpty(t, entries[0]["purge_due_at"])
+	for _, c := range []struct {
+		path string
+		body map[string]any
+	}{
+		{version, map[string]any{"reason": "another reason"}},
+		{version, nil},
+		{path(second, v["document_id"], v["version_id"]), map[string]any{"reason": "filed twice"}},
+	} {
+		var body any
+		if c.body != nil {
+			body = c.body
+		}
+		e.api.do(e.id, http.MethodDelete, c.path, body, "Idempotency-Key", key).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	}
+
+	closeTender(t, e.tender)
+	e.api.keyed(e.id, http.MethodPost, version+"/restore", nil).refused(t, http.StatusConflict, "TENDER_CLOSED")
+}
+
 func TestDocumentRoutesMoveKeyReusedWithAnotherRequestIsRefused(t *testing.T) {
 	e := newDocsHTTP(t)
 	first := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)

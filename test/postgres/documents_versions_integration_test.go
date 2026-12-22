@@ -1118,7 +1118,7 @@ func TestVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	})
 	for _, call := range []string{"Crypto.Encrypt", "Writer.GetForUpdate", "Writer.RetentionDays", "Writer.SoftDelete", "Evidence.Append",
-		"Outbox.Enqueue", "Extractions.Ask", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
+		"Outbox.Enqueue", "Extractions.Ask", "Hooks.RemovalNotice", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {

@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -160,6 +161,41 @@ func TestSectionSourceNoticeMakesItsPeerCallsOutsideTheTransaction(t *testing.T)
 		WHERE ordering_key = $1 AND event_type = 'TenderSectionSourceRemoved'`, e.tender.String()).Scan(&recipients))
 	assert.Contains(t, recipients, e.preparator.UserID.String(), "a restricted Tender's notice names the step holders its grant check confirms")
 	assert.NotContains(t, recipients, "department")
+}
+
+// failingPeers is a workflow engine and a grant check that answer nothing but an error.
+type failingPeers struct{ portlc.WorkflowEngine }
+
+func (failingPeers) OpenSteps(context.Context, identity.Identity, *uuid.UUID, *uuid.UUID) ([]portlc.Step, error) {
+	return nil, errors.New("engine down")
+}
+
+func (failingPeers) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: access.LevelView}, nil
+}
+
+func (failingPeers) BatchCheck(context.Context, uuid.UUID, []port.GrantPair) ([]access.Grant, error) {
+	return nil, errors.New("grants down")
+}
+
+func TestSectionSourceNoticeWithThePeersDownNamesNoHolderOfARestrictedTender(t *testing.T) {
+	e := newReviewEnv(t)
+	got, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "s1")
+	require.NoError(t, err)
+	removed := uuid.New()
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	deps := e.deps
+	deps.Engine, deps.Grants = failingPeers{e.engine}, failingPeers{}
+
+	notice, err := svcauth.New(deps).RemovalNotice(e.ctx, e.id, e.tender, true, removed)
+
+	require.NoError(t, err, "the removal goes on")
+	require.Len(t, notice, 1)
+	for _, recipients := range notice {
+		assert.Empty(t, recipients)
+	}
 }
 
 func TestSectionSourceNoticeOfATenderRestrictedSinceItWasReadNamesNoHolder(t *testing.T) {
