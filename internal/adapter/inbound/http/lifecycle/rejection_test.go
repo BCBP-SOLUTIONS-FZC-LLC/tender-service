@@ -45,6 +45,17 @@ func TestRejectionNeedsAFreshAuthentication(t *testing.T) {
 	assert.Equal(t, "FRESH_AUTHENTICATION_REQUIRED", errorCode(w), "§7.1.6 step 1")
 }
 
+// A rejection is a sealed decision, so it is the one lifecycle route whose key is held for the sealing deadline.
+func TestOnlyTheRejectionOfTheLifecycleRoutesRunsUnderTheSealingDeadline(t *testing.T) {
+	var marked []string
+	for _, rt := range Routes(Services{}).User {
+		if rt.Sealing {
+			marked = append(marked, rt.Method+" "+rt.Path)
+		}
+	}
+	assert.Equal(t, []string{"POST /tenders/:tender_id/rejection"}, marked, "§10.3 rule 5")
+}
+
 func TestRejectionPathAndBodyRefusals(t *testing.T) {
 	rows := pathRefusals("a rejection", http.MethodPost, "/api/v1/tenders/%s/rejection", true, `{}`)
 	rows = append(rows,

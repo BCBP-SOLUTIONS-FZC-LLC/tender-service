@@ -79,6 +79,7 @@ func build(ctx context.Context, cfg *config.Config, src config.Source, log port.
 		AppEnv:          cfg.Process.AppEnv,
 		DeployedPhase:   config.DeployedPhase,
 		RequestDeadline: cfg.Process.RequestDeadline,
+		SealingDeadline: cfg.Process.SealingRequestDeadline,
 		DB:              pool,
 		Schema:          postgres.NewSchemaGate(pool, postgres.SchemaRange(migrations.Supported()), log),
 		ShuttingDown:    proc.Draining,

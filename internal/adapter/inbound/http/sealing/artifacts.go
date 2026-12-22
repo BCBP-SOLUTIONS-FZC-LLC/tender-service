@@ -24,8 +24,8 @@ func (h *artifactHandlers) routes() []web.Route {
 	deliverable := "/tenders/:tender_id/deliverables/:deliverable_id"
 	return []web.Route{
 		{Method: http.MethodGet, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
-		{Method: http.MethodPost, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.render}},
-		{Method: http.MethodPost, Path: deliverable + "/approval", Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.approve}},
+		{Method: http.MethodPost, Path: deliverable + "/artifacts", Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{h.render}},
+		{Method: http.MethodPost, Path: deliverable + "/approval", Phase: 1, FreshAuth: true, Sealing: true, Handlers: []gin.HandlerFunc{h.approve}},
 		{Method: http.MethodGet, Path: deliverable + "/approval-checks", Phase: 1, Handlers: []gin.HandlerFunc{h.checks}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},

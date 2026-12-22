@@ -448,6 +448,41 @@ func TestSixRoutesNeedFreshAuthentication(t *testing.T) {
 	assert.Equal(t, 6, marked, "§12.8 rule 1")
 }
 
+func TestASealingRouteRunsUnderTheSealingDeadline(t *testing.T) {
+	const request, sealing = 24 * time.Hour, time.Hour
+	var left time.Duration
+	record := func(c *gin.Context) {
+		if deadline, ok := c.Request.Context().Deadline(); ok {
+			left = time.Until(deadline)
+		}
+		c.Status(http.StatusNoContent)
+	}
+	r, err := NewRouter(Config{
+		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: config.DeployedPhase, DB: okPing(),
+		RequestDeadline: request, SealingDeadline: sealing,
+		Routes: Routes{User: []Route{
+			{Method: http.MethodGet, Path: "/tenders", Phase: 1, Handlers: []gin.HandlerFunc{record}},
+			{Method: http.MethodPost, Path: "/tenders/:tender_id/decisions", Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{record}},
+		}},
+	})
+	require.NoError(t, err)
+	call := func(method, path string) time.Duration {
+		left = 0
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("x-tenant-id", uuid.NewString())
+		req.Header.Set("x-user-id", uuid.NewString())
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+		return left
+	}
+
+	got := call(http.MethodPost, "/api/v1/tenders/"+uuid.NewString()+"/decisions")
+	assert.Positive(t, got)
+	assert.LessOrEqual(t, got, sealing, "§10.3 rule 5")
+	assert.Greater(t, call(http.MethodGet, "/api/v1/tenders"), sealing, "an ordinary route keeps the request deadline")
+}
+
 func TestJoinPath(t *testing.T) {
 	assert.Equal(t, "/api/v1", joinPath("/api/v1", ""))
 	assert.Equal(t, "/x", joinPath("/", "/x"))

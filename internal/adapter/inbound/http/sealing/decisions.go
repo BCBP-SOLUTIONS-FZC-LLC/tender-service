@@ -22,10 +22,11 @@ func (h *decisionHandlers) routes() []web.Route {
 	base := "/tenders/:tender_id/decisions"
 	return []web.Route{
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
-		{Method: http.MethodPost, Path: base, Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.take}},
+		{Method: http.MethodPost, Path: base, Phase: 1, FreshAuth: true, Sealing: true, Handlers: []gin.HandlerFunc{h.take}},
 		{Method: http.MethodGet, Path: base + "/:decision_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
-		{Method: http.MethodPost, Path: base + "/:decision_id/cancel", Phase: 1, Handlers: []gin.HandlerFunc{h.cancel}},
-		{Method: http.MethodPost, Path: base + "/:decision_id/approvals", Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.approve}},
+		{Method: http.MethodPost, Path: base + "/:decision_id/cancel", Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{h.cancel}},
+		{Method: http.MethodPost, Path: base + "/:decision_id/approvals", Phase: 1, FreshAuth: true, Sealing: true,
+			Handlers: []gin.HandlerFunc{h.approve}},
 		{Method: http.MethodGet, Path: "/decisions/waiting-on-me", Phase: 1, Handlers: []gin.HandlerFunc{h.waiting}},
 		{Method: http.MethodGet, Path: "/decisions/waiting-on-me/count", Phase: 1, Handlers: []gin.HandlerFunc{h.waitingCount}},
 	}

@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A sealing request ends no later than its key lease.** The decision, rejection, Deliverable render and approval, Submission, correction and Package issue routes ran for up to `REQUEST_DEADLINE` (30 s) while their `Idempotency-Key` was leased for `SEALING_REQUEST_DEADLINE` (10 s), so a retry could take the key over while the first request still signed. They now run under the sealing deadline (LLD §10.3 rule 5, §12.10).
 - **A refused request no longer keeps its key in flight.** A submission record, package issue, decision or artifact approval refused inside its write transaction could keep its `Idempotency-Key`, and a retry answered `409 IDEMPOTENCY_KEY_IN_FLIGHT` until the lease ended. Every refusal below 500 now releases the key, so a retry runs again (LLD §10.3).
 - **An invitation of an earlier round no longer moves.** After a re-tender the invitations of the round before could still be moved. Every status move of one now answers `409 INVITATION_STATE_INVALID` (LLD §7.6.2 step 9).
 - **A deleted offer document is refused.** Moving an invitation to `offer_received` accepted a deleted or purged document. It now answers `422 DOCUMENT_REFERENCE_INVALID` (LLD §7.6.2 step 11).

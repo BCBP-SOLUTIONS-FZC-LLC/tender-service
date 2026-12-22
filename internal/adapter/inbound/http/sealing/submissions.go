@@ -32,11 +32,12 @@ func (h *submissionHandlers) routes() []web.Route {
 	base := "/tenders/:tender_id/submissions"
 	return []web.Route{
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
-		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.record}},
+		{Method: http.MethodPost, Path: base, Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{h.record}},
 		{Method: http.MethodGet, Path: base + "/:submission_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodGet, Path: base + "/:submission_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
-		{Method: http.MethodPost, Path: base + "/:submission_id/correction", Phase: 1, Handlers: []gin.HandlerFunc{h.correct}},
-		{Method: http.MethodPost, Path: "/tenders/:tender_id/packages/:package_id/issue", Phase: 2, Handlers: []gin.HandlerFunc{h.issue}},
+		{Method: http.MethodPost, Path: base + "/:submission_id/correction", Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{h.correct}},
+		{Method: http.MethodPost, Path: "/tenders/:tender_id/packages/:package_id/issue", Phase: 2, Sealing: true,
+			Handlers: []gin.HandlerFunc{h.issue}},
 	}
 }
 
