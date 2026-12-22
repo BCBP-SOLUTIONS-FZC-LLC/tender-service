@@ -62,6 +62,20 @@ type assignEnv struct {
 	// inactive makes the tenant's entitlements answer a state that starts no workflow; unpublished makes the catalog
 	// answer a workflow with no published version.
 	inactive, unpublished bool
+	// beforeStart runs between a Stage's insert and its inline start.
+	beforeStart func(stageID uuid.UUID)
+}
+
+type hookedStarter struct {
+	svclc.InlineStarter
+	env *assignEnv
+}
+
+func (s hookedStarter) StartInline(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, timeout time.Duration) string {
+	if s.env.beforeStart != nil {
+		s.env.beforeStart(stageID)
+	}
+	return s.InlineStarter.StartInline(ctx, tenantID, tenderID, stageID, timeout)
 }
 
 func newAssignEnv(t *testing.T) *assignEnv {
@@ -143,7 +157,7 @@ func newAssignEnvWith(t *testing.T, stageType string, f *faults) *assignEnv {
 			wrapped[portlc.WorkflowCatalog](t, f, "Catalog", lifecyclemocks.NewMockWorkflowCatalog, portlc.WorkflowCatalog(catalog)),
 			wrapped[port.ProfileSource](t, f, "Profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)),
 			wrapped[port.EntitlementSource](t, f, "Ents", mocks.NewMockEntitlementSource, port.EntitlementSource(ents)),
-			wrapped[portauth.StageDeliverables](t, f, "Stages", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)), retry, 10*time.Second),
+			wrapped[portauth.StageDeliverables](t, f, "Stages", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)), hookedStarter{retry, env}, 10*time.Second),
 		tenders: tenders, engine: engine, id: id, tender: tender, workflow: workflow, ctx: asTenant(tenant),
 	}
 	return env
@@ -300,6 +314,31 @@ func TestCancelledStageAbandonsItsOpenDeliverables(t *testing.T) {
 		WHERE d.stage_id = $1 AND s.state <> 'abandoned'`, got.Stage.ID).Scan(&sections))
 	assert.Zero(t, sections)
 	assert.Equal(t, []string{"DeliverableMoved", "StageStarted", "DeliverableMoved", "StageCancelled"}, entryTypes(t, e.tender))
+}
+
+func TestAssignWorkflowOfAStageCancelledByAPersonAnswersTheStage(t *testing.T) {
+	e := newAssignEnv(t)
+	e.beforeStart = func(stageID uuid.UUID) {
+		_, _, err := e.tenders.CancelStage(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "c"}, e.tender, stageID, "wrong workflow")
+		require.NoError(t, err)
+	}
+
+	got, _, err := e.run("assign-1")
+
+	require.NoError(t, err, "only a Stage cancelled with cause start_refused is a refused start (§7.1.21 step 16)")
+	assert.Equal(t, "cancelled", got.Stage.State)
+	assert.False(t, got.Accepted)
+}
+
+func TestAssignWorkflowRefusesAnUnknownOverrideBeforeTheDeliverableSet(t *testing.T) {
+	e := newAssignEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET regime = NULL, structure = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	_, _, err = e.assign.Assign(e.ctx, e.id, &write.Key{Value: "a", Fingerprint: "a"}, e.tender,
+		svclc.AssignInput{WorkflowID: e.workflow, AssigneeOverrides: map[string]uuid.UUID{"No/Such": uuid.New()}})
+
+	assert.Equal(t, "OVERRIDE_MAP_INVALID", codeName(t, err), "the overrides are checked first (§7.1.21 steps 5 and 6)")
 }
 
 func TestStrategyAssignmentSupersedesTheApprovedStrategy(t *testing.T) {

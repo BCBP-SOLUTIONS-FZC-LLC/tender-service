@@ -113,17 +113,19 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 	if b.PerPackage {
 		return Assigned{}, false, errcode.New(errcode.WorkflowBindingInvalid, "a package workflow is started by the service")
 	}
-	plan, nodes, err := a.Plan(ctx, id, t, b)
+	plan, _, err := a.plan(ctx, id, t, b, func(nodes map[string]bool) error {
+		for k := range in.AssigneeOverrides {
+			if !nodes[k] {
+				return errcode.New(errcode.OverrideMapInvalid, "").With("node_key", k)
+			}
+		}
+		if len(in.InvalidOverrides) > 0 {
+			return errcode.New(errcode.OverrideMapInvalid, "").With("node_key", in.InvalidOverrides[0])
+		}
+		return nil
+	})
 	if err != nil {
 		return Assigned{}, false, err
-	}
-	for k := range in.AssigneeOverrides {
-		if !nodes[k] {
-			return Assigned{}, false, errcode.New(errcode.OverrideMapInvalid, "").With("node_key", k)
-		}
-	}
-	if len(in.InvalidOverrides) > 0 {
-		return Assigned{}, false, errcode.New(errcode.OverrideMapInvalid, "").With("node_key", in.InvalidOverrides[0])
 	}
 	overrides, err := json.Marshal(in.AssigneeOverrides)
 	if err != nil {
@@ -144,10 +146,14 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 			if err != nil {
 				return idempotency.Result{}, err
 			}
-			switch {
-			case st.State == lifecycle.StageCancelled:
+			// A Stage cancelled for another cause than a refused start is answered as it stands (§7.1.21 step 16).
+			if st.State == lifecycle.StageCancelled {
 				refusal, err := a.t.store.StartRefusal(ctx, id.TenantID, stageID)
-				return idempotency.Result{Status: 422, Type: resultStageRefused + refusal.Code, ID: stageID}, err
+				if err != nil || refusal.Code != "" {
+					return idempotency.Result{Status: 422, Type: resultStageRefused + refusal.Code, ID: stageID}, err
+				}
+			}
+			switch {
 			case st.InstanceID != nil:
 				return idempotency.Result{Status: 201, Type: resultStage, ID: stageID}, nil
 			}
@@ -186,6 +192,13 @@ func (a *Assignment) answer(ctx context.Context, id identity.Identity, tenderID 
 // Plan reads the published version and its nodes with the caller's identity and resolves the Deliverable set
 // of the binding's stage type (§7.1.21 steps 4 and 6). It also returns the version's node keys.
 func (a *Assignment) Plan(ctx context.Context, id identity.Identity, t lifecycle.Tender, b lifecycle.Binding) (StagePlan, map[string]bool, error) {
+	return a.plan(ctx, id, t, b, nil)
+}
+
+// plan is Plan with a check of the version's node keys, run before the Deliverable set is resolved (§7.1.21 step 5).
+func (a *Assignment) plan(ctx context.Context, id identity.Identity, t lifecycle.Tender, b lifecycle.Binding,
+	checkNodes func(map[string]bool) error,
+) (StagePlan, map[string]bool, error) {
 	wf, err := a.catalog.Workflow(ctx, id, b.WorkflowID)
 	if err != nil {
 		return StagePlan{}, nil, err
@@ -197,13 +210,6 @@ func (a *Assignment) Plan(ctx context.Context, id identity.Identity, t lifecycle
 	if err != nil {
 		return StagePlan{}, nil, err
 	}
-	if t.Regime == nil {
-		return StagePlan{}, nil, errcode.New(errcode.ClassificationRequired, "")
-	}
-	prof, err := a.profiles.Latest(ctx, id.TenantID)
-	if err != nil {
-		return StagePlan{}, nil, err
-	}
 	keys := make(map[string]bool, len(nodes))
 	resolved := make([]authoring.Node, 0, len(nodes))
 	for _, n := range nodes {
@@ -211,6 +217,18 @@ func (a *Assignment) Plan(ctx context.Context, id identity.Identity, t lifecycle
 		if n.DepartmentID != nil {
 			resolved = append(resolved, authoring.Node{Key: n.Key, DepartmentID: *n.DepartmentID, Tier: n.Tier})
 		}
+	}
+	if checkNodes != nil {
+		if err := checkNodes(keys); err != nil {
+			return StagePlan{}, nil, err
+		}
+	}
+	if t.Regime == nil {
+		return StagePlan{}, nil, errcode.New(errcode.ClassificationRequired, "")
+	}
+	prof, err := a.profiles.Latest(ctx, id.TenantID)
+	if err != nil {
+		return StagePlan{}, nil, err
 	}
 	set, err := authoring.Resolve(prof, b.StageType, *t.Regime, t.Structure, resolved)
 	if err != nil {

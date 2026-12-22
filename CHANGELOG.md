@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A Stage a person cancelled is not answered as a refused start.** A workflow assignment whose new Stage was cancelled before the start was recorded answered `422` as if the engine had refused it. Only a Stage cancelled with cause `start_refused` is; another is answered as it stands (LLD §7.1.21 step 16).
+- **An override of an unknown node is refused first.** It was checked after the Deliverable set was resolved, so another refusal could answer instead of `422 OVERRIDE_MAP_INVALID` (LLD §7.1.21 steps 5 and 6).
 - **A superseded strategy Stage leaves no open Deliverable.** A strategy revision moved the approved Stage to Superseded and left its open Deliverables waiting. They are now abandoned with cause `stage_ended` in the same transaction (LLD §7.1.23 step 9).
 - **The retry of a step completion finishes it.** When the engine took a completion and its answer was lost, the retry with the same key answered `403 NOT_STEP_HOLDER` for good. It now goes on for a task the caller has completed (LLD §7.1.24 step 4, §8.6).
 - **The procurement and evaluation Stages complete.** The Stage row of Subcontractor Procurement or Vendor Bid Evaluation stayed In progress after its last package workflow ended or was cancelled. It now moves to Completed in the same transaction, with `StageMoved` cause `package_workflows_ended` (LLD §7.1.25 item 5).
