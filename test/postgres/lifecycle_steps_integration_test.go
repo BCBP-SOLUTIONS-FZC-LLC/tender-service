@@ -135,6 +135,55 @@ func TestStepCompletionByItsHolder(t *testing.T) {
 	assert.True(t, completed)
 }
 
+// lostCompletion loses the answer of one completion the engine took, and keeps naming the instance and node of the
+// ended task, as the engine does.
+type lostCompletion struct {
+	portlc.StepActions
+	step portlc.Step
+	lose bool
+	sent int
+}
+
+func (a *lostCompletion) Task(ctx context.Context, id identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	task, err := a.StepActions.Task(ctx, id, taskID)
+	task.InstanceID, task.NodeKey = a.step.InstanceID, a.step.NodeKey
+	return task, err
+}
+
+func (a *lostCompletion) CompleteTask(ctx context.Context, id identity.Identity, task portlc.Task, result map[string]any, key string) error {
+	a.sent++
+	err := a.StepActions.CompleteTask(ctx, id, task, result, key)
+	if a.lose {
+		a.lose = false
+		return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	}
+	return err
+}
+
+func TestStepCompletionRepeatsAfterTheEngineTookIt(t *testing.T) {
+	e := newStepsEnv(t)
+	actions := &lostCompletion{StepActions: e.engine, step: e.step, lose: true}
+	profiles := mocks.NewMockProfileSource(gomock.NewController(t))
+	prof, err := profile.Parse([]byte(assignmentProfile))
+	require.NoError(t, err)
+	profiles.EXPECT().Latest(gomock.Any(), e.id.TenantID).Return(prof, nil).AnyTimes()
+	e.steps = svclc.NewSteps(e.tenders, e.engine, actions, e.svc, profiles, e.cache, 0)
+	key := "lost-" + uuid.NewString()
+
+	_, _, err = e.complete(e.holder, key, e.step.ID, "done")
+	require.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+
+	_, _, err = e.complete(e.holder, "other-"+key, e.step.ID, "done")
+	assert.Equal(t, "NOT_STEP_HOLDER", codeName(t, err), "a new key holds no completed step")
+
+	makeStale(t, e.id.TenantID, key)
+	_, completed, err := e.complete(e.holder, key, e.step.ID, "done")
+
+	require.NoError(t, err, "the takeover finds the caller's completion (§8.6)")
+	assert.True(t, completed)
+	assert.Equal(t, 1, actions.sent, "the engine is not called a second time")
+}
+
 func TestStepCompletionRefusals(t *testing.T) {
 	e := newStepsEnv(t)
 	owned := e.engine.steps[0]

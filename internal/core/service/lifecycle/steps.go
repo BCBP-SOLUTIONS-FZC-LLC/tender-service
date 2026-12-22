@@ -129,7 +129,9 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 		return portlc.Task{}, false, err
 	}
 	if !slices.ContainsFunc(task.Assignments, func(a portlc.Assignment) bool { return a.Active && a.UserID == id.UserID }) {
-		return portlc.Task{}, false, errcode.New(errcode.NotStepHolder, "")
+		if err := s.completedBefore(ctx, id, key, task); err != nil {
+			return portlc.Task{}, false, err
+		}
 	}
 	if err := s.allowed(ctx, id.TenantID, st.Type, outcome); err != nil {
 		return portlc.Task{}, false, err
@@ -162,6 +164,18 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 	}
 	s.dropDashboards(ctx, id, task, nil)
 	return s.readBack(ctx, id, stepID)
+}
+
+// completedBefore admits a caller who no longer holds the step because an earlier attempt of this request completed
+// it: the task is completed by the caller and the retry takes the key over (§8.6). Any other caller is no holder.
+func (s *Steps) completedBefore(ctx context.Context, id identity.Identity, key *write.Key, task portlc.Task) error {
+	if task.CompletedBy(id.UserID) {
+		lapsed, err := s.t.writes.Lapsed(ctx, id.TenantID, key)
+		if err != nil || lapsed {
+			return err
+		}
+	}
+	return errcode.New(errcode.NotStepHolder, "")
 }
 
 // allowed checks the outcome against the profile's step outcomes of the Stage type; a type with none listed takes any

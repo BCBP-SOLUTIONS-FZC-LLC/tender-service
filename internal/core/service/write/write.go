@@ -134,8 +134,24 @@ func (r *Runner) Replay(ctx context.Context, tenantID uuid.UUID, key *Key) (idem
 // LapsedActsOn answers the id a call-then-commit request of kind named at its claim, when the key's row holds that
 // request with the same body and its lease has passed with no result, so a retry can take it over (§10.3 rule 7).
 func (r *Runner) LapsedActsOn(ctx context.Context, tenantID uuid.UUID, key *Key, kind string) (uuid.UUID, bool, error) {
+	rec, err := r.lapsed(ctx, tenantID, key)
+	if err != nil || rec == nil || rec.ActsOnType != kind || rec.ActsOnID == uuid.Nil {
+		return uuid.Nil, false, err
+	}
+	return rec.ActsOnID, true, nil
+}
+
+// Lapsed reports whether a retry of the key would take its row over, so an earlier attempt of the same request may
+// have reached the peer (§10.3 rule 7).
+func (r *Runner) Lapsed(ctx context.Context, tenantID uuid.UUID, key *Key) (bool, error) {
+	rec, err := r.lapsed(ctx, tenantID, key)
+	return rec != nil, err
+}
+
+// lapsed reads the key's row when a retry would take it over, else nil.
+func (r *Runner) lapsed(ctx context.Context, tenantID uuid.UUID, key *Key) (*idempotency.Record, error) {
 	if key == nil {
-		return uuid.Nil, false, nil
+		return nil, nil
 	}
 	var rec *idempotency.Record
 	err := r.tx.RunInTx(ctx, func(ctx context.Context) error {
@@ -143,11 +159,10 @@ func (r *Runner) LapsedActsOn(ctx context.Context, tenantID uuid.UUID, key *Key,
 		rec, err = r.keys.Lookup(ctx, tenantID, key.Value)
 		return err
 	})
-	if err != nil || rec == nil || rec.ActsOnType != kind || rec.ActsOnID == uuid.Nil ||
-		idempotency.Decide(*rec, key.Fingerprint, r.now()) != idempotency.TakeOver {
-		return uuid.Nil, false, err
+	if err != nil || rec == nil || idempotency.Decide(*rec, key.Fingerprint, r.now()) != idempotency.TakeOver {
+		return nil, err
 	}
-	return rec.ActsOnID, true, nil
+	return rec, nil
 }
 
 // Remote is the call-then-commit write (§10.3 rules 5 to 7). The key row is
