@@ -2885,6 +2885,7 @@ type documentsPurgeRow struct {
 	sealed    bool
 	deleted   bool
 	purged    bool
+	duplicate *uuid.UUID
 }
 
 // insert adds a tenant-level version, which belongs to no Tender.
@@ -2904,6 +2905,9 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
 		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 		version, e.id.TenantID, document, r.objectKey, version.String())
+	if r.duplicate != nil {
+		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+	}
 	if r.sealed {
 		exec(`UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
 			encrypted_at = now() WHERE id = $1`, version)
@@ -3009,6 +3013,7 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 		name        string
 		row         documentsPurgeRow
 		sharer      bool
+		duplicate   bool
 		missing     bool
 		wantObject  string
 		wantEntries []string
@@ -3021,6 +3026,8 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 		{name: "a missing object counts as deleted", missing: true, wantObject: "staging", wantEntries: deleted, wantReason: documents.ReasonForeignPurge},
 		{name: "a version a job already deleted keeps its deletion and writes only the purged entry", row: documentsPurgeRow{deleted: true},
 			wantObject: "staging", wantEntries: []string{documents.EntryPurged}, wantReason: documents.ReasonUnnamed},
+		{name: "the last duplicate of an unencrypted original deletes the original's staging object", duplicate: true,
+			wantObject: "original", wantEntries: deleted, wantReason: documents.ReasonForeignPurge},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3029,6 +3036,11 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			key := "obj-" + uuid.NewString()
 			row := tc.row
 			row.objectKey = key
+			var original uuid.UUID
+			if tc.duplicate {
+				original, _ = e.insert(t, documentsPurgeRow{objectKey: key, purged: true})
+				row.duplicate = &original
+			}
 			version, document := e.insert(t, row)
 			var sharer uuid.UUID
 			if tc.sharer {
@@ -3050,6 +3062,8 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			switch tc.wantObject {
 			case "staging":
 				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, version)}}
+			case "original":
+				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, original)}}
 			case "sealed":
 				want = []documentsPurgeDelete{{key: key, versionID: "ov-1"}}
 			}
