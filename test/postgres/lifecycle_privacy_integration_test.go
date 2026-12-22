@@ -178,6 +178,32 @@ func TestPrivacyRequestsOfAnotherTenantAreNotFound(t *testing.T) {
 	code, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, errcode.PrivacyRequestNotFound, code.Code, "row-level security hides the other tenant's request")
+
+	version := insertDocumentVersion(t, a.id.TenantID, a.tender)
+	_, _, err = a.svc.RequestSubjectAccess(a.ctx, a.id, a.key(), lifecycle.SubjectAccessInput{UserID: uuid.New(), Reference: "SAR-2"})
+	require.NoError(t, err)
+	partner, entry := lifecycle.OwnerTenderPartner, uuid.New()
+	for name, in := range map[string]lifecycle.ErasureInput{
+		"a user": {SubjectKind: lifecycle.SubjectUser, UserID: &a.id.UserID, Basis: lifecycle.BasisDataSubject, Reference: "E"},
+		"a contact of a Tender": {SubjectKind: lifecycle.SubjectContact, OwnerKind: &partner, OwnerID: &a.tender, EntryID: &entry,
+			Basis: lifecycle.BasisDataSubject, Reference: "E"},
+		"a document version": {SubjectKind: lifecycle.SubjectDocumentVersion, TenderID: &a.tender, DocumentVersionID: &version,
+			LegalDeterminationRef: ptrTo("L-1"), Basis: lifecycle.BasisLegalInstruction, Reference: "E"},
+	} {
+		_, _, err = b.svc.RequestErasure(b.ctx, b.id, b.key(), in)
+		code, ok = errcode.As(err)
+		require.True(t, ok, "%s: %v", name, err)
+		assert.Equal(t, errcode.ErasureSubjectUnknown, code.Code, "%s of another tenant", name)
+	}
+
+	key := b.key()
+	_, _, err = b.svc.RequestSubjectAccess(b.ctx, b.id, key, lifecycle.SubjectAccessInput{UserID: uuid.New(), Reference: "SAR-3"})
+	require.NoError(t, err)
+	_, _, err = b.svc.RequestSubjectAccess(b.ctx, b.id, &write.Key{Value: key.Value, Fingerprint: "another body"},
+		lifecycle.SubjectAccessInput{UserID: uuid.New(), Reference: "SAR-4"})
+	code, ok = errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.IdempotencyKeyReused, code.Code)
 }
 
 func TestPrivacyRequestExportExpiryIndexLeadsWithTheExpiryColumn(t *testing.T) {

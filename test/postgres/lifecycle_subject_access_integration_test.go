@@ -181,4 +181,9 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	assert.True(t, removal.has(key), "the export object is deleted")
 	_, err = exports.Download(ctx, prv.id, filed.ID)
 	require.Error(t, err, "an expired export is no longer served")
+	read, err := prv.svc.Get(prv.ctx, prv.id, lifecycle.PrivacyKindSubjectAccess, filed.ID)
+	require.NoError(t, err, "the request is still read")
+	assert.Equal(t, lifecycle.PrivacyExpired, read.State)
+	require.NotNil(t, read.ExportExpiresAt)
+	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM privacy_request WHERE id = $1 AND export_expires_at <= now()`, filed.ID))
 }

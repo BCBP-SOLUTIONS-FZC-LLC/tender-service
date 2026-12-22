@@ -1377,6 +1377,9 @@ func TestTerminalFailureReadShowsThePeerMessage(t *testing.T) {
 	listed := e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?tender_id="+id, nil).ok(t, http.StatusOK).Items(t)
 	require.Len(t, listed, 1)
 	assert.NotContains(t, listed[0], "peer_message", "the list never carries the peer's message")
+	dismissed := e.api.keyed(e.admin, http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/dismiss", map[string]any{}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "the peer said no", dismissed["peer_message"], "the answer of a dismiss carries it")
 }
 
 func mustJSON(t *testing.T, v any) string {
