@@ -772,16 +772,17 @@ func TestCompleteTaskAsMapsTheAnswersOfTheInternalRoute(t *testing.T) {
 func TestOverrideAssignee(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
 	inst, prev, next := uuid.New(), uuid.New(), uuid.New()
-	var path string
+	var path, key string
 	var body map[string]any
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.EscapedPath()
+		path, key = r.URL.EscapedPath(), r.Header.Get("Idempotency-Key")
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		_, _ = w.Write([]byte(`{"previous_user_id":"` + prev.String() + `"}`))
 	})
 	got, err := e.OverrideAssignee(context.Background(), caller, portlc.Task{InstanceID: inst, NodeKey: "Ops/Check one", RecordVersion: 3}, next, "on leave", "k")
 	require.NoError(t, err)
 	assert.Equal(t, &prev, got)
+	assert.Equal(t, "k", key, "the engine gets the caller's key")
 	assert.Equal(t, "/api/v1/instances/"+inst.String()+"/nodes/Ops%2FCheck%20one/override", path, "the node key is one escaped segment")
 	assert.Equal(t, map[string]any{"new_user_id": next.String(), "reason": "on leave", "record_version": float64(3)}, body)
 }

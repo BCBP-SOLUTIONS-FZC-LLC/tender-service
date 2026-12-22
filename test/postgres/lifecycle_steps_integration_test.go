@@ -369,6 +369,32 @@ func TestAssigneeOverrideRoute_StageOrStepNotFound_Returns404(t *testing.T) {
 	}
 }
 
+func TestAssigneeOverrideRoute_AnswersByRoleAndGrant(t *testing.T) {
+	o := newLifecycleOverride(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, o.tender)
+	require.NoError(t, err)
+	member := o.person()
+	o.engine.steps[0].Holders = []uuid.UUID{member.UserID}
+	none, viewer, down, editor := o.person(identity.RoleTenderAdmin), o.person(identity.RoleTenantAdmin),
+		o.person(identity.RoleTenderAdmin), o.person(identity.RoleTenantAdmin)
+	o.acl.grants[viewer.UserID] = lifecycle.AccessGrant{UserID: viewer.UserID, Level: access.LevelView}
+	o.acl.grants[editor.UserID] = lifecycle.AccessGrant{UserID: editor.UserID, Level: access.LevelEdit}
+	o.acl.grants[member.UserID] = lifecycle.AccessGrant{UserID: member.UserID, Level: access.LevelEdit}
+	o.acl.unavailable[down.UserID] = true
+	send := func(caller identity.Identity) *apiResponse {
+		return o.api.keyed(caller, http.MethodPost, o.route(), o.body())
+	}
+
+	send(member).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	send(none).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	send(viewer).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+	send(down).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	assert.Equal(t, []uuid.UUID{member.UserID}, o.holders(), "no engine call for a refused caller")
+
+	send(editor).ok(t, http.StatusOK)
+	assert.Equal(t, []uuid.UUID{o.next}, o.holders())
+}
+
 func TestAssigneeOverrideRoute_EngineRefusal_AnswersItsProblem(t *testing.T) {
 	cases := []struct {
 		name   string
