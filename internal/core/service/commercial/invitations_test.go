@@ -477,7 +477,7 @@ func TestInvitationsSetStatusRefusals(t *testing.T) {
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.InvitationStateInvalid},
 		{name: "a selected invitation of an earlier round", setup: func(r *ivRig) { r.pkg.Round, r.inv.SelectedAt = 2, &selected },
 			in: StatusChange{To: commercial.InvitationAcknowledged}, code: errcode.InvitationStateInvalid},
-		{name: "a deleted offer document",setup: func(r *ivRig) { r.doc.DeletedAt = &selected },
+		{name: "a deleted offer document", setup: func(r *ivRig) { r.doc.DeletedAt = &selected },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
 		{name: "a purged offer document", setup: func(r *ivRig) { r.doc.PurgedAt = &selected },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
