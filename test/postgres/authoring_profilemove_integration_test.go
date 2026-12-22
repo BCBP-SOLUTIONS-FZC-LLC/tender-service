@@ -528,6 +528,161 @@ func TestProfileMoveRoute_ReplayOfAMoveThatVoidedAnArtifact_AnswersArtifactVoide
 	assert.Equal(t, true, again["artifact_voided"], "a client that lost the first answer still learns the artifact was voided")
 }
 
+// The move records the two versions, its moves and the reason's hash, seals the reason and voids the artifact of an
+// approved Deliverable it returns to preparation (§7.3.14 steps 8 and 9).
+func TestProfileMoveRoute_ReturningAnApprovedDeliverable_RecordsTheMoveAndVoidsTheArtifact(t *testing.T) {
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `[]`, 1), 1)
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+
+	got := authoringProfileAPI(t, e, nil).keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable),
+		authoringProfileBody("v8", e.recordVersion(t))).ok(t, http.StatusOK).JSON(t)
+
+	moved, _ := got["deliverable"].(map[string]any)
+	assert.Equal(t, "in_preparation", moved["state"])
+	assert.Equal(t, true, moved["artifact_voided"])
+	assert.Zero(t, authoringProfileScalar[int](t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
+	entries := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DeliverableProfileMoved'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], map[string]any{"deliverable_id": e.deliverable.String(), "from_profile_version": "v7", "to_profile_version": "v8"})
+	assert.Len(t, entries[0]["moves"], len(got["section_moves"].([]any)))
+	assert.Len(t, entries[0]["reason_hash"], 64)
+	assert.Equal(t, 1, authoringProfileScalar[int](t, `SELECT count(*) FROM evidence_entry_text x JOIN evidence_log l ON l.id = x.entry_id
+		WHERE l.chain_key = $1 AND l.entry_type = 'DeliverableProfileMoved'`, e.tender), "the reason is kept beside the entry, encrypted")
+	changed := authoringIssueJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1
+		AND event_type = 'TenderDeliverableChanged' ORDER BY ordering_seq DESC LIMIT 1`, e.tender.String())
+	assert.Equal(t, "in_preparation", changed[0]["state"])
+}
+
+// A completed key answers only a caller who still has the Tender (§10.3 rule 8).
+func TestProfileMoveRoute_ReplayAfterTheCallerLostTheTender_IsRefused(t *testing.T) {
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `[]`, 1), 1)
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	api := authoringProfileAPI(t, e, nil)
+	path, body, key := authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t)), uuid.NewString()
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK)
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+
+	former := e.id
+	former.Roles = nil
+	api.do(former, http.MethodPut, path, body, "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	assert.Equal(t, before, writes())
+}
+
+func TestProfileMoveRoute_AnApprovedDeliverableWhoseSkeletonIsUnchangedIsNotForcedBack(t *testing.T) {
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	// The approve-node environment's Scope Section declares all three tiers.
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `["prepare","review","approve"]`, 1), 1)
+	}))
+	steps := &authoringProfileSteps{StepActions: e.engine}
+
+	got := authoringProfileAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps }).keyed(e.id, http.MethodPut,
+		authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).ok(t, http.StatusOK).JSON(t)
+
+	moved, _ := got["deliverable"].(map[string]any)
+	assert.Equal(t, "approved", moved["state"])
+	assert.Equal(t, "v8", moved["profile_version"])
+	forces, _ := steps.counts()
+	assert.Zero(t, forces)
+}
+
+func TestProfileMoveRoute_AReasonOrVersionOutOfBounds_Answers400NamingTheField(t *testing.T) {
+	e := newReviewEnv(t)
+	api := authoringProfileAPI(t, e, nil)
+	for name, tc := range map[string]struct {
+		field string
+		value any
+	}{
+		"a missing reason":           {"reason", nil},
+		"an empty reason":            {"reason", ""},
+		"a version of 65 characters": {"profile_version", strings.Repeat("w", 65)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := authoringProfileBody("v8", 1)
+			body[tc.field] = tc.value
+			if tc.value == nil {
+				delete(body, tc.field)
+			}
+
+			got := api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), body)
+
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(got.Body), `"`+tc.field)
+		})
+	}
+}
+
+func TestProfileMoveRoute_WhatTheNewVersionOrTheEngineRefuses_ChangesNothing(t *testing.T) {
+	tiers := func(to string) func(string) string {
+		return func(s string) string {
+			return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, to, 1), 1)
+		}
+	}
+	drop := tiers(`[]`)
+	cases := []struct {
+		name     string
+		skeleton func(string) string
+		force    error
+		noStage  bool
+		status   int
+		code     string
+	}{
+		{"a skeleton entry with an unknown tier", tiers(`["prepare","sign"]`), nil, false, http.StatusUnprocessableEntity, "PROFILE_SKELETON_INVALID"},
+		{"a skeleton entry with tiers but no prepare tier", tiers(`["review"]`), nil, false, http.StatusUnprocessableEntity, "PROFILE_SKELETON_INVALID"},
+		{"a Stage with no workflow instance", drop, nil, true, http.StatusConflict, "WORKFLOW_STEP_CONFLICT"},
+		{"a caller who is not the assignee", drop, &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}, false,
+			http.StatusForbidden, "NOT_STEP_HOLDER"},
+		{"an instance that moved", drop, &portlc.EngineError{Kind: portlc.EngineRefused, Code: "RECORD_VERSION_CONFLICT"}, false,
+			http.StatusConflict, "WORKFLOW_STEP_CONFLICT"},
+		{"a task the engine does not have", drop, &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}, false,
+			http.StatusNotFound, "STEP_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.prepared(t)
+			e.pin(profileOf(t, "v8", tc.skeleton))
+			steps := &authoringReopenSteps{StepActions: e.engine, forceErr: tc.force}
+			api := authoringProfileAPI(t, e, func(d *svcauth.Deps) {
+				d.Steps = steps
+				if tc.noStage {
+					d.Store = authoringForceNoInstance{d.Store}
+				}
+			})
+			state := authoringProfileSnapshot(t, e)
+
+			api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).
+				refused(t, tc.status, tc.code)
+
+			after := authoringProfileSnapshot(t, e)
+			assert.Equal(t, state.state, after.state)
+			assert.Equal(t, state.version, after.version)
+			assert.Equal(t, state.entries, after.entries)
+		})
+	}
+}
+
 func TestProfileMoveRoute_LongestReasonAndVersion_AreAccepted(t *testing.T) {
 	e := newReviewEnv(t)
 	version := strings.Repeat("w", 64)

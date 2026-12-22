@@ -529,21 +529,67 @@ func authoringForceGate(t *testing.T, e *reviewEnv, grants *mocks.MockGrants) sv
 	return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
 }
 
-func TestForceBackRoute_ForceableState_LandsTheDeliverableAtPrepare(t *testing.T) {
+// authoringForceRecorded checks that a force-back or reopening stored the moves it answered, and recorded them with the
+// reason's hash in both entries and in the changed event (§7.3.12 steps 6 to 8).
+func authoringForceRecorded(t *testing.T, e *reviewEnv, answered []any, from, to, kind, cause string) {
+	t.Helper()
+	require.NotEmpty(t, answered)
+	var sections []any
+	for _, m := range answered {
+		move := m.(map[string]any)
+		var state string
+		var tier int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, tier_reached FROM section WHERE id = $1`,
+			uuid.MustParse(move["section_id"].(string))).Scan(&state, &tier))
+		assert.Equal(t, move["to_state"], state)
+		assert.EqualValues(t, move["tier_reached"], tier)
+		sections = append(sections, move["section_id"])
+	}
+	forced := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ReviewForced'`, e.tender)
+	require.Len(t, forced, 1)
+	assert.Subset(t, forced[0], map[string]any{"deliverable_id": e.deliverable.String(), "kind": kind, "from_state": from, "to_state": to})
+	moves, _ := forced[0]["moves"].([]any)
+	require.Len(t, moves, len(answered))
+	for _, m := range moves {
+		assert.Contains(t, sections, m.(map[string]any)["section_id"])
+		assert.Contains(t, m, "from_state")
+		assert.Contains(t, m, "to_state")
+		assert.Contains(t, m, "tier_reached")
+	}
+	moved := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DeliverableMoved'
+		AND payload ->> 'cause' = $2`, e.tender, cause)
+	require.Len(t, moved, 1)
+	assert.Subset(t, moved[0], map[string]any{"from_state": from, "to_state": to})
+	assert.ElementsMatch(t, sections, moved[0]["section_ids"])
+	assert.Len(t, forced[0]["reason_hash"], 64)
+	changed := authoringIssueJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1
+		AND event_type = 'TenderDeliverableChanged' ORDER BY ordering_seq DESC LIMIT 1`, e.tender.String())
+	require.Len(t, changed, 1)
+	assert.Equal(t, to, changed[0]["state"])
+}
+
+func TestForceBackRoute_ForceableState_LandsTheDeliverableAtTheLiveStep(t *testing.T) {
 	cases := []struct {
-		name   string
-		build  func(t *testing.T) *reviewEnv
-		voided bool
+		name      string
+		build     func(t *testing.T) *reviewEnv
+		voided    bool
+		node      string
+		from, to  string
+		sectionTo string
 	}{
 		{"an in-review Deliverable", func(t *testing.T) *reviewEnv {
 			e := newReviewEnv(t)
 			e.prepared(t)
 			return e
-		}, false},
+		}, false, "Eng/Prep", "in_review", "in_preparation", "drafting"},
 		{"an awaiting-approval Deliverable", func(t *testing.T) *reviewEnv {
 			e, _ := awaitingApproval(t)
 			return e
-		}, false},
+		}, false, "Eng/Prep", "awaiting_approval", "in_preparation", "drafting"},
+		{"an awaiting-approval Deliverable that lands at Review", func(t *testing.T) *reviewEnv {
+			e, _ := awaitingApproval(t)
+			return e
+		}, false, "Eng/Review", "awaiting_approval", "in_review", "in_review"},
 		{"an approved Deliverable with a rendered artifact", func(t *testing.T) *reviewEnv {
 			e, d := awaitingApproval(t)
 			require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
@@ -553,27 +599,27 @@ func TestForceBackRoute_ForceableState_LandsTheDeliverableAtPrepare(t *testing.T
 			require.Equal(t, "approved", authoringForceState(t, e))
 			require.Positive(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
 			return e
-		}, true},
+		}, true, "Eng/Prep", "approved", "in_preparation", "drafting"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := tc.build(t)
-			e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			e.engine.afterForce = []portlc.Step{e.step(tc.node, e.preparator.UserID)}
 			rv := authoringForceRV(t, e)
 
 			got := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(rv)).
 				ok(t, http.StatusOK).JSON(t)
 
-			assert.Equal(t, "in_preparation", got["state"], "the prepare node is live (§7.3.12 step 4)")
+			assert.Equal(t, tc.to, got["state"], "the state of the live step (§7.3.12 step 4)")
 			assert.Greater(t, got["record_version"], float64(rv), "the move bumps the record version")
 			assert.NotContains(t, got, "section_counts")
 			moves, _ := got["section_moves"].([]any)
-			require.NotEmpty(t, moves, "a Section above tier 0 returns to Drafting (§7.3.12 step 6)")
+			require.NotEmpty(t, moves, "a Section above the step returns below it (§7.3.12 step 6)")
 			for _, m := range moves {
-				assert.Equal(t, "drafting", m.(map[string]any)["to_state"])
+				assert.Equal(t, tc.sectionTo, m.(map[string]any)["to_state"])
 			}
-			assert.Equal(t, "in_preparation", authoringForceState(t, e))
-			assert.Contains(t, entryTypes(t, e.tender), "ReviewForced")
+			assert.Equal(t, tc.to, authoringForceState(t, e))
+			authoringForceRecorded(t, e, moves, tc.from, tc.to, "force_back", "forced_back")
 			if tc.voided {
 				assert.Equal(t, true, got["artifact_voided"])
 				assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable),
@@ -911,9 +957,28 @@ func authoringReopenChanged(t *testing.T, e *reviewEnv) int {
 }
 
 func TestReopenRoute_ApprovedDeliverable_LandsAtPrepareAndEnqueuesOneChangedEvent(t *testing.T) {
-	e := authoringReopenEnv(t, "approved")
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	// Sections that reached no tier: the reopening leaves them as they are.
+	untouched := map[string]uuid.UUID{"not_started": uuid.New(), "abandoned": uuid.New()}
+	for state, id := range untouched {
+		position := 90
+		if state == "abandoned" {
+			position = 91
+		}
+		authoringForceExec(t, `INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, tiers, state)
+			VALUES ($1, $2, $3, $4, $5, 'Extra', '{1,2}', 'not_started')`, id, e.id.TenantID, e.deliverable, e.tender, position)
+		if state == "abandoned" {
+			authoringForceExec(t, `UPDATE section SET state = 'abandoned' WHERE id = $1`, id)
+		}
+	}
 	rv := authoringForceRV(t, e)
 	eventsBefore := authoringReopenChanged(t, e)
+	require.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
 
 	got := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(rv)).
 		ok(t, http.StatusOK).JSON(t)
@@ -921,7 +986,77 @@ func TestReopenRoute_ApprovedDeliverable_LandsAtPrepareAndEnqueuesOneChangedEven
 	assert.Equal(t, "in_preparation", got["state"], "the prepare node is live (§7.3.12 step 4)")
 	assert.Equal(t, "in_preparation", authoringForceState(t, e))
 	assert.Equal(t, eventsBefore+1, authoringReopenChanged(t, e), "one TenderDeliverableChanged event is queued by the move")
-	assert.Contains(t, entryTypes(t, e.tender), "ReviewForced")
+	assert.Equal(t, true, got["artifact_voided"])
+	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
+	moves, _ := got["section_moves"].([]any)
+	require.Len(t, moves, 2, "only the Sections that reached a tier move")
+	for _, m := range moves {
+		assert.Subset(t, m, map[string]any{"action": "reset", "from_state": "approved", "to_state": "drafting", "tier_reached": 0.0})
+	}
+	for state, id := range untouched {
+		assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM section WHERE id = $1 AND state::text = '`+state+`' AND tier_reached = 0`, id), state)
+	}
+	authoringForceRecorded(t, e, moves, "approved", "in_preparation", "reopen", "reopened")
+	voided := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ArtifactVoided'`, e.tender)
+	require.Len(t, voided, 1)
+	assert.Equal(t, "reopen", voided[0]["cause"])
+}
+
+func TestForceBackRoute_EngineRefusesTheStep_AnswersTheMappedRefusal(t *testing.T) {
+	refused := func(code string) error { return &portlc.EngineError{Kind: portlc.EngineRefused, Code: code} }
+	cases := []struct {
+		name     string
+		force    error
+		failView bool
+		status   int
+		code     string
+	}{
+		{"a caller who is not the assignee", refused("NOT_ASSIGNEE"), false, http.StatusForbidden, "NOT_STEP_HOLDER"},
+		{"a task the engine does not have", refused("TASK_NOT_FOUND"), false, http.StatusNotFound, "STEP_NOT_FOUND"},
+		{"an instance the engine does not have", refused("INSTANCE_NOT_FOUND"), false, http.StatusNotFound, "STEP_NOT_FOUND"},
+		{"an instance that cannot be read", nil, true, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			steps := &authoringReopenSteps{StepActions: e.engine, forceErr: tc.force}
+			if tc.failView {
+				steps.failView = 1
+			}
+			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+				refused(t, tc.status, tc.code)
+
+			assert.Equal(t, "approved", authoringForceState(t, e))
+			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+		})
+	}
+}
+
+// authoringForceNoInstance answers every Stage as one with no workflow instance.
+type authoringForceNoInstance struct{ portauth.Store }
+
+func (s authoringForceNoInstance) StageWorkflow(ctx context.Context, tenantID, stageID uuid.UUID) (uuid.UUID, uuid.UUID, *uuid.UUID, error) {
+	workflow, version, _, err := s.Store.StageWorkflow(ctx, tenantID, stageID)
+	return workflow, version, nil, err
+}
+
+func TestForceBackRoute_StageWithNoInstance_Answers409AndKeepsNoKey(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps, d.Store = steps, authoringForceNoInstance{d.Store} })
+	keys := authoringForceKeys(t, e)
+
+	got := api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e)))
+
+	got.refused(t, http.StatusConflict, "WORKFLOW_STEP_CONFLICT")
+	assert.Contains(t, string(got.Body), "the Stage has no workflow instance")
+	forces, views := steps.counts()
+	assert.Zero(t, forces)
+	assert.Zero(t, views)
+	assert.Equal(t, keys, authoringForceKeys(t, e))
+	assert.Equal(t, "approved", authoringForceState(t, e))
 }
 
 func TestReopenRoute_EventCannotBeQueued_RollsTheMoveBack(t *testing.T) {
@@ -1187,18 +1322,22 @@ func TestForceBackRoute_ReplayOfAMoveThatVoidedNoArtifact_AnswersArtifactNotVoid
 }
 
 func TestReopenRoute_AdminWithNoUserId_RecordsTheJobAsTheActor(t *testing.T) {
-	e := authoringReopenEnv(t, "approved")
-	caller := e.id
-	caller.UserID = uuid.Nil
+	for _, action := range []string{"reopen", "force-back"} {
+		t.Run(action, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			caller := e.id
+			caller.UserID = uuid.Nil
+			target := "/api/v1/tenders/" + e.tender.String() + "/deliverables/" + e.deliverable.String() + "/" + action
 
-	authoringForceAPI(t, e, nil).keyed(caller, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
-		ok(t, http.StatusOK)
+			authoringForceAPI(t, e, nil).keyed(caller, http.MethodPost, target, authoringForceBody(authoringForceRV(t, e))).ok(t, http.StatusOK)
 
-	var kind, sub string
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text, coalesce(actor_sub_at_time, '') FROM evidence_log
-		WHERE chain_key = $1 AND entry_type = 'ReviewForced'`, e.tender).Scan(&kind, &sub))
-	assert.Equal(t, "system", kind)
-	assert.True(t, strings.HasPrefix(sub, "tender-service/"), "the actor is the job built from the request id, got %q", sub)
+			var kind, sub string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text, coalesce(actor_sub_at_time, '') FROM evidence_log
+				WHERE chain_key = $1 AND entry_type = 'ReviewForced'`, e.tender).Scan(&kind, &sub))
+			assert.Equal(t, "system", kind)
+			assert.True(t, strings.HasPrefix(sub, "tender-service/"), "the actor is the job built from the request id, got %q", sub)
+		})
+	}
 }
 
 func TestReopenRoute_EngineRefusesTheMove_AnswersTheMappedRefusal(t *testing.T) {
