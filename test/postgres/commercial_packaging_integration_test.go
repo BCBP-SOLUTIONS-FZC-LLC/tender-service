@@ -128,6 +128,123 @@ func TestPackageStoreRulesAndLifecycle(t *testing.T) {
 	})
 }
 
+func TestPackageStoreReadsAndWritesOnlyItsTenantsRows(t *testing.T) {
+	e, other := newPkgEnv(t), newPkgEnv(t)
+	mine := e.insert(t, "main_offer", nil)
+	other.insert(t, "main_offer", nil)
+
+	e.in(t, func(ctx context.Context) {
+		page, err := e.store.List(ctx, e.tenant, e.tender, nil, 10)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, mine.ID, page[0].ID)
+		page, err = e.store.List(ctx, e.tenant, other.tender, nil, 10)
+		require.NoError(t, err)
+		assert.Empty(t, page)
+	})
+	other.in(t, func(ctx context.Context) {
+		_, err := other.store.Get(ctx, e.tenant, e.tender, mine.ID)
+		assert.ErrorIs(t, err, commercial.ErrPackageNotFound)
+		_, err = other.store.Package(ctx, e.tenant, mine.ID)
+		assert.ErrorIs(t, err, commercial.ErrPackageNotFound)
+		page, err := other.store.List(ctx, e.tenant, e.tender, nil, 10)
+		require.NoError(t, err)
+		assert.Empty(t, page)
+	})
+}
+
+func TestPackageStoreRuleSetsAndSupersede(t *testing.T) {
+	e := newPkgEnv(t)
+	client := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, packaging_rules, source_version, restore_epoch)
+		VALUES ($1, $2, 'Client', 'owner', '{"max_file_bytes": 1048576}', 1, 0)`, client, e.tenant)
+	require.NoError(t, err)
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `UPDATE tender SET client_id = $2 WHERE id = $1 RETURNING record_version`,
+		e.tender, client).Scan(&version))
+
+	e.in(t, func(ctx context.Context) {
+		next, err := e.store.SetRules(ctx, e.tenant, e.tender, version, []byte(`{"max_file_bytes": 2097152}`))
+		require.NoError(t, err)
+		assert.Equal(t, version+1, next)
+		in, err := e.store.Rules(ctx, e.tenant, e.tender)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"max_file_bytes": 2097152}`, string(in.Tender))
+		assert.JSONEq(t, `{"max_file_bytes": 1048576}`, string(in.Client))
+	})
+	err = e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		_, err := e.store.SetRules(ctx, e.tenant, e.tender, version, nil)
+		return err
+	})
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "a stale record version updates no row")
+
+	sealed, commercialEnvelope := "technical", "commercial"
+	technical := e.insert(t, "main_offer", &sealed)
+	priced := e.insert(t, "main_offer", &commercialEnvelope)
+	e.insert(t, "main_offer", &sealed)
+	e.in(t, func(ctx context.Context) {
+		got, err := e.store.Get(ctx, e.tenant, e.tender, technical.ID)
+		require.NoError(t, err)
+		assert.Equal(t, commercial.PackageSuperseded, got.State)
+		got, err = e.store.Get(ctx, e.tenant, e.tender, priced.ID)
+		require.NoError(t, err)
+		assert.Equal(t, commercial.PackageAssembling, got.State, "another envelope's package stays")
+	})
+}
+
+func TestPackageSourcesAreTheTendersSealedArtifacts(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	store := pgcomm.NewPackageStore(pgcomm.NewStore(tenantPool(t, postgres.RoleApp)))
+
+	arts, natives, err := store.Sources(e.ctx, e.id.TenantID, e.tender, []uuid.UUID{e.artifact, uuid.New()}, []uuid.UUID{uuid.New()})
+
+	require.NoError(t, err)
+	require.Len(t, arts, 1)
+	assert.Equal(t, e.artifact, arts[0].ID)
+	assert.NotEmpty(t, arts[0].SealedHash)
+	assert.NotEmpty(t, arts[0].SealedObjectKey)
+	assert.Empty(t, natives)
+	arts, _, err = store.Sources(e.ctx, e.id.TenantID, uuid.New(), []uuid.UUID{e.artifact}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, arts, "another Tender's artifact is no source")
+}
+
+func TestPackagingWritesRollBackWithAFailedEntry(t *testing.T) {
+	e := newPkgRequestEnv(t)
+	first := e.request(t, "first")
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	broken := svccomm.NewPackaging(svccomm.PackagingDeps{
+		Tx: tx, Store: packagingFailingInsert{pgcomm.NewPackageStore(pgcomm.NewStore(pool))}, Tenders: e.lock, Checks: e.submissions, Keys: e.keys,
+		Evidence: lifecycleFailingEvidence{}, Writes: write.NewRunner(tx, pgidem.NewStore()), MaxFiles: 10, MaxBytes: 1 << 30,
+	})
+
+	_, _, err := broken.Request(e.ctx, e.id, &write.Key{Value: "second", Fingerprint: "second"}, e.tender,
+		svccomm.NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{e.artifact}})
+	require.ErrorIs(t, err, errInjected)
+
+	state, _, _ := e.stored(t, first.ID)
+	assert.Equal(t, commercial.PackageAssembling, state, "the supersede rolled back")
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM submission_package WHERE tender_id = $1`, e.tender).Scan(&rows))
+	assert.Equal(t, 1, rows)
+
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `UPDATE tender SET packaging_rules = '{"max_file_bytes": 2097152}' WHERE id = $1
+		RETURNING record_version`, e.tender).Scan(&version))
+	_, err = broken.SetRules(e.ctx, e.id, e.tender, version, nil)
+	require.ErrorContains(t, err, "evidence log unavailable")
+	var rules string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT packaging_rules::text FROM tender WHERE id = $1`, e.tender).Scan(&rules))
+	assert.JSONEq(t, `{"max_file_bytes": 2097152}`, rules, "the cleared rule set rolled back")
+}
+
+type packagingFailingInsert struct{ portcomm.PackageStore }
+
+func (packagingFailingInsert) Insert(context.Context, commercial.SubmissionPackage) (commercial.SubmissionPackage, error) {
+	return commercial.SubmissionPackage{}, errInjected
+}
+
 func TestPackageStoreAttemptsAndClaim(t *testing.T) {
 	e := newPkgEnv(t)
 	p := e.insert(t, "main_offer", nil)
