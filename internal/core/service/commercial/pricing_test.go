@@ -402,6 +402,11 @@ func TestPricingCreate(t *testing.T) {
 		assert.Equal(t, prNow, inserted.SentAt)
 		assert.Equal(t, []commercial.VendorPrice{{PackageID: r.pkg, Amount: &amount, Currency: &cur}}, inserted.VendorPrices)
 
+		entries, err := zip.NewReader(bytes.NewReader(bundle), int64(len(bundle)))
+		require.NoError(t, err)
+		for _, f := range entries.File {
+			assert.True(t, prNow.Equal(f.Modified), "%s carries the send time, not the time of the run", f.Name)
+		}
 		files := unzip(t, bundle)
 		assert.Equal(t, "boq-bytes", string(files["bill_of_quantities/boq.xlsx"]))
 		assert.Equal(t, "estimate-bytes", string(files["resource_estimate/programme.mpp"]))

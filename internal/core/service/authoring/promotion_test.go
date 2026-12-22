@@ -429,6 +429,13 @@ func TestPromotionRepairsAStaleRow(t *testing.T) {
 	left, err := e.svc.RepairStale(context.Background(), port.StaleRow{TenantID: e.tenant, Key: "stale", ResultType: ResultLibraryPromotion, ResultID: e.version.ID})
 	require.NoError(t, err)
 	assert.Equal(t, port.StaleLeft, left)
+
+	// A row that holds no stored request is one whose outcome is not known: the sweep leaves it and calls nothing.
+	e.keys.rows["unsent"] = &idempotency.Record{Fingerprint: "fp", ActsOnType: ResultLibraryPromotion, ActsOnID: e.version.ID}
+	left, err = e.svc.RepairStale(context.Background(), port.StaleRow{TenantID: e.tenant, Key: "unsent", ResultType: ResultLibraryPromotion, ResultID: e.version.ID})
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleLeft, left)
+	assert.Nil(t, e.keys.rows["unsent"].Result)
 }
 
 func TestPromoteToLibraryReadFailuresAreReturned(t *testing.T) {

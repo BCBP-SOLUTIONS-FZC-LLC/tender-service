@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
 var pkgSources = Sources{
@@ -243,4 +244,16 @@ func TestPackageKeysAndFacts(t *testing.T) {
 	raw, err := json.Marshal(RulesFacts(id, "x"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "rules_hash")
+}
+
+func TestPackagingEvidenceShapesHoldTheirDocumentedFields(t *testing.T) {
+	for entryType, want := range map[string][]string{
+		EntryPackagingRulesChanged:      {"tender_id", "rules_hash"},
+		EntrySubmissionPackageAssembled: {"package_id", "kind", "envelope", "rules_hash", "package_hash", "failed_check_count"},
+		EntryPricingHandoffMoved:        {"handoff_id", "from_state", "to_state"},
+	} {
+		got, ok := evidence.Shape(entryType)
+		require.True(t, ok, entryType)
+		assert.ElementsMatch(t, want, got, entryType)
+	}
 }
