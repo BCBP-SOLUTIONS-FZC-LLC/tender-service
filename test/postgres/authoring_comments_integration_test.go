@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -65,6 +66,9 @@ func TestCommentsThreadResolveAndReopen(t *testing.T) {
 	assert.Equal(t, "COMMENT_STATE_CONFLICT", codeName(t, err))
 	_, err = e.svc.SetResolved(e.ctx, e.reviewer, e.tender, scope, first.ID, false, first.RecordVersion)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	stale, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.EqualValues(t, resolved.RecordVersion, stale.Extensions["current_record_version"], "the refusal names the version to retry with (§7.3.1 rule 15)")
 	reopened, err := e.svc.SetResolved(e.ctx, e.reviewer, e.tender, scope, first.ID, false, resolved.RecordVersion)
 	require.NoError(t, err)
 	assert.Nil(t, reopened.ResolvedAt)

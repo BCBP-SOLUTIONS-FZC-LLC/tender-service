@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A stale resolve or reopen of a comment names the current record version** in `current_record_version` (LLD §7.3.1 rule 15).
 - **The alignment job names itself in the evidence log.** Its `DeliverableMoved` entries named a person with an empty id.
 - **A rebuilt review outcome keeps its two-person rule waiver.** `ReviewRecorded` left the column out, and the projection repair wrote the waiver open at the time of the repair (LLD §7.3.26 item 1, §7.3.27).
 - **A return that names a Section twice is refused before the engine is called**, with `400 VALIDATION_FAILED` on `additional_returns`. The engine took the step back and the write then always failed.

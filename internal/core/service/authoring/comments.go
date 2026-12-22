@@ -201,7 +201,11 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 			})
 		}
 		if errors.Is(err, authoring.ErrNotFound) {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			now, err := a.d.Store.Comment(ctx, id.TenantID, sectionID, commentID)
+			if err != nil {
+				return err
+			}
+			return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", now.RecordVersion)
 		}
 		return err
 	})
