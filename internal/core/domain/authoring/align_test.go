@@ -15,8 +15,10 @@ func TestLanding(t *testing.T) {
 	assert.Equal(t, authoring.DeliverableAwaitingApproval, authoring.LandingState(authoring.TierApprove))
 	assert.True(t, authoring.LegalLanding(authoring.DeliverableAwaitingApproval, authoring.DeliverableInPreparation))
 	assert.True(t, authoring.LegalLanding(authoring.DeliverableApproved, authoring.DeliverableInPreparation))
-	assert.False(t, authoring.LegalLanding(authoring.DeliverableApproved, authoring.DeliverableInReview),
-		"Approved lands only in preparation (§7.3.12 step 4)")
+	assert.True(t, authoring.LegalLanding(authoring.DeliverableApproved, authoring.DeliverableAwaitingApproval),
+		"a force-back of an Approved Deliverable lands on its approve step (§7.3.12 step 4)")
+	assert.True(t, authoring.LegalLanding(authoring.DeliverableApproved, authoring.DeliverableInReview),
+		"and on its review step when it has no approve tier")
 	assert.False(t, authoring.LegalLanding(authoring.DeliverableInReview, authoring.DeliverableInReview))
 }
 

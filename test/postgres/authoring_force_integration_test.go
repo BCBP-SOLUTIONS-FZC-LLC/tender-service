@@ -157,6 +157,156 @@ func TestReopenWhoseEventAlignedTheDeliverableFirstAnswersTheMoves(t *testing.T)
 	assert.NotEmpty(t, got.Moves)
 }
 
+// approvedAfterApproval is an Approved Deliverable that went through its review and approve tiers.
+func approvedAfterApproval(t *testing.T) *reviewEnv {
+	t.Helper()
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	require.Equal(t, "approved", authoringForceState(t, e))
+	e.engine.steps = nil // the approve step is completed, so no step of the Deliverable is live
+	return e
+}
+
+// authoringReopenLadder has the fake engine step back one node of nodes at each force-back, and the events of the first
+// events calls reach the inbox handler before the request's transaction.
+type authoringReopenLadder struct {
+	portlc.StepActions
+	t      *testing.T
+	e      *reviewEnv
+	nodes  []string
+	events int
+	calls  int
+}
+
+func (s *authoringReopenLadder) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, key string) error {
+	node := s.nodes[s.calls]
+	s.e.engine.afterForce = []portlc.Step{s.e.step(node, s.e.preparator.UserID)}
+	s.e.engine.onForceBack = nil
+	if s.calls < s.events {
+		s.e.engineEventAligns(s.t, node)
+	}
+	s.calls++
+	return s.StepActions.ForceBack(ctx, caller, inst, key)
+}
+
+func (e *reviewEnv) forcedKinds(t *testing.T) []string {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT payload->>'kind' FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ReviewForced' ORDER BY seq`, e.tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var kind string
+		require.NoError(t, rows.Scan(&kind))
+		out = append(out, kind)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestReopenWhoseEarlierEventsMovedTheDeliverableReachesPreparation(t *testing.T) {
+	cases := []struct {
+		name   string
+		events int
+	}{
+		{"the first call's event left it Awaiting approval", 1},
+		{"the second call's event left it In review", 2},
+		{"the last call's event left it In preparation", 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := approvedAfterApproval(t)
+			ladder := &authoringReopenLadder{StepActions: e.engine, t: t, e: e, nodes: []string{"Eng/Approve", "Eng/Review", "Eng/Prep"}, events: tc.events}
+			d := e.deps
+			d.Steps = ladder
+
+			got, _, err := svcauth.New(d).ForceBack(e.ctx, e.id, &write.Key{Value: "ro", Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", e.recordVersion(t), true)
+
+			require.NoError(t, err, "the events of the reopening's own calls are no conflict (§7.3.12 step 9)")
+			assert.Equal(t, 3, ladder.calls)
+			assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+			assert.Equal(t, "in_preparation", authoringForceState(t, e))
+			require.Len(t, got.Moves, 2)
+			for _, m := range got.Moves {
+				require.NotNil(t, m.From)
+				assert.Equal(t, authoring.SectionApproved, *m.From, "the moves are those from the Sections read before the first call")
+				assert.Equal(t, authoring.SectionDrafting, m.To)
+			}
+			kinds := append(slices.Repeat([]string{svcauth.KindEngineInitiated}, tc.events), svcauth.KindReopen)
+			assert.Equal(t, kinds, e.forcedKinds(t), "each event reached the handler before the request's transaction")
+		})
+	}
+}
+
+func TestReopenWithAnotherChangeUnderTheLockStaysAConflict(t *testing.T) {
+	e := approvedAfterApproval(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	e.engine.onForceBack = func() {
+		_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET record_version = record_version + 1 WHERE id = $1`, e.deliverable)
+		require.NoError(t, err)
+	}
+
+	_, _, err := e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "ro", Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", e.recordVersion(t), true)
+
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	assert.Equal(t, "approved", authoringForceState(t, e))
+}
+
+func TestForceBackFromApprovedLandsAtTheStepThatIsLiveAgain(t *testing.T) {
+	cases := []struct {
+		name string
+		node string
+		want authoring.DeliverableState
+	}{
+		{"the approve step", "Eng/Approve", authoring.DeliverableAwaitingApproval},
+		{"the review step", "Eng/Review", authoring.DeliverableInReview},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := approvedAfterApproval(t)
+			e.engine.afterForce = []portlc.Step{e.step(tc.node, e.preparator.UserID)}
+
+			got, _, err := e.svc.ForceBack(e.ctx, e.id, &write.Key{Value: "fb", Fingerprint: "f"}, e.tender, e.deliverable, "Wrong.", e.recordVersion(t), false)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.State)
+			assert.Equal(t, string(tc.want), authoringForceState(t, e), "the database takes the move")
+		})
+	}
+}
+
+func TestEngineForceRouteToTheApproveStepAlignsAnApprovedDeliverable(t *testing.T) {
+	e := approvedAfterApproval(t)
+
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		return e.svc.AlignFromEngine(ctx, e.id.TenantID, e.tender, e.stage, []string{"Eng/Approve"}, uuid.Nil)
+	}))
+
+	assert.Equal(t, "awaiting_approval", authoringForceState(t, e))
+}
+
+func TestAlignmentPassMovesAnApprovedDeliverableBackToItsLiveStep(t *testing.T) {
+	e := approvedAfterApproval(t)
+	leaseAlignmentsAwayFrom(t, e.id.TenantID)
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	e.engine.instanceLive = []string{"Eng/Approve"}
+	svc := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(loop), Store: ownAlignment{Store: store, tenant: e.id.TenantID}, Reads: store,
+		Tenders: svclc.NewLockGate(pglc.NewStore(loop)), Engine: e.engine, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(loop), nil, nil, pgevidence.NewLog()),
+	})
+
+	n, err := svc.AlignmentPass(context.Background(), 50, time.Hour)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "awaiting_approval", authoringForceState(t, e))
+}
+
 func TestForceBackWithAnotherChangeUnderTheLockStaysAConflict(t *testing.T) {
 	e := newReviewEnv(t)
 	e.prepared(t)
@@ -293,8 +443,9 @@ func TestReopenFailsWholeAndRefusesWhenThePrepareStepIsNotLive(t *testing.T) {
 	f := newArmedFaults(t)
 	svc := e.failing(f)
 
-	// An engine that cannot take the move back answers REOPEN_NOT_POSSIBLE, with the engine's answer as the cause.
-	e.engine.afterForce = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+	// A move that lands on no step of the Deliverable answers REOPEN_NOT_POSSIBLE and leaves it Approved.
+	e.writes.WithWaiter(func(context.Context, time.Duration) error { return nil })
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Elsewhere", e.reviewer.UserID)}
 	refused := sweepRefusal(t, "not-live", f, tenant, "REOPEN_NOT_POSSIBLE", func(attempt int) error {
 		_, _, err := svc.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("ro-nl-%d", attempt), Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", d.RecordVersion, true)
 		return err
@@ -1375,17 +1526,20 @@ func TestReopenRoute_EngineRefusesTheMove_AnswersTheMappedRefusal(t *testing.T) 
 	}
 }
 
-func TestReopenRoute_PrepareStepNotLiveAfterTheMove_AnswersReopenNotPossibleWithoutAFailureRecord(t *testing.T) {
+func TestReopenRoute_PrepareStepNotReachedAfterTheMove_AnswersReopenNotPossibleAndRecordsTheFailure(t *testing.T) {
 	cases := []struct {
-		name string
-		live string
+		name   string
+		live   string
+		forces int
+		state  string
 	}{
-		{"a live step at no node of the Deliverable", "Eng/Elsewhere"},
-		{"a live step at the review node", "Eng/Review"},
+		{"a live step at no node of the Deliverable", "Eng/Elsewhere", 1, "approved"},
+		{"a live step at the review node that the engine does not leave", "Eng/Review", 2, "in_review"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := authoringReopenEnv(t, "approved")
+			e.writes.WithWaiter(func(context.Context, time.Duration) error { return nil })
 			e.engine.afterForce = []portlc.Step{e.step(tc.live, e.reviewer.UserID)}
 			steps := &authoringReopenSteps{StepActions: e.engine}
 			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
@@ -1394,10 +1548,10 @@ func TestReopenRoute_PrepareStepNotLiveAfterTheMove_AnswersReopenNotPossibleWith
 				refused(t, http.StatusConflict, "REOPEN_NOT_POSSIBLE")
 
 			forces, _ := steps.counts()
-			assert.Equal(t, 1, forces, "the engine's step has already moved")
-			assert.Equal(t, "approved", authoringForceState(t, e), "the Deliverable is left as it was")
-			assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "no terminal failure is recorded")
-			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+			assert.Equal(t, tc.forces, forces)
+			assert.Equal(t, tc.state, authoringForceState(t, e), "the Deliverable takes the state of its live step (§7.3.12 step 5)")
+			assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'force_back_unaligned'
+				AND subject_id = $2 AND error_code = 'REOPEN_NOT_POSSIBLE'`, e.id.TenantID, e.deliverable))
 		})
 	}
 }
@@ -1484,7 +1638,7 @@ func TestReopenRoute_EffectFailsAfterTheEngineMoved_RetryWithTheKeySkipsTheForce
 	assert.Equal(t, "in_preparation", got["state"])
 	forces, views := steps.counts()
 	assert.Equal(t, 1, forces, "the retry takes the key over and does not force the step again (§10.3 rule 7)")
-	assert.Equal(t, 5, views, "each attempt reads the instance before; the first reads again until the target arrives, through the empty state, and the retry reads once")
+	assert.Equal(t, 4, views, "each attempt reads the instance before; the first reads again until the target arrives, through the empty state")
 }
 
 func TestReopenRoute_InstanceReadFailsAfterTheMove_Answers503AndLeavesTheLeaseToExpire(t *testing.T) {

@@ -44,7 +44,7 @@ func BehindStep(state DeliverableState, held Tier) bool {
 var landings = map[DeliverableState][]DeliverableState{
 	DeliverableInReview:         {DeliverableInPreparation},
 	DeliverableAwaitingApproval: {DeliverableInReview, DeliverableInPreparation},
-	DeliverableApproved:         {DeliverableInPreparation},
+	DeliverableApproved:         {DeliverableAwaitingApproval, DeliverableInReview, DeliverableInPreparation},
 }
 
 // LegalLanding is true for a force-back landing the deliverable machine has a row for (§7.3.12 step 4).

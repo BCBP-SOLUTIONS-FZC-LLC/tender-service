@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Reopening an Approved Deliverable reaches preparation.** The engine steps back one step at a time, so a reopening landed on the approve or review step, answered `409 REOPEN_NOT_POSSIBLE` and left the Deliverable Approved with an open task, and a force-back from Approved answered `409 DELIVERABLE_STEP_MISALIGNED`. Reopening now repeats the force-back until the prepare step is live, and a force-back, the engine's event and the nightly alignment move an Approved Deliverable to the step that is live again. A reopening that cannot finish after the workflow moved leaves the Deliverable at the live step and records a failure (LLD §7.3.12). The initial migration changed, so a local database is recreated.
 - **A tenant deletion is done only on `204`.** A peer's `200` or `202` counted as deleted, so the departure went on while the peer still held data. The departure job now repeats the call until it answers `204` (LLD §19.6).
 - **A refused competitor says which entry it is.** A counterparty response or its correction named `competitors.name`, `.price`, `.currency` or `.rank` with no index; it now names `competitors[1].price` (LLD §9.1 rule 7).
 - **The waiting-decisions list names its own limit range.** A limit of 0, above 100 or not a number answered "is not between 1 and 100"; the route takes at most 50.

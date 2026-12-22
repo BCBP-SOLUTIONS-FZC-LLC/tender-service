@@ -2053,7 +2053,9 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('deliverable', '(none)', 'not_started'),
   ('deliverable', 'approved', 'abandoned'),
+  ('deliverable', 'approved', 'awaiting_approval'),
   ('deliverable', 'approved', 'in_preparation'),
+  ('deliverable', 'approved', 'in_review'),
   ('deliverable', 'awaiting_approval', 'abandoned'),
   ('deliverable', 'awaiting_approval', 'approved'),
   ('deliverable', 'awaiting_approval', 'in_preparation'),

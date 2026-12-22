@@ -3,6 +3,7 @@ package authoring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -98,7 +99,7 @@ func sameNodes(a, b []string) bool {
 func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.Nodes.HeldTier(live) }
 
 // ForceBack moves the workflow one completed step back and aligns the Deliverable and its Sections; Reopen does the
-// same from Approved and needs the prepare node live after it (§7.3.12).
+// same from Approved, repeating the step until the prepare node is live (§7.3.12).
 func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, reason string, recordVersion int64, reopen bool) (Forced, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err == nil {
@@ -142,11 +143,13 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: a.d.Lease,
 		Call: func(ctx context.Context, repeat bool) error {
+			if reopen {
+				var err error
+				held, err = a.stepBackToPrepare(ctx, id, d, view, key.Value, repeat)
+				return err
+			}
 			if !repeat {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "force-back-"+view.ID.String()+"-"+key.Value); err != nil {
-					if reopen {
-						return reopenError(err)
-					}
 					return stepError(err)
 				}
 			}
@@ -162,18 +165,22 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 			return nil
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			to := authoring.LandingState(held)
 			if reopen && held != authoring.TierPrepare {
-				return idempotency.Result{Status: 409, Type: resultRefusal + errcode.ReopenNotPossible.Name(), ID: d.ID}, nil
+				if held != 0 {
+					if _, err := a.align(ctx, id, d, recordVersion, held, kind, entryID, text, seen); err != nil {
+						return idempotency.Result{}, err
+					}
+				}
+				return a.unaligned(ctx, id, d, held, errcode.ReopenNotPossible)
 			}
-			if held == 0 || !authoring.LegalLanding(d.State, to) {
-				return a.misaligned(ctx, id, d, held)
+			if held == 0 || !authoring.LegalLanding(d.State, authoring.LandingState(held)) {
+				return a.unaligned(ctx, id, d, held, errcode.DeliverableStepMisaligned)
 			}
 			var err error
 			out, err = a.align(ctx, id, d, recordVersion, held, kind, entryID, text, seen)
 			var m *misalignedError
 			if errors.As(err, &m) {
-				return a.misaligned(ctx, id, m.locked, held)
+				return a.unaligned(ctx, id, m.locked, held, errcode.DeliverableStepMisaligned)
 			}
 			return idempotency.Result{Status: 200, Type: movedResultType(out.ArtifactVoided), ID: d.ID}, err
 		},
@@ -185,6 +192,45 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 		return a.forcedReplay(ctx, id, tenderID, res, nil)
 	}
 	return out, false, nil
+}
+
+// stepBackToPrepare forces the workflow back until the prepare node of the Deliverable is live and answers the tier live
+// at the end; another tier means the workflow moved and the reopening cannot finish (§7.3.12 step 5). Each tier is forced
+// from once, because the engine answers a key it has seen without moving again. An error leaves the key for a retry,
+// which goes on from the step the engine then shows.
+func (a *Authoring) stepBackToPrepare(ctx context.Context, id identity.Identity, d authoring.Deliverable, view portlc.InstanceView,
+	key string, repeat bool,
+) (authoring.Tier, error) {
+	held := liveTier(d, view.LiveNodes)
+	forced := map[authoring.Tier]bool{}
+	for held != authoring.TierPrepare && !forced[held] {
+		forced[held] = true
+		if err := a.d.Steps.ForceBack(ctx, id, view, fmt.Sprintf("force-back-%s-%s-%d", view.ID, key, held)); err != nil {
+			err = reopenError(err)
+			// A node of the Deliverable live before the call means an earlier call moved the workflow.
+			if held != 0 && refusedByEngine(err) {
+				return held, nil
+			}
+			return held, err
+		}
+		from := held
+		// An earlier attempt's call that left no step of the Deliverable live is answered again without a move.
+		after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
+			now := liveTier(d, v.LiveNodes)
+			return now != 0 && now != from
+		}, repeat && from == 0)
+		if err != nil {
+			return held, err
+		}
+		view, held = after, liveTier(d, after.LiveNodes)
+	}
+	return held, nil
+}
+
+// refusedByEngine is true when the engine answered a force-back and did not take it; a key still in flight is no answer.
+func refusedByEngine(err error) bool {
+	e, ok := errcode.As(err)
+	return ok && e.Code != errcode.IdempotencyKeyInFlight && write.Refused(err)
 }
 
 // reopenError maps the engine's refusal of the force-back of a reopening: only the two answers that name no branch to go
@@ -210,14 +256,15 @@ func movedResultType(artifactVoided bool) string {
 	return resultDeliverable
 }
 
-// misaligned stores DELIVERABLE_STEP_MISALIGNED as the key's answer with a force_back_unaligned record (§7.3.12 step 4).
-func (a *Authoring) misaligned(ctx context.Context, id identity.Identity, d authoring.Deliverable, held authoring.Tier) (idempotency.Result, error) {
+// unaligned stores the refusal as the key's answer with a force_back_unaligned record (§7.3.12 steps 4 and 5).
+func (a *Authoring) unaligned(ctx context.Context, id identity.Identity, d authoring.Deliverable, held authoring.Tier, refusal errcode.Code,
+) (idempotency.Result, error) {
 	err := a.d.Failures.Record(ctx, portlc.TerminalFailure{
 		ID: a.newID(), TenantID: id.TenantID, TenderID: &d.TenderID, Operation: OpForceBackUnaligned, SubjectID: &d.ID,
 		Inputs: map[string]any{"deliverable_id": d.ID, "state": string(d.State), "held_tier": int(held)}, Attempts: 1,
-		ErrorCode: errcode.DeliverableStepMisaligned.Name(), At: a.now(),
+		ErrorCode: refusal.Name(), At: a.now(),
 	})
-	return idempotency.Result{Status: 409, Type: resultRefusal + errcode.DeliverableStepMisaligned.Name(), ID: d.ID}, err
+	return idempotency.Result{Status: 409, Type: resultRefusal + refusal.Name(), ID: d.ID}, err
 }
 
 func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tenderID uuid.UUID, res idempotency.Result, err error) (Forced, bool, error) {
@@ -236,7 +283,8 @@ func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tend
 // artifact and appends ReviewForced with DeliverableMoved (§7.3.12 steps 6 to 8). The engine's event for the same move can
 // commit first and has then moved the Deliverable and its Sections; a request whose Deliverable differs from the one it
 // read only by standing in the derived state skips the moves that are done, appends its own ReviewForced and answers the
-// moves computed from the Sections it read before the call, seen (§7.3.12 steps 6 and 9).
+// moves computed from the Sections it read before the call, seen (§7.3.12 steps 6 and 9). The events of a reopening's
+// earlier calls can have moved it part of the way, and the request moves it on from there.
 func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, held authoring.Tier,
 	kind string, entryID uuid.UUID, text *evidence.Text, seen []authoring.Section,
 ) (Forced, error) {
@@ -252,22 +300,21 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 		return Forced{}, err
 	}
 	to := authoring.LandingState(held)
-	raced := false
+	raced, partWay := false, false
 	if kind != KindEngineInitiated && locked.RecordVersion != recordVersion {
-		if seen == nil || locked.State != to || d.State == to {
+		raced = seen != nil && locked.State == to && d.State != to
+		partWay = kind == KindReopen && authoring.LegalLanding(locked.State, to) &&
+			(locked.State == authoring.DeliverableAwaitingApproval || locked.State == authoring.DeliverableInReview)
+		if !raced && !partWay {
 			return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
 		}
-		raced = true
 	}
 	if !raced && !authoring.LegalLanding(locked.State, to) {
 		return Forced{}, errcode.Wrap(errcode.DeliverableStepMisaligned, "", &misalignedError{locked: locked})
 	}
 	from := locked.State
 	var moves []authoring.SectionMove
-	if raced {
-		from = d.State
-		moves = authoring.AlignSections(seen, held)
-	} else {
+	if !raced {
 		sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
 		if err != nil {
 			return Forced{}, err
@@ -276,6 +323,9 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 		if err := a.applyMoves(ctx, sections, moves); err != nil {
 			return Forced{}, err
 		}
+	}
+	if raced || partWay {
+		from, moves = d.State, authoring.AlignSections(seen, held)
 	}
 	voidedID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, kind, actor, id.RequestID)
 	if err != nil {
