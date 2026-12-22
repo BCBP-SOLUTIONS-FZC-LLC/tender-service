@@ -552,6 +552,58 @@ func TestKeySupplyRefusalsAndClashes(t *testing.T) {
 	assert.Empty(t, ids, "a gap that is not about a key information field is left to its own routes")
 }
 
+// supersedingCrypto runs before once, just before the next field is sealed, which is between a change's read and its
+// transaction.
+type supersedingCrypto struct {
+	openCrypto
+	before func()
+}
+
+func (c *supersedingCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, plain []byte) (string, error) {
+	if f := c.before; f != nil {
+		c.before = nil
+		f()
+	}
+	return c.openCrypto.Encrypt(ctx, tenant, table, row, plain)
+}
+
+func TestKeyChangeOnAVersionAnExtractionSupersededIsRefused(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	tx := postgres.NewTransactor(pool)
+	crypto := &supersedingCrypto{}
+	keys := svcdoc.NewKeys(tx, svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, crypto, pgevidence.NewLog())
+	tid := e.tender(t)
+	first := insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	finished := func(versionNo int) func() {
+		return func() { insertKey(t, e.id.TenantID, tid, versionNo, keyInfo("16 January")) }
+	}
+	current := func(err error) {
+		t.Helper()
+		assert.Equal(t, "KEY_VERSION_SUPERSEDED", codeName(t, err), "the change does not land on an old version (§7.2.16)")
+		ae, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.NotNil(t, ae.Extensions["current_version_no"])
+	}
+
+	crypto.before = finished(2)
+	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1,
+		Change: documents.FieldChange{Kind: documents.ChangeConfirm}})
+	current(err)
+
+	apply, err := keys.Supply(e.ctx, e.id, tid, "insurance", "policy 12345")
+	require.NoError(t, err)
+	finished(3)()
+	current(tx.RunInTx(e.ctx, apply))
+
+	var rv int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM kti_version WHERE id = $1`, first).Scan(&rv))
+	assert.Equal(t, int64(1), rv, "nothing was written to the superseded version")
+}
+
 func TestKeyTermsReportSupportedFields(t *testing.T) {
 	e := newVersionsEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)

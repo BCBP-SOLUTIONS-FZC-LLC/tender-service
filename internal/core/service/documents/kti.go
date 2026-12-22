@@ -394,6 +394,14 @@ func (k *Keys) commit(ctx context.Context, id identity.Identity, tenderID uuid.U
 	if t.State.Closed() {
 		return errcode.New(errcode.TenderClosed, "")
 	}
+	// An extraction that finished since the read inserted a newer version, under the same lock.
+	latest, err := k.store.LatestKey(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	if latest.ID != w.version.ID {
+		return errcode.New(errcode.KeyVersionSuperseded, "").With("current_version_no", latest.VersionNo)
+	}
 	written, err := k.store.WriteKey(ctx, id.TenantID, w.version.ID, w.version.RecordVersion, w.protected)
 	if errors.Is(err, documents.ErrNotFound) {
 		return errKeyClash

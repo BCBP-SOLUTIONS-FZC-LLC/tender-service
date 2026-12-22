@@ -246,10 +246,6 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 	}
 	g := cur.Gap
 	g.RecordVersion = in.RecordVersion
-	apply, err := a.supply(ctx, id, tenderID, g, in)
-	if err != nil {
-		return GapView{}, err
-	}
 	var protected, assumptionHash *string
 	if in.Action == ActionAccepted || in.Note != nil {
 		text := cur.GapText
@@ -275,14 +271,26 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 			return GapView{}, err
 		}
 	}
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-		if apply != nil {
-			if err := apply(ctx); err != nil {
-				return idempotency.Result{}, err
-			}
+	settle := func() error {
+		apply, err := a.supply(ctx, id, tenderID, g, in)
+		if err != nil {
+			return err
 		}
-		return idempotency.Result{Status: 200, Type: resultGap, ID: gapID}, a.resolve(ctx, id, g, in, protected, assumptionHash)
-	})
+		_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+			if apply != nil {
+				if err := apply(ctx); err != nil {
+					return idempotency.Result{}, err
+				}
+			}
+			return idempotency.Result{Status: 200, Type: resultGap, ID: gapID}, a.resolve(ctx, id, g, in, protected, assumptionHash)
+		})
+		return err
+	}
+	err = settle()
+	// An extraction finished between the value's preparation and the transaction: it is prepared again on the newer version.
+	if e, ok := errcode.As(err); ok && e.Code == errcode.KeyVersionSuperseded {
+		err = settle()
+	}
 	if err != nil {
 		return GapView{}, err
 	}

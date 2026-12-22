@@ -129,6 +129,41 @@ func TestSuppliedKeyFieldIsRecordedWithTheGapClose(t *testing.T) {
 	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderGapResolved")
 }
 
+// extractedMeanwhile runs after the first supply is prepared, as an extraction that finishes before the gap's
+// transaction does.
+type extractedMeanwhile struct {
+	portauth.KeySupplier
+	after func()
+}
+
+func (e *extractedMeanwhile) Supply(ctx context.Context, id identity.Identity, tender uuid.UUID, field, value string) (func(context.Context) error, error) {
+	apply, err := e.KeySupplier.Supply(ctx, id, tender, field, value)
+	if f := e.after; f != nil {
+		e.after = nil
+		f()
+	}
+	return apply, err
+}
+
+func TestSuppliedKeyFieldIsReadAgainWhenAnExtractionSupersedesItsVersion(t *testing.T) {
+	e := newRegisterEnv(t)
+	insertKey(t, e.id.TenantID, e.tender, 1, keyInfo("15 January"))
+	g := e.insertGap(t, authoring.GapKeyInformationField, "insurance")
+	deps := e.deps
+	deps.Keys = &extractedMeanwhile{KeySupplier: e.keys, after: func() { insertKey(t, e.id.TenantID, e.tender, 2, keyInfo("16 January")) }}
+	e.svc = svcauth.New(deps)
+	value := "Contractor's all risk, 5 million"
+
+	closed, err := e.resolve(e.preparator, "k1", g, svcauth.GapResolution{Action: svcauth.ActionSupplied, Value: &value})
+
+	require.NoError(t, err)
+	assert.Equal(t, authoring.GapClosed, closed.State)
+	view, err := e.keys.Get(e.ctx, e.id, e.tender, svcdoc.KeyQuery{FieldKeys: []string{"insurance"}})
+	require.NoError(t, err)
+	assert.Equal(t, 2, view.Version.VersionNo)
+	assert.Equal(t, value, view.Info.Fields[0].Interpretation["value"], "the value lands on the latest version (§7.3.20 step 6)")
+}
+
 // failingApply is a key supplier whose prepared write fails when it runs inside the gap's transaction.
 type failingApply struct {
 	portauth.KeySupplier
