@@ -1603,7 +1603,7 @@ CREATE POLICY tenant_isolation ON two_person_rule_waiver USING (tenant_id = null
 CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_generated() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_except() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
-CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(OLD, NEW); END $$;
+CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(NEW, OLD); END $$;
 CREATE FUNCTION enforce_move() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE col text := TG_ARGV[0]; mach text := TG_ARGV[1]; o text; n text; BEGIN IF TG_OP = 'INSERT' AND to_jsonb(NEW) ->> col IS NULL THEN RETURN NEW; END IF; n := coalesce(to_jsonb(NEW) ->> col, '(none)'); o := CASE WHEN TG_OP = 'INSERT' THEN '(none)' ELSE coalesce(to_jsonb(OLD) ->> col, '(none)') END; IF TG_OP = 'UPDATE' AND n IS NOT DISTINCT FROM o THEN RETURN NEW; END IF; IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = mach AND from_state = o AND to_state = n) THEN RAISE EXCEPTION 'illegal % move % to % in machine %', col, o, n, mach USING ERRCODE = '23514'; END IF; RETURN NEW; END $$;
 CREATE TRIGGER handover_state_move BEFORE INSERT OR UPDATE ON handover FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'handover');
 CREATE TRIGGER document_version_ingest_state_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('ingest_state', 'document_ingest');
@@ -3122,7 +3122,7 @@ GRANT UPDATE (workflow_completion) ON counterparty_response TO tender_app, tende
 DROP TRIGGER counterparty_response_immutable ON counterparty_response;
 CREATE FUNCTION counterparty_response_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF current_user = 'tender_purge' THEN RETURN COALESCE(OLD, NEW); END IF;
+  IF current_user = 'tender_purge' THEN RETURN COALESCE(NEW, OLD); END IF;
   IF TG_OP = 'UPDATE' AND to_jsonb(NEW) - 'workflow_completion' = to_jsonb(OLD) - 'workflow_completion'
      AND ((OLD.workflow_completion IS NULL AND NEW.workflow_completion IS NOT NULL)
           OR (OLD.workflow_completion = 'failed' AND NEW.workflow_completion IN ('completed', 'none'))) THEN

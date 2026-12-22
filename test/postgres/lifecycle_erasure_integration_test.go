@@ -208,6 +208,12 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 		rationale_hash, canonical_hash, seal, seal_key_version, sealed_at, protected) VALUES ($1, $2, $3, 'price', 'approved', 'sealed', $6, 1, $4, now(), now(), '{}',
 		'h', 'c', '\x01', 1, now(), $5)`, decision, e.tenant, e.tender, user, erSeal(`{"rationale":"go"}`), deliverable)
 	require.NoError(t, err)
+	response, otherResponse := uuid.New(), uuid.New()
+	for id, by := range map[uuid.UUID]uuid.UUID{response: user, otherResponse: other} {
+		_, err = e.db.Exec(ctx, `INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until, protected)
+			VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-03-15', 'a note')`, id, e.tenant, e.tender, by)
+		require.NoError(t, err)
+	}
 	for _, who := range []uuid.UUID{user, other} {
 		_, err = e.db.Exec(ctx, `INSERT INTO drafting_preference (id, tenant_id, user_id, capability, automation) VALUES ($1, $2, $3, 'summarise', true)`, uuid.New(), e.tenant, who)
 		require.NoError(t, err)
@@ -224,7 +230,9 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 	state, counts := e.state(t, request)
 	assert.Equal(t, "completed", state)
 	assert.Equal(t, map[string]int64{"comment": 0, "gap": 1, "post_bid_item": 205, "two_person_rule_waiver": 1, "evidence_entry_text": 1, "clarification_item": 1, "decision_record": 1,
-		"counterparty_response": 0, "drafting_preference": 1, "section_draft": 0}, counts)
+		"counterparty_response": 1, "drafting_preference": 1, "section_draft": 0}, counts)
+	assert.Equal(t, lifecycle.Redacted, e.protected(t, "counterparty_response", "id", response))
+	assert.Equal(t, "a note", e.protected(t, "counterparty_response", "id", otherResponse), "another person's note stays")
 	for _, id := range append(items, gap) {
 		table := "post_bid_item"
 		if id == gap {
