@@ -778,6 +778,30 @@ func TestDocumentRestore_TwoKeysAtOnce_RestoresOnce(t *testing.T) {
 	assert.Equal(t, 1, events, "one restore event")
 }
 
+// documentsRecordedHooks records the Authoring calls of a removing write.
+type documentsRecordedHooks struct {
+	failingHooks
+	calls []string
+}
+
+func (*documentsRecordedHooks) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (*documentsRecordedHooks) RemovalNotice(context.Context, identity.Identity, uuid.UUID, bool, uuid.UUID) (portdoc.SourceRecipients, error) {
+	return nil, nil
+}
+
+func (h *documentsRecordedHooks) SourceRemoved(_ context.Context, _ identity.Identity, tender, _ uuid.UUID, cause string, _ portdoc.SourceRecipients) error {
+	h.calls = append(h.calls, "removed "+cause+" "+tender.String())
+	return nil
+}
+
+func (h *documentsRecordedHooks) CheckRequiredDocuments(_ context.Context, _ identity.Identity, tender uuid.UUID, _ profile.RequiredDocumentsInput) error {
+	h.calls = append(h.calls, "checked "+tender.String())
+	return nil
+}
+
 func TestVersionMove(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
@@ -796,10 +820,18 @@ func TestVersionMove(t *testing.T) {
 	_, _, err = e.vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, closed, "")
 	assert.Equal(t, "MOVE_TARGET_INVALID", codeName(t, err), "a terminal target")
 
+	hooks := &documentsRecordedHooks{}
+	e.vers.WithAuthoring(hooks)
 	key := e.key()
 	moved, replayed, err := e.vers.Move(e.ctx, e.id, key, src, v.DocumentID, v.ID, dst, "wrong tender")
 	require.NoError(t, err)
 	assert.False(t, replayed)
+	assert.Equal(t, []string{"removed moved " + src.String(), "checked " + src.String(), "checked " + dst.String()}, hooks.calls,
+		"the citations hear of the move and both Tenders are checked again")
+	var retention float64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT extract(epoch FROM purge_due_at - deleted_at) FROM document_version WHERE id = $1`, v.ID).Scan(&retention))
+	assert.InDelta(t, (30 * 24 * time.Hour).Seconds(), retention, 60, "a tenant with no setting keeps a deleted version for 30 days (§7.2.7)")
 	assert.Equal(t, documents.ReasonMoved, *moved.Source.DeletedReason)
 	assert.Equal(t, dst, *moved.Target.TenderID)
 	assert.Equal(t, 1, moved.Target.VersionNo)
