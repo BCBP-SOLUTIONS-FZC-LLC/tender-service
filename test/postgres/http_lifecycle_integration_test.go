@@ -945,6 +945,8 @@ func TestTenderCreateRoute_ValuesAtTheirBounds(t *testing.T) {
 		"a control character in the reference": {map[string]any{"client_reference": "a\u0007b"}, "client_reference"},
 		"a control character in the sector":    {map[string]any{"sector": "a\u0007b"}, "sector"},
 		"a control character in the region":    {map[string]any{"region": "a\u0007b"}, "region"},
+		"a sector of 65 characters":            {map[string]any{"sector": long(65)}, "sector"},
+		"a region of 65 characters":            {map[string]any{"region": long(65)}, "region"},
 		"an empty client reference":            {map[string]any{"client_reference": ""}, "client_reference"},
 		"a client reference of 201 characters": {map[string]any{"client_reference": long(201)}, "client_reference"},
 		"a day that does not exist":            {map[string]any{"expected_issue_date": "2027-02-30"}, "expected_issue_date"},
@@ -973,6 +975,19 @@ func TestTenderCreateRoute_ValuesAtTheirBounds(t *testing.T) {
 	}
 	e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "T"}, "Idempotency-Key", strings.Repeat("k", 255)).
 		ok(t, http.StatusCreated)
+	created(map[string]any{"sector": long(64), "region": long(64)}).ok(t, http.StatusCreated)
+
+	client := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Ministry of Works', 'owner', 1, 1)`, client, e.admin.TenantID)
+	require.NoError(t, err)
+	body, key := map[string]any{"title": "Depot", "client_id": client}, uuid.NewString()
+	first := e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	_, err = admin(t).Exec(context.Background(), `UPDATE client_copy SET archived_at = now() WHERE id = $1`, client)
+	require.NoError(t, err)
+	replay := e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, first["id"], replay["id"], "a completed key replays before the client is checked")
+	e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", body).refused(t, http.StatusUnprocessableEntity, "CLIENT_ARCHIVED")
 }
 
 func TestTenderListRoute_OrderFiltersAndPageBounds(t *testing.T) {
