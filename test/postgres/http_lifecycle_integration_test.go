@@ -94,6 +94,11 @@ type httpACL struct {
 	more        bool
 	refuse      map[uuid.UUID]error
 	unavailable map[uuid.UUID]bool
+	// departmentsErr is what the department catalogue answers, and batches the size of each batch grant check.
+	departmentsErr error
+	batches        []int
+	// noGrantOn are Tenders the batch check finds no grant on, whatever the user holds elsewhere.
+	noGrantOn map[uuid.UUID]bool
 }
 
 func (a *httpACL) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
@@ -153,8 +158,9 @@ type lcHTTP struct {
 	workflow  uuid.UUID
 	directory directory
 	roads     uuid.UUID
+	bd        uuid.UUID
 
-	mu        sync.Mutex
+	mu       sync.Mutex
 	rejected  []string
 	rejectErr error
 }
@@ -172,11 +178,14 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	engine.every = &ok
 
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
-	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	bd := uuid.New()
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		return access.SystemDepartments{TenderBD: bd}, acl.departmentsErr
+	}).AnyTimes()
 	grants := mocks.NewMockGrants(ctrl)
 	level := func(u uuid.UUID) access.Grant {
 		if g, found := acl.grants[u]; found {
-			return access.Grant{Level: g.Level}
+			return access.Grant{Level: g.Level, ExpiresAt: g.ExpiresAt}
 		}
 		return access.Grant{}
 	}
@@ -189,13 +198,19 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		}).AnyTimes()
 	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			acl.batches = append(acl.batches, len(pairs))
 			out := make([]access.Grant, len(pairs))
 			for i, p := range pairs {
-				out[i] = level(p.UserID)
+				if acl.unavailable[p.UserID] {
+					return nil, errcode.New(errcode.TenderACLUnavailable, "")
+				}
+				if !acl.noGrantOn[p.TenderID] {
+					out[i] = level(p.UserID)
+				}
 			}
 			return out, nil
 		}).AnyTimes()
-	standing := svclc.NewAccess(sysDepts, grants, store)
+	standing := svclc.NewAccess(sysDepts, grants, store).WithSteps(engine)
 	keys := pgidem.NewStore()
 	writes := write.NewRunner(tx, keys)
 	cache := &memCache{m: map[string][]byte{}}
@@ -228,6 +243,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	env := &lcHTTP{
 		admin:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin, identity.RoleTenantAdmin}},
 		engine: engine, acl: acl, actions: actions, store: store, tx: tx, catalog: catalog, workflow: catalog.published, directory: dir, roads: roads,
+		bd: bd,
 	}
 	routes := lifecyclehttp.Routes(lifecyclehttp.Services{
 		Tenders:     tenders,
