@@ -622,6 +622,12 @@ func TestOcWonRecordKeepsTheBidCostByCategory(t *testing.T) {
 
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender_outcome SET withdrawn_by = 'company' WHERE tender_id = $1`, e.tender)
 	assert.ErrorContains(t, err, "tender_outcome_withdrawn_by_check", "only a withdrawn record names a party")
+
+	_, _, err = e.tenders.RecordContractExecution(e.ctx, e.id, ocKey(), e.tender, svclc.ContractExecution{ExecutedOn: "2026-12-10"})
+	require.NoError(t, err)
+	got = ocAPI(t, e).do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "contracted", got["final_state"])
+	assert.Equal(t, want, got["bid_cost_by_category"], "the record keeps the amounts after the contract")
 }
 
 func TestOcMissingWonRecordIsInsertedWhenTheTenderIsContracted(t *testing.T) {
@@ -977,7 +983,12 @@ func TestOcOutcomeRoute(t *testing.T) {
 	assert.Equal(t, "100000.00", got["estimated_value"])
 	assert.Equal(t, "AED", got["currency"])
 	assert.Equal(t, "5000.25", got["bid_cost_amount"])
+	assert.Equal(t, "AED", got["bid_cost_currency"])
 	assert.EqualValues(t, 40.5, got["bid_cost_hours"])
+	for name, set := range map[string]string{"a withdrawn record with no party": "NULL", "an unknown party": "'neither'"} {
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender_outcome SET withdrawn_by = `+set+` WHERE tender_id = $1`, e.tender)
+		assert.ErrorContains(t, err, "tender_outcome_withdrawn_by_check", name)
+	}
 	assert.Equal(t, []any{}, got["competitors"])
 	assert.EqualValues(t, 1, got["record_version"])
 	for _, unset := range []string{"reason_category", "awarded_value", "submitted_at"} {
@@ -1009,6 +1020,9 @@ func TestOcOutcomeRouteRefusesACallerWithoutStanding(t *testing.T) {
 	stranger := identity.Identity{TenantID: e.tenant, UserID: uuid.New()}
 
 	api.do(stranger, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	foreign := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	api.do(foreign, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
 // stxStore is the Commercial store under the application role, called without a service in front of it.
