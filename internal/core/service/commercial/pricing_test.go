@@ -626,6 +626,22 @@ func TestPricingCreate(t *testing.T) {
 			r.opens(boq, "b")
 			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, est).Return(nil, down)
 		}},
+		{name: "the data key cannot be unwrapped", want: errcode.EncryptionUnavailable, setup: func(r *prRig) {
+			boq, _ := r.createSetup(true)
+			free(r)
+			r.keys.EXPECT().Claim(gomock.Any(), r.id.TenantID, "k-1", "f-1", gomock.Any()).Return(nil, nil)
+			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
+			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
+			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, boq).Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+		}},
+		{name: "the object is gone from the bucket", want: errcode.DocumentVersionNotFound, setup: func(r *prRig) {
+			boq, _ := r.createSetup(true)
+			free(r)
+			r.keys.EXPECT().Claim(gomock.Any(), r.id.TenantID, "k-1", "f-1", gomock.Any()).Return(nil, nil)
+			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
+			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
+			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, boq).Return(nil, errcode.New(errcode.DocumentVersionNotFound, ""))
+		}},
 		{name: "the object store is down", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig) {
 			boq, est := r.createSetup(true)
 			free(r)
