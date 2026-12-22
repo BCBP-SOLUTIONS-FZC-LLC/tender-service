@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -598,6 +600,101 @@ func TestDocumentRoutesVersions_DatabaseReadFails_Answers500(t *testing.T) {
 
 	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 	assert.NotContains(t, string(got.Body), "connection reset", "an unclassified failure does not leak its cause")
+}
+
+func TestDocumentRoutesViews_LiveVersionsDeletedOrderPagesAndTenancy(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "tender-terms.pdf", []byte("terms, first issue"), nil)
+	doc := first["document_id"].(string)
+	second := e.recordOver(t, "annex.pdf", []byte("terms, second issue"), map[string]any{"replaces_document_id": doc})
+	bills := e.recordOver(t, "bills.pdf", []byte("bills"), nil)
+	list := func(query string) *apiResponse {
+		return e.api.do(e.id, http.MethodGet, e.path("documents")+query, nil).ok(t, http.StatusOK)
+	}
+	ids := func(query string) []any { return documentsListIDs(t, list(query)) }
+	walk := func(path string) []any {
+		var seen []any
+		for cursor := ""; ; {
+			r := e.api.do(e.id, http.MethodGet, path+cursor, nil).ok(t, http.StatusOK)
+			seen = append(seen, documentsListIDs(t, r)...)
+			require.LessOrEqual(t, len(seen), 3, "no row comes twice")
+			if r.Next(t) == "" {
+				return seen
+			}
+			cursor = "&cursor=" + url.QueryEscape(r.Next(t))
+		}
+	}
+	exec := func(sql string, args ...any) {
+		_, err := admin(t).Exec(context.Background(), sql, args...)
+		require.NoError(t, err)
+	}
+	version := func(v map[string]any, rest ...string) string {
+		return e.path(append([]string{"documents", v["document_id"].(string), "versions", v["version_id"].(string)}, rest...)...)
+	}
+
+	assert.ElementsMatch(t, []any{second["version_id"], bills["version_id"]}, ids(""), "only the newest live version of a document")
+	assert.Equal(t, []any{first["version_id"]}, ids("?name=TERM"), "a name search covers every live version")
+
+	exec(`UPDATE document_version SET received_at = '2026-01-01T00:00:00Z' WHERE tender_id = $1`, e.tender)
+	current := []any{second["version_id"], bills["version_id"]}
+	slices.SortFunc(current, func(a, b any) int { return strings.Compare(b.(string), a.(string)) })
+	assert.Equal(t, current, walk(e.path("documents")+"?limit=1"), "equal received times page by id, newest id first")
+
+	e.api.keyed(e.id, http.MethodDelete, version(second), nil).ok(t, http.StatusOK)
+	assert.ElementsMatch(t, []any{first["version_id"], bills["version_id"]}, ids(""), "the earlier live version is listed again")
+	e.api.keyed(e.id, http.MethodDelete, version(bills), nil).ok(t, http.StatusOK)
+	e.api.keyed(e.id, http.MethodDelete, version(first), nil).ok(t, http.StatusOK)
+	for i, v := range []map[string]any{bills, first, second} {
+		exec(`UPDATE document_version SET purge_due_at = deleted_at + make_interval(days => $2) WHERE id = $1`, v["version_id"], i+1)
+	}
+	assert.Equal(t, []any{bills["version_id"], first["version_id"], second["version_id"]}, walk(e.path("documents")+"?view=deleted&limit=1"),
+		"every deleted version, the soonest purge first")
+
+	versions := e.path("documents", doc, "versions")
+	all := e.api.do(e.id, http.MethodGet, versions, nil).ok(t, http.StatusOK)
+	assert.Empty(t, all.Next(t))
+	items := all.Items(t)
+	require.Len(t, items, 2, "deleted versions are listed")
+	assert.Equal(t, second["version_id"], items[0]["version_id"], "newest version first")
+	assert.NotNil(t, items[0]["deleted_at"])
+	assert.NotNil(t, items[0]["purge_due_at"])
+	assert.NotContains(t, items[0], "object_key")
+	assert.NotContains(t, items[0], "wrapped_data_key")
+	assert.Equal(t, []any{second["version_id"], first["version_id"]}, walk(versions+"?limit=1"))
+	other := e.versionsEnv.tender(t)
+	for _, path := range []string{
+		e.path("documents", uuid.NewString(), "versions"),
+		"/api/v1/tenders/" + other.String() + "/documents/" + doc + "/versions",
+	} {
+		e.api.do(e.id, http.MethodGet, path, nil).refused(t, http.StatusNotFound, "DOCUMENT_NOT_FOUND")
+	}
+	foreign := e.id
+	foreign.TenantID = uuid.New()
+	for _, path := range []string{e.path("documents"), versions} {
+		e.api.do(foreign, http.MethodGet, path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+
+	// A duplicate that is not yet encrypted is served from the original's staged bytes.
+	original := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)
+	copied := e.recordOver(t, "copy.pdf", []byte("site drawing"), nil)
+	require.Equal(t, original["version_id"], copied["duplicate_of_version_id"])
+	delete(e.objects.objects, documents.StagingKey(e.id.TenantID, uuid.MustParse(copied["version_id"].(string))))
+	got := e.api.do(e.id, http.MethodGet, version(copied, "content"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, "site drawing", string(got.Body))
+
+	// A stored name cannot break out of its header.
+	name := "a \"quoted\"\r\nx-injected: 1 é.pdf"
+	exec(`UPDATE document_version SET name = $2 WHERE id = $1`, original["version_id"], name)
+	got = e.api.do(e.id, http.MethodGet, version(original, "content"), nil).ok(t, http.StatusOK)
+	disposition := got.Header.Get("Content-Disposition")
+	assert.NotContains(t, disposition, "\n")
+	assert.Empty(t, got.Header.Get("x-injected"))
+	_, params, err := mime.ParseMediaType(disposition)
+	require.NoError(t, err)
+	assert.Equal(t, name, params["filename"])
+	exec(`UPDATE document_version SET name = NULL WHERE id = $1`, original["version_id"])
+	got = e.api.do(e.id, http.MethodGet, version(original, "content"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, "attachment; filename=document", got.Header.Get("Content-Disposition"))
 }
 
 func TestDocumentRoutesVersions_DocumentOfAnotherTenant_AnswersNotFound(t *testing.T) {

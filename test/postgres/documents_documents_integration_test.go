@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1549,6 +1550,9 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 
 			got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).ok(t, http.StatusOK)
 			assert.Equal(t, content, got.Body)
+			assert.Equal(t, "attachment; filename="+*v.Name, got.Header.Get("Content-Disposition"))
+			assert.Equal(t, strconv.Itoa(len(content)), got.Header.Get("Content-Length"), "the length of the file, not of the sealed object")
+			assert.Equal(t, v.MediaType, got.Header.Get("Content-Type"))
 			tc.check(t, objects, v)
 		})
 	}
