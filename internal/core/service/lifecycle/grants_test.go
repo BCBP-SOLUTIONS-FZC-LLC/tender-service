@@ -52,6 +52,26 @@ func TestRevokeAnswersAnOpenStepReadFailureByItsKind(t *testing.T) {
 	}
 }
 
+func TestGrantLookupFollowsTheGrantListAcrossPages(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	id := admin()
+	tender, user := uuid.New(), uuid.New()
+	others := []lifecycle.AccessGrant{{UserID: uuid.New()}}
+	acl := lifecyclemocks.NewMockGrantAdmin(ctrl)
+	svc := NewGrants(GrantDeps{ACL: acl})
+
+	acl.EXPECT().Grants(gomock.Any(), id, tender, grantPage, 0).Return(others, true, nil)
+	acl.EXPECT().Grants(gomock.Any(), id, tender, grantPage, grantPage).Return(append(others, lifecycle.AccessGrant{UserID: user, RecordVersion: 3}), true, nil)
+	held, err := svc.find(context.Background(), id, tender, user)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), held.RecordVersion, "the last entry of a page that has more after it")
+
+	acl.EXPECT().Grants(gomock.Any(), id, tender, grantPage, 0).Return(others, true, nil)
+	acl.EXPECT().Grants(gomock.Any(), id, tender, grantPage, grantPage).Return(others, false, nil)
+	_, err = svc.find(context.Background(), id, tender, user)
+	assert.Equal(t, errcode.GrantNotFound, codeOf(t, err))
+}
+
 func grantsRunner(ctrl *gomock.Controller, keys *mocks.MockIdempotencyStore) *write.Runner {
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(

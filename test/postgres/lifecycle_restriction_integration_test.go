@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -182,6 +184,10 @@ func TestRestriction(t *testing.T) {
 	for _, e := range []string{"TenderRestricted", "TenderDepartmentsChanged", "TenderAccessGranted", "TenderGrantRequired"} {
 		assert.Equal(t, 1, events[e], e)
 	}
+
+	changed := lifecycleEvents(t, tender.String(), "TenderDepartmentsChanged")
+	require.Len(t, changed, 1)
+	assert.Empty(t, changed[0]["departments"], "no department works on the Tender, and the event of a restriction carries no shared one")
 
 	var completed bool
 	require.NoError(t, admin(t).QueryRow(context.Background(),
@@ -799,6 +805,52 @@ func TestRestrictionRouteRefusesARepeatedRetainedUser(t *testing.T) {
 		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, f.tender), "nothing is written")
 	assert.Zero(t, f.acl.size(), "and nothing is minted")
+}
+
+func TestRestrictionRouteListsEachHolderLeftWithoutAGrantOnce(t *testing.T) {
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{stages: 2})
+	f.acl.refuse(f.kept, "GRANTEE_NOT_ACTIVE_MEMBER")
+
+	got := f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"))).ok(t, http.StatusOK)
+
+	assert.ElementsMatch(t, []any{f.kept.String(), f.left.String()}, got.JSON(t)["holders_without_grant"].([]any),
+		"a retained holder whose grant failed is listed, and a holder of two steps is listed once")
+}
+
+func TestRestrictionRouteRefusesMalformedRetainedGrants(t *testing.T) {
+	over := make([]map[string]any, 101)
+	for i := range over {
+		over[i] = lifecycleRetain(uuid.New(), "view")
+	}
+	one := func(extra map[string]any) map[string]any {
+		g := map[string]any{"user_id": uuid.New(), "access_level": "view"}
+		maps.Copy(g, extra)
+		return lifecycleRetained(g)
+	}
+	cases := []struct {
+		name, field string
+		body        any
+	}{
+		{"101 grants", "retained_grants", map[string]any{"retained_grants": over}},
+		{"no level", "retained_grants", lifecycleRetained(map[string]any{"user_id": uuid.New()})},
+		{"a null level", "retained_grants", one(map[string]any{"access_level": nil})},
+		{"an unknown level", "retained_grants", one(map[string]any{"access_level": "owner"})},
+		{"an empty reason", "reason", one(map[string]any{"reason": ""})},
+		{"a reason with a control character", "reason", one(map[string]any{"reason": "a\u0007b"})},
+		{"a reason of 501 characters", "reason", one(map[string]any{"reason": strings.Repeat("é", 501)})},
+	}
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := f.put(tc.body)
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(got.Body), tc.field)
+		})
+	}
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, f.tender))
+	assert.Zero(t, f.acl.size())
+
+	f.put(one(map[string]any{"reason": strings.Repeat("é", 500)})).ok(t, http.StatusOK)
 }
 
 func TestRestrictionRouteReportsEachGrantThatCannotBeMinted(t *testing.T) {
