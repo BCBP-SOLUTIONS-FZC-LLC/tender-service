@@ -801,6 +801,47 @@ func (h *documentsRecordedHooks) CheckRequiredDocuments(_ context.Context, _ ide
 	return nil
 }
 
+// onFirstLock runs before once, ahead of the first Tender lock of a move's transaction, so what it commits lands
+// between the move's reads and its lock.
+type onFirstLock struct {
+	portlc.TenderAccess
+	before func()
+}
+
+func (g *onFirstLock) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	if f := g.before; f != nil {
+		g.before = nil
+		f()
+	}
+	return g.TenderAccess.Lock(ctx, tenantID, tenderID)
+}
+
+func TestVersionMoveOntoAnOriginalEncryptedDuringTheMoveTakesItsKey(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	bytes := []byte("the same drawing")
+	v := e.record(t, src, "site.pdf", bytes)
+	orig := e.record(t, dst, "plan.pdf", bytes)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	gate := &onFirstLock{TenderAccess: svclc.NewGate(e.tenders), before: func() { e.versionsEncryptOnly(t, orig.ID) }}
+	vers := svcdoc.NewVersions(gate, store, store, e.objects, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}, time.Minute).WithKeys(e.dataKey)
+
+	moved, _, err := vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
+
+	require.NoError(t, err)
+	encrypted, err := store.Get(e.ctx, e.id.TenantID, orig.ID)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted.WrappedDataKey, "the original was encrypted during the move")
+	target, err := store.Get(e.ctx, e.id.TenantID, moved.Target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, orig.ID, *target.DuplicateOfID)
+	assert.Equal(t, []any{encrypted.ObjectVersionID, encrypted.WrappedDataKey, encrypted.DataKeyVersion, encrypted.EncryptedAt},
+		[]any{target.ObjectVersionID, target.WrappedDataKey, target.DataKeyVersion, target.EncryptedAt},
+		"the duplicate inherits what the original holds at the commit (§7.2.19 step 5)")
+}
+
 func TestVersionMove(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)

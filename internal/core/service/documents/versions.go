@@ -547,6 +547,15 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	case tgt.State.Closed():
 		return idempotency.Result{}, errcode.New(errcode.MoveTargetInvalid, "")
 	}
+	if draft.DuplicateOfID != nil {
+		// The original may have been encrypted since the copy was drafted; the target's lock now holds the job back.
+		switch orig, err := s.store.LiveOriginal(ctx, id.TenantID, targetID, draft.ContentHash); {
+		case err == nil:
+			inherit(&draft, orig)
+		case !errors.Is(err, documents.ErrNotFound):
+			return idempotency.Result{}, err
+		}
+	}
 	draft.ReceivedAt = s.now()
 	announced := draft.Encrypted() && draft.ArchiveExpansion == nil
 	if announced {

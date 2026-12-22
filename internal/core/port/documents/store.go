@@ -38,6 +38,8 @@ type TenantStore interface {
 	InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error)
 	// LiveTenantOriginal finds the live tenant-level original of the bytes, or ErrNotFound.
 	LiveTenantOriginal(ctx context.Context, tenantID uuid.UUID, hash string) (documents.Version, error)
+	// GetForUpdate reads a version and locks its row, which holds back the encryption that would write it.
+	GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
 	// TenantView reads a tenant-level version that is not purged; any other version answers ErrNotFound.
 	TenantView(ctx context.Context, tenantID, versionID uuid.UUID) (documents.TenantView, error)
 }

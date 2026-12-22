@@ -225,6 +225,56 @@ func TestTenantDocumentRecordingBounds_DuplicatesBatchAndTheCallersStanding(t *t
 	assert.Empty(t, again)
 }
 
+// encryptedUnderRecording runs afterRead once, after a recording's transaction has read the original, and checks at
+// its insert that the original's row is held.
+type encryptedUnderRecording struct {
+	*pgdoc.Store
+	t         *testing.T
+	afterRead func()
+	original  uuid.UUID
+	held      bool
+}
+
+func (s *encryptedUnderRecording) LiveTenantOriginal(ctx context.Context, tenantID uuid.UUID, hash string) (documents.Version, error) {
+	v, err := s.Store.LiveTenantOriginal(ctx, tenantID, hash)
+	if _, inTx := postgres.TxFrom(ctx); inTx && s.afterRead != nil {
+		f := s.afterRead
+		s.afterRead = nil
+		f()
+	}
+	return v, err
+}
+
+func (s *encryptedUnderRecording) InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
+	if s.original != uuid.Nil {
+		_, err := admin(s.t).Exec(context.Background(), `SELECT id FROM document_version WHERE id = $1 FOR UPDATE NOWAIT`, s.original)
+		s.held = err != nil
+	}
+	return s.Store.InsertTenant(ctx, v)
+}
+
+func TestTenantDuplicateTakesTheKeyOfAnOriginalEncryptedDuringItsRecording(t *testing.T) {
+	e := newVersionsEnv(t)
+	e.id.Roles = []string{identity.RoleTenantAdmin}
+	pool := tenantPool(t, postgres.RoleApp)
+	store := &encryptedUnderRecording{Store: pgdoc.NewStore(pool), t: t}
+	e.docs.WithTenantDocuments(store, nil)
+	body := []byte("approved answer of " + e.id.TenantID.String())
+	first := tenantDocsRecord(t, e.docs, e.objects.memObjects, e.id, "k-first", documents.PurposeLibraryItem, body)
+	store.original, store.afterRead = first.ID, func() { e.versionsEncryptOnly(t, first.ID) }
+
+	dup := tenantDocsRecord(t, e.docs, e.objects.memObjects, e.id, "k-again", documents.PurposeLibraryItem, body)
+
+	assert.True(t, store.held, "the original is locked while it is inherited from")
+	encrypted, err := store.Get(e.ctx, e.id.TenantID, first.ID)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted.WrappedDataKey)
+	got, err := store.Get(e.ctx, e.id.TenantID, dup.ID)
+	require.NoError(t, err)
+	assert.Equal(t, encrypted.WrappedDataKey, got.WrappedDataKey, "the duplicate inherits what the original holds (§7.2.19 step 5)")
+	assert.NotNil(t, got.AnnouncedAt)
+}
+
 func TestTenantDocumentsHideTenderVersions(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
 	pool := tenantPool(t, postgres.RoleApp)

@@ -222,6 +222,7 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 		wrapped, kv, at, purpose := "vault:v1:k", 1, time.Now(), documents.PurposeLibraryItem
 		orig := documents.Version{ID: uuid.New(), ObjectKey: "tenants/t/documents/o", WrappedDataKey: &wrapped, DataKeyVersion: &kv, EncryptedAt: &at, TenantPurpose: &purpose}
 		f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), f.id.TenantID, tenantHash).Return(orig, nil)
+		f.tenant.EXPECT().GetForUpdate(gomock.Any(), f.id.TenantID, orig.ID).Return(orig, nil)
 		f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
 			assert.Equal(t, &orig.ID, v.DuplicateOfID)
 			assert.Equal(t, orig.ObjectKey, v.ObjectKey)
@@ -294,6 +295,10 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, down)
 			},
 			func(f *tenantFixture) {
+				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{ID: uuid.New()}, nil)
+				f.tenant.EXPECT().GetForUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, down)
+			},
+			func(f *tenantFixture) {
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, documents.ErrNotFound)
 				f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).Return(documents.Version{}, false, down)
 			},
@@ -306,6 +311,7 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 				wrapped := "w"
 				orig := documents.Version{ID: uuid.New(), WrappedDataKey: &wrapped}
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(orig, nil)
+				f.tenant.EXPECT().GetForUpdate(gomock.Any(), gomock.Any(), orig.ID).Return(orig, nil)
 				f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
 					v.AnnouncedAt = &time.Time{}
 					return v, true, nil

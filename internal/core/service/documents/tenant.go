@@ -128,6 +128,13 @@ func (s *Documents) insertTenant(ctx context.Context, actor evidence.Actor, trac
 		// The upload id is already recorded: the insert below finds it and returns the version it made.
 		err = documents.ErrNotFound
 	}
+	if err == nil {
+		// A tenant file takes no Tender lock, so the original is read again under its row lock: an encryption that
+		// finished is inherited, and one still running waits and then copies to this duplicate (§7.2.19 step 5).
+		if orig, err = s.tenant.GetForUpdate(ctx, v.TenantID, orig.ID); err != nil {
+			return v, false, err
+		}
+	}
 	dup := err == nil
 	switch {
 	case dup:

@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A duplicate of an original encrypted while it was made takes its key.** A move, or a tenant file recorded again, read the original before its own transaction; when the encryption finished in between, the duplicate never got a key, and a moved source was already deleted. The original is read again under the lock (LLD §7.2.19 step 5).
 - **A change of Key Tender Information cannot land on a superseded version.** An extraction that finished while a field was being changed left the change on the old version, where it was lost. The change now answers `409 KEY_VERSION_SUPERSEDED` with the current number, and a value supplied by a gap answer is applied to the newer version (LLD §7.2.16, §7.3.20 step 6).
 - **A failed base-date move is recorded as one.** When the instance could not be read, the failure of a base-date move was recorded as `stage_resume` or `stage_pause`; it is now `stage_base_date` (LLD §7.1.20).
 - **A Stage a person cancelled is not answered as a refused start.** A workflow assignment whose new Stage was cancelled before the start was recorded answered `422` as if the engine had refused it. Only a Stage cancelled with cause `start_refused` is; another is answered as it stands (LLD §7.1.21 step 16).
