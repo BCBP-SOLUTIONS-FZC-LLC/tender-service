@@ -70,7 +70,7 @@ func (s *ArtifactService) settle(ctx context.Context, row port.StaleRow, rec *id
 	case sealing.ArtifactSealed:
 	case sealing.ArtifactUnattached:
 		status = 409
-	default:
+	case sealing.ArtifactRendered, sealing.ArtifactVoided:
 		return s.release(ctx, row)
 	}
 	return s.complete(ctx, row, rec, func(context.Context) (idempotency.Result, error) {
