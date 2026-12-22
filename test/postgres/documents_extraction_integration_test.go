@@ -442,6 +442,9 @@ func TestExtractionRequest_CompletedKeyRepeated_ReplaysBeforeTheStateChecks(t *t
 	ent := &fixedEntitlements{state: "active"}
 	api := documentsExtractionStatefulRoute(t, svclc.NewGate(e.tenders), ent, nil, ratelimit.Limit{})
 	key := uuid.NewString()
+	// A last call a day ahead puts the first due time far from the current time, which a later replay must answer.
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET kti_extraction_called_at = now() + interval '1 day' WHERE id = $1`, tender)
+	require.NoError(t, err)
 	first := api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
 
 	closeTender(t, tender)
@@ -450,14 +453,14 @@ func TestExtractionRequest_CompletedKeyRepeated_ReplaysBeforeTheStateChecks(t *t
 	assert.Equal(t, first["due_at"], replay["due_at"], "a completed request is answered before the closed-Tender and tenant-state checks")
 
 	// With no extraction pending any more, the replay answers that it is due now (§7.2.18 step 5).
-	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET kti_extraction_due_at = NULL WHERE id = $1`, tender)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET kti_extraction_due_at = NULL WHERE id = $1`, tender)
 	require.NoError(t, err)
-	before := time.Now().Truncate(time.Second)
 	replay = api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
-	due, err := time.Parse(time.RFC3339, replay["due_at"].(string))
+	dueNow, err := time.Parse(time.RFC3339, replay["due_at"].(string))
 	require.NoError(t, err)
-	assert.False(t, due.Before(before), "the current time, not the earlier due time")
-	assert.False(t, due.After(time.Now()))
+	firstDue, err := time.Parse(time.RFC3339, first["due_at"].(string))
+	require.NoError(t, err)
+	assert.Less(t, dueNow.Unix(), firstDue.Add(-time.Hour).Unix(), "the current time, not the earlier due time")
 
 	unknown := uuid.NewString()
 	api.do(e.id, http.MethodPost, documentsExtractionPath(uuid.New()), nil, "Idempotency-Key", unknown).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")

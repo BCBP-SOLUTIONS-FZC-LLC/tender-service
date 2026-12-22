@@ -780,7 +780,6 @@ func TestDocumentRestore_TwoKeysAtOnce_RestoresOnce(t *testing.T) {
 
 // documentsRecordedHooks records the Authoring calls of a removing write.
 type documentsRecordedHooks struct {
-	failingHooks
 	calls []string
 }
 
