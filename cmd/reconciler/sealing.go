@@ -146,7 +146,7 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
 		Profiles: extraction.Profiles(cfg, cache, m), Objects: objects, Crypto: crypto, Promotions: authStore,
 		Promoter: companyrecords.New(peer.New("company-records", cr.BaseURL, nil, peer.WithMetrics(m)), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")),
-		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease,
+		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease, Failures: svclc.NewRecorder(lcStore, evidence, "approval_reconciler"),
 		// The repair of a Deliverable step reads the task as its actor and renders the artifact a submission renders.
 		Steps: client, Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence).WithTemplates(rendering.Templates(cfg, pool, cache, m)),
 	})

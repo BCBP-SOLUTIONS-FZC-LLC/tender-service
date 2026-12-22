@@ -131,6 +131,7 @@ func TestReplayUnapplied_EngineDoesNotShowTheStepDone_LeavesTheRecordOpen(t *tes
 			r.readsOfTheStep(&r.instance)
 			r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), gomock.Any()).Return(tt.task, nil)
 			r.steps.EXPECT().InstanceView(gomock.Any(), gomock.Any(), r.instance).Return(portlc.InstanceView{LiveNodes: tt.live}, nil).AnyTimes()
+			r.failures.EXPECT().PostponeFailure(gomock.Any(), f.TenantID, f.ID, unalignedWait).Return(nil)
 
 			changed, failed := r.pass(t)
 
@@ -151,6 +152,7 @@ func TestReplayUnapplied_EngineReadFails_CountsItAndTriesTheNextRecord(t *testin
 		r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Task{}, errors.New("engine down")),
 		r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), gomock.Any()).Return(assignedTo(actor, "READY", false), nil),
 	)
+	r.failures.EXPECT().PostponeFailure(gomock.Any(), second.TenantID, second.ID, unalignedWait).Return(nil)
 
 	changed, failed := r.pass(t)
 
@@ -400,6 +402,7 @@ type sweepRig struct {
 	crypto           *mocks.MockEncrypter
 	tenders          *lifecyclemocks.MockTenderAccess
 	artifacts        *authoringmocks.MockArtifacts
+	failures         *lifecyclemocks.MockFailureRecorder
 	keys             *sweptKey
 	tenant, instance uuid.UUID
 	d                authoring.Deliverable
@@ -416,7 +419,7 @@ func newSweepRig(t *testing.T) *sweepRig {
 	r := &sweepRig{
 		store: authoringmocks.NewMockStore(ctrl), reads: authoringmocks.NewMockReadStore(ctrl), steps: lifecyclemocks.NewMockStepActions(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), tenders: lifecyclemocks.NewMockTenderAccess(ctrl), artifacts: authoringmocks.NewMockArtifacts(ctrl),
-		tenant: uuid.New(), instance: uuid.New(),
+		failures: lifecyclemocks.NewMockFailureRecorder(ctrl), tenant: uuid.New(), instance: uuid.New(),
 	}
 	prepare, review := "Eng/Prep", "Eng/Review"
 	r.d = authoring.Deliverable{
@@ -434,7 +437,7 @@ func newSweepRig(t *testing.T) *sweepRig {
 	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	r.a = New(Deps{
 		Tx: tx, Store: r.store, Reads: r.reads, Steps: r.steps, Crypto: r.crypto, Tenders: r.tenders, Artifacts: r.artifacts,
-		Evidence: log, Outbox: outbox, Writes: write.NewRunner(tx, r.keys),
+		Evidence: log, Outbox: outbox, Failures: r.failures, Writes: write.NewRunner(tx, r.keys),
 	})
 	return r
 }
@@ -599,6 +602,50 @@ func TestRepairStale_InstanceNotYetAtTheTarget_KeepsTheRow(t *testing.T) {
 	assert.Equal(t, port.StaleLeft, outcome)
 	require.NotNil(t, r.keys.rec)
 	assert.Nil(t, r.keys.rec.Result)
+}
+
+func TestRepairStale_TransactionFails_LeavesAFailureRecordInPlaceOfTheRow(t *testing.T) {
+	arm := func(t *testing.T) *sweepRig {
+		r := newSweepRig(t)
+		r.d.State = authoring.DeliverableInPreparation
+		r.rec.NodeKey, r.rec.TargetNodeKey = "Eng/Prep", "Eng/Review"
+		r.request(t)
+		r.steps.EXPECT().Task(gomock.Any(), gomock.Any(), r.rec.TaskID).Return(assignedTo(r.rec.ActorID, "COMPLETED", true), nil)
+		r.live("Eng/Review")
+		r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.d.TenderID).Return(lifecycle.Tender{}, errors.New("the write failed"))
+		return r
+	}
+
+	t.Run("the record is stored", func(t *testing.T) {
+		r := arm(t)
+		r.failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+			assert.Equal(t, OpStepCompletionUnapplied, f.Operation)
+			assert.Equal(t, &r.d.ID, f.SubjectID)
+			raw, err := json.Marshal(f.Inputs)
+			require.NoError(t, err)
+			var rec stepRecord
+			require.NoError(t, json.Unmarshal(raw, &rec))
+			assert.Equal(t, r.rec, rec, "the runs job replays the step from it")
+			return nil
+		})
+
+		outcome, err := r.repair("step_completion")
+
+		require.ErrorContains(t, err, "the write failed")
+		assert.Equal(t, port.StaleLeft, outcome)
+		assert.Nil(t, r.keys.rec, "the row would be recorded again at every pass")
+	})
+
+	t.Run("the record is not stored", func(t *testing.T) {
+		r := arm(t)
+		r.failures.EXPECT().Record(gomock.Any(), gomock.Any()).Return(errors.New("the database is down"))
+
+		outcome, err := r.repair("step_completion")
+
+		require.ErrorContains(t, err, "the write failed")
+		assert.Equal(t, port.StaleLeft, outcome)
+		assert.NotNil(t, r.keys.rec, "the row stays for the next pass")
+	})
 }
 
 func TestRepairStale_RowAlreadyCompleted_AppliesNothing(t *testing.T) {

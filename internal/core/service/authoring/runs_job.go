@@ -23,8 +23,8 @@ import (
 
 const runsJob = "authoring_runs"
 
-// unalignedWait is how long an unaligned force-back the job cannot align waits, so the records that wait for a Tender
-// Admin do not fill the batch of every pass.
+// unalignedWait is how long a record the job cannot settle yet waits, so the records that wait for a Tender Admin or for
+// the engine do not fill the batch of every pass.
 const unalignedWait = time.Hour
 
 // RunsConfig bounds one pass of authoring_runs.
@@ -146,8 +146,14 @@ func (a *Authoring) replayStep(ctx context.Context, ref portauth.Ref) (bool, err
 		return a.alignUnaligned(ctx, u.f)
 	}
 	who := recordedCaller(ref.TenantID, u.rec, runsJob)
-	if _, shown, err := a.engineShowsDone(ctx, who, u); err != nil || !shown {
+	_, shown, err := a.engineShowsDone(ctx, who, u)
+	if err != nil {
 		return false, err
+	}
+	if !shown {
+		return false, a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+			return a.d.FailureStore.PostponeFailure(ctx, ref.TenantID, u.f.ID, unalignedWait)
+		})
 	}
 	rendered, err := a.replayRender(ctx, u)
 	if err != nil {
@@ -310,8 +316,8 @@ const approvalJob = "approval_reconciler"
 
 // repairStep finishes a step request that stopped with no failure record: it reads the task as the recorded caller
 // and, when the engine shows the step done, runs the transaction of §7.3.26 item 8 and completes the row in it. A
-// task that does not show it has its row deleted, and a peer that gives no answer keeps the row (§7.4.14 step 8,
-// §8.6 rules 2 and 3).
+// task that does not show it has its row deleted, a peer that gives no answer keeps the row, and a transaction that
+// fails leaves a terminal-failure record in place of the row (§7.4.14 step 8, §8.6 rules 2 and 3).
 func (a *Authoring) repairStep(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
 	stored, err := a.d.Writes.Pending(ctx, row.TenantID, row.Key)
 	if err != nil || stored == nil || stored.Result != nil || stored.Pending == "" {
@@ -354,10 +360,19 @@ func (a *Authoring) repairStep(ctx context.Context, row port.StaleRow) (port.Sta
 	if err != nil {
 		return port.StaleLeft, err
 	}
-	return a.settleStep(ctx, row, stored.Fingerprint, port.StaleRepaired, func(ctx context.Context) (*idempotency.Result, error) {
+	outcome, err := a.settleStep(ctx, row, stored.Fingerprint, port.StaleRepaired, func(ctx context.Context) (*idempotency.Result, error) {
 		res, err := a.replayTransaction(ctx, who, u, rendered)
 		return &res, err
 	})
+	if err == nil {
+		return outcome, nil
+	}
+	// The row expires after a day, so a repair that keeps failing is handed to the runs job, whose record stays open. A
+	// record that cannot be written leaves the row for the next pass.
+	_, recErr := a.settleStep(ctx, row, stored.Fingerprint, port.StaleReleased, func(ctx context.Context) (*idempotency.Result, error) {
+		return nil, a.recordUnapplied(ctx, row.TenantID, u.f.Operation, u.d, u.rec)
+	})
+	return port.StaleLeft, errors.Join(err, recErr)
 }
 
 // settleStep locks the row and applies the effect to it, and leaves a row another writer completed or deleted first.

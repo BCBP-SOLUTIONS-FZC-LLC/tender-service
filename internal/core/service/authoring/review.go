@@ -266,19 +266,23 @@ func (a *Authoring) claimOf(ctx context.Context, resultType string, id identity.
 func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, key *write.Key, d authoring.Deliverable, step portlc.Step,
 	plan stepPlan, cause error,
 ) error {
-	tenderID, deliverableID := d.TenderID, d.ID
 	rec := recordOf(id, key, d, step, plan)
 	// The request's deadline may be what failed the transaction, and the record is written all the same (§8.6).
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	_ = a.d.Tx.RunInTx(recording, func(ctx context.Context) error {
-		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
-			ID: a.newID(), TenantID: id.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &deliverableID,
-			Inputs:   inputsOf(rec),
-			Attempts: 1, ErrorCode: "TRANSACTION_FAILED", At: a.now(),
-		})
+		return a.recordUnapplied(ctx, id.TenantID, op, d, rec)
 	})
 	return errcode.Wrap(errcode.InternalError, "", cause)
+}
+
+// recordUnapplied stores the record the authoring runs job replays the step from (§7.3.26 item 8).
+func (a *Authoring) recordUnapplied(ctx context.Context, tenantID uuid.UUID, op string, d authoring.Deliverable, rec stepRecord) error {
+	return a.d.Failures.Record(ctx, portlc.TerminalFailure{
+		ID: a.newID(), TenantID: tenantID, TenderID: &d.TenderID, Operation: op, SubjectID: &d.ID,
+		Inputs:   inputsOf(rec),
+		Attempts: 1, ErrorCode: "TRANSACTION_FAILED", At: a.now(),
+	})
 }
 
 // allSections reads every Section of the Deliverable in position order, page by page.
