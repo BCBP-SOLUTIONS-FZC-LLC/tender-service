@@ -147,6 +147,27 @@ func TestRequiredDocumentCheckFollowsTheVersions(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE tender_id = $1 AND subject_key = 'drawings'
 		AND resolution = 're_extracted'`, e.tender).Scan(&reExtracted))
 	assert.Equal(t, 2, reExtracted)
+
+	// A version recorded while no check runs leaves its gap open until a change of Regime reads the documents again.
+	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), e.tender, v.DocumentID, v.ID, "")
+	require.NoError(t, err)
+	e.docs.WithAuthoring(nil)
+	e.record(t, e.tender, "drawings-2.pdf", []byte("%PDF-1.7 drawings again"))
+	require.Equal(t, 1, e.openGaps(t, "drawings"))
+	resolved := len(lifecycleEvents(t, e.tender.String(), "TenderGapResolved"))
+	private := "private"
+	_, err = e.tenders.Classify(e.ctx, e.id, e.tender, svclc.Classification{Regime: &private})
+	require.NoError(t, err)
+	assert.Equal(t, 0, e.openGaps(t, "drawings"))
+	assert.Greater(t, len(lifecycleEvents(t, e.tender.String(), "TenderGapResolved")), resolved)
+
+	// A gap already open for a role that is still missing is not raised twice.
+	_, err = e.tenders.Classify(e.ctx, e.id, e.tender, svclc.Classification{Regime: &public})
+	require.NoError(t, err)
+	var specification int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM gap WHERE tender_id = $1 AND subject_key = 'specification' AND state <> 'closed'`, e.tender).Scan(&specification))
+	assert.Equal(t, 1, specification)
 }
 
 func TestClassificationChangeFlagsTheLatestVersion(t *testing.T) {
