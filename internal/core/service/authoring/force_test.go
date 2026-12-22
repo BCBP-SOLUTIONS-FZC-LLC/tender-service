@@ -119,6 +119,11 @@ func (k *reopenKeys) Lookup(context.Context, uuid.UUID, string) (*idempotency.Re
 	return k.rec, nil
 }
 
+func (k *reopenKeys) SetPending(_ context.Context, _ uuid.UUID, _, resultType string, resultID uuid.UUID) error {
+	k.rec.ActsOnType, k.rec.ActsOnID = resultType, resultID
+	return nil
+}
+
 // lapse ends the lease of an unfinished key, as the passing of time does.
 func (k *reopenKeys) lapse() {
 	past := time.Unix(0, 0)
@@ -396,6 +401,62 @@ func TestReopen_RepeatAfterTheLease_GoesOnFromTheStepTheEngineShows(t *testing.T
 		assert.Equal(t, authoring.DeliverableInPreparation, got.State)
 		assert.Len(t, r.calls, 3, "the engine is not called again")
 	})
+}
+
+// interrupted is a reopening that stopped after its first call, with the Deliverable then moved by the engine's event.
+func interrupted(t *testing.T, moved authoring.DeliverableState) *reopenRig {
+	t.Helper()
+	r := newReopenRig(t, reopenNodes(true, true), atApprove, atReview, atPrepare)
+	r.failRead = 2
+	_, err := r.reopen()
+	assertCode(t, err, errcode.WorkflowEngineUnavailable)
+	r.d.State, r.d.RecordVersion = moved, 8
+	return r
+}
+
+func TestReopen_RepeatAfterTheEventsMovedTheDeliverable_IsAccepted(t *testing.T) {
+	for _, moved := range []authoring.DeliverableState{authoring.DeliverableAwaitingApproval, authoring.DeliverableInReview} {
+		t.Run(string(moved), func(t *testing.T) {
+			r := interrupted(t, moved)
+			r.keys.lapse()
+
+			got, err := r.reopen()
+
+			require.NoError(t, err)
+			assert.Equal(t, authoring.DeliverableInPreparation, got.State, "the repeat finishes the reopening (§7.3.12 step 1)")
+		})
+	}
+}
+
+func TestReopen_RepeatThatCannotFinishFromTheMovedState_AnswersNotPossible(t *testing.T) {
+	r := interrupted(t, authoring.DeliverableInReview)
+	r.live = [][]string{nil, atReview}
+	r.refuse = map[int]error{2: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "FORCE_BACK_NO_SAVED_BRANCH"}}
+	r.keys.lapse()
+
+	_, err := r.reopen()
+
+	assertCode(t, err, errcode.ReopenNotPossible)
+	require.Len(t, r.failures, 1)
+	assert.Equal(t, authoring.DeliverableInReview, r.d.State)
+}
+
+func TestReopen_FromALaterState_IsRefusedUnlessItRepeatsALapsedRequest(t *testing.T) {
+	cases := map[string]func(r *reopenRig){
+		"the lease is live": func(*reopenRig) {},
+		"a new key":         func(r *reopenRig) { r.keys.rec = nil },
+	}
+	for name, arm := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := interrupted(t, authoring.DeliverableAwaitingApproval)
+			arm(r)
+
+			_, err := r.reopen()
+
+			assertCode(t, err, errcode.DeliverableStateConflict)
+			assert.Len(t, r.calls, 1, "the engine is not called again")
+		})
+	}
 }
 
 func TestMoveFacts_EachMove_ListsOnlyTheFactsItHas(t *testing.T) {

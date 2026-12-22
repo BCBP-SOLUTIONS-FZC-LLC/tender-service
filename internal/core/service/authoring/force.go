@@ -25,6 +25,9 @@ const (
 	KindForceBack       = "force_back"
 	KindReopen          = "reopen"
 	KindEngineInitiated = "engine_initiated"
+
+	// pendingReopening is the result type of a claimed reopening, which the stale-lease sweep does not list.
+	pendingReopening = "reopening"
 )
 
 // Forced is a Deliverable after a force route or an abandon, with the Section moves.
@@ -115,10 +118,19 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 	if reopen {
 		allowed = []authoring.DeliverableState{authoring.DeliverableApproved}
 	}
-	if !slices.Contains(allowed, d.State) {
+	// The events of a reopening's earlier calls can move the Deliverable before its repeat arrives (§7.3.12 step 1).
+	repeated := false
+	if reopen && (d.State == authoring.DeliverableInReview || d.State == authoring.DeliverableAwaitingApproval) {
+		claimed, lapsed, err := a.d.Writes.LapsedActsOn(ctx, id.TenantID, key, pendingReopening)
+		if err != nil {
+			return Forced{}, false, err
+		}
+		repeated = lapsed && claimed == d.ID
+	}
+	if !repeated && !slices.Contains(allowed, d.State) {
 		return Forced{}, false, errcode.New(errcode.DeliverableStateConflict, "")
 	}
-	if d.RecordVersion != recordVersion {
+	if d.RecordVersion != recordVersion && (!repeated || d.RecordVersion < recordVersion) {
 		return Forced{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 	}
 	view, err := a.instance(ctx, id, d)
@@ -138,10 +150,16 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 	if reopen {
 		kind = KindReopen
 	}
+	// A reopening names its Deliverable at its claim, so its repeat is known after the lease.
+	var claim *write.Pending
+	if reopen {
+		claim = &write.Pending{Type: pendingReopening, ID: d.ID}
+	}
 	var held authoring.Tier
 	var out Forced
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: a.d.Lease,
+		Lease:   a.d.Lease,
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
 			if reopen {
 				var err error
@@ -166,7 +184,8 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			if reopen && held != authoring.TierPrepare {
-				if held != 0 {
+				// A repeat can find the Deliverable at the live step already, moved there by the engine's event.
+				if held != 0 && authoring.LegalLanding(d.State, authoring.LandingState(held)) {
 					if _, err := a.align(ctx, id, d, recordVersion, held, kind, entryID, text, seen); err != nil {
 						return idempotency.Result{}, err
 					}
