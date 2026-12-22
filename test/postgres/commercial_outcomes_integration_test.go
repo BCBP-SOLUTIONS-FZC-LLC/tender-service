@@ -476,6 +476,17 @@ func TestOcUnfavourableAwardRecordsALostOutcome(t *testing.T) {
 	assert.True(t, got[held].ReleaseDue, "a loss marks the bid bonds for release")
 }
 
+func TestOcFavourableAwardOfATenderAlreadyWonWritesNoRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted", "won")
+	svc := ocResponses(t, e)
+
+	ocWon(t, e, svc, "AED")
+
+	_, written := ocRead(t, e.tender)
+	assert.False(t, written, "only the move to Won writes the record")
+	assert.Empty(t, ocEvents(t, e.tender))
+}
+
 func TestOcUnfavourableQualificationRecordsALostOutcome(t *testing.T) {
 	e := newOcEnv(t)
 	ocBidCost(t, e)

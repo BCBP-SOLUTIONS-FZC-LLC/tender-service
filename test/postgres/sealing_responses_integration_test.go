@@ -709,6 +709,7 @@ func responseJSONRows(t *testing.T, query string, args ...any) []map[string]any 
 
 func TestRecordAndCorrectWriteTheirEvidenceAndEventFacts(t *testing.T) {
 	e := newRespEnv(t, "active", "submitted")
+	e.id.RequestID = "trace-response"
 	in := respAward(true)
 	in.Text = sealing.ResponseText{CounterpartyReason: new("Best technical score.")}
 	first, _, err := e.record("first", in)
@@ -722,6 +723,12 @@ func TestRecordAndCorrectWriteTheirEvidenceAndEventFacts(t *testing.T) {
 
 	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'CounterpartyResponseRecorded' ORDER BY seq`, e.tender)
 	require.Len(t, entries, 2)
+	who := responseJSONRows(t, `SELECT json_build_object('kind', actor_kind, 'subject', actor_subject_id, 'trace', trace_id)::text FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'CounterpartyResponseRecorded' ORDER BY seq`, e.tender)
+	for _, w := range who {
+		assert.Equal(t, map[string]any{"kind": "person", "subject": e.id.UserID.String(), "trace": "trace-response"}, w,
+			"the entry names who recorded it, on the Tender's chain")
+	}
 	recorded := map[string]any{"response_id": first.ID.String(), "kind": "award", "favourable": true, "award_kind": "letter_of_award", "text_hash": hash}
 	assert.Subset(t, entries[0], recorded, "the recording binds the response, its grade and the hash of its text (§7.4.18 step 11)")
 	assert.NotContains(t, entries[0], "supersedes_response_id")

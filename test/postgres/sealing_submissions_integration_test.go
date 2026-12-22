@@ -44,7 +44,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
@@ -654,6 +656,14 @@ func TestRecordMainOfferOfATwoEnvelopeTender(t *testing.T) {
 
 	first, _, err := e.record("technical", envelopeOf(technical))
 	require.NoError(t, err)
+	enveloped := map[string]any{"submission_id": first.ID.String(), "envelope": technical, "submission_group_id": group.String()}
+	entries := responseJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'SubmissionRecorded'`, e.tender)
+	require.Len(t, entries, 1)
+	assert.Subset(t, entries[0], enveloped, "the entry binds the envelope and its group (step 21)")
+	events := responseJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSubmissionIssued'`,
+		e.tender.String())
+	require.Len(t, events, 1)
+	assert.Subset(t, events[0], enveloped)
 	assert.Equal(t, "active", tenderState(t, e.tender), "the first envelope moves nothing (§7.4.15 step 16)")
 	assert.Equal(t, "in_progress", stageStateOf(t, e.tender, "bid_preparation"))
 	_, _, err = e.record("technical-again", envelopeOf(technical))
@@ -1060,6 +1070,50 @@ type lateAttempt struct {
 	undo   func()
 }
 
+func TestCorrectSubmission_TheSealedRecordListsWhatIsOpenNow(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	first, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	require.Empty(t, e.open(t, first)["open_gaps"])
+	gap := e.insertGap(t, authoring.GapKeyInformationField, "bid_bond")
+	item := e.question(t, "q1", "Which rate applies?")
+
+	got, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: e.offer()})
+	require.NoError(t, err)
+
+	rec := e.open(t, got)
+	assert.Equal(t, first.ID.String(), rec["corrects_submission_id"])
+	gaps, unresolved := rec["open_gaps"].([]any), rec["unresolved_register_items"].([]any)
+	require.Len(t, gaps, 1)
+	require.Len(t, unresolved, 1)
+	assert.Equal(t, gap.ID.String(), gaps[0].(map[string]any)["gap_id"])
+	assert.Equal(t, item.ID.String(), unresolved[0].(map[string]any)["item_id"])
+}
+
+func TestRecordSubmission_PackageSupersededUnderTheTenderLock_ReleasesItsKey(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	deps := e.subDeps
+	reader := commercialmocks.NewMockPackageReader(gomock.NewController(t))
+	offered := portcomm.OfferPackage{ID: uuid.New(), TenderID: e.tender, Kind: string(sealing.SubmissionMainOffer), Assembled: true,
+		Hash: hex.EncodeToString(make([]byte, 32)), ArtifactIDs: []uuid.UUID{e.artifact}}
+	superseded := offered
+	superseded.Assembled = false
+	gomock.InOrder(
+		reader.EXPECT().OfferPackage(gomock.Any(), e.id.TenantID, offered.ID).Return(offered, nil),
+		reader.EXPECT().OfferPackage(gomock.Any(), e.id.TenantID, offered.ID).Return(superseded, nil),
+	)
+	deps.PackageReader = reader
+	body := e.offer()
+	body.SubmissionPackageID = &offered.ID
+
+	_, _, err := svcseal.NewSubmissions(deps).Record(e.ctx, e.id, &write.Key{Value: "packaged", Fingerprint: "packaged"}, e.tender, body)
+
+	assert.Equal(t, "SUBMISSION_PACKAGE_NOT_READY", codeName(t, err))
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "packaged"), "a refusal of the effect transaction releases the key (LLD §10.3 rule 10)")
+}
+
 func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
 	setState := func(t *testing.T, e *subEnv, state string) {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, e.tender, state)
@@ -1268,6 +1322,24 @@ func TestRecordNamesOnlyDocumentsAndArtifactsOfTheTender(t *testing.T) {
 	_, _, err = e.record("deleted", letter)
 	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "a deleted document version is not an undeleted document of the Tender (§7.4.15 step 5)")
 	assert.Empty(t, e.sealed.objects, "a refused record stores nothing")
+
+	other := uuid.New()
+	require.NoError(t, insertTender(asTenant(e.id.TenantID), tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+	for name, ref := range map[string]uuid.UUID{"unknown": uuid.New(), "of another Tender": insertDocumentVersion(t, e.id.TenantID, other), "deleted": elsewhere} {
+		for field, set := range map[string]func(*sealing.SubmissionBody){
+			"attachment": func(b *sealing.SubmissionBody) { b.AttachmentVersions = []uuid.UUID{ref} },
+			"proof": func(b *sealing.SubmissionBody) {
+				b.ProofDocumentVersion, b.ProofKind = &ref, proofKindPtr(sealing.ProofEmailWithReceipt)
+			},
+			"about": func(b *sealing.SubmissionBody) { b.AboutDocumentVersion = &ref },
+		} {
+			bad := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()}
+			set(&bad)
+			_, _, err = e.record(field+name, bad)
+			assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "a %s document %s", field, name)
+		}
+	}
+	assert.Empty(t, e.sealed.objects)
 
 	live := e.document(t, "unknown")
 	letter.AttachmentVersions = []uuid.UUID{live}
@@ -2724,6 +2796,20 @@ func TestIssuePackage_Refusals(t *testing.T) {
 				for range 101 {
 					b.AttachmentVersions = append(b.AttachmentVersions, uuid.New())
 				}
+			}},
+		{name: "more than 100 external inputs", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				for range 101 {
+					b.ExternalInputs = append(b.ExternalInputs, sealing.ExternalInput{Name: "Price book"})
+				}
+			}},
+		{name: "an external input with no name", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				b.ExternalInputs = []sealing.ExternalInput{{}}
+			}},
+		{name: "an external input name over 200 characters", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				b.ExternalInputs = []sealing.ExternalInput{{Name: strings.Repeat("n", 201)}}
 			}},
 		{name: "an attachment that is not a document of the Tender", code: "SUBMISSION_REFERENCE_INVALID",
 			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
