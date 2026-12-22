@@ -20,6 +20,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -241,8 +242,14 @@ func TestJvEntryVersionConflictsLeaveTheListAlone(t *testing.T) {
 
 	_, err := e.partners.Update(e.ctx, e.id, e.tender, p.ID, 9, commercial.PartnerPatch{Lead: new(false)})
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	refusal, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, int64(1), refusal.Extensions["current_entry_version"])
 	_, err = e.partners.Remove(e.ctx, e.id, e.tender, p.ID, 0)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	refusal, ok = errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, int64(1), refusal.Extensions["current_entry_version"])
 	assert.Equal(t, before, *jvProtected(t, e.tender))
 	types, _ := jvEntries(t, e.tender)
 	assert.Equal(t, []string{"PartnerRecorded"}, types)
@@ -304,6 +311,14 @@ func TestJvContributionsNameTheTendersOwnDeliverablesAndSections(t *testing.T) {
 
 	p := e.add(t, svccomm.NewPartner{Organisation: "A", SharePct: "10", Contributions: []commercial.Contribution{{DeliverableID: &deliverable, SectionID: &section}}})
 	assert.Len(t, p.Contributions, 1)
+
+	_, otherSection := jvOwn(t, other.id.TenantID, other.tender)
+	before := *jvProtected(t, e.tender)
+	for _, c := range []commercial.Contribution{{DeliverableID: &foreign}, {SectionID: &otherSection}} {
+		_, err = e.partners.Update(e.ctx, e.id, e.tender, p.ID, 1, commercial.PartnerPatch{Contributions: &[]commercial.Contribution{c}})
+		assert.Equal(t, "VALIDATION_FAILED", codeName(t, err))
+	}
+	assert.Equal(t, before, *jvProtected(t, e.tender))
 }
 
 func TestJvClosedTenderRefusesWritesAndStillLists(t *testing.T) {
@@ -325,11 +340,27 @@ func TestJvRolesAndTenantScoping(t *testing.T) {
 	p := e.add(t, jvNew("Acme", "40", true))
 
 	nobody := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelPreparator}}
-	_, _, err := e.partners.Add(e.ctx, nobody, e.key(), e.tender, jvNew("B", "10", false))
-	assert.Contains(t, []string{"ROLE_INSUFFICIENT", "TENDER_NOT_FOUND"}, codeName(t, err), "a member outside Tender/BD writes nothing")
-	_, err = e.partners.Remove(e.ctx, nobody, e.tender, p.ID, 1)
-	assert.Contains(t, []string{"ROLE_INSUFFICIENT", "TENDER_NOT_FOUND"}, codeName(t, err))
-	assert.Len(t, e.list(t).Partners, 1)
+	before := *jvProtected(t, e.tender)
+	_, err := e.partners.List(e.ctx, nobody, e.tender)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a member without standing reads nothing")
+	member := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelPreparator}}
+	deliverable, _ := jvOwn(t, e.id.TenantID, e.tender)
+	for dept := range member.Departments {
+		_, err = admin(t).Exec(context.Background(), `UPDATE deliverable SET owning_department_id = $2 WHERE id = $1`, deliverable, dept)
+		require.NoError(t, err)
+	}
+	for _, c := range []struct {
+		caller identity.Identity
+		code   string
+	}{{nobody, "TENDER_NOT_FOUND"}, {member, "ROLE_INSUFFICIENT"}} {
+		_, _, err = e.partners.Add(e.ctx, c.caller, e.key(), e.tender, jvNew("B", "10", false))
+		assert.Equal(t, c.code, codeName(t, err), "a caller outside Tender/BD writes nothing")
+		_, err = e.partners.Update(e.ctx, c.caller, e.tender, p.ID, 1, commercial.PartnerPatch{Lead: new(false)})
+		assert.Equal(t, c.code, codeName(t, err))
+		_, err = e.partners.Remove(e.ctx, c.caller, e.tender, p.ID, 1)
+		assert.Equal(t, c.code, codeName(t, err))
+	}
+	assert.Equal(t, before, *jvProtected(t, e.tender))
 
 	stranger := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	strangerCtx := asTenant(stranger.TenantID)
@@ -339,6 +370,12 @@ func TestJvRolesAndTenantScoping(t *testing.T) {
 	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
 	_, err = e.partners.PartnerRoles(strangerCtx, stranger.TenantID, e.tender)
 	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	_, err = e.partners.Update(strangerCtx, stranger, e.tender, p.ID, 1, commercial.PartnerPatch{Lead: new(false)})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	_, err = e.partners.Remove(strangerCtx, stranger, e.tender, p.ID, 1)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	assert.Equal(t, before, *jvProtected(t, e.tender))
+	assert.Len(t, e.list(t).Partners, 1)
 
 	again := newJvEnv(t)
 	assert.Empty(t, again.list(t).Partners, "another Tender's list is its own")
@@ -364,6 +401,23 @@ func TestJvListChangedBetweenReadAndLockIsReadAgain(t *testing.T) {
 	assert.ElementsMatch(t, []uuid.UUID{racer.ID, mine.ID}, []uuid.UUID{got.Partners[0].ID, got.Partners[1].ID}, "neither write was lost")
 	types, _ := jvEntries(t, e.tender)
 	assert.Equal(t, []string{"PartnerRecorded", "PartnerRecorded"}, types, "the lost attempt left no entry")
+}
+
+func TestJvSecondOfTwoUpdatesAtOneVersionConflicts(t *testing.T) {
+	e := newJvEnv(t)
+	p := e.add(t, jvNew("Acme", "40", true))
+	other := jvPartners(t, &lockHook{TenderAccess: e.hook.TenderAccess}, e.crypto)
+	e.hook.locks = 0
+	e.hook.before = func() {
+		_, err := other.Update(e.ctx, e.id, e.tender, p.ID, 1, commercial.PartnerPatch{Organisation: new("First")})
+		require.NoError(t, err)
+	}
+
+	_, err := e.partners.Update(e.ctx, e.id, e.tender, p.ID, 1, commercial.PartnerPatch{Organisation: new("Second")})
+
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	assert.Equal(t, 1, e.hook.locks, "the lost swap is what made the list be read again")
+	assert.Equal(t, "First", e.list(t).Partners[0].Organisation)
 }
 
 func TestJvTwoWritersBothLand(t *testing.T) {
