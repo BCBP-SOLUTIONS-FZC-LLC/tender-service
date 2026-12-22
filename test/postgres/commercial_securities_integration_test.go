@@ -50,6 +50,8 @@ type secsEnv struct {
 	deps           svccomm.SecurityDeps
 	// grant is what the Tender ACL answers for a restricted Tender.
 	grant access.Grant
+	// grantErr fails the grant check of a restricted Tender.
+	grantErr error
 }
 
 // secsBrokenList is a Tender ACL whose grant list cannot be read.
@@ -77,7 +79,7 @@ func newSecsEnv(t *testing.T) *secsEnv {
 	e := &secsEnv{ctx: asTenant(tenant), tenant: tenant, tender: tender, dept: workDept}
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
-			return e.grant, nil
+			return e.grant, e.grantErr
 		}).AnyTimes()
 	e.deps = svccomm.SecurityDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Documents: pgdoc.NewStore(pool), Tenders: svclc.NewGate(tenders), Evidence: log,
@@ -671,4 +673,35 @@ func TestSecurityStoreRefusesAValueThePostgresTypesCannotHold(t *testing.T) {
 	moves, err := store.RequestBidBondExtensions(ctx, tenant, uuid.New(), badDate)
 	stxAssertNotADate(t, err)
 	assert.Nil(t, moves)
+}
+
+func TestSecuritiesOfARestrictedTenderFailWhileTheGrantCheckDoes(t *testing.T) {
+	e := newSecsEnv(t)
+	kept := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.grantErr = errcode.New(errcode.TenderACLUnavailable, "")
+	calls := map[string]func() error{
+		"list": func() error {
+			_, _, err := e.svc.List(e.ctx, e.bd, e.tender, portcomm.SecurityFilter{Limit: 10})
+			return err
+		},
+		"create": func() error {
+			_, _, err := e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewSecurity{Kind: commercial.SecurityBidBond})
+			return err
+		},
+		"coverage": func() error { _, err := e.svc.Coverage(e.ctx, e.bd, e.tender); return err },
+		"read":     func() error { _, err := e.svc.Get(e.ctx, e.bd, e.tender, kept.ID); return err },
+		"update": func() error {
+			_, err := e.svc.Update(e.ctx, e.bd, e.tender, kept.ID, kept.RecordVersion, commercial.SecurityFields{})
+			return err
+		},
+	}
+
+	for name, call := range calls {
+		assert.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, call()), name)
+	}
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM security_record WHERE tender_id = $1`, e.tender).Scan(&rows))
+	assert.Equal(t, 1, rows)
 }
