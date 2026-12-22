@@ -449,6 +449,20 @@ func TestExtractionRequest_CompletedKeyRepeated_ReplaysBeforeTheStateChecks(t *t
 	replay := api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
 	assert.Equal(t, first["due_at"], replay["due_at"], "a completed request is answered before the closed-Tender and tenant-state checks")
 
+	// With no extraction pending any more, the replay answers that it is due now (§7.2.18 step 5).
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET kti_extraction_due_at = NULL WHERE id = $1`, tender)
+	require.NoError(t, err)
+	before := time.Now().Truncate(time.Second)
+	replay = api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
+	due, err := time.Parse(time.RFC3339, replay["due_at"].(string))
+	require.NoError(t, err)
+	assert.False(t, due.Before(before), "the current time, not the earlier due time")
+	assert.False(t, due.After(time.Now()))
+
+	unknown := uuid.NewString()
+	api.do(e.id, http.MethodPost, documentsExtractionPath(uuid.New()), nil, "Idempotency-Key", unknown).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Zero(t, documentsExtractionKeyRows(t, e.id.TenantID, unknown))
+
 	viewer := e.id
 	viewer.Roles = nil
 	api.do(viewer, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
