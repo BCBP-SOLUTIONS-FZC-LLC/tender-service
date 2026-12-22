@@ -160,7 +160,7 @@ type lcHTTP struct {
 	roads     uuid.UUID
 	bd        uuid.UUID
 
-	mu       sync.Mutex
+	mu        sync.Mutex
 	rejected  []string
 	rejectErr error
 }

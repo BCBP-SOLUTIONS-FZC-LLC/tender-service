@@ -903,7 +903,7 @@ func TestTenderEditRoute_BoundsClearedFieldsAndEvents(t *testing.T) {
 	t.Run("a value outside its bounds names the field and changes nothing", func(t *testing.T) {
 		before := lifecycleRecordVersion(t, id)
 		for _, c := range []struct {
-			fields  map[string]any
+			fields map[string]any
 			field  string
 		}{
 			{map[string]any{"title": "  "}, "title"},
@@ -1159,13 +1159,13 @@ func TestTenderListRoute_ShowsOnlyWhatTheCallerStandsOn(t *testing.T) {
 		grant  bool
 		want   []string
 	}{
-		"a Tender Admin with no grant":            {caller: e.person(identity.RoleTenderAdmin), want: everyOrdinary},
-		"a Tenant Admin with a grant":             {caller: tenantAdmin, grant: true, want: append([]string{granted}, everyOrdinary...)},
-		"a Tender BD member":                      {caller: bdMember, want: everyOrdinary},
-		"a member of the department that works":   {caller: member(dept), want: []string{worked}},
-		"a member of a department shared with":    {caller: member(sharedOnly), want: []string{shared}},
-		"a member of no department":               {caller: member(), want: nil},
-		"a member whose only claim is the grant":  {caller: member(), grant: true, want: []string{granted}},
+		"a Tender Admin with no grant":           {caller: e.person(identity.RoleTenderAdmin), want: everyOrdinary},
+		"a Tenant Admin with a grant":            {caller: tenantAdmin, grant: true, want: append([]string{granted}, everyOrdinary...)},
+		"a Tender BD member":                     {caller: bdMember, want: everyOrdinary},
+		"a member of the department that works":  {caller: member(dept), want: []string{worked}},
+		"a member of a department shared with":   {caller: member(sharedOnly), want: []string{shared}},
+		"a member of no department":              {caller: member(), want: nil},
+		"a member whose only claim is the grant": {caller: member(), grant: true, want: []string{granted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.grant {
