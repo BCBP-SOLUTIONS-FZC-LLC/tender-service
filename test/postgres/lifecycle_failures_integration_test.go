@@ -1039,6 +1039,37 @@ func TestReplayOfAServiceStageStartOfAClosedPackageIsRefused(t *testing.T) {
 	assert.Zero(t, resolved)
 }
 
+func TestReplayOfAServiceStageStartOnAClosedTenderIsRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail  func(*ssrEnv, *testing.T) uuid.UUID
+		sound bool
+	}{
+		"a Package's start":                   {fail: (*ssrEnv).failPackageStart, sound: true},
+		"a Package's start with the fault":    {fail: (*ssrEnv).failPackageStart},
+		"a package list approval, no Package": {fail: (*ssrEnv).failPackageListStart, sound: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsrEnv(t)
+			failure := c.fail(e, t)
+			if c.sound {
+				e.fix()
+			}
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'lost' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+
+			err = e.replay(failure, "ssr-closed")
+
+			require.Error(t, err, "a closed Tender takes no Stage (§7.1.30 step 4)")
+			assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+			stages, open, resolved := ssrState(t, e.tender)
+			assert.Empty(t, stages)
+			assert.Equal(t, 1, open, "the record stays open for the Tender Admin to dismiss")
+			assert.Zero(t, resolved)
+			assert.Equal(t, failure, ssrOpenFailure(t, e.tender))
+		})
+	}
+}
+
 func TestReplayOfAPackageListFaultWithNoPackage(t *testing.T) {
 	t.Run("a binding now sound resolves the record and starts nothing", func(t *testing.T) {
 		e := newSsrEnv(t)
