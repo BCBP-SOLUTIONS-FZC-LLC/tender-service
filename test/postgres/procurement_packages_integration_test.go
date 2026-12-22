@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -435,4 +436,36 @@ func TestPackagesTwoCreationsAtOnceTakeTwoPositions(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t, []int{1, 2}, []int{got[0].Ordinal, got[1].Ordinal})
+}
+
+func TestPackageStoreLiveStageIsTheUnendedOneOfTheTypeAndThereIsOnlyOne(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	live := func() bool {
+		var got bool
+		require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+			var err error
+			got, err = e.list.PackageStore.HasLiveStage(ctx, e.tenant, p.ID, "vendor_bid_evaluation")
+			return err
+		}))
+		return got
+	}
+	insert := func(stageType string) error {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO stage (id, tenant_id, tender_id, package_id, stage_type, workflow_id,
+			workflow_version_id, started_by_subject_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			uuid.New(), e.tenant, e.tender, p.ID, stageType, uuid.New(), uuid.New(), uuid.New())
+		return err
+	}
+	require.NoError(t, insert("subcontractor_procurement"))
+	assert.False(t, live(), "a Stage of another type")
+
+	require.NoError(t, insert("vendor_bid_evaluation"))
+	assert.True(t, live())
+	var refused *pgconn.PgError
+	require.ErrorAs(t, insert("vendor_bid_evaluation"), &refused)
+	assert.Equal(t, "stage_live_package_uq", refused.ConstraintName)
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET ended_at = now() WHERE package_id = $1`, p.ID)
+	require.NoError(t, err)
+	assert.False(t, live(), "an ended Stage")
 }

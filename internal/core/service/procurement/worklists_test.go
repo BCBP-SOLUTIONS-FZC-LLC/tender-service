@@ -409,16 +409,17 @@ func TestWorkListDoublesTheReadAfterAPassOfHiddenRows(t *testing.T) {
 		return rows
 	}
 	var sizes []int
-	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), gomock.Any(), gomock.Any()).Times(4).
+	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), gomock.Any(), gomock.Any()).Times(10).
 		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ time.Time, _ *procurement.Cursor, n int) ([]procurement.WorkItem, error) {
 			sizes = append(sizes, n)
-			if n < 16 {
+			if len(sizes) < 10 {
 				return hidden(n), nil
 			}
 			return hidden(3), nil
 		})
 	f.grants.EXPECT().BatchCheck(gomock.Any(), f.tenant, gomock.Any()).AnyTimes().
 		DoAndReturn(func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			assert.LessOrEqual(t, len(pairs), 50, "§16.3 the most pairs one batch check takes")
 			return make([]access.Grant, len(pairs)), nil
 		})
 
@@ -427,5 +428,20 @@ func TestWorkListDoublesTheReadAfterAPassOfHiddenRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, items)
 	assert.Nil(t, next)
-	assert.Equal(t, []int{2, 4, 8, 16}, sizes, "a pass whose rows are all hidden doubles the next read, so hidden rows cost few reads")
+	assert.Equal(t, []int{2, 4, 8, 16, 32, 64, 128, 256, 400, 400}, sizes,
+		"a pass whose rows are all hidden doubles the next read, up to 400 rows")
+}
+
+func TestWorkListFlagsAPassedDueDateAndNotAnAbsentOne(t *testing.T) {
+	f := newWlFixture(t)
+	passed := wlNow.Add(-time.Hour)
+	tender := uuid.New()
+	f.profile(t, `{"taxonomy": {}}`)
+	f.store.EXPECT().ProposedIssues(gomock.Any(), f.tenant, nil, gomock.Any(), nil, 3).
+		Return([]procurement.WorkItem{wlIssue(tender, false, 1, &passed), wlIssue(tender, false, 2, nil)}, nil)
+
+	items, _, err := f.svc.WorkList(context.Background(), f.proc, procurement.WorkQuery{Issues: true, Limit: 2})
+
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true, false}, []bool{items[0].Flagged, items[1].Flagged}, "§7.5.6 step 4")
 }
