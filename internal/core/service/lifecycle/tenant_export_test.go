@@ -358,9 +358,14 @@ func TestTenantExportsRefuseALinkForWhatIsNotReady(t *testing.T) {
 	other := uuid.New()
 	_, err := r.svc.Link(context.Background(), r.tenant, other, nil)
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "another export id")
-	r.row.State = lifecycle.DepartureWindowOpen
+	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
+		r.row.State = state
+		_, err = r.svc.Link(context.Background(), r.tenant, r.export, nil)
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a departure in %s", state)
+	}
+	r.row.State, r.row.Protected = lifecycle.DepartureExportReady, ""
 	_, err = r.svc.Link(context.Background(), r.tenant, r.export, nil)
-	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "an export still being built")
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "no recipient address was recorded")
 }
 
 func TestTenantExportsAnswerEncryptionUnavailableWhenTheAddressCannotBeRead(t *testing.T) {
@@ -373,12 +378,14 @@ func TestTenantExportsAnswerEncryptionUnavailableWhenTheAddressCannotBeRead(t *t
 func TestTenantExportsAnswerNotFoundWhenTheTenantHasNoDeparture(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	store := lifecyclemocks.NewMockDepartureStore(ctrl)
-	store.EXPECT().Departure(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
+	store.EXPECT().Departure(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound).Times(2)
 	store.EXPECT().DepartureByExport(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
 	svc := NewTenantExports(TenantExportDeps{Store: store})
 	tenant := uuid.New()
 	_, err := svc.Parts(context.Background(), identity.Identity{TenantID: tenant, Roles: []string{identity.RoleTenantAdmin}})
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err))
+	_, err = svc.Link(context.Background(), tenant, uuid.New(), nil)
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a link")
 	tok, _, _ := lifecycle.NewLinkToken(make([]byte, 32))
 	_, err = svc.ByLink(context.Background(), uuid.New(), "part-0001.zip", tok, "x")
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err))
@@ -623,4 +630,34 @@ func TestTenantExportsMapAPartThatCannotBeOpened(t *testing.T) {
 		_, err = io.ReadAll(io.NewSectionReader(c.Content, 0, c.Size))
 		assert.Equal(t, errcode.ObjectStoreUnavailable, teCode(t, err))
 	})
+}
+
+func TestTenantExportsReplayTheLinkValidNowUntilAnUnkeyedMint(t *testing.T) {
+	k := newTEKeyed(t)
+	k.crypto.EXPECT().Decrypt(gomock.Any(), k.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+			out := [][]byte{[]byte("owner@example.com")}
+			if len(items) == 2 {
+				out = append(out, []byte(items[1].Ciphertext))
+			}
+			return out, nil
+		}).AnyTimes()
+	k.crypto.EXPECT().Encrypt(gomock.Any(), k.tenant, lifecycle.DepartureTable, k.export, gomock.Any()).Return("first-token", nil)
+	k.store.EXPECT().SetExportToken(gomock.Any(), k.tenant, k.export, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, _, protected string) (bool, error) {
+			k.row.ExportLinkProtected = protected
+			return true, nil
+		}).Times(2)
+	_, err := k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	require.NoError(t, err)
+
+	k.row.ExportLinkProtected = "later-keyed-token"
+	again, err := k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(again.Link, "#later-keyed-token"), "§5.2.1.12.4 a replay returns the link valid now: %s", again.Link)
+
+	_, err = k.svc.Link(context.Background(), k.tenant, k.export, nil)
+	require.NoError(t, err)
+	_, err = k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a later mint without a key leaves nothing to replay")
 }

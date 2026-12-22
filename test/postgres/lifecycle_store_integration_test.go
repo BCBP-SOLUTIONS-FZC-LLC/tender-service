@@ -346,3 +346,36 @@ func TestLifecycleStoreAnswersADeadConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestTenderExistsIsLiveUntilTheTenderCloses(t *testing.T) {
+	tenant, db := uuid.New(), admin(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	read := func(t *testing.T, id uuid.UUID) bool {
+		exists, live, err := store.Exists(asTenant(tenant), tenant, id)
+		require.NoError(t, err)
+		assert.True(t, exists)
+		return live
+	}
+	for _, state := range []string{"received", "assessing", "active", "submitted", "won", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			assert.True(t, read(t, seedTender(t, db, tenant, state, nil)))
+		})
+	}
+	// The moves from received into each closed state.
+	closed := map[string][]string{
+		"rejected": {"rejected"}, "declined": {"assessing", "declined"}, "lapsed": {"assessing", "lapsed"}, "withdrawn": {"withdrawn"},
+		"lost": {"assessing", "active", "submitted", "lost"}, "contracted": {"assessing", "active", "submitted", "won", "contracted"},
+	}
+	for state, path := range closed {
+		t.Run(state, func(t *testing.T) {
+			id := seedTender(t, db, tenant, "received", nil)
+			for _, step := range path {
+				_, err := db.Exec(context.Background(), `UPDATE tender SET state = $2::text::tender_state,
+					terminal_at = CASE WHEN $2::text IN ('rejected','declined','contracted','lost','lapsed','withdrawn') THEN now() END,
+					contract_executed_on = CASE WHEN $2::text = 'contracted' THEN now()::date END WHERE id = $1`, id, step)
+				require.NoError(t, err)
+			}
+			assert.False(t, read(t, id))
+		})
+	}
+}
