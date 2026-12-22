@@ -611,6 +611,22 @@ func TestDepartureDefaultsItsBatchAndMetrics(t *testing.T) {
 	job.d.Metrics.DestroyedKeyFound()
 }
 
+func TestDepartureSetsTheAgeOfEveryStepAndZeroForOneWithNoWork(t *testing.T) {
+	r := newDJRig(t)
+	ctrl := gomock.NewController(t)
+	store, metrics := lifecyclemocks.NewMockDepartureStore(ctrl), lifecyclemocks.NewMockDepartureMetrics(ctrl)
+	r.job.d.Store, r.job.d.Metrics = store, metrics
+	store.EXPECT().WorkAges(gomock.Any()).Return(map[string]time.Duration{"export": time.Hour}, nil)
+	store.EXPECT().WithWork(gomock.Any(), gomock.Any()).Return(nil, nil)
+	metrics.EXPECT().DepartureStepAge("export", time.Hour)
+	metrics.EXPECT().DepartureStepAge("destruction", time.Duration(0))
+	metrics.EXPECT().DepartureStepAge("cleanup", time.Duration(0))
+
+	_, err := r.job.Run(context.Background())
+
+	require.NoError(t, err)
+}
+
 func TestDepartureRunGoesOnWhenTheAgesCannotBeRead(t *testing.T) {
 	r := newDJRig(t)
 	r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
