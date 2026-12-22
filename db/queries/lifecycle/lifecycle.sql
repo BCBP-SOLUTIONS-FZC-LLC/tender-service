@@ -533,6 +533,11 @@ UPDATE terminal_failure SET resolved_at = now(), resolution = sqlc.arg(resolutio
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL
 RETURNING *;
 
+-- name: PostponeTerminalFailure :exec
+-- A record the authoring runs job cannot resolve now is left out of its claim for a while (§7.3.26 item 8).
+UPDATE terminal_failure SET job_lease_until = now() + make_interval(secs => sqlc.arg(seconds)::int)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL;
+
 -- name: ListRestrictedTenderIds :many
 SELECT id FROM tender
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;

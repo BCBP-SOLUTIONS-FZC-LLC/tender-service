@@ -2864,6 +2864,23 @@ func (q *Queries) ParkEngineCall(ctx context.Context, arg ParkEngineCallParams) 
 	return err
 }
 
+const postponeTerminalFailure = `-- name: PostponeTerminalFailure :exec
+UPDATE terminal_failure SET job_lease_until = now() + make_interval(secs => $1::int)
+WHERE tenant_id = $2 AND id = $3 AND resolved_at IS NULL
+`
+
+type PostponeTerminalFailureParams struct {
+	Seconds  int32     `db:"seconds"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// A record the authoring runs job cannot resolve now is left out of its claim for a while (§7.3.26 item 8).
+func (q *Queries) PostponeTerminalFailure(ctx context.Context, arg PostponeTerminalFailureParams) error {
+	_, err := q.db.Exec(ctx, postponeTerminalFailure, arg.Seconds, arg.TenantID, arg.ID)
+	return err
+}
+
 const raiseDepartmentsVersion = `-- name: RaiseDepartmentsVersion :one
 UPDATE tender SET departments_version = departments_version + 1
 WHERE tenant_id = $1 AND id = $2

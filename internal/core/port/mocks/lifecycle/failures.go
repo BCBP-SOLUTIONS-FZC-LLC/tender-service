@@ -12,6 +12,7 @@ package lifecyclemocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -86,6 +87,20 @@ func (m *MockFailureStore) LockFailure(ctx context.Context, tenantID, id uuid.UU
 func (mr *MockFailureStoreMockRecorder) LockFailure(ctx, tenantID, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockFailure", reflect.TypeOf((*MockFailureStore)(nil).LockFailure), ctx, tenantID, id)
+}
+
+// PostponeFailure mocks base method.
+func (m *MockFailureStore) PostponeFailure(ctx context.Context, tenantID, id uuid.UUID, by time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PostponeFailure", ctx, tenantID, id, by)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PostponeFailure indicates an expected call of PostponeFailure.
+func (mr *MockFailureStoreMockRecorder) PostponeFailure(ctx, tenantID, id, by any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PostponeFailure", reflect.TypeOf((*MockFailureStore)(nil).PostponeFailure), ctx, tenantID, id, by)
 }
 
 // RearmStageCall mocks base method.

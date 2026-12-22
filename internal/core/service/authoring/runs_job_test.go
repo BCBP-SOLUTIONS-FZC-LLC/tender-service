@@ -174,13 +174,76 @@ func TestReplayUnapplied_ResolvedRecordOrAnotherOperation_IsSkipped(t *testing.T
 	r := newReplayRig(t)
 	resolved := r.record(t, OpStepCompletionUnapplied, "Eng/Prep", "Eng/Review", uuid.New())
 	resolved.ResolvedAt = new(time.Now())
-	unaligned := r.failure(OpForceBackUnaligned, []byte(`{}`))
-	r.claim(resolved, unaligned)
+	other := r.failure(OpParticipationStep, []byte(`{}`))
+	r.claim(resolved, other)
 
 	changed, failed := r.pass(t)
 
 	assert.Zero(t, changed)
-	assert.Zero(t, failed, "a record the alignment pass owns, or one an operator resolved, is no concern of the replay")
+	assert.Zero(t, failed, "a record another job owns, or one an operator resolved, is no concern of the replay")
+}
+
+func TestReplayUnapplied_UnalignedForceBack_AlignsTheDeliverableAndResolvesTheRecord(t *testing.T) {
+	cases := []struct {
+		name    string
+		state   authoring.DeliverableState
+		live    []string
+		closed  bool
+		resolve bool
+		entries []string
+	}{
+		{"the live step is earlier", authoring.DeliverableAwaitingApproval, []string{"Eng/Prep"}, false, true,
+			[]string{authoring.EntryReviewForced, authoring.EntryDeliverableMoved, lifecycle.EntryFailureResolve}},
+		{"the Deliverable is aligned already", authoring.DeliverableInPreparation, []string{"Eng/Prep"}, false, true,
+			[]string{lifecycle.EntryFailureResolve}},
+		{"the live step is later", authoring.DeliverableInPreparation, []string{"Eng/Approve"}, false, false, nil},
+		{"no step of the Deliverable is live", authoring.DeliverableAwaitingApproval, []string{"Ops/Prep"}, false, false, nil},
+		{"the Tender is closed", authoring.DeliverableAwaitingApproval, []string{"Eng/Prep"}, true, false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReplayRig(t)
+			ctrl := gomock.NewController(t)
+			r.d.State = tc.state
+			f := r.failure(OpForceBackUnaligned, []byte(`{}`))
+			r.claim(f)
+			tender := lifecycle.Tender{ID: r.d.TenderID}
+			if tc.closed {
+				tender.TerminalAt = new(time.Unix(0, 0))
+			}
+			tenders, engine := lifecyclemocks.NewMockTenderAccess(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+			artifacts, log, outbox := authoringmocks.NewMockArtifacts(ctrl), mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl)
+			r.a.d.Tenders, r.a.d.Engine, r.a.d.Artifacts, r.a.d.Evidence, r.a.d.Outbox = tenders, engine, artifacts, log, outbox
+			r.store.EXPECT().DeliverableByID(gomock.Any(), r.tenant, r.d.ID).Return(r.d, nil)
+			r.store.EXPECT().StageWorkflow(gomock.Any(), r.tenant, r.d.StageID).Return(uuid.New(), uuid.New(), &r.instance, nil)
+			engine.EXPECT().Instance(gomock.Any(), r.tenant, r.instance).Return(portlc.Instance{LiveNodes: tc.live}, nil)
+			tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.d.TenderID).Return(tender, nil).AnyTimes()
+			r.failures.EXPECT().LockFailure(gomock.Any(), r.tenant, f.ID).Return(f, nil)
+			r.store.EXPECT().LockDeliverable(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID).Return(r.d, nil).AnyTimes()
+			var entries []string
+			log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+				entries = append(entries, d.EntryType)
+				return evidence.Entry{Seq: 1}, nil
+			}).AnyTimes()
+			if len(tc.entries) > 1 {
+				r.store.EXPECT().LockSections(gomock.Any(), r.tenant, r.d.ID).Return(nil, nil)
+				artifacts.EXPECT().Void(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID, KindEngineInitiated, gomock.Any(), gomock.Any()).Return(uuid.Nil, nil)
+				r.store.EXPECT().MoveDeliverable(gomock.Any(), r.d, authoring.DeliverableInPreparation).Return(r.d, nil)
+				outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+			}
+			if tc.resolve {
+				r.failures.EXPECT().ResolveFailure(gomock.Any(), r.tenant, f.ID, uuid.Nil, lifecycle.ResolutionReplayed).Return(f, nil)
+			} else {
+				r.failures.EXPECT().PostponeFailure(gomock.Any(), r.tenant, f.ID, unalignedWait).Return(nil)
+			}
+
+			changed, failed := r.pass(t)
+
+			assert.Zero(t, failed)
+			assert.Equal(t, tc.resolve, changed == 1)
+			assert.Equal(t, tc.entries, entries, "no return rows are written (§7.3.26 item 8)")
+		})
+	}
 }
 
 func TestReplayUnapplied_ClaimFails_ReturnsTheError(t *testing.T) {

@@ -376,7 +376,7 @@ func (e *reviewEnv) runsPass(t *testing.T) (applied, failed int) {
 	tx := postgres.NewTransactor(loop)
 	job := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: ownRuns{Store: store, tenant: e.id.TenantID}, Reads: store, Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
-		Steps: e.engine, FailureStore: pglc.NewStore(loop), Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Engine: e.engine, Steps: e.engine, FailureStore: pglc.NewStore(loop), Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
 		Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(loop), e.objects, openCrypto{}, pgevidence.NewLog()),
 	})
@@ -568,6 +568,40 @@ func TestRunsPass_ReplayTransactionFailsForOneRecord_LeavesItOpenAndReplaysTheNe
 	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND resolved_at IS NULL`, e.id.TenantID), "the failed record stays open")
 	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'bad'`, e.id.TenantID),
 		"the failed replay leaves no key row behind")
+}
+
+func TestRunsPass_UnalignedForceBack_IsAlignedOrLeftOutOfTheNextClaims(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	record := uuid.New()
+	authoringExec(t, `INSERT INTO terminal_failure (id, tenant_id, tender_id, operation, subject_id, inputs, attempts, error_code, last_attempt_at)
+		VALUES ($1, $2, $3, 'force_back_unaligned', $4, '{}', 1, 'DELIVERABLE_STEP_MISALIGNED', now())`, record, e.id.TenantID, e.tender, e.deliverable)
+	waiting := func() int {
+		return authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE id = $1 AND resolved_at IS NULL
+			AND job_lease_until > now() + interval '30 minutes'`, record)
+	}
+	e.engine.steps = nil
+
+	applied, failed := e.runsPass(t)
+
+	assert.Zero(t, applied)
+	assert.Zero(t, failed)
+	assert.Equal(t, 1, waiting(), "a record with no legal landing waits, so it is not claimed again at once")
+	assert.Equal(t, "in_review", authoringForceState(t, e))
+
+	authoringExec(t, `UPDATE terminal_failure SET job_lease_until = NULL WHERE id = $1`, record)
+	e.engine.steps = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+
+	applied, failed = e.runsPass(t)
+
+	assert.Equal(t, 1, applied)
+	assert.Zero(t, failed)
+	assert.Equal(t, "in_preparation", authoringForceState(t, e), "the Deliverable follows the live step (§7.3.12 step 9)")
+	got := authoringRunsFailure(t, e, svcauth.OpForceBackUnaligned)
+	require.NotNil(t, got)
+	assert.Equal(t, "replayed", *got)
+	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM review_outcome o JOIN section s ON s.id = o.section_id
+		WHERE s.deliverable_id = $1 AND NOT o.approved`, e.deliverable), "no return row is written")
 }
 
 // ownStale limits the stale-lease claim to one tenant's rows.

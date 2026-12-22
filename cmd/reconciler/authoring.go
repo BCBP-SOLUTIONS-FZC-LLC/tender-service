@@ -84,7 +84,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		Outbox: postgres.NewOutbox(), Cache: cache, Log: log,
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
 		// The replay of an unapplied step (§7.3.26 item 8) reads the task as its actor and runs the step's transaction again.
-		Steps: steps, FailureStore: lcStore, Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: objects, Crypto: crypto,
+		Engine: steps, Steps: steps, FailureStore: lcStore, Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: objects, Crypto: crypto,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence).WithTemplates(rendering.Templates(cfg, pool, cache, m)),
 	})
 	batch := int(cfg.Database.ReconcilerBatch)

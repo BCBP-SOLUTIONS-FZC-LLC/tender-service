@@ -14,6 +14,8 @@ type FailureStore interface {
 	Failure(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Failure, error)
 	LockFailure(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Failure, error)
 	ResolveFailure(ctx context.Context, tenantID, id, by uuid.UUID, resolution string) (lifecycle.Failure, error)
+	// PostponeFailure keeps an open record out of the job's claim for the duration.
+	PostponeFailure(ctx context.Context, tenantID, id uuid.UUID, by time.Duration) error
 	RestrictedTenders(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	RearmStageCall(ctx context.Context, tenantID, stageID uuid.UUID) error
 }

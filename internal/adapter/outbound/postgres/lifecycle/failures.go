@@ -75,6 +75,14 @@ func (s *Store) ResolveFailure(ctx context.Context, tenantID, id, by uuid.UUID, 
 	return failureOrNotFound(row, err)
 }
 
+func (s *Store) PostponeFailure(ctx context.Context, tenantID, id uuid.UUID, by time.Duration) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.PostponeTerminalFailure(ctx, sqlcgen.PostponeTerminalFailureParams{
+			Seconds: int32(by / time.Second), TenantID: tenantID, ID: id, //nolint:gosec // a wait of hours
+		})
+	})
+}
+
 func (s *Store) RestrictedTenders(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return nil, nil

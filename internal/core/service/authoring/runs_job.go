@@ -23,6 +23,10 @@ import (
 
 const runsJob = "authoring_runs"
 
+// unalignedWait is how long an unaligned force-back the job cannot align waits, so the records that wait for a Tender
+// Admin do not fill the batch of every pass.
+const unalignedWait = time.Hour
+
 // RunsConfig bounds one pass of authoring_runs.
 type RunsConfig struct {
 	Batch int
@@ -138,6 +142,9 @@ func (a *Authoring) replayStep(ctx context.Context, ref portauth.Ref) (bool, err
 	if err != nil || u.skip {
 		return false, err
 	}
+	if u.f.Operation == OpForceBackUnaligned {
+		return a.alignUnaligned(ctx, u.f)
+	}
 	who := recordedCaller(ref.TenantID, u.rec, runsJob)
 	if _, shown, err := a.engineShowsDone(ctx, who, u); err != nil || !shown {
 		return false, err
@@ -173,7 +180,17 @@ func (a *Authoring) readUnapplied(ctx context.Context, ref portauth.Ref, u *repl
 	if err != nil {
 		return err
 	}
-	if f.ResolvedAt != nil || (f.Operation != OpStepCompletionUnapplied && f.Operation != OpStepDeferralUnapplied) {
+	switch {
+	case f.ResolvedAt != nil:
+		u.skip = true
+		return nil
+	case f.Operation == OpForceBackUnaligned:
+		u.f = f
+		if f.TenderID == nil || f.SubjectID == nil {
+			return errUnreplayable
+		}
+		return nil
+	case f.Operation != OpStepCompletionUnapplied && f.Operation != OpStepDeferralUnapplied:
 		u.skip = true
 		return nil
 	}
@@ -182,6 +199,63 @@ func (a *Authoring) readUnapplied(ctx context.Context, ref portauth.Ref, u *repl
 		return errUnreplayable
 	}
 	return a.readStep(ctx, u)
+}
+
+// alignUnaligned aligns the Deliverable of an unaligned force-back as the engine's event does, writing no return rows,
+// and resolves the record in the same transaction. A live step that is no legal landing, and a closed Tender, leave the
+// record open for a Tender Admin (§7.3.12 step 9, §7.3.26 item 8).
+func (a *Authoring) alignUnaligned(ctx context.Context, f lifecycle.Failure) (bool, error) {
+	var d authoring.Deliverable
+	var instance *uuid.UUID
+	err := a.d.Tx.RunInTenantTx(ctx, f.TenantID, func(ctx context.Context) error {
+		var err error
+		if d, err = a.d.Store.DeliverableByID(ctx, f.TenantID, *f.SubjectID); err != nil {
+			return err
+		}
+		_, _, instance, err = a.d.Store.StageWorkflow(ctx, f.TenantID, d.StageID)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	var held authoring.Tier
+	if instance != nil {
+		live, err := a.LiveNodes(ctx, f.TenantID, *instance)
+		if err != nil {
+			return false, err
+		}
+		held = liveTier(d, live)
+	}
+	aligned := false
+	err = a.d.Tx.RunInTenantTx(ctx, f.TenantID, func(ctx context.Context) error {
+		t, err := a.d.Tenders.Lock(ctx, f.TenantID, *f.TenderID)
+		if err != nil {
+			return err
+		}
+		if err := a.lockUnapplied(ctx, f); err != nil {
+			return err
+		}
+		locked, err := a.d.Store.LockDeliverable(ctx, f.TenantID, d.TenderID, d.ID)
+		if err != nil {
+			return err
+		}
+		to := authoring.LandingState(held)
+		if held == 0 || open(t) != nil || (locked.State != to && !authoring.LegalLanding(locked.State, to)) {
+			return a.d.FailureStore.PostponeFailure(ctx, f.TenantID, f.ID, unalignedWait)
+		}
+		if locked.State != to {
+			id := identity.Identity{TenantID: f.TenantID, RequestID: runsJob}
+			if _, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil, nil); err != nil {
+				return err
+			}
+		}
+		aligned = true
+		return a.resolveReplayed(ctx, f)
+	})
+	if errors.Is(err, errAlreadyResolved) {
+		return false, nil
+	}
+	return aligned && err == nil, err
 }
 
 // readStep reads the rows a replay needs of the record it holds.
