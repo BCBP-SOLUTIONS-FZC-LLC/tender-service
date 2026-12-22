@@ -76,7 +76,9 @@ func newSecsEnv(t *testing.T) *secsEnv {
 		WithGrantList(secsBrokenList{})
 	e := &secsEnv{ctx: asTenant(tenant), tenant: tenant, tender: tender, dept: workDept}
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) { return e.grant, nil }).AnyTimes()
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+			return e.grant, nil
+		}).AnyTimes()
 	e.deps = svccomm.SecurityDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Documents: pgdoc.NewStore(pool), Tenders: svclc.NewGate(tenders), Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes,

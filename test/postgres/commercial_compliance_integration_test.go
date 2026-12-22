@@ -85,7 +85,9 @@ func newCommEnv(t *testing.T) *commEnv {
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
 	e := &commEnv{risk: &commRisk{}, log: &commLog{}, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) { return e.grant, nil }).AnyTimes()
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+			return e.grant, nil
+		}).AnyTimes()
 	e.deps = svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: openCrypto{}, Evidence: log, Writes: writes,
 		Risk: e.risk, Log: e.log,

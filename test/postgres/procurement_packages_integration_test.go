@@ -91,6 +91,7 @@ type pkgsEnv struct {
 	// proc is a Procurement member with standing on the Tender; bd is a Tender/BD member.
 	proc, bd identity.Identity
 	keys     int
+	deps     svcproc.PackageDeps
 }
 
 func newPkgsEnv(t *testing.T) *pkgsEnv {
@@ -114,10 +115,11 @@ func newPkgsEnv(t *testing.T) *pkgsEnv {
 	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
 	e := &pkgsEnv{stages: &pkgsStages{}, tenant: tenant, tender: tender, ctx: asTenant(tenant),
 		list: &pkgsListHook{PackageStore: pgproc.NewStore(pool)}}
-	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
+	e.deps = svcproc.PackageDeps{
 		Tx: tx, Store: e.list, Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: depts, Profiles: profiles, Stages: e.stages, Evidence: log, Writes: writes,
-	})
+	}
+	e.svc = svcproc.NewPackages(e.deps)
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{pkgsProcDept: identity.LevelPreparator}}
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
 	// The Procurement department has standing on the Tender through a Deliverable it owns (§7.1.0).
@@ -367,4 +369,70 @@ func TestPackagesListAndGet(t *testing.T) {
 	other := newPkgsEnv(t)
 	_, err = other.svc.Get(other.ctx, other.bd, other.tender, second.ID)
 	assert.Equal(t, "PACKAGE_NOT_FOUND", codeName(t, err), "another Tender's Package")
+}
+
+func TestPackagesOfATenderTheCallerHasNoStandingOnAreNotFound(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	other := insertOtherTender(t, e.tenant)
+
+	_, _, err := e.svc.List(e.ctx, e.proc, other, portproc.PackageFilter{Limit: 10})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "list")
+	_, err = e.svc.Get(e.ctx, e.proc, other, p.ID)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "read")
+	_, err = e.svc.Update(e.ctx, e.proc, other, p.ID, p.RecordVersion, procurement.Patch{})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "update")
+}
+
+func TestPackagesUpdateOfAForeignReferenceOrNothing(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	foreign := uuid.New()
+
+	_, err := e.svc.Update(e.ctx, e.proc, e.tender, p.ID, p.RecordVersion, procurement.Patch{SectionID: &foreign})
+	got, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, "PACKAGE_REFERENCE_INVALID", got.Code.Name())
+	require.Len(t, got.Fields, 1)
+	assert.Equal(t, "section_id", got.Fields[0].Field)
+
+	_, err = e.svc.Update(e.ctx, e.proc, e.tender, uuid.New(), p.RecordVersion, procurement.Patch{})
+	assert.Equal(t, "PACKAGE_NOT_FOUND", codeName(t, err))
+
+	same, err := e.svc.Update(e.ctx, e.proc, e.tender, p.ID, p.RecordVersion, procurement.Patch{})
+	require.NoError(t, err)
+	assert.Equal(t, p, same, "record_version alone changes nothing (§5.2.5.1.4)")
+}
+
+func TestPackagesCreateWithAFailedEntryLeavesNoPackageAndNoKey(t *testing.T) {
+	e := newPkgsEnv(t)
+	deps := e.deps
+	deps.Evidence = lifecycleFailingEvidence{}
+
+	_, _, err := svcproc.NewPackages(deps).Create(e.ctx, e.proc, e.key(), e.tender,
+		procurement.NewPackage{Name: "Steelwork", OwningDepartmentID: pkgsOwningDept})
+
+	require.Error(t, err)
+	assert.Zero(t, pkgsCount(t, `SELECT count(*) FROM package WHERE tender_id = $1`, e.tender))
+	assert.Zero(t, pkgsCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.tenant))
+}
+
+func TestPackagesTwoCreationsAtOnceTakeTwoPositions(t *testing.T) {
+	e := newPkgsEnv(t)
+	got := make([]procurement.Package, 2)
+	calls := make([]func() error, 2)
+	for i := range calls {
+		key, name := e.key(), "Package "+strconv.Itoa(i)
+		calls[i] = func() error {
+			p, _, err := e.svc.Create(e.ctx, e.proc, key, e.tender, procurement.NewPackage{Name: name, OwningDepartmentID: pkgsOwningDept})
+			got[i] = p
+			return err
+		}
+	}
+
+	for _, err := range holdRow(t, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, e.tender, "", calls...) {
+		require.NoError(t, err)
+	}
+
+	assert.ElementsMatch(t, []int{1, 2}, []int{got[0].Ordinal, got[1].Ordinal})
 }
