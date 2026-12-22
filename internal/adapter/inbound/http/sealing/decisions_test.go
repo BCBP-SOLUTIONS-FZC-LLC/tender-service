@@ -192,6 +192,24 @@ func TestDecisionWaiting_BadCursorAndZeroLimit_AnswersInvalidCursorWithoutFieldL
 	}
 }
 
+func TestDecisionWaiting_BadLimit_NamesTheRangeOfTheRouteOnce(t *testing.T) {
+	h := &decisionHandlers{}
+	for _, limit := range []string{"0", "abc", "51", "101"} {
+		t.Run(limit, func(t *testing.T) {
+			w := call(h.waiting, http.MethodGet, "?limit="+limit, "", false)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ValidationErrors []struct{ Field, Message string } `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			require.Len(t, problem.ValidationErrors, 1)
+			assert.Equal(t, "limit", problem.ValidationErrors[0].Field)
+			assert.Equal(t, "is not between 1 and 50", problem.ValidationErrors[0].Message)
+		})
+	}
+}
+
 func TestDecisionSlotWithoutWarningsListsNone(t *testing.T) {
 	d := svcseal.Decision{Decision: sealing.Decision{ID: uuid.New(), TenantID: uuid.New(), Slots: []sealing.Slot{{ID: uuid.New()}}}}
 	out := decisionJSON(d)
