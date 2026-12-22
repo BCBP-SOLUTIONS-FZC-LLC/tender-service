@@ -15,6 +15,7 @@ import (
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -412,4 +413,27 @@ func TestAnAssembledPackageAcceptsOnlyTheMoveToSuperseded(t *testing.T) {
 	}
 	assert.ErrorContains(t, exec("state = 'superseded'", named.ID), "a Submission record names the package")
 	require.NoError(t, exec("state = 'superseded'", free.ID))
+}
+
+func TestPackagingWritesOnARestrictedTenderNeedAnEditGrant(t *testing.T) {
+	e := newSecsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	svc := svccomm.NewPackaging(svccomm.PackagingDeps{
+		Tx: tx, Store: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), Tenders: e.deps.Tenders,
+		Evidence: pgevidence.NewLog(), Writes: write.NewRunner(tx, pgidem.NewStore()), MaxFiles: 10, MaxBytes: 1 << 30,
+	})
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.grant = access.Grant{Level: access.LevelView}
+	caller := identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	_, err = svc.SetRules(e.ctx, caller, e.tender, 1, nil)
+	assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, err), "set the rules")
+	_, _, err = svc.Request(e.ctx, e.bd, &write.Key{Value: "restricted", Fingerprint: "r"}, e.tender,
+		svccomm.NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{uuid.New()}})
+	assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, err), "request a package")
+	var written int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (SELECT count(*) FROM submission_package WHERE tender_id = $1)
+		+ (SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = $2)`, e.tender, commercial.EntryPackagingRulesChanged).Scan(&written))
+	assert.Zero(t, written)
 }
