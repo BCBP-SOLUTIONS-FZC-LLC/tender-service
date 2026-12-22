@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A tenant export download is recorded with the bytes it serves.** A conditional header could send a part with no record or one byte recorded, or record a whole download that sent nothing, and a malformed range was recorded. The conditional headers are now ignored, a request with `If-Range` is served and recorded whole, and a malformed or unsupported range records nothing (LLD §19.6 export step 9).
 - **A damaged subject access export answers `503 ENCRYPTION_UNAVAILABLE`.** A truncated or tampered export answered `500 INTERNAL_ERROR`. An export too short to hold its key is now counted as tampered too (LLD §16.16 rule 5).
 - **Correcting an earlier award leaves the outcome record.** A correction of an award that was not the last one replaced a won Tender's awarded value, reason, close date and competitors. Only a correction of the last award recorded updates the record now (LLD §7.4.19 step 5).
 - **An addendum goes to a Package's vendors once.** Two issues of the same addendum sent together could both be recorded. The second now answers `409 ISSUE_NOT_PROPOSED` and stores nothing (LLD §7.5.2).

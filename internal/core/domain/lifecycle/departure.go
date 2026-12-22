@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
@@ -195,62 +196,89 @@ func (d Departure) TokenMatches(token string) bool {
 	return subtle.ConstantTimeCompare([]byte(TokenSHA256(token)), []byte(d.ExportTokenSHA256)) == 1
 }
 
+// maxServedRanges is the number of ranges past which net/http ignores the header and serves the whole body.
+const maxServedRanges = 200
+
 // ServedRange is the first and last byte that a Range header (empty for none) makes a response of size bytes carry, which
 // the download event records (§19.6 export step 9). A header that asks for several ranges is covered by one span from the
-// first byte served to the last. ok is false when the call serves no byte: the header names no byte of the body.
+// first byte served to the last. ok is false when the call serves no byte. The header is read as http.ServeContent reads
+// it, which refuses the whole header for one spec it cannot read.
 func ServedRange(header string, size int64) (start, end int64, ok bool) {
-	const unit = "bytes="
 	if size <= 0 {
 		return 0, 0, false
 	}
 	whole := func() (int64, int64, bool) { return 0, size - 1, true }
-	if header == "" || !strings.HasPrefix(header, unit) {
+	if header == "" {
+		return whole()
+	}
+	specs, found := strings.CutPrefix(header, "bytes=")
+	if !found {
+		return 0, 0, false
+	}
+	list := strings.Split(specs, ",")
+	if len(list) > maxServedRanges {
 		return whole()
 	}
 	var total int64
+	var named, outside bool
 	start, end = size, -1
-	for _, spec := range strings.Split(header[len(unit):], ",") {
-		from, to, valid := byteRange(strings.TrimSpace(spec), size)
-		if !valid {
+	for _, spec := range list {
+		if spec = textproto.TrimString(spec); spec == "" {
 			continue
 		}
-		total += to - from + 1
-		start, end = min(start, from), max(end, to)
+		from, length, valid := byteRange(spec, size)
+		if !valid {
+			return 0, 0, false
+		}
+		if length == 0 && spec[0] != '-' {
+			outside = true
+			continue
+		}
+		named = true
+		if length > 0 {
+			total += length
+			start, end = min(start, from), max(end, from+length-1)
+		}
+	}
+	if (!named && !outside) || total > size {
+		return whole()
 	}
 	if end < 0 {
 		return 0, 0, false
 	}
-	if total > size {
-		return whole()
-	}
 	return start, end, true
 }
 
-// byteRange resolves one range spec against a body of size bytes; valid is false for a spec that names no byte of it.
-func byteRange(spec string, size int64) (from, to int64, valid bool) {
+// byteRange resolves one range spec against a body of size bytes; valid is false for a spec that cannot be read. A spec
+// that starts past the body has no length.
+func byteRange(spec string, size int64) (from, length int64, valid bool) {
 	first, last, found := strings.Cut(spec, "-")
 	if !found {
 		return 0, 0, false
 	}
+	first, last = textproto.TrimString(first), textproto.TrimString(last)
 	if first == "" {
 		n, err := strconv.ParseInt(last, 10, 64)
-		if err != nil || n <= 0 {
+		if err != nil || n < 0 || last[0] == '-' {
 			return 0, 0, false
 		}
-		return max(size-n, 0), size - 1, true
+		n = min(n, size)
+		return size - n, n, true
 	}
 	from, err := strconv.ParseInt(first, 10, 64)
-	if err != nil || from < 0 || from >= size {
+	if err != nil || from < 0 {
 		return 0, 0, false
 	}
-	if last == "" {
-		return from, size - 1, true
+	if from >= size {
+		return from, 0, true
 	}
-	to, err = strconv.ParseInt(last, 10, 64)
-	if err != nil || to < from {
-		return 0, 0, false
+	to := size - 1
+	if last != "" {
+		if to, err = strconv.ParseInt(last, 10, 64); err != nil || to < from {
+			return 0, 0, false
+		}
 	}
-	return from, min(to, size-1), true
+	return from, min(to, size-1) - from + 1, true
 }
 
 // DepartureMovedFacts is the TenantDepartureMoved entry of the tenant chain: the move and what caused it (§3.9).
