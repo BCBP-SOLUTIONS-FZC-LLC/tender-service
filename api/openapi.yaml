@@ -18582,6 +18582,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
