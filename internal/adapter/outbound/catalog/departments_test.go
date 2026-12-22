@@ -163,3 +163,20 @@ func TestResolveWithNothingCached(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, errcode.DepartmentsUnavailable, e.Code)
 }
+
+func TestResolveReadsACorruptEntryAsAMissAndKeepsTheAnswerThroughBothWindows(t *testing.T) {
+	bd := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"departments":[{"id":"` + bd.String() + `","code":"TENDER_BD"}]}`))
+	}))
+	defer srv.Close()
+	tenant := uuid.New()
+	cache := mocks.NewMockCache(gomock.NewController(t))
+	cache.EXPECT().Get(gomock.Any(), "tnd:sysdept:"+tenant.String()).Return([]byte("not json"), true)
+	cache.EXPECT().Set(gomock.Any(), "tnd:sysdept:"+tenant.String(), gomock.Any(), Fresh+Stale)
+
+	ids, err := NewDepartments(peer.New("catalog", srv.URL, nil), cache, time.Second).Resolve(context.Background(), tenant)
+
+	require.NoError(t, err)
+	assert.Equal(t, bd, ids.TenderBD)
+}

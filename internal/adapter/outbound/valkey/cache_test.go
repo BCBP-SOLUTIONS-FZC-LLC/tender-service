@@ -89,6 +89,8 @@ func serve(conn net.Conn, values map[string]string) {
 			for _, k := range args[1:] {
 				writeBulk(conn, values, k)
 			}
+		case "PING":
+			_, _ = io.WriteString(conn, "$-1\r\n")
 		case "HMGET":
 			_, _ = io.WriteString(conn, "*"+strconv.Itoa(len(args)-2)+"\r\n")
 			for _, f := range args[2:] {
@@ -173,4 +175,8 @@ func TestCheckedReadsTellAMissFromAFailure(t *testing.T) {
 	assert.NotErrorIs(t, err, port.ErrCacheMiss, "an unreachable cache is a failure")
 	_, err = down.HashGetChecked(ctx, "tnd:h", []string{"f1"})
 	assert.Error(t, err)
+}
+
+func TestPingTakesANilReplyAsHealthy(t *testing.T) {
+	assert.NoError(t, cacheAt(respServer(t, nil)).Ping(context.Background()))
 }

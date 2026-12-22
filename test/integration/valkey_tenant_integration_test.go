@@ -65,3 +65,18 @@ func TestCacheDeleteTenantRemovesEveryKeyThatCarriesTheTenant(t *testing.T) {
 	assert.True(t, ok, "another tenant's key stays")
 	assert.NoError(t, c.DeleteTenant(ctx, tenant), "a tenant with no key counts as done")
 }
+
+// The download counters of an export are keyed by the export id, so the tenant's sweep leaves them to their time to
+// live (LLD §19.6).
+func TestCacheDeleteTenantLeavesACounterKeyedByAnotherId(t *testing.T) {
+	c := valkey.New(valkey.Dial(valkeyAddr, ""), 10*time.Second)
+	ctx := context.Background()
+	tenant, export := uuid.New(), uuid.New()
+	counter := "tnd:rl:" + export.String() + ":export_download:tenant:1"
+	c.Set(ctx, counter, []byte("1"), time.Minute)
+
+	require.NoError(t, c.DeleteTenant(ctx, tenant))
+
+	_, ok := c.Get(ctx, counter)
+	assert.True(t, ok)
+}

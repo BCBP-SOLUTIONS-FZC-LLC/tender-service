@@ -37,6 +37,7 @@ func (c *teCounter) Incr(_ context.Context, key string, _ time.Duration) (int64,
 }
 
 type teRig struct {
+	counter *teCounter
 	svc     *TenantExports
 	store   *lifecyclemocks.MockDepartureStore
 	objects *mocks.MockObjectStore
@@ -65,7 +66,7 @@ func (teRandom) Read(p []byte) (int, error) {
 func newTERig(t *testing.T) *teRig {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	r := &teRig{
+	r := &teRig{counter: &teCounter{n: map[string]int64{}},
 		store: lifecyclemocks.NewMockDepartureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), outbox: mocks.NewMockOutbox(ctrl), tenant: uuid.New(), export: uuid.New(),
 		plain: []byte(strings.Repeat("tenant export bytes ", 1000)),
@@ -102,7 +103,7 @@ func newTERig(t *testing.T) *teRig {
 	}).AnyTimes()
 	r.svc = NewTenantExports(TenantExportDeps{
 		Tx: tx, Store: r.store, Objects: r.objects, Keys: r.keys, Crypto: r.crypto, Outbox: r.outbox,
-		Limiter: ratelimit.New(&teCounter{n: map[string]int64{}}), PerMinute: 3,
+		Limiter: ratelimit.New(r.counter), PerMinute: 3,
 		LinkBaseURL: "https://app.example/export/", Window: 30 * 24 * time.Hour, Random: teRandom{}, Now: func() time.Time { return r.now },
 	})
 	return r
@@ -322,6 +323,11 @@ func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 	r.store.EXPECT().DepartureByExport(gomock.Any(), elsewhere).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
 	_, err = r.svc.ByLink(context.Background(), elsewhere, "part-0001.zip", r.token, "203.0.113.9")
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "the same address has its own allowance for another export")
+
+	count := "tnd:rl:" + r.export.String() + ":export_download:"
+	assert.Equal(t, int64(4), r.counter.n[count+uuid.NewSHA1(uuid.NameSpaceURL, []byte("203.0.113.9")).String()],
+		"the address is counted as an id of its own, never as itself")
+	assert.Equal(t, int64(4), r.counter.n[count+"tenant"], "the export's count, over every client address")
 }
 
 func TestTenantExportsRecordADownloadEvent(t *testing.T) {
