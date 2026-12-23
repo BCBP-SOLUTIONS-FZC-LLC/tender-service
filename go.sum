@@ -38,8 +38,8 @@ github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption v0.3.0 h1:e67buK3soeJzr58W
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption v0.3.0/go.mod h1:GmfVAE6IH/H1dptNC8FXA7v/O/dNX+Nd7qU7C3ewXH8=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0 h1:bu81ns9ausvnN4ki+UZr4h0jqeilY1Xhv8UjCPzrbCc=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0/go.mod h1:n32vVsD54pac5ByDBTmV6gxKd49MDPbtzLrZAiXs+Ps=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0 h1:3OkT//ydMJ3BnjvTkjTGzFbczinikv8lwKSydofbMn0=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0/go.mod h1:MrgVWFtdHpVpfiKd/SG+jhrWskhZDkkeM9uH+NbltJc=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.13.0 h1:nM9NT1dN8MeSYAWGfGzXVfAu/DOkSVC/e8O7JlGwzBM=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.13.0/go.mod h1:MrgVWFtdHpVpfiKd/SG+jhrWskhZDkkeM9uH+NbltJc=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1 h1:wOJYqYxT9SOEKH/CaDUc/2TyzjcurI0KcaPBfBquiPU=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1/go.mod h1:vhkVP/eaPmiD5PhjyGXJKk15CAk0srmyjp5kgD/kEfg=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing v0.2.0 h1:NooRHC7wuYiL2qTlAOoUBGxTsGn2GbH1z+goY7BPGOs=

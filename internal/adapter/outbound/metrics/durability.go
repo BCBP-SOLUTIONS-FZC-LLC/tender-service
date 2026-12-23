@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
-	"github.com/prometheus/client_golang/prometheus/push"
 )
 
 // durabilityChecks are the values of the check label of the mismatch gauge (LLD §13.4). A run sets each of them, so a
@@ -63,7 +62,8 @@ func (m *Metrics) Shard() (int, bool) {
 // PushShard sends the registry's series to the Pushgateway under a group keyed by cronjob and shard, so a push replaces
 // only its own shard's series and every shard keeps its latest result.
 func PushShard(ctx context.Context, url, cronjob string, shard int, g gincommon.Gatherer) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return push.New(url, pushJob).Grouping(LabelCronJob, cronjob).Grouping("shard", strconv.Itoa(shard)).Gatherer(g).AddContext(ctx)
+	return gincommon.PushAddMetrics(ctx, gincommon.PushConfig{
+		URL: url, Job: pushJob, Grouping: map[string]string{LabelCronJob: cronjob, "shard": strconv.Itoa(shard)},
+		Timeout: pushTimeout, Gatherer: g,
+	})
 }

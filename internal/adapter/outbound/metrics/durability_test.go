@@ -43,9 +43,9 @@ func TestLoopMetricsHaveNoDurabilityGauges(t *testing.T) {
 }
 
 func TestPushShardGroupsByCronJobAndShard(t *testing.T) {
-	var path string
+	var method, path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
+		method, path = r.Method, r.URL.Path
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -54,6 +54,8 @@ func TestPushShardGroupsByCronJobAndShard(t *testing.T) {
 	require.NoError(t, err)
 	m.DurabilityRun(5, nil, 0, true)
 	require.NoError(t, PushShard(context.Background(), srv.URL, "durability_reconciler", 5, reg))
+	require.NoError(t, PushShard(context.Background(), "", "durability_reconciler", 5, reg), "no Pushgateway, no push")
+	assert.Equal(t, http.MethodPost, method, "POST keeps the series a failed run leaves unset")
 	// The push client writes grouping labels in map order, so the pairs are compared as a set.
 	parts := strings.Split(strings.TrimPrefix(path, "/metrics/"), "/")
 	require.Len(t, parts, 6, path)

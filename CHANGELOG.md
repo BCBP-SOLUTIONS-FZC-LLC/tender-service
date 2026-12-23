@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Changed
+
+- **platform-gincommon v2.13.0.** The reconciler pushes its run metrics through the library's `PushAddMetrics`, with the same job, grouping, POST semantics and 10 s limit. The library also changes what the service answers and logs: the problem member `instance` is the escaped path as received, and the log entry of a 5xx problem that has a cause carries `error_type` and `error_chain`, which are Go types only.
+
 ### Fixed
 
 - **Abandon, force-back and reopen no longer change a Tender closed or put On hold under them.** Their transactions locked the Tender and did not look at its state again, so a close or hold that committed during the engine call was followed by the write. They now answer `409 TENDER_CLOSED` or `409 TENDER_ON_HOLD` on the locked row (LLD §7.3.1 rule 4).

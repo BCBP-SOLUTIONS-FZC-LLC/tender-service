@@ -405,4 +405,5 @@ func TestPushGroupsByCronJobWithPostSemantics(t *testing.T) {
 	assert.NotEmpty(t, body)
 	assert.InDelta(t, 3600, testutil.ToFloat64(m.interval.WithLabelValues()), 0)
 	assert.InDelta(t, 10800, testutil.ToFloat64(m.staleAfter.WithLabelValues()), 0)
+	require.NoError(t, Push(context.Background(), "", "document_purge", reg), "no Pushgateway, no push")
 }
