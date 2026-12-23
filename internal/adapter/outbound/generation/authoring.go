@@ -94,7 +94,7 @@ func (c *Client) StartRun(ctx context.Context, tenantID uuid.UUID, who portauth.
 		ArtefactID   string `json:"artefact_id"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Operation: "start_generation", Method: http.MethodPost, Path: "/api/v1/generations",Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
+		Operation: "start_generation", Method: http.MethodPost, Path: "/api/v1/generations", Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
 		Header: headers(tenantID, who, call.RunID.String()), Response: &out,
 		Body: map[string]any{
 			"capability": call.Capability, "tender_id": call.TenderID, "target_ref": call.DeliverableID.String(),
@@ -125,7 +125,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 		} `json:"progress"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Operation: "read_generation", Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID),Tenant: tenantID, Caller: peer.System,
+		Operation: "read_generation", Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID), Tenant: tenantID, Caller: peer.System,
 		Timeout: c.read, Retries: 1, Response: &out,
 	})
 	if err != nil {

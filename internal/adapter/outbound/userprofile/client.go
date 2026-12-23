@@ -53,7 +53,7 @@ func (c *Client) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]b
 		return nil, "", errcode.New(errcode.SignatureIntegrityFailed, "the signature link is not on the object-storage host")
 	}
 	var image []byte
-	err = c.images.Do(ctx, peer.Call{Operation: "signature_image", Method: http.MethodGet,Path: u.RequestURI(), Caller: peer.Workload, Timeout: c.fetch, Retries: 1,
+	err = c.images.Do(ctx, peer.Call{Operation: "signature_image", Method: http.MethodGet, Path: u.RequestURI(), Caller: peer.Workload, Timeout: c.fetch, Retries: 1,
 		Response: &image})
 	if err != nil {
 		return nil, "", errcode.Wrap(errcode.UserProfileUnavailable, "", errors.New("signature image fetch failed"))

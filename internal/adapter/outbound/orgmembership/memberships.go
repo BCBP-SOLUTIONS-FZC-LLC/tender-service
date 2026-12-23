@@ -19,7 +19,7 @@ func (d *Departments) InAny(ctx context.Context, tenantID, userID uuid.UUID, dep
 			Reason   string `json:"reason"`
 		}
 		err := d.peer.Do(ctx, peer.Call{
-			Operation: "department_members", Method: http.MethodGet,Path: path + department.String(), Tenant: tenantID, Caller: peer.System,
+			Operation: "department_members", Method: http.MethodGet, Path: path + department.String(), Tenant: tenantID, Caller: peer.System,
 			Timeout: d.timeout, Retries: 1, Response: &resp,
 		})
 		if err != nil {
