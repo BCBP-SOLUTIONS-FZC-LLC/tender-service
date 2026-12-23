@@ -271,7 +271,7 @@ func (c *Client) generationError(err error, notFound errcode.Code) error {
 		if notFound != errcode.LlmUnavailable {
 			return errcode.Wrap(notFound, "", err)
 		}
-	case "IDEMPOTENCY_KEY_CONFLICT", "PLAN_NOT_RECOGNISED":
+	case "IDEMPOTENCY_KEY_CONFLICT", "PLAN_NOT_RECOGNISED", "GATE_NOT_OPEN":
 		return errcode.Wrap(errcode.InternalError, "", err)
 	}
 	return errcode.Wrap(errcode.LlmUnavailable, "", err)

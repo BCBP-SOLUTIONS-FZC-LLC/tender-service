@@ -9,6 +9,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **Calls to the transit engine are recorded as the `openbao` dependency**, so the key store alert can fire.
+- **`GATE_NOT_OPEN` outside an outline approval answers `500`.** It answered `503 LLM_UNAVAILABLE`.
 - **A storage connection lost mid-object is a storage error.** It read as the end of the object, so the object was
   reported and counted as tampered.
 - **An answer cut off while it is read counts as the peer being unavailable.** A timeout or lost connection during a

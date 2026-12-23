@@ -117,6 +117,20 @@ func TestRunAnswersCountACodeNoMappingCovers(t *testing.T) {
 	}
 }
 
+func TestAGateNotOpenOutsideAnOutlineApprovalIsAnInternalError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusConflict, "GATE_NOT_OPEN")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+	err := c.CancelRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, "g1", "k")
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code, "§16.10")
+}
+
 func TestOutlineApprovalAnswers(t *testing.T) {
 	tests := []struct {
 		name    string
