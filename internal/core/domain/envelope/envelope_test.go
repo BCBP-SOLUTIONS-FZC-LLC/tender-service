@@ -175,6 +175,27 @@ func TestReaderSourceError(t *testing.T) {
 	assert.Len(t, got, PartSize)
 }
 
+// cutReader is a storage body whose connection is lost after its bytes, which net/http reports as io.ErrUnexpectedEOF.
+type cutReader struct{}
+
+func (cutReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestAConnectionCutMidObjectIsNotTampering(t *testing.T) {
+	key := datakey.New(t)
+	plain := make([]byte, PartSize+7)
+	sealed := sealAll(t, key, plain)
+	whole := PartSize + tagSize
+
+	for name, got := range map[string]int{
+		"before the first byte": 0, "inside the first part": 100, "between two parts": whole, "inside the last part": whole + 3,
+	} {
+		_, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), io.MultiReader(bytes.NewReader(sealed[:got]), cutReader{})))
+
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF, name)
+		assert.NotErrorIs(t, err, ErrTampered, name)
+	}
+}
+
 func TestReaderSmallReads(t *testing.T) {
 	key := datakey.New(t)
 	sealed := sealAll(t, key, []byte("abcdef"))
