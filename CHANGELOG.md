@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A Package close starts no evaluation when its offers are gone by the time it holds the lock.** The offers are
+  counted again under the lock (LLD §7.5.3 steps 7 and 8).
 - **A replayed Stage start moves its Package as the original would have.** A replayed evaluation left the Package in
   offers_received, so no vendor could be selected. A Package in another state now answers `PACKAGE_STATE_INVALID`
   (LLD §7.1.30 step 4, §7.5.7 step 6).

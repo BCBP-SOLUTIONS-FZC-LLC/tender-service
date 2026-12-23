@@ -161,14 +161,17 @@ func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (boo
 		if row.State != procurement.PackageIssued {
 			return nil
 		}
-		if plan == nil {
-			n, err := d.p.d.Invitations.RoundOffers(ctx, ref.TenantID, ref.PackageID, row.Round)
-			if err != nil {
-				return err
-			}
-			if n > 0 {
-				return errOffersArrived
-			}
+		// The offers are those counted under the lock: none starts no evaluation (§7.5.3 steps 7 and 8).
+		n, err := d.p.d.Invitations.RoundOffers(ctx, ref.TenantID, ref.PackageID, row.Round)
+		if err != nil {
+			return err
+		}
+		if n > 0 && plan == nil {
+			return errOffersArrived
+		}
+		evaluation := plan
+		if n == 0 {
+			evaluation = nil
 		}
 		if err := d.p.d.Store.Close(ctx, ref.TenantID, ref.PackageID); errors.Is(err, procurement.ErrNotFound) {
 			return nil
@@ -186,13 +189,13 @@ func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (boo
 			return err
 		}
 		closed = true
-		if plan == nil {
+		if evaluation == nil {
 			return nil
 		}
-		if err := d.p.d.Stages.InsertService(ctx, sys, row.TenderID, d.p.newID(), *plan); err != nil {
+		if err := d.p.d.Stages.InsertService(ctx, sys, row.TenderID, d.p.newID(), *evaluation); err != nil {
 			return err
 		}
-		if plan.Fault != "" {
+		if evaluation.Fault != "" {
 			return nil
 		}
 		result = string(procurement.PackageUnderEvaluation)
