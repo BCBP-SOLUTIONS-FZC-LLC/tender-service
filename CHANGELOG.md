@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A departure stopped before its keys were confirmed gone is listed after a restore.** The restore report read `TenderTenantKeyDestroyed` entries only; it now reads the authorisations too, lists each key once and states the time the payload has (LLD §20.6).
 - **A subject access request over more than 50 restricted Tenders completes.** One grant check named them all and was refused every time; the check now runs in batches of 50 (LLD §19.5 step 7).
 - **The attachment name limit of a connector step counts characters.** A name of 200 characters in Arabic was refused as too long (LLD §7.4.15).
 - **A repeated artifact id no longer hides a missing one.** An offer naming an artifact its submission package did not hold was recorded when the package named another twice; it is refused with `SUBMISSION_PACKAGE_MISMATCH` (LLD §7.4.15 step 9).

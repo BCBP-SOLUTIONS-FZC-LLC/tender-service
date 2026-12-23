@@ -59,7 +59,8 @@ func newReplayRig(t *testing.T) *replayRig {
 	return r
 }
 
-var auditTypes = []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied", "tender.tenant_key.destroyed"}
+var auditTypes = []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied",
+	"tender.tenant_key.destruction_authorized", "tender.tenant_key.destroyed"}
 
 // entries expects the read of the tenant's four entry types from five minutes before the restore point.
 func (r *replayRig) entries(es ...portlc.AuditEntry) {
@@ -382,14 +383,35 @@ func TestReplayAppliedErasureLookupThatFailsLeavesTheTenantForAnotherRun(t *test
 func TestReplayOnlyListsTheDeparturesTheAuditLogHolds(t *testing.T) {
 	r := newReplayRig(t)
 	r.entries(
-		auditEntry("d1", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-1", "reason": "tenant_departure", "recorded_at": "2026-12-03T08:02:00Z"}),
+		auditEntry("d1", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-1", "reason": "tenant_departure", "destroyed_at": "2026-12-03T08:02:00Z"}),
 		auditEntry("d2", "tender.tenant_key.destroyed", "not an object"))
 	rep, err := r.run(t)
 	require.NoError(t, err)
 	assert.Equal(t, 2, rep.Departures)
-	assert.Equal(t, []LostDeparture{{EntryID: "d1", KeyName: "tender-tenant-1", RecordedAt: "2026-12-03T08:02:00Z"}, {EntryID: "d2"}}, rep.DeparturesListed)
+	assert.Equal(t, []LostDeparture{
+		{EntryID: "d1", KeyName: "tender-tenant-1", RecordedAt: "2026-12-03T08:02:00Z"},
+		{EntryID: "d2", RecordedAt: "2026-12-03T08:01:00Z"},
+	}, rep.DeparturesListed, "an entry that states no time is listed at its own")
 	assert.Empty(t, r.drafts)
 	assert.Empty(t, r.events)
+}
+
+func TestReplayListsEachKeyOfAnAuthorisedDestructionOnce(t *testing.T) {
+	r := newReplayRig(t)
+	const authorized, destroyed = "tender.tenant_key.destruction_authorized", "tender.tenant_key.destroyed"
+	r.entries(
+		auditEntry("a1", authorized, map[string]any{"key_name": "records", "approved_at": "2026-12-03T07:00:00Z"}),
+		auditEntry("a2", authorized, map[string]any{"key_name": "documents", "approved_at": "2026-12-03T07:00:00Z"}),
+		auditEntry("d1", destroyed, map[string]any{"key_name": "records", "destroyed_at": "2026-12-03T08:00:00Z"}))
+
+	rep, err := r.run(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, rep.Departures)
+	assert.Equal(t, []LostDeparture{
+		{EntryID: "d1", KeyName: "records", RecordedAt: "2026-12-03T08:00:00Z"},
+		{EntryID: "a2", KeyName: "documents", RecordedAt: "2026-12-03T07:00:00Z"},
+	}, rep.DeparturesListed, "a destruction stopped before its key was confirmed gone is listed from its authorisation")
 }
 
 func TestReplayNamesAtMostFiftyOfEachFinding(t *testing.T) {
@@ -398,7 +420,7 @@ func TestReplayNamesAtMostFiftyOfEachFinding(t *testing.T) {
 	for i := range replayListed + 7 {
 		tender := uuid.New()
 		es = append(es, restrictedEntry(fmt.Sprintf("r%d", i), tender),
-			auditEntry(fmt.Sprintf("d%d", i), "tender.tenant_key.destroyed", map[string]any{"key_name": "k"}))
+			auditEntry(fmt.Sprintf("d%d", i), "tender.tenant_key.destroyed", map[string]any{"key_name": fmt.Sprintf("k%d", i)}))
 		r.rs.EXPECT().GetForUpdate(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
 	}
 	r.entries(es...)

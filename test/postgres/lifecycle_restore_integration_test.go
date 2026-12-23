@@ -388,7 +388,7 @@ func TestRestoreReplaysTheAuditLogUnderTheLoopRole(t *testing.T) {
 		auditRow(t, "a6", "tender.erasure.requested", lifecycle.ErasureRequestedEvent(orphanReq)),
 		auditRow(t, "a7", "tender.erasure.applied", map[string]any{"request_id": userReq.ID, "subject_kind": "user", "counts": map[string]int{}}),
 		auditRow(t, "a8", "tender.erasure.applied", map[string]any{"request_id": unknownApplied, "subject_kind": "user", "counts": map[string]int{}}),
-		auditRow(t, "a9", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-x", "reason": "tenant_departure", "recorded_at": "2026-12-03T08:00:00Z"}),
+		auditRow(t, "a9", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-x", "reason": "tenant_departure", "destroyed_at": "2026-12-03T08:00:00Z"}),
 	}}}
 
 	pool := tenantPool(t, postgres.RoleLoop)
@@ -402,7 +402,8 @@ func TestRestoreReplaysTheAuditLogUnderTheLoopRole(t *testing.T) {
 	require.Len(t, reports, 1)
 	r := reports[0]
 	assert.Equal(t, point.Add(-5*time.Minute), audit.from)
-	assert.Equal(t, []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied", "tender.tenant_key.destroyed"}, audit.types)
+	assert.Equal(t, []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied", "tender.tenant_key.destruction_authorized",
+		"tender.tenant_key.destroyed"}, audit.types)
 	assert.Equal(t, 1, r.RestrictionsReplayed)
 	assert.Equal(t, []svclc.ReplayFinding{{ID: gone.String(), Reason: "the Tender does not exist"}}, r.RestrictionsListed)
 	assert.Equal(t, 2, r.ErasureRequestsReplayed)
