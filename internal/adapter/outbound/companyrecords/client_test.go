@@ -2,6 +2,7 @@ package companyrecords
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -261,6 +262,31 @@ func TestPromote(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, errcode.InternalError, e.Code)
 	})
+
+	// The repair of a stale promotion tells the answers apart by these marks (§7.4.14 step 8).
+	for _, tc := range []struct {
+		name                   string
+		answer                 func(http.ResponseWriter)
+		refused, unprocessable bool
+	}{
+		{"a 422", answer(http.StatusUnprocessableEntity, `{"errorCode":"VALIDATION_FAILED"}`), true, true},
+		{"another refusal", answer(http.StatusForbidden, `{"errorCode":"CALLER_NOT_ADMITTED"}`), true, false},
+		{"a key in flight", inFlight, false, false},
+		{"an unavailable answer", answer(http.StatusServiceUnavailable, `{}`), false, false},
+		{"an answer that is not the item", answer(http.StatusCreated, `not json`), false, false},
+	} {
+		t.Run(tc.name+" is marked for the repair", func(t *testing.T) {
+			var seen []*http.Request
+			var bodies []map[string]any
+			c := promoteServer(t, []func(http.ResponseWriter){tc.answer}, &seen, &bodies)
+
+			_, err := c.Promote(context.Background(), tenant, "k", call)
+
+			require.Error(t, err)
+			assert.Equal(t, tc.refused, errors.Is(err, portauth.ErrLibraryRefused), "refused")
+			assert.Equal(t, tc.unprocessable, errors.Is(err, portauth.ErrLibraryUnprocessable), "unprocessable")
+		})
+	}
 
 	t.Run("an answer that is not the item is an internal error", func(t *testing.T) {
 		var seen []*http.Request

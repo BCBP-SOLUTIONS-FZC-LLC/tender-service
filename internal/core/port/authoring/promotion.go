@@ -2,6 +2,8 @@ package authoring
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +28,15 @@ type LibraryItem struct {
 	VersionID uuid.UUID
 	VersionNo int
 }
+
+// The refusals of a library creation, which the repair of a stale promotion reads (§7.4.14 step 8). An error that
+// matches neither is no refusal: the call may be repeated.
+var (
+	// ErrLibraryRefused is an answer that refuses the creation.
+	ErrLibraryRefused = errors.New("library creation refused")
+	// ErrLibraryUnprocessable is a 422: the same request is refused for good. It matches ErrLibraryRefused too.
+	ErrLibraryUnprocessable = fmt.Errorf("%w as unprocessable", ErrLibraryRefused)
+)
 
 // LibraryPromoter creates the approved answer. The key derives from the content version id, so one content version
 // makes at most one item. The call is not made inside a transaction.

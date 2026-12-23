@@ -16,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -294,6 +295,9 @@ func (a *Authoring) repairPromotion(ctx context.Context, row port.StaleRow) (por
 		return port.StaleReleased, nil
 	}
 	item, err := a.createLibraryItem(ctx, row.TenantID, cv, req)
+	if errors.Is(err, portauth.ErrLibraryRefused) {
+		return a.dropPromotion(ctx, row, rec.Fingerprint, req, err)
+	}
 	if err != nil {
 		return port.StaleLeft, err
 	}
@@ -306,4 +310,30 @@ func (a *Authoring) repairPromotion(ctx context.Context, row port.StaleRow) (por
 		return port.StaleLeft, err
 	}
 	return port.StaleRepaired, nil
+}
+
+// dropPromotion deletes the row of a promotion Company Records refuses. A 422 is refused for good, so a terminal-failure
+// record is written with the deletion (§7.4.14 step 8).
+func (a *Authoring) dropPromotion(ctx context.Context, row port.StaleRow, fingerprint string, req promotionRequest, refusal error) (port.StaleOutcome, error) {
+	done, err := a.d.Writes.Repair(ctx, row.TenantID, row.Key, fingerprint, func(ctx context.Context) (*idempotency.Result, error) {
+		if !errors.Is(refusal, portauth.ErrLibraryUnprocessable) {
+			return nil, nil
+		}
+		if _, err := a.d.Tenders.Lock(ctx, row.TenantID, req.TenderID); err != nil {
+			return nil, err
+		}
+		code := errcode.InternalError
+		if e, ok := errcode.As(refusal); ok {
+			code = e.Code
+		}
+		return nil, a.d.Failures.Record(ctx, portlc.TerminalFailure{
+			ID: a.newID(), TenantID: row.TenantID, TenderID: &req.TenderID, Operation: ResultLibraryPromotion, SubjectID: &row.ResultID,
+			Inputs: map[string]any{"content_version_id": row.ResultID, "section_id": req.SectionID}, Attempts: 1,
+			ErrorCode: code.Name(), At: a.now(),
+		})
+	})
+	if err != nil || !done {
+		return port.StaleLeft, err
+	}
+	return port.StaleReleased, nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -632,6 +633,52 @@ func TestPromoteToLibraryATenderAdminFilesTheItemUnderAnyDepartment(t *testing.T
 
 	require.NoError(t, err)
 	assert.True(t, created)
+}
+
+func TestPromotionRepairDeletesTheRowOfARefusedPromotion(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		refusal error
+		records bool
+	}{
+		"a 422 is recorded as a terminal failure": {errcode.Wrap(errcode.InternalError, "", portauth.ErrLibraryUnprocessable), true},
+		"another refusal is not":                  {errcode.Wrap(errcode.InternalError, "", portauth.ErrLibraryRefused), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPromoEnv(t)
+			failures := lifecyclemocks.NewMockFailureRecorder(gomock.NewController(t))
+			e.svc.d.Failures = failures
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil).MinTimes(1)
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, tc.refusal)
+			var got portlc.TerminalFailure
+			if tc.records {
+				failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+					got = f
+					return nil
+				})
+			}
+			e.stub()
+			row := promoStale(t, e, nil)
+
+			out, err := e.svc.RepairStale(context.Background(), row)
+
+			require.NoError(t, err)
+			assert.Equal(t, port.StaleReleased, out)
+			assert.NotContains(t, e.keys.rows, "stale")
+			assert.Empty(t, e.entries)
+			if tc.records {
+				assert.Equal(t, "library_promotion", got.Operation)
+				assert.Equal(t, e.tenant, got.TenantID)
+				assert.Equal(t, &e.tender.ID, got.TenderID)
+				assert.Equal(t, &e.version.ID, got.SubjectID)
+				assert.Equal(t, 1, got.Attempts)
+				assert.Equal(t, "INTERNAL_ERROR", got.ErrorCode)
+			}
+		})
+	}
 }
 
 func TestPromotionRepairLeavesTheRowWhenAReadOrTheCallFails(t *testing.T) {

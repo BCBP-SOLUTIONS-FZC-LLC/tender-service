@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -60,6 +61,13 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 		Header: http.Header{"Idempotency-Key": []string{key}}, RetryCode: errcode.IdempotencyKeyInFlight.Name(),
 	})
 	var se *peer.StatusError
+	if errors.As(err, &se) && se.Code != errcode.IdempotencyKeyInFlight.Name() {
+		refusal := portauth.ErrLibraryRefused
+		if se.Status == http.StatusUnprocessableEntity {
+			refusal = portauth.ErrLibraryUnprocessable
+		}
+		err = fmt.Errorf("%w: %w", refusal, err)
+	}
 	switch {
 	case err == nil:
 		return portauth.LibraryItem{ItemID: out.ItemID, VersionID: out.VersionID, VersionNo: out.VersionNo}, nil
@@ -73,7 +81,8 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyInFlight.Name():
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	case errors.As(err, &se):
-		return portauth.LibraryItem{}, c.peer.Unmapped(se)
+		c.peer.CountUnmapped(se)
+		return portauth.LibraryItem{}, errcode.Wrap(errcode.InternalError, "", err)
 	case errors.Is(err, peer.ErrUnavailable):
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	}

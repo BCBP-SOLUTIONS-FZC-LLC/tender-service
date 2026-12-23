@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A library promotion that Company Records refuses is no longer repaired for ever.** The repair of a stale promotion kept its row after every error. A refusal now deletes the row, and a `422` also writes a terminal-failure record of operation `library_promotion`; an unavailable peer, an in-flight key and a failure of the service's own keep the row (LLD §7.4.14 step 8).
 - **One company's failed copy write no longer stops the resynchronisation.** The run ended at the first failed write, with no backoff or terminal failure, and the companies claimed after it were skipped. The write is now postponed like a failed read, the run goes on and answers the error at its end, and the terminal failure names `INTERNAL_ERROR` (LLD §6.3.3, §15.2).
 - **A failed engine call no longer parks a Stage whose hold, resume or cancel changed.** A failure was counted against the Stage even when the wanted posture changed during the call, which could park it and drop the new call. Such a failure now records nothing and the job makes the new call (LLD §7.1.0 terminal failure item 3).
 - **An erasure does not complete with a text left.** A row another write changed between its read and its replacement was passed over and the request completed. The page is now read again, up to three times, and otherwise the request stays pending (LLD §19.4 steps 3 and 7).
