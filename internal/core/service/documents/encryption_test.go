@@ -274,6 +274,12 @@ func (b *bucket) Delete(_ context.Context, key, version string) error {
 	return nil
 }
 
+// DeleteStaged records the key with "@*", for every version of it.
+func (b *bucket) DeleteStaged(_ context.Context, key string) error {
+	b.deleted = append(b.deleted, key+"@*")
+	return nil
+}
+
 func (b *bucket) StartUpload(_ context.Context, _ string, metadata map[string]string) (string, error) {
 	id := fmt.Sprintf("up-%d", b.started+1)
 	b.started++
@@ -470,7 +476,7 @@ func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
 	assert.Equal(t, r.plain, r.opened(t), "the object holds the recorded version, not a later write")
 	assert.Equal(t, "ov-up-1", *r.store.done.ObjectVersionID)
 	assert.Equal(t, *r.store.done.WrappedDataKey, r.bucket.finalMeta["wrapped-data-key"])
-	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@", "the staging object is deleted after the commit")
+	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@*", "the staging object is deleted after the commit")
 }
 
 func TestEncryptionResumesFromTheListedPartsWhenTheyMatchTheSource(t *testing.T) {

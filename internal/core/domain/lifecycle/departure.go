@@ -166,6 +166,9 @@ func ExportPrefix(tenantID uuid.UUID) string { return "tenants/" + tenantID.Stri
 // TenantPrefix is the prefix of everything the tenant's objects lie under (§19.6 destruction step 5).
 func TenantPrefix(tenantID uuid.UUID) string { return "tenants/" + tenantID.String() + "/" }
 
+// StagingPrefix is the prefix of the tenant's uploads that are not yet encrypted (§19.6 destruction step 5).
+func StagingPrefix(tenantID uuid.UUID) string { return "staging/" + TenantPrefix(tenantID) }
+
 // NewLinkToken mints the 256-bit token of an emailed link from 32 random bytes and returns it with the SHA-256 the record
 // keeps (§19.6 export step 8).
 func NewLinkToken(random []byte) (token, sha string, err error) {

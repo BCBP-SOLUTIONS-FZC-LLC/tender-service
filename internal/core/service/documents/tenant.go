@@ -111,7 +111,7 @@ func (s *Documents) TenantRecord(ctx context.Context, id identity.Identity, key 
 		return nil, false, err
 	}
 	for _, k := range dupObjects {
-		_ = s.objects.Delete(ctx, k, "")
+		_ = s.objects.DeleteStaged(ctx, k)
 	}
 	if replayed {
 		recorded, err = s.stored(ctx, id.TenantID, items)

@@ -101,6 +101,20 @@ func (mr *MockObjectStoreMockRecorder) Delete(ctx, key, versionID any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Delete", reflect.TypeOf((*MockObjectStore)(nil).Delete), ctx, key, versionID)
 }
 
+// DeleteStaged mocks base method.
+func (m *MockObjectStore) DeleteStaged(ctx context.Context, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteStaged", ctx, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteStaged indicates an expected call of DeleteStaged.
+func (mr *MockObjectStoreMockRecorder) DeleteStaged(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteStaged", reflect.TypeOf((*MockObjectStore)(nil).DeleteStaged), ctx, key)
+}
+
 // Get mocks base method.
 func (m *MockObjectStore) Get(ctx context.Context, key, versionID string) (io.ReadCloser, error) {
 	m.ctrl.T.Helper()

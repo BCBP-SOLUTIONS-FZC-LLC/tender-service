@@ -247,6 +247,7 @@ func (r *djRig) destruction() {
 	for _, o := range []*mocks.MockTenantObjects{r.objects, r.replica} {
 		name := map[*mocks.MockTenantObjects]string{r.objects: "primary", r.replica: "replica"}[o]
 		o.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.TenantPrefix(r.tenant)).DoAndReturn(func(context.Context, string) error { return r.call("documents " + name) }).AnyTimes()
+		o.EXPECT().DeleteDocumentPrefix(gomock.Any(), "staging/tenants/"+r.tenant.String()+"/").DoAndReturn(func(context.Context, string) error { return r.call("staging " + name) }).AnyTimes()
 		o.EXPECT().DeleteSealedPrefix(gomock.Any(), lifecycle.TenantPrefix(r.tenant)).DoAndReturn(func(context.Context, string) (bool, error) {
 			return true, r.call("sealed " + name)
 		}).AnyTimes()
@@ -347,7 +348,7 @@ func TestDepartureDestroysATenantInTheStepOrderOfTheLLD(t *testing.T) {
 		"lock departure", "enqueue TenderPurged", "enqueue TenderPurged", "lock departure", "step done",
 		"destroy keys", "record attempt records", "record attempt documents",
 		"enqueue TenderTenantKeyDestroyed", "set destroyed event records", "enqueue TenderTenantKeyDestroyed", "set destroyed event documents", "step done",
-		"documents primary", "sealed primary", "documents replica", "sealed replica", "step done",
+		"documents primary", "staging primary", "sealed primary", "documents replica", "staging replica", "sealed replica", "step done",
 		"purge tender", "purge tenant rows", "step done",
 		"cache", "step done",
 		"destroyed",

@@ -320,7 +320,7 @@ func (e *Encryption) record(ctx context.Context, v documents.Version, uploadID, 
 	if err != nil {
 		return err
 	}
-	_ = e.objects.Delete(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	_ = e.objects.DeleteStaged(ctx, documents.StagingKey(v.TenantID, v.ID))
 	if unused {
 		if err := e.objects.Delete(ctx, v.ObjectKey, info.VersionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 			e.log.Error("the final object of a version purged while it was encrypted was not deleted", map[string]any{

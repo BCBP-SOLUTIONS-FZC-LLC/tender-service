@@ -1307,7 +1307,7 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version, "")
 		return err
 	})
-	for _, call := range []string{"Objects.Delete", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
+	for _, call := range []string{"Objects.DeleteStaged", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
 		assert.Contains(t, failed, call)
 	}
 	var purged bool
@@ -1455,6 +1455,18 @@ func (o *documentsMoveObjects) Delete(ctx context.Context, key, version string) 
 		return failure
 	}
 	return o.ObjectStore.Delete(ctx, key, version)
+}
+
+// DeleteStaged is recorded with the version "*", for every version of the key.
+func (o *documentsMoveObjects) DeleteStaged(ctx context.Context, key string) error {
+	o.mu.Lock()
+	o.deletes = append(o.deletes, documentsMoveDelete{key: key, version: "*"})
+	failure := o.deleteFail
+	o.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
+	return o.ObjectStore.DeleteStaged(ctx, key)
 }
 
 func (o *documentsMoveObjects) deleted() []documentsMoveDelete {
@@ -1843,7 +1855,7 @@ func TestDocumentMoveAfterALeaseTakeoverCopiesToTheSameObjectKey(t *testing.T) {
 	require.Len(t, copies, 2)
 	assert.NotEqual(t, copies[0].dst, copies[1].dst, "another key copies to another object key")
 	assert.Zero(t, documentsCount(t, `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst))
-	assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst}, {key: copies[1].dst}}, objects.deleted(), "a failure after the copy deletes the copy too (LLD §7.2.7 step 3)")
+	assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst, version: "*"}, {key: copies[1].dst, version: "*"}}, objects.deleted(), "a failure after the copy deletes the copy too (LLD §7.2.7 step 3)")
 
 	documentsExpireLease(t, e.id.TenantID, retried)
 	hooks.fail = false
@@ -1948,7 +1960,7 @@ func TestDocumentMoveWhenTheTransactionFailsAfterTheCopyDeletesTheCopyAndAnswers
 			require.ErrorIs(t, err, lockFails, "the move answers the error of the transaction")
 			copies := objects.copied()
 			require.Len(t, copies, 1)
-			wantVersion := ""
+			wantVersion := "*"
 			if tc.encrypted {
 				wantVersion = "v-" + copies[0].dst
 			}
@@ -2283,7 +2295,7 @@ func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyMovesAsADuplicat
 	assert.Equal(t, 4, hook.locks, "the effect ran twice, locking both Tenders each time")
 	assert.Equal(t, late.ID.String(), got["target"].(map[string]any)["duplicate_of_version_id"], "the moved version is a duplicate of the live original")
 	assert.Len(t, objects.copied(), 1, "the second run copies no object")
-	assert.Equal(t, []documentsMoveDelete{{key: objects.copied()[0].dst}}, objects.deleted(), "the first run's copy is deleted, because the duplicate shares its original's object")
+	assert.Equal(t, []documentsMoveDelete{{key: objects.copied()[0].dst, version: "*"}}, objects.deleted(), "the first run's copy is deleted, because the duplicate shares its original's object")
 	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_reason = 'moved'`, v.ID))
 	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
 	assert.Equal(t, []int{1, 1}, []int{rows, results}, "the key is completed once")
@@ -2841,6 +2853,18 @@ func (o *documentsPurgeObjects) Delete(ctx context.Context, key, versionID strin
 	return o.ObjectStore.Delete(ctx, key, versionID)
 }
 
+// DeleteStaged is recorded with the version "*", for every version of the key.
+func (o *documentsPurgeObjects) DeleteStaged(ctx context.Context, key string) error {
+	o.mu.Lock()
+	o.deleted = append(o.deleted, documentsPurgeDelete{key: key, versionID: "*"})
+	fail := o.fail
+	o.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
+	return o.ObjectStore.DeleteStaged(ctx, key)
+}
+
 func (o *documentsPurgeObjects) calls() []documentsPurgeDelete {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -3101,9 +3125,9 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			var want []documentsPurgeDelete
 			switch tc.wantObject {
 			case "staging":
-				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, version)}}
+				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, version), versionID: "*"}}
 			case "original":
-				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, original)}}
+				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, original), versionID: "*"}}
 			case "sealed":
 				want = []documentsPurgeDelete{{key: key, versionID: "ov-1"}}
 			}
@@ -3276,7 +3300,7 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 	assert.Equal(t, true, got["purged"])
 	assert.Equal(t, 2, locks, "the purge starts again from the encrypted row")
 	assert.Equal(t, []documentsPurgeDelete{
-		{key: documents.StagingKey(e.id.TenantID, version)}, {key: "obj-" + version.String(), versionID: "ov-1"},
+		{key: documents.StagingKey(e.id.TenantID, version), versionID: "*"}, {key: "obj-" + version.String(), versionID: "ov-1"},
 	}, objects.calls())
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "the purge is recorded once")
 }

@@ -215,7 +215,7 @@ func TestPurgeJobRecoversFromAnyDependencyFailure(t *testing.T) {
 		assert.Equal(t, 1, occurrences(entryTypes(t, x.id.TenantID), documents.EntryPurged), "the tenant's chain records the tenant-level purge once")
 		return true
 	})
-	for _, call := range []string{"Tx.RunInTx", "Store.DeleteUnnamed", "Evidence.Append", "Store.DuePurges", "Store.ObjectSharers", "Objects.Delete",
+	for _, call := range []string{"Tx.RunInTx", "Store.DeleteUnnamed", "Evidence.Append", "Store.DuePurges", "Store.ObjectSharers", "Objects.DeleteStaged",
 		"Tx.RunInTenantTx", "Store.Purge", "Outbox.Enqueue"} {
 		assert.Contains(t, failed, call)
 	}

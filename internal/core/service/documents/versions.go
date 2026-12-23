@@ -490,16 +490,21 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 // error.
 func (s *Versions) dropCopy(ctx context.Context, tenantID uuid.UUID, draft documents.Version) {
 	ctx = context.WithoutCancel(ctx)
-	key, versionID := documents.StagingKey(tenantID, draft.ID), ""
+	key := documents.StagingKey(tenantID, draft.ID)
 	if draft.Encrypted() {
-		key, versionID = draft.ObjectKey, *draft.ObjectVersionID
+		key = draft.ObjectKey
 	}
 	_, err := s.store.Get(ctx, tenantID, draft.ID)
 	switch {
 	case err == nil:
 		return
 	case errors.Is(err, documents.ErrNotFound):
-		if err = s.objects.Delete(ctx, key, versionID); errors.Is(err, port.ErrObjectMissing) {
+		if draft.Encrypted() {
+			err = s.objects.Delete(ctx, key, *draft.ObjectVersionID)
+		} else {
+			err = s.objects.DeleteStaged(ctx, key)
+		}
+		if errors.Is(err, port.ErrObjectMissing) {
 			return
 		}
 	}
@@ -726,15 +731,13 @@ func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharers
 	if err != nil || n > 0 {
 		return err
 	}
-	key, versionID := documents.StagingKey(v.TenantID, v.ID), ""
-	switch {
-	case v.Encrypted():
-		key, versionID = v.ObjectKey, *v.ObjectVersionID
-	case v.DuplicateOfID != nil:
-		key = documents.StagingKey(v.TenantID, *v.DuplicateOfID)
+	if v.Encrypted() {
+		err = objects.Delete(ctx, v.ObjectKey, *v.ObjectVersionID)
+	} else {
+		err = objects.DeleteStaged(ctx, stagedKey(v.TenantID, v))
 	}
-	if err := objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
-		return err
+	if errors.Is(err, port.ErrObjectMissing) {
+		return nil
 	}
-	return nil
+	return err
 }

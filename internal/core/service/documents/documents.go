@@ -318,7 +318,7 @@ func (s *Documents) insertAll(ctx context.Context, actor evidence.Actor, traceID
 // check of each role (§7.2.2 step 6, §7.1.34).
 func (s *Documents) settle(ctx context.Context, tenantID, tenderID uuid.UUID, recorded []documents.Version, dupObjects []string) {
 	for _, k := range dupObjects {
-		_ = s.objects.Delete(ctx, k, "")
+		_ = s.objects.DeleteStaged(ctx, k)
 	}
 	if s.triggers == nil {
 		return

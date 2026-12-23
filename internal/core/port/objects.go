@@ -36,6 +36,9 @@ type ObjectStore interface {
 	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)
 	Copy(ctx context.Context, srcKey, srcVersionID, key string) (ObjectInfo, error)
 	Delete(ctx context.Context, key, versionID string) error
+	// DeleteStaged removes every version and delete marker of a staging key, so no plain bytes stay readable
+	// (LLD §7.2.19 step 7).
+	DeleteStaged(ctx context.Context, key string) error
 	StartUpload(ctx context.Context, key string, metadata map[string]string) (uploadID string, err error)
 	// UploadPart sends the part with its SHA-256 checksum, which the store checks (§7.2.19 step 3).
 	UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error

@@ -259,7 +259,7 @@ func (x *archiveEnv) state(t *testing.T, id uuid.UUID) (expansion, ingest string
 
 func TestArchiveExpansionRecoversFromAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
-	f.spare("Objects.Delete")
+	f.spare("Objects.Delete", "Objects.DeleteStaged")
 	ctx := context.Background()
 	body := func(t *testing.T) []byte {
 		return orderedZip(t, zipEntry{"boq.xlsx", "quantities"}, zipEntry{"drawings/", ""}, zipEntry{"drawings/site.pdf", "site plan"}, zipEntry{"inner.zip", "PK not expanded"})

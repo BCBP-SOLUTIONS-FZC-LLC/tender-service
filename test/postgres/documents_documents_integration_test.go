@@ -114,6 +114,10 @@ func (m *memObjects) Delete(_ context.Context, key, _ string) error {
 	return nil
 }
 
+func (m *memObjects) DeleteStaged(ctx context.Context, key string) error {
+	return m.Delete(ctx, key, "")
+}
+
 func (m *memObjects) Copy(context.Context, string, string, string) (port.ObjectInfo, error) {
 	return port.ObjectInfo{}, nil
 }
@@ -617,7 +621,7 @@ func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	objects.put(documents.StagingKey(id.TenantID, slotsNext[0].UploadID), revised)
 	objects.put(documents.StagingKey(id.TenantID, slotsNext[1].UploadID), boq)
 
-	f.spare("Objects.Delete")
+	f.spare("Objects.DeleteStaged")
 	failed = failEveryDependency(t, f, id.TenantID, func(attempt int) error {
 		_, _, err := svc.Record(ctx, id, &write.Key{Value: fmt.Sprintf("r-%d", attempt), Fingerprint: "r"}, d.ID, []documents.Recording{
 			{UploadID: slotsNext[0].UploadID, Upload: files[0], ReplacesDocumentID: &first[0].DocumentID},
@@ -1713,6 +1717,10 @@ func TestDocumentRoutesUploadAndRecord_TenderStandingRoleAndArchiveLimit(t *test
 type undeletableObjects struct{ port.ObjectStore }
 
 func (undeletableObjects) Delete(context.Context, string, string) error {
+	return errors.New("delete refused")
+}
+
+func (undeletableObjects) DeleteStaged(context.Context, string) error {
 	return errors.New("delete refused")
 }
 

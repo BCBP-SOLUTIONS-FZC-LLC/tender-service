@@ -242,7 +242,7 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 			assert.NotContains(t, evs[0].Payload, "tender_id")
 			return nil
 		})
-		f.objects.EXPECT().Delete(gomock.Any(), documents.StagingKey(f.id.TenantID, lib.UploadID), "").Return(nil)
+		f.objects.EXPECT().DeleteStaged(gomock.Any(), documents.StagingKey(f.id.TenantID, lib.UploadID)).Return(nil)
 		_, _, err := f.docs.TenantRecord(context.Background(), f.id, nil, []documents.Recording{lib})
 		require.NoError(t, err)
 	})

@@ -57,6 +57,11 @@ func newErsDocRig(t *testing.T) *ersDocRig {
 		r.order = append(r.order, "remove object")
 		return nil
 	}).AnyTimes()
+	r.objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string) error {
+		r.deleted = append(r.deleted, key)
+		r.order = append(r.order, "remove object")
+		return nil
+	}).AnyTimes()
 	r.svc = NewErasure(tx, r.store, r.objects, log, out)
 	return r
 }
@@ -201,8 +206,8 @@ func TestEraseVersionLeavesADeletedVersionWhenTheObjectCannotBeRemovedAndTheNext
 	r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).Return(erased, nil).Times(1)
 	objects := mocks.NewMockObjectStore(gomock.NewController(t))
 	gomock.InOrder(
-		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("bucket down")),
-		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil),
+		objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).Return(errors.New("bucket down")),
+		objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).Return(nil),
 	)
 	r.svc.objects = objects
 

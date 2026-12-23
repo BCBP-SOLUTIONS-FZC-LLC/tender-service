@@ -471,7 +471,7 @@ func (x encryptionFixture) encrypted(t *testing.T) bool {
 
 func TestEncryptionJobRecoversFromAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
-	f.spare("Objects.Delete")
+	f.spare("Objects.Delete", "Objects.DeleteStaged")
 	var failed []string
 	eachCall(t, 60, func(t *testing.T, call int) bool {
 		x := newEncryptionFixture(t, f, 1000, nil)
@@ -672,7 +672,7 @@ func TestEncryptionJobPassesAndRefusals(t *testing.T) {
 
 func TestQuarantineRecoversFromAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
-	f.spare("Objects.Delete")
+	f.spare("Objects.Delete", "Objects.DeleteStaged")
 	ctx := context.Background()
 	quarantined := func(x encryptionFixture) (state string, events int) {
 		require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text FROM document_version WHERE id = $1`, x.version.ID).Scan(&state))

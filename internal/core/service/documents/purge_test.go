@@ -113,7 +113,7 @@ func TestPurgeOfAVersionEncryptedAfterItWasClaimedWaitsForTheNextRun(t *testing.
 	encrypted := v
 	encrypted.WrappedDataKey = &wrapped
 	store.EXPECT().ObjectSharers(gomock.Any(), v.TenantID, v.ID, gomock.Any()).Return(0, nil)
-	objects.EXPECT().Delete(gomock.Any(), documents.StagingKey(v.TenantID, v.ID), "").Return(nil)
+	objects.EXPECT().DeleteStaged(gomock.Any(), documents.StagingKey(v.TenantID, v.ID)).Return(nil)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
 	store.EXPECT().Purge(gomock.Any(), v.TenantID, v.ID).Return(encrypted, nil)
