@@ -67,6 +67,29 @@ func (q *Queries) DueTendersForPurge(ctx context.Context, batch int32) ([]DueTen
 	return items, nil
 }
 
+const isTenderDueForPurge = `-- name: IsTenderDueForPurge :one
+SELECT EXISTS (
+  SELECT 1 FROM tender t
+  LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
+  WHERE t.tenant_id = $1 AND t.id = $2
+    AND t.terminal_at IS NOT NULL
+    AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
+) AS due
+`
+
+type IsTenderDueForPurgeParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// Read right before the Tender's first object is deleted (§19.2 step 3).
+func (q *Queries) IsTenderDueForPurge(ctx context.Context, arg IsTenderDueForPurgeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isTenderDueForPurge, arg.TenantID, arg.TenderID)
+	var due bool
+	err := row.Scan(&due)
+	return due, err
+}
+
 const lockDueTenderForPurge = `-- name: LockDueTenderForPurge :one
 SELECT t.id FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id

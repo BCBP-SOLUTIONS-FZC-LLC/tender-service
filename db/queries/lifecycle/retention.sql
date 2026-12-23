@@ -20,6 +20,16 @@ LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.terminal_at IS NOT NULL
   AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END);
 
+-- name: IsTenderDueForPurge :one
+-- Read right before the Tender's first object is deleted (§19.2 step 3).
+SELECT EXISTS (
+  SELECT 1 FROM tender t
+  LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
+  WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = sqlc.arg(tender_id)
+    AND t.terminal_at IS NOT NULL
+    AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
+) AS due;
+
 -- name: LockDueTenderForPurge :one
 SELECT t.id FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id

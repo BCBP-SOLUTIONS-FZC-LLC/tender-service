@@ -179,6 +179,16 @@ func (s *Store) ObjectsOf(ctx context.Context, tenantID, tenderID uuid.UUID) (po
 	return out, err
 }
 
+func (s *Store) PurgeStillDue(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	due := false
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		due, e = q.IsTenderDueForPurge(ctx, sqlcgen.IsTenderDueForPurgeParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return due, err
+}
+
 func (s *Store) Purge(ctx context.Context, tenantID, tenderID uuid.UUID) (map[string]int64, bool, error) {
 	counts := map[string]int64{}
 	found := true

@@ -337,6 +337,7 @@ func TestLifecycleStoreAnswersADeadConnection(t *testing.T) {
 		"ClaimEngineCalls":        func() error { _, err := store.ClaimEngineCalls(ctx, 1, time.Minute); return err },
 		"Failure":                 func() error { _, err := store.Failure(ctx, id, other); return err },
 		"Failures":                func() error { _, err := store.Failures(ctx, id, lifecycle.FailureFilter{Limit: 1}); return err },
+		"PurgeStillDue":           func() error { _, err := store.PurgeStillDue(ctx, id, other); return err },
 		"Purge":                   func() error { _, _, err := store.Purge(ctx, id, other); return err },
 		"ObjectsOf":               func() error { _, err := store.ObjectsOf(ctx, id, other); return err },
 	}

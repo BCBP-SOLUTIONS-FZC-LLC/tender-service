@@ -89,6 +89,21 @@ func (mr *MockRetentionStoreMockRecorder) Purge(ctx, tenantID, tenderID any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Purge", reflect.TypeOf((*MockRetentionStore)(nil).Purge), ctx, tenantID, tenderID)
 }
 
+// PurgeStillDue mocks base method.
+func (m *MockRetentionStore) PurgeStillDue(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PurgeStillDue", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PurgeStillDue indicates an expected call of PurgeStillDue.
+func (mr *MockRetentionStoreMockRecorder) PurgeStillDue(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeStillDue", reflect.TypeOf((*MockRetentionStore)(nil).PurgeStillDue), ctx, tenantID, tenderID)
+}
+
 // MockPurgeBacklogStore is a mock of PurgeBacklogStore interface.
 type MockPurgeBacklogStore struct {
 	ctrl     *gomock.Controller

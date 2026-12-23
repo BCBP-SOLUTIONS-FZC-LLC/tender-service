@@ -552,6 +552,24 @@ func TestOldestPurgeDueAgeUsesThreeYearsForARejectedTender(t *testing.T) {
 	assert.GreaterOrEqual(t, age.Seconds(), floor, "the Rejected Tender fell due 3 years after its terminal_at")
 }
 
+// TestPurgeStillDueFollowsTheRetentionSettingAsItStands checks the read the purge makes before its first delete (LLD §19.2 step 3).
+func TestPurgeStillDueFollowsTheRetentionSettingAsItStands(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	id := outcomeTender(t, db, tenant, "declined", "8 years")
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+
+	due, err := store.PurgeStillDue(ctx, tenant, id)
+	require.NoError(t, err)
+	assert.True(t, due, "older than the default 7 years")
+
+	outcomeSettings(t, db, tenant, 10)
+	due, err = store.PurgeStillDue(ctx, tenant, id)
+	require.NoError(t, err)
+	assert.False(t, due, "the retention was raised since")
+}
+
 // TestRetentionPurgeRemovesAPackagesArchiveAndConvertedFiles checks that the whole-Tender purge lists a package's archive
 // and every converted file its manifest names (LLD §19.2 step 2, §19.1 "Submission packages").
 func TestRetentionPurgeRemovesAPackagesArchiveAndConvertedFiles(t *testing.T) {

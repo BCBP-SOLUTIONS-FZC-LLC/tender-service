@@ -85,6 +85,10 @@ func (r *Retention) purge(ctx context.Context, d portlc.PurgeDue) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	// A deleted object cannot be brought back, so the retention is read again right before the first delete (§19.2 step 3).
+	if due, err := r.store.PurgeStillDue(ctx, d.TenantID, d.TenderID); err != nil || !due {
+		return false, err
+	}
 	buckets := []port.RetentionObjects{r.objects}
 	if r.replica != nil {
 		buckets = append(buckets, r.replica)
