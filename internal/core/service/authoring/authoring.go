@@ -127,6 +127,16 @@ func open(t lifecycle.Tender) error {
 	return nil
 }
 
+// lockOpen locks the Tender row, the first lock of a write transaction, and refuses on it a Tender closed since the
+// unlocked check (§7.3.1 rules 4 and 12).
+func (a *Authoring) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	t, err := a.d.Tenders.Lock(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	return open(t)
+}
+
 // engineReadError maps a failed read of the Workflow Engine: a refusal of the service's rights and an answer the
 // service does not map are INTERNAL_ERROR; a transport failure, a timeout and a 5xx are WORKFLOW_ENGINE_UNAVAILABLE
 // (§16.1.5 rule 4).
