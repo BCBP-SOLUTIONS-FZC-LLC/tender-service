@@ -20,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -29,6 +30,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
@@ -132,6 +134,32 @@ func TestArtifactServiceGet_ApprovedWhileTheTwoPersonRuleWasOff_CarriesTheReason
 			assert.Equal(t, tc.reason, got.TwoPersonRuleOffReason)
 		})
 	}
+}
+
+func TestArtifactServiceRender_ReplayOfACompletedKey_CarriesTheTwoPersonRuleReason(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, handoff := sealingmocks.NewMockArtifactStore(ctrl), authoringmocks.NewMockApprovalHandoff(ctrl)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tx, keys := mocks.NewMockTransactor(ctrl), mocks.NewMockIdempotencyStore(ctrl)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	tender, deliverable, waiver := uuid.New(), uuid.New(), uuid.New()
+	a := sealing.Artifact{ID: uuid.New(), DeliverableID: deliverable, State: sealing.ArtifactSealed, TwoPersonRuleWaiverID: &waiver}
+	done := idempotency.Result{Status: 201, Type: "artifact", ID: a.ID}
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+	tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: id.TenantID}, nil)
+	store.EXPECT().Artifact(gomock.Any(), id.TenantID, a.ID).Return(a, nil)
+	handoff.EXPECT().Deliverable(gomock.Any(), id.TenantID, tender, deliverable).Return(authoring.Deliverable{ID: deliverable}, nil)
+	handoff.EXPECT().WaiverReasons(gomock.Any(), id.TenantID, []uuid.UUID{waiver}).
+		Return(map[uuid.UUID]*string{waiver: new("one estimator on site")}, nil)
+	svc := svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Writes: write.NewRunner(tx, keys)})
+
+	got, replayed, err := svc.Render(context.Background(), id, &write.Key{Value: "k", Fingerprint: "fp"}, tender, deliverable)
+
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, new("one estimator on site"), got.TwoPersonRuleOffReason)
 }
 
 func TestArtifactServiceList_ReadsTheReasonsOfAPageInOneCall(t *testing.T) {

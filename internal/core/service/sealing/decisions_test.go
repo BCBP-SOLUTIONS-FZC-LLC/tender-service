@@ -104,6 +104,32 @@ func TestDecisionsReferences_LookupOfTheStageOrTheRiskProfile_RefusesOnlyWhatIsN
 	}
 }
 
+func TestDecisionsPriceTerms_NeedThreeMoneyAmountsAndAPositiveFinalPrice(t *testing.T) {
+	t.Parallel()
+	terms := func(margin, contingency, final string) *PriceTerms {
+		return &PriceTerms{Margin: margin, Contingency: contingency, FinalPrice: final, Currency: "AED"}
+	}
+	cases := map[string]struct {
+		terms *PriceTerms
+		valid bool
+	}{
+		"three amounts and a positive price":     {terms("10.00", "0", "250000.50"), true},
+		"no terms":                               {nil, false},
+		"a margin that is no amount":             {terms("ten", "0", "250000"), false},
+		"a contingency that is no amount":        {terms("10", "", "250000"), false},
+		"a final price that is no amount":        {terms("10", "0", "1e5"), false},
+		"a final price of zero":                  {terms("10", "0", "0.00"), false},
+		"a final price below zero":               {terms("10", "0", "-1"), false},
+		"a margin of zero with a positive price": {terms("0", "0", "1"), true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.valid, validPriceTerms(tc.terms))
+		})
+	}
+}
+
 func TestDecisionsSlots_RiskScoreLimitWithNoRiskProfile_RefusesWhenTheDecisionIsTaken(t *testing.T) {
 	t.Parallel()
 	score, base := 50.0, "AED"
