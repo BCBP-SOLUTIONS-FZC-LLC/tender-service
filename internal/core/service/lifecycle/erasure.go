@@ -149,14 +149,16 @@ func (e *Erasure) eraseUser(ctx context.Context, req lifecycle.PrivacyRequest, c
 			}
 		}
 	}
+	var preferences int64
 	err := e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
-		n, err := e.d.Store.DeletePreferences(ctx, req.TenantID, user)
-		counts[lifecycle.TablePreference] += n
+		var err error
+		preferences, err = e.d.Store.DeletePreferences(ctx, req.TenantID, user)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", lifecycle.TablePreference, err)
 	}
+	counts[lifecycle.TablePreference] += preferences
 	for {
 		var n int64
 		err := e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
@@ -211,11 +213,14 @@ func (e *Erasure) tombstonePage(ctx context.Context, req lifecycle.PrivacyReques
 		err = e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
 			var err error
 			n, err = e.d.Store.ReplaceProtected(ctx, table, req.TenantID, changes)
-			counts[table] += n
 			return err
 		})
-		if err != nil || n == int64(len(changes)) {
+		if err != nil {
 			return err
+		}
+		counts[table] += n
+		if n == int64(len(changes)) {
+			return nil
 		}
 		if attempt == erasureRowAttempts {
 			return errRowsMoved

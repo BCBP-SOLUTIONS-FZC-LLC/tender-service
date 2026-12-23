@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -58,6 +59,7 @@ type ersRig struct {
 	fail map[string]error
 	// beforeReplace is another writer committing between a page's read and its write.
 	beforeReplace func(table string)
+	deadlock      bool
 }
 
 func ersPlain(s string) string { return "enc:" + s }
@@ -72,6 +74,17 @@ func newErsRig(t *testing.T, req lifecycle.PrivacyRequest) *ersRig {
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
 		r.txs++
+		if r.deadlock {
+			// A deadlock rolls the first run back and runs the function again.
+			held := map[string][]lifecycle.AuthoredRow{}
+			for table, rows := range r.tables {
+				held[table] = slices.Clone(rows)
+			}
+			if err := fn(ctx); err != nil {
+				return err
+			}
+			r.tables = held
+		}
 		return fn(ctx)
 	}).AnyTimes()
 	crypto := mocks.NewMockEncrypter(ctrl)
@@ -362,6 +375,22 @@ func TestErasureStaysPendingWhileARowKeepsChanging(t *testing.T) {
 	assert.Zero(t, done)
 	assert.Empty(t, r.completed)
 	assert.Equal(t, erasureRowAttempts, writes, "the page is read again a bounded number of times")
+}
+
+func TestErasureCountsARowOnceWhenItsTransactionRunsAgain(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	r.prefs = 2
+	r.deadlock = true
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, done)
+	require.NotEmpty(t, r.completed)
+	counts := r.completed[len(r.completed)-1]
+	assert.Equal(t, int64(1), counts[lifecycle.TableComment])
+	assert.Equal(t, int64(2), counts[lifecycle.TablePreference])
 }
 
 func TestErasureRequestAnotherRunCompletedFirstChangesNothing(t *testing.T) {
