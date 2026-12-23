@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A connector Submission record states the open gaps, the unresolved Register items and the partners.** It sealed empty lists without reading them, and in phase 2 named no partners (LLD §7.4.15 step 13).
 - **`TenderSubmissionIssued` names the Package and the revised record.** `package_id` and `revises_submission_id` were left out (LLD §6.2.4.3).
 - **A retried offer record locks its submission package.** A retry after a failed lock reused the sealed record and left the package's objects unlocked (LLD §7.4.15 step 20).
 - **The evaluation Stage row waits for every Package.** It completed as soon as no evaluation was live, with a Package still out for offers, and abandoned its open Deliverables. It now completes when every Package of the Tender is selected or abandoned (LLD §7.1.25 item 5).

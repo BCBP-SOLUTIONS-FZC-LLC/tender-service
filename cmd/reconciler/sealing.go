@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
@@ -26,6 +27,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -201,10 +203,19 @@ func connectorRecords(ctx context.Context, cfg *config.Config, pool *pgcommon.Po
 		return nil, err
 	}
 	tok := cfg.Peers["TOKEN_SERVICE"]
-	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+	authStore := pgauth.NewStore(pool)
+	deps := svcseal.SubmissionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, KeyService: crypto, Sealed: sealed,
-		Evidence: evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
-	})
+		Authoring: svcauth.New(svcauth.Deps{Tx: tx, Store: authStore, Reads: authStore}),
+		Evidence:  evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
+	}
+	if config.DeployedPhase >= 2 {
+		deps.Partners = svccomm.NewPartners(svccomm.PartnerDeps{
+			Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Crypto: crypto, Evidence: evidence,
+			Writes: write.NewRunner(tx, pgidem.NewStore()),
+		})
+	}
+	submissions := svcseal.NewSubmissions(deps)
 	return svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{
 		Tx: tx, Claims: pgidem.NewClaims(pool), Idem: pgidem.NewStore(), Crypto: crypto, Submissions: submissions,
 		Principals: token.New(peer.New("token-service", tok.BaseURL, nil, peer.WithMetrics(m)), cache, tok.Timeout("")).WithMetrics(m),

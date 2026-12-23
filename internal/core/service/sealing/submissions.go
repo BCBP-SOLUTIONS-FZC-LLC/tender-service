@@ -634,10 +634,6 @@ func (s *Submissions) checkItems(ctx context.Context, t lifecycle.Tender, p *pre
 // sealedRecord builds the record the seal covers (§7.4.15 step 13): the record, the hashes of what it includes, the open
 // gaps and the unresolved Register items, the issuer and, for a Package issue, the Package and its invitations.
 func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t lifecycle.Tender, p *preparedRecord) (map[string]any, error) {
-	inputs, err := s.d.Authoring.SealedInputs(ctx, t.TenantID, t.ID)
-	if err != nil {
-		return nil, err
-	}
 	b := p.body
 	artifacts := make([]map[string]any, 0, len(p.artifacts))
 	for _, a := range p.artifacts {
@@ -650,24 +646,12 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 	for _, v := range b.AttachmentVersions {
 		attachments = append(attachments, doc(v))
 	}
-	gaps := make([]map[string]any, 0, len(inputs.Gaps))
-	for _, g := range inputs.Gaps {
-		gap := map[string]any{"gap_id": g.ID, "source": string(g.Source)}
-		if g.SubjectKey != nil {
-			gap["subject_key"] = *g.SubjectKey
-		}
-		gaps = append(gaps, gap)
-	}
-	unresolved := make([]map[string]any, 0, len(inputs.Items))
-	for _, it := range inputs.Items {
-		unresolved = append(unresolved, map[string]any{"item_id": it.ID, "state": string(it.State), "round": it.Round})
-	}
 	external := make([]sealing.ExternalInput, 0, len(b.ExternalInputs))
 	external = append(external, b.ExternalInputs...)
 	rec := map[string]any{
 		"tenant_id": t.TenantID, "tender_id": t.ID, "submission_id": p.id, "kind": string(b.Kind), "channel": b.Channel,
-		"sent_at": b.SentAt.UTC(), "issuer_id": id.UserID, "artifacts": artifacts, "external_inputs": external, "open_gaps": gaps,
-		"unresolved_register_items": unresolved, "attachments": attachments, "invitations": []uuid.UUID{},
+		"sent_at": b.SentAt.UTC(), "issuer_id": id.UserID, "artifacts": artifacts, "external_inputs": external,
+		"attachments": attachments, "invitations": []uuid.UUID{},
 		"register_items": nonNil(b.RegisterItemIDs),
 	}
 	if b.Envelope != nil {
@@ -681,17 +665,8 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 	if b.AboutDocumentVersion != nil {
 		rec["about_document"] = doc(*b.AboutDocumentVersion)
 	}
-	if s.d.Partners != nil {
-		// The partners as they stand, by id with no name (LLD §7.4.15 step 13); a later removal leaves the sealed record alone.
-		roles, err := s.d.Partners.PartnerRoles(ctx, t.TenantID, t.ID)
-		if err != nil {
-			return nil, err
-		}
-		partners := make([]map[string]any, len(roles))
-		for i, r := range roles {
-			partners[i] = map[string]any{"partner_id": r.ID, "role": r.Role}
-		}
-		rec["partners"] = partners
+	if err := s.sealStanding(ctx, t.TenantID, t.ID, rec); err != nil {
+		return nil, err
 	}
 	if p.corrects != nil {
 		rec["corrects_submission_id"] = p.corrects.ID
@@ -707,6 +682,42 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 		rec["invitations"], rec["package_id"] = invitations, p.issue.packageID
 	}
 	return rec, nil
+}
+
+// sealStanding adds what stands on the Tender at the time of sealing: the open gaps, the unresolved Register items and
+// the partners (§7.4.15 step 13).
+func (s *Submissions) sealStanding(ctx context.Context, tenantID, tenderID uuid.UUID, rec map[string]any) error {
+	inputs, err := s.d.Authoring.SealedInputs(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	gaps := make([]map[string]any, 0, len(inputs.Gaps))
+	for _, g := range inputs.Gaps {
+		gap := map[string]any{"gap_id": g.ID, "source": string(g.Source)}
+		if g.SubjectKey != nil {
+			gap["subject_key"] = *g.SubjectKey
+		}
+		gaps = append(gaps, gap)
+	}
+	unresolved := make([]map[string]any, 0, len(inputs.Items))
+	for _, it := range inputs.Items {
+		unresolved = append(unresolved, map[string]any{"item_id": it.ID, "state": string(it.State), "round": it.Round})
+	}
+	rec["open_gaps"], rec["unresolved_register_items"] = gaps, unresolved
+	if s.d.Partners == nil {
+		return nil
+	}
+	// The partners as they stand, by id with no name; a later removal leaves the sealed record alone.
+	roles, err := s.d.Partners.PartnerRoles(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	partners := make([]map[string]any, len(roles))
+	for i, r := range roles {
+		partners[i] = map[string]any{"partner_id": r.ID, "role": r.Role}
+	}
+	rec["partners"] = partners
+	return nil
 }
 
 func distinctCount(ids []uuid.UUID) int {
