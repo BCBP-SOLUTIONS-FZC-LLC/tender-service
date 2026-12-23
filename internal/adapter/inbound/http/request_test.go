@@ -83,7 +83,11 @@ func TestDecodeJSON(t *testing.T) {
 	type inner struct {
 		Item uuid.UUID `json:"item"`
 	}
+	type Embedded struct {
+		Owner uuid.UUID `json:"owner"`
+	}
 	type req struct {
+		Embedded
 		Title       string               `json:"title"`
 		Count       int                  `json:"count"`
 		PackageID   *uuid.UUID           `json:"package_id"`
@@ -107,6 +111,7 @@ func TestDecodeJSON(t *testing.T) {
 		{name: "a UUID list entry that is no UUID", body: `{"items":["` + uuid.NewString() + `","x"]}`, field: "items"},
 		{name: "a UUID map value that is no UUID", body: `{"by_node":{"a":"x"}}`, field: "by_node"},
 		{name: "a nested UUID that is no UUID", body: `{"nested":{"item":"x"}}`, field: "nested.item"},
+		{name: "a UUID of an embedded struct that is no UUID", body: `{"owner":"x"}`, field: "owner"},
 		{name: "the first failing field in order", body: `{"responded_at":"x","package_id":"y"}`, field: "package_id"},
 		{name: "unknown field", body: `{"title":"x","colour":"red"}`, field: "colour"},
 		{name: "wrong type", body: `{"count":"two"}`, field: "count"},
@@ -267,6 +272,9 @@ func TestQueryUUID(t *testing.T) {
 	assert.Nil(t, QueryUUID(queryContext("stage_id=x"), "stage_id", &bad))
 	require.Len(t, bad, 1)
 	assert.Equal(t, "stage_id", bad[0].Field)
+	assert.Nil(t, QueryUUID(queryContext("package_id="), "package_id", &bad))
+	require.Len(t, bad, 2, "an identifier filter that is present and empty is not read as absent")
+	assert.Equal(t, "package_id", bad[1].Field)
 }
 
 func TestParseLimit(t *testing.T) {
