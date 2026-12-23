@@ -155,6 +155,21 @@ func (s *Store) SetPending(ctx context.Context, tenantID uuid.UUID, key, resultT
 	return nil
 }
 
+// PendingFor reports whether a request that named the row has no response yet, in the caller's transaction.
+func (s *Store) PendingFor(ctx context.Context, tenantID uuid.UUID, resultType string, resultID uuid.UUID) (bool, error) {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return false, postgres.ErrNoTx
+	}
+	found, err := sqlcgen.New(tx).PendingIdempotencyKeyExists(ctx, sqlcgen.PendingIdempotencyKeyExistsParams{
+		TenantID: tenantID, ResultType: resultType, ResultID: resultID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("read pending idempotency key: %w", err)
+	}
+	return found, nil
+}
+
 // SetPendingRequest stores the request a repair needs, in the caller's transaction.
 func (s *Store) SetPendingRequest(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
 	tx, ok := postgres.TxFrom(ctx)

@@ -286,6 +286,28 @@ func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotenc
 	return idempotency_key, err
 }
 
+const pendingIdempotencyKeyExists = `-- name: PendingIdempotencyKeyExists :one
+SELECT EXISTS (
+  SELECT 1 FROM idempotency_key
+  WHERE tenant_id = $1 AND result_type = $2::text AND result_id = $3::uuid
+    AND response_status IS NULL AND expires_at >= now()
+)
+`
+
+type PendingIdempotencyKeyExistsParams struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	ResultType string    `db:"result_type"`
+	ResultID   uuid.UUID `db:"result_id"`
+}
+
+// Whether a request that named the row at its claim has no response yet (§7.4.10 step 7).
+func (q *Queries) PendingIdempotencyKeyExists(ctx context.Context, arg PendingIdempotencyKeyExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pendingIdempotencyKeyExists, arg.TenantID, arg.ResultType, arg.ResultID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :exec
 DELETE FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2 AND response_status IS NULL

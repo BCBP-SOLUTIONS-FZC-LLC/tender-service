@@ -95,8 +95,13 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 	var st sealState
 	res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.d.Lease,
+		// The artifact's lock orders this claim against a render: a committed one is seen here, and a later one sees the
+		// key row and is refused (LLD §7.4.13 step 12, §7.4.10 step 7).
 		Claimed: func(ctx context.Context) error {
-			return s.d.Idempotency.SetPending(ctx, id.TenantID, key.Value, resultApproval, r.artifact.ID)
+			if err := s.d.Idempotency.SetPending(ctx, id.TenantID, key.Value, resultApproval, r.artifact.ID); err != nil {
+				return err
+			}
+			return s.stillRendered(ctx, id.TenantID, r.artifact.ID)
 		},
 		Call: func(ctx context.Context, _ bool) error {
 			var err error

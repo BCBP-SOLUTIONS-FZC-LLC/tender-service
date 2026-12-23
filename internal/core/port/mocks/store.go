@@ -283,6 +283,21 @@ func (mr *MockIdempotencyStoreMockRecorder) Lookup(ctx, tenantID, key any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lookup", reflect.TypeOf((*MockIdempotencyStore)(nil).Lookup), ctx, tenantID, key)
 }
 
+// PendingFor mocks base method.
+func (m *MockIdempotencyStore) PendingFor(ctx context.Context, tenantID uuid.UUID, resultType string, resultID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PendingFor", ctx, tenantID, resultType, resultID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PendingFor indicates an expected call of PendingFor.
+func (mr *MockIdempotencyStoreMockRecorder) PendingFor(ctx, tenantID, resultType, resultID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingFor", reflect.TypeOf((*MockIdempotencyStore)(nil).PendingFor), ctx, tenantID, resultType, resultID)
+}
+
 // Release mocks base method.
 func (m *MockIdempotencyStore) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
 	m.ctrl.T.Helper()

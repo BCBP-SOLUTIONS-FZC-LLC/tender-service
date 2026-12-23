@@ -51,6 +51,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 UPDATE idempotency_key SET result_type = sqlc.arg(result_type), result_id = sqlc.arg(result_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
 
+-- name: PendingIdempotencyKeyExists :one
+-- Whether a request that named the row at its claim has no response yet (§7.4.10 step 7).
+SELECT EXISTS (
+  SELECT 1 FROM idempotency_key
+  WHERE tenant_id = sqlc.arg(tenant_id) AND result_type = sqlc.arg(result_type)::text AND result_id = sqlc.arg(result_id)::uuid
+    AND response_status IS NULL AND expires_at >= now()
+);
+
 -- name: SetIdempotencyKeyPendingRequest :exec
 -- The request a repair needs, encrypted by the caller before the claim transaction (§8.6).
 UPDATE idempotency_key SET pending_protected = sqlc.arg(pending_protected)

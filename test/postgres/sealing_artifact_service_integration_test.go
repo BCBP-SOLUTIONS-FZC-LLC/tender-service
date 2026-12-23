@@ -89,7 +89,7 @@ func newArtifactEnv(t *testing.T) *artifactEnv {
 		Artifacts: svcseal.NewArtifacts(store, e.objects, openCrypto{}, log), Returnables: nil, Cited: pgdoc.NewStore(pool), Engine: e.engine,
 		Steps: e.engine, Objects: e.objects, Crypto: openCrypto{}, Evidence: log, Outbox: postgres.NewOutbox(), Writes: e.writes,
 		Limiter: ratelimit.New(&memCounter{n: map[string]int64{}}), RenderLimit: ratelimit.Limit{PerUser: 1, PerTenant: 100}, LockYears: 10,
-		Lease: 10 * time.Second,
+		Lease: 10 * time.Second, Sealed: &memSealed{objects: map[string]sealedObject{}}, Idempotency: pgidem.NewStore(),
 	}
 	return &artifactEnv{reviewEnv: e, svc: svcseal.NewArtifactService(deps), artifact: *res.ArtifactID, deps: deps}
 }
@@ -134,6 +134,56 @@ func TestArtifactListGetAndContent(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.svc.Content(e.ctx, e.id, e.tender, e.artifact)
 	assert.Equal(t, "ARTIFACT_NOT_FOUND", codeName(t, err), "a voided artifact serves no bytes (§7.4.11 step 3)")
+}
+
+func TestArtifactRenderOverAStoredSealIsRefused(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.sealed.seed(sealing.SealedKey(e.id.TenantID, e.artifact), map[string]string{"approver": uuid.NewString()})
+
+	_, _, err := e.render(e.approver, "over-a-seal")
+
+	assert.Equal(t, "ARTIFACT_SEAL_PENDING", codeName(t, err), "§7.4.10 step 7")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact))
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "over-a-seal"))
+}
+
+func TestArtifactRenderDuringAnApprovalIsRefused(t *testing.T) {
+	e := newApprovalEnv(t)
+	var renderErr error
+	renders := 0
+	// The put is after the approval's claim and before any sealed object exists.
+	e.deps.Sealed = &rivalSealed{memSealed: e.sealed, rival: func() {
+		renders++
+		_, _, renderErr = e.render(e.approver, "during")
+	}}
+	e.svc = svcseal.NewArtifactService(e.deps)
+
+	_, _, err := e.approve(e.signer(), "sealing")
+
+	require.NoError(t, err, "the approval finishes")
+	require.Equal(t, 1, renders)
+	assert.Equal(t, "ARTIFACT_SEAL_PENDING", codeName(t, renderErr), "§7.4.10 step 7")
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "during"), "the refused render stores no key")
+}
+
+func TestArtifactRenderAfterAReleasedApprovalReplacesTheArtifact(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.RenderLimit = ratelimit.Limit{PerUser: 10, PerTenant: 100}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	e.sealed.down = errors.New("artifact store down")
+	_, _, err := e.approve(e.signer(), "lost")
+	require.ErrorIs(t, err, e.sealed.down)
+
+	_, _, err = e.render(e.approver, "while-leased")
+	assert.Equal(t, "ARTIFACT_SEAL_PENDING", codeName(t, err), "the attempt's key row is not yet released")
+
+	require.NoError(t, e.writes.Release(e.ctx, e.id.TenantID, "lost"))
+	got, _, err := e.render(e.approver, "released")
+
+	require.NoError(t, err)
+	assert.NotEqual(t, e.artifact, got.ID)
+	assert.Equal(t, "voided", artifactState(t, e.artifact))
 }
 
 func TestArtifactRenderReplacesTheLiveArtifact(t *testing.T) {

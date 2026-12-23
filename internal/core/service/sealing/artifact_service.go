@@ -106,6 +106,46 @@ func (s *ArtifactService) artifact(ctx context.Context, tenantID, tenderID, arti
 	return a, err
 }
 
+// refuseStoredSeal refuses a render over a live artifact whose approval has stored its sealed object, so that the
+// approval can still finish (LLD §7.4.10 step 7). It reads the object store, so it runs outside the transaction.
+func (s *ArtifactService) refuseStoredSeal(ctx context.Context, tenantID, deliverableID uuid.UUID) error {
+	live, err := s.d.Store.Rendered(ctx, tenantID, deliverableID)
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.d.Sealed.HeadSealed(ctx, sealing.SealedKey(tenantID, live.ID))
+	switch {
+	case errors.Is(err, port.ErrObjectMissing):
+		return nil
+	case err != nil:
+		return err
+	}
+	return errcode.New(errcode.ArtifactSealPending, "")
+}
+
+// refuseApprovalInFlight locks the live artifact and refuses a render while an approval of it has no response yet. The
+// approval's claim takes the same lock, so whichever commits first is seen by the other (LLD §7.4.10 step 7).
+func (s *ArtifactService) refuseApprovalInFlight(ctx context.Context, tenantID, deliverableID uuid.UUID) error {
+	live, err := s.d.Store.Rendered(ctx, tenantID, deliverableID)
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := s.d.Store.ArtifactForUpdate(ctx, tenantID, live.ID); err != nil {
+		return err
+	}
+	pending, err := s.d.Idempotency.PendingFor(ctx, tenantID, resultApproval, live.ID)
+	if err == nil && pending {
+		err = errcode.New(errcode.ArtifactSealPending, "")
+	}
+	return err
+}
+
 // List reads a page of the Deliverable's artifacts, newest first (§5.2.4.2.1).
 func (s *ArtifactService) List(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID, state *sealing.ArtifactState,
 	after *uuid.UUID, limit int,
@@ -312,6 +352,9 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 	if err := s.d.Limiter.Allow(ctx, id.TenantID, id.UserID, renderLimiter, s.d.RenderLimit); err != nil {
 		return sealing.Artifact{}, false, err
 	}
+	if err := s.refuseStoredSeal(ctx, id.TenantID, deliverableID); err != nil {
+		return sealing.Artifact{}, false, err
+	}
 	src, err := s.d.Handoff.RenderSource(ctx, id.TenantID, d)
 	if err != nil {
 		return sealing.Artifact{}, false, err
@@ -342,6 +385,9 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 			}
 			if locked.State != authoring.DeliverableAwaitingApproval {
 				return idempotency.Result{}, errcode.New(errcode.DeliverableNotAwaitingApproval, "")
+			}
+			if err := s.refuseApprovalInFlight(ctx, id.TenantID, deliverableID); err != nil {
+				return idempotency.Result{}, err
 			}
 			artifactID, err := s.d.Artifacts.Record(ctx, id.TenantID, tenderID, deliverableID, rendered,
 				evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID)

@@ -242,6 +242,10 @@ func (k *stepFlowKeys) SetPendingRequest(context.Context, uuid.UUID, string, str
 	return nil
 }
 
+func (k *stepFlowKeys) PendingFor(context.Context, uuid.UUID, string, uuid.UUID) (bool, error) {
+	return false, nil
+}
+
 func (k *stepFlowKeys) Release(_ context.Context, _ uuid.UUID, key string) error {
 	delete(k.rows, key)
 	return nil

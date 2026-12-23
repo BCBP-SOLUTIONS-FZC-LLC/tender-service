@@ -663,6 +663,38 @@ func TestReplayedDeliverableApprovalReturnsEveryStoreFailure(t *testing.T) {
 	}, nil, nil)
 }
 
+// sealingSignatureHook runs a test's action at the approval's last read, between its checks and its claim.
+type sealingSignatureHook struct {
+	signatureImage
+	before func()
+}
+
+func (h sealingSignatureHook) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]byte, string, error) {
+	h.before()
+	return h.signatureImage.Signature(ctx, tenantID, userID)
+}
+
+func TestApprovalOfAnArtifactARenderReplacedBeforeItsClaimSealsNothing(t *testing.T) {
+	e := newApprovalEnv(t)
+	step := *e.approveStep()
+	var renderErr error
+	renders := 0
+	e.deps.Signatures = sealingSignatureHook{before: func() {
+		renders++
+		_, _, renderErr = e.render(e.approver, "replacing")
+	}}
+	e.svc = svcseal.NewArtifactService(e.deps)
+
+	_, _, err := e.approve(e.signer(), "late")
+
+	require.Equal(t, 1, renders)
+	require.NoError(t, renderErr, "no approval was under way when the render committed")
+	assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 12")
+	assert.Zero(t, e.sealed.puts, "nothing is sealed for a voided artifact")
+	assert.NotContains(t, e.engine.completed, step.ID)
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "late"), "the refused claim stores no key")
+}
+
 // sealingStepsHook runs a test's action just before the engine completes the task, the point between the approval's
 // checks and its effect where another caller can change the artifact.
 type sealingStepsHook struct {

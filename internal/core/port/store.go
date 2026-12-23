@@ -45,4 +45,6 @@ type IdempotencyStore interface {
 	SetPendingRequest(ctx context.Context, tenantID uuid.UUID, key, protected string) error
 	// Release deletes a key that has no result, so a retry with it runs from the start.
 	Release(ctx context.Context, tenantID uuid.UUID, key string) error
+	// PendingFor reports whether an unexpired key with no result names the row, in the caller's transaction.
+	PendingFor(ctx context.Context, tenantID uuid.UUID, resultType string, resultID uuid.UUID) (bool, error)
 }
