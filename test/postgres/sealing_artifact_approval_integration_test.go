@@ -421,6 +421,28 @@ func TestApprovalOfAStepThatMovedLeavesTheArtifactUnattached(t *testing.T) {
 	assert.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err), "a replay of the key answers the same conflict")
 }
 
+func TestUnattachedArtifactKeepsTheTwoPersonWaiverItWasSignedUnder(t *testing.T) {
+	e := newApprovalEnv(t)
+	ctx := context.Background()
+	waiver := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected) VALUES ($1, $2, now(), $3, $4)`,
+		waiver, e.id.TenantID, e.id.UserID, "vault:v1:"+base64.StdEncoding.EncodeToString([]byte(`{"reason":"one estimator on site"}`)))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id) VALUES ($1, false, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = false, two_person_rule_waiver_id = $2`, e.id.TenantID, waiver)
+	require.NoError(t, err)
+	step := *e.approveStep()
+	e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: uuid.New()}
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+
+	_, _, err = e.approve(e.signer(), "unattached-waived")
+	require.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err))
+
+	read, err := e.svc.Get(e.ctx, e.id, e.tender, e.artifact)
+	require.NoError(t, err)
+	assert.Equal(t, new("one estimator on site"), read.TwoPersonRuleOffReason, "§7.4.13 steps 22 and 28")
+}
+
 // sealingSignalOnlySteps accepts a completion and applies it later, as the engine's signal-only answer does.
 type sealingSignalOnlySteps struct{ *fakeEngine }
 
