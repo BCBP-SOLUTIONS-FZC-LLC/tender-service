@@ -90,7 +90,7 @@ type Store interface {
 	AwaitGap(ctx context.Context, g authoring.Gap, itemID *uuid.UUID) (authoring.Gap, error)
 	ReopenGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
 	AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error)
-	// ClearGapLinks returns the gaps that waited on the item to Open and answers them.
+	// ClearGapLinks returns the gaps that waited on the item to Open and answers them, and unlinks the closed ones.
 	ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error)
 
 	Clarifications(ctx context.Context, tenantID, tenderID uuid.UUID, f ClarificationFilter) ([]authoring.Clarification, error)

@@ -621,6 +621,12 @@ SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'
 RETURNING *;
 
+-- name: UnlinkClosedGapsOfItem :execrows
+-- A closed gap lets go of the item it waited on, so a discard of the item is not held by it (§7.3.20 step 13).
+UPDATE gap
+SET clarification_item_id = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'closed';
+
 -- name: ListAwaitingGapsOfItem :many
 SELECT * FROM gap
 WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'

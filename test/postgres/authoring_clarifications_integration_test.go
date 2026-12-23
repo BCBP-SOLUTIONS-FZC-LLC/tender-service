@@ -245,6 +245,27 @@ func TestClarificationStoreFiltersItemsByStateRoundAndDirection(t *testing.T) {
 	assert.Empty(t, ids(portauth.ClarificationFilter{Round: &missing}), "no item is in that round")
 }
 
+func TestDiscardOfAnItemAClosedGapWaitedOnClearsTheLinkAndKeepsTheGapClosed(t *testing.T) {
+	e := newRegisterEnv(t)
+	item, err := e.svc.CreateClarification(e.ctx, e.preparator, &write.Key{Value: "c1", Fingerprint: "c1"}, e.tender,
+		svcauth.NewClarification{Question: "Are drawings coming?", DepartmentID: &engDept})
+	require.NoError(t, err)
+	g := e.insertGap(t, authoring.GapRequiredDocument, "drawings")
+	_, err = e.resolve(e.preparator, "w1", g, svcauth.GapResolution{Action: svcauth.ActionAwaiting, ItemID: &item.ID})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE gap SET state = 'closed', resolution = 're_extracted', closed_at = now() WHERE id = $1`, g.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, e.svc.DiscardClarification(e.ctx, e.preparator, e.tender, item.ID, item.RecordVersion),
+		"a gap that closed while it waited holds its item no longer (§7.3.20 step 13)")
+
+	after, err := e.store.Gap(e.ctx, e.id.TenantID, e.tender, g.ID)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.GapClosed, after.State)
+	assert.Nil(t, after.ClarificationItemID)
+	assert.Equal(t, 1, count(entryTypes(t, e.tender), "GapMoved"), "only the wait; a closed gap does not move")
+}
+
 func TestCounterpartyItemsConfidentialityAndDiscard(t *testing.T) {
 	e := newRegisterEnv(t)
 	bulletin, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "b1", Fingerprint: "b1"}, e.tender,

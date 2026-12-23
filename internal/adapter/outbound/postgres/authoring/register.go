@@ -94,8 +94,11 @@ func (s *Store) AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UU
 func (s *Store) ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error) {
 	var rows []sqlcgen.Gap
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
-		var e error
-		rows, e = q.ClearGapLinkOfItem(ctx, sqlcgen.ClearGapLinkOfItemParams{TenantID: tenantID, ItemID: pg.UUID(&itemID)})
+		_, e := q.UnlinkClosedGapsOfItem(ctx, sqlcgen.UnlinkClosedGapsOfItemParams{TenantID: tenantID, ItemID: pg.UUID(&itemID)})
+		if e != nil {
+			return e
+		}
+		rows, e = q.ClearGapLinkOfItem(ctx,sqlcgen.ClearGapLinkOfItemParams{TenantID: tenantID, ItemID: pg.UUID(&itemID)})
 		return e
 	})
 	return mapAll(rows, gap), err

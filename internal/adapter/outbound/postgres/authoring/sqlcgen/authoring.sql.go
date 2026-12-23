@@ -6065,6 +6065,26 @@ func (q *Queries) StartingRunOfTender(ctx context.Context, arg StartingRunOfTend
 	return starting, err
 }
 
+const unlinkClosedGapsOfItem = `-- name: UnlinkClosedGapsOfItem :execrows
+UPDATE gap
+SET clarification_item_id = NULL
+WHERE tenant_id = $1 AND clarification_item_id = $2 AND state = 'closed'
+`
+
+type UnlinkClosedGapsOfItemParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ItemID   pgtype.UUID `db:"item_id"`
+}
+
+// A closed gap lets go of the item it waited on, so a discard of the item is not held by it (§7.3.20 step 13).
+func (q *Queries) UnlinkClosedGapsOfItem(ctx context.Context, arg UnlinkClosedGapsOfItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unlinkClosedGapsOfItem, arg.TenantID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateSectionDraft = `-- name: UpdateSectionDraft :one
 UPDATE section_draft
 SET saved_by_subject_id = $1, protected = $2

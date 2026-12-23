@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A clarification can be discarded after the gap that waited on it closed.** The closed gap kept the link, so the discard was refused (LLD §7.3.20 step 13).
 - **Entries a job or consumer records for a run name its automation principal.** They named no subject (LLD §7.3.27).
 - **A run that starts while it is being cancelled is left to the job.** Abandoning a Deliverable or ending a Stage ended such a run without cancelling its generation (LLD §2.15.6, §7.3.19 step 3).
 - **A sealed record leaves out work that was abandoned.** It listed the open gaps of abandoned Deliverables and the Register items of abandoned Packages (LLD §2.11.1, §2.11.2, §7.3.20 step 12).
