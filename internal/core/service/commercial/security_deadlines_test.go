@@ -120,6 +120,7 @@ func TestSecurityEnvelopeIDs(t *testing.T) {
 func TestWarnValidityPublishesToTheWorkingDepartments(t *testing.T) {
 	r := newSdRig(t, 10)
 	dept := uuid.New()
+	r.passDue(3)
 	since, until := r.now.Add(-lifecycle.WarningWindow), r.now
 	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), since, until, nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 3}}, nil)
 	r.reads(r.record(commercial.SecurityReceived, "2027-03-01"), r.tenderRow(false), 2)
@@ -148,6 +149,7 @@ func TestWarnValidityPublishesToTheWorkingDepartments(t *testing.T) {
 func TestWarnValidityOfARestrictedTenderNamesTheGrantHolders(t *testing.T) {
 	r := newSdRig(t, 10)
 	holder := uuid.New()
+	r.passDue(1)
 	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
 	restricted := r.tenderRow(true)
 	r.reads(r.record(commercial.SecurityExtended, "2027-03-01"), restricted, 2)
@@ -162,6 +164,7 @@ func TestWarnValidityOfARestrictedTenderNamesTheGrantHolders(t *testing.T) {
 
 func TestWarnValidityNeverSendsAnEmptyRecipientList(t *testing.T) {
 	r := newSdRig(t, 10)
+	r.passDue(7)
 	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 7}}, nil)
 	restricted := r.tenderRow(true)
 	r.reads(r.record(commercial.SecurityReceived, "2027-03-01"), restricted, 2)
@@ -188,6 +191,7 @@ func TestWarnValiditySkipsASecurityThatChangedSinceTheClaim(t *testing.T) {
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
 			r := newSdRig(t, 10)
+			r.passDue(1)
 			r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
 			r.reads(build(r), r.tenderRow(false), 2)
 
@@ -200,9 +204,26 @@ func TestWarnValiditySkipsASecurityThatChangedSinceTheClaim(t *testing.T) {
 	}
 }
 
+// passDue sets the clock just after the warning of the offset for a validity end of 2027-03-01 falls due.
+func (r *sdRig) passDue(offsetDays int) { r.now = time.Date(2027, 3, 1-offsetDays, 0, 5, 0, 0, time.UTC) }
+
+func TestWarnValidityJudgesAnAmendedValidityEndAgainstThePassWindow(t *testing.T) {
+	r := newSdRig(t, 10)
+	r.passDue(1)
+	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
+	r.reads(r.record(commercial.SecurityExtended, "2027-04-01"), r.tenderRow(false), 2)
+
+	n, err := r.job.WarnValidity(context.Background())
+
+	require.NoError(t, err)
+	assert.Zero(t, n, "the new end's warning is not due, so its id is left for the pass that owes it (§7.6.4 steps 2 and 9)")
+	assert.Empty(t, r.once.events)
+}
+
 func TestWarnValidityCountsARepeatedEnvelopeAsAlreadyPublished(t *testing.T) {
 	r := newSdRig(t, 10)
 	r.once.fresh = false
+	r.passDue(1)
 	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
 	r.reads(r.record(commercial.SecurityReceived, "2027-03-01"), r.tenderRow(false), 2)
 	r.tenders.EXPECT().WorkingDepartments(gomock.Any(), r.tenant, r.tender).Return([]uuid.UUID{uuid.New()}, nil)
@@ -424,6 +445,7 @@ func TestWarnLeavesTheItemWhenAStepFails(t *testing.T) {
 	for i, step := range names {
 		t.Run(step, func(t *testing.T) {
 			r := newSdRig(t, 10)
+			r.passDue(1)
 			sec := r.record(commercial.SecurityReceived, "2027-03-01")
 			r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
 			calls := []func(err error) *gomock.Call{
@@ -480,6 +502,7 @@ func TestWarnLeavesASecurityWhoseValidityEndIsNotADate(t *testing.T) {
 
 func TestWarnSkipsASecurityDeletedBetweenItsTwoReads(t *testing.T) {
 	r := newSdRig(t, 10)
+	r.passDue(1)
 	r.deadlines.EXPECT().ClaimWarnings(gomock.Any(), gomock.Any(), gomock.Any(), nil, 10).Return([]portcomm.SecurityWarning{{SecurityRef: r.ref(), WarnDays: 1}}, nil)
 	gomock.InOrder(
 		r.store.EXPECT().GetSecurity(gomock.Any(), r.tenant, r.sec).Return(r.record(commercial.SecurityReceived, "2027-03-01"), nil),

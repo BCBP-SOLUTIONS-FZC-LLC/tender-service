@@ -90,6 +90,13 @@ func (j *SecurityDeadlines) WarnValidity(ctx context.Context) (int, error) {
 				if !sec.Status.Expirable() || sec.ValidUntil == nil {
 					return warning{}, false
 				}
+				// The end may have been amended since the claim, so it is judged against the pass window again (§7.6.4
+				// steps 2 and 9). An end that is no date goes on to fail.
+				if end, err := time.Parse(time.DateOnly, *sec.ValidUntil); err == nil {
+					if due := end.AddDate(0, 0, -w.WarnDays); !due.After(since) || due.After(until) {
+						return warning{}, false
+					}
+				}
 				return warning{id: securityWarningID(sec.ID, w.WarnDays, *sec.ValidUntil), kind: lifecycle.DeadlineSecurityValidity, warnDays: &w.WarnDays}, true
 			})
 			j.tally(w.SecurityRef, "security validity warning failed", sent, err, &published, &failed)
