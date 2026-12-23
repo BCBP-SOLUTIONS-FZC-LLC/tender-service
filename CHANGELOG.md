@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A retried offer record locks its submission package.** A retry after a failed lock reused the sealed record and left the package's objects unlocked (LLD §7.4.15 step 20).
 - **The evaluation Stage row waits for every Package.** It completed as soon as no evaluation was live, with a Package still out for offers, and abandoned its open Deliverables. It now completes when every Package of the Tender is selected or abandoned (LLD §7.1.25 item 5).
 - **A stale resolve or reopen of a comment names the current record version** in `current_record_version` (LLD §7.3.1 rule 15).
 - **The alignment job names itself in the evidence log.** Its `DeliverableMoved` entries named a person with an empty id.

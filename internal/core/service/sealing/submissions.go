@@ -762,12 +762,17 @@ type sealedObject struct {
 // conditional put, locked until ARTIFACT_LOCK_YEARS after its sent time (§7.4.15 step 14). An object already stored under
 // the key is the one a lost attempt left, and is reused.
 func (s *Submissions) store(ctx context.Context, id identity.Identity, p preparedRecord, repeat bool) (stored, error) {
+	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	if repeat {
-		if out, ok, err := s.reuse(ctx, p.objectKey); err != nil || ok {
-			return out, err
+		out, ok, err := s.reuse(ctx, p.objectKey)
+		if err != nil {
+			return stored{}, err
+		}
+		// The lost attempt may have stored the record and stopped before the package was locked (§7.4.15 step 20).
+		if ok {
+			return out, s.lockPackage(ctx, p, retain)
 		}
 	}
-	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	out, exists, err := s.putSealed(ctx, id.TenantID, p.id, p.tenderID, p.objectKey, p.record, retain)
 	if err != nil {
 		return stored{}, err

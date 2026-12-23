@@ -23,6 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -307,6 +308,9 @@ type subPkgRig struct {
 	// open opens the data key the latest record was sealed under, as a later reader does.
 	open      func() *libenv.DataKey
 	putRetain time.Time
+	putMeta   map[string]string
+	// claimed is the key row a repeat finds; nil is a first attempt.
+	claimed   *idempotency.Record
 	locked    []string
 	lockedAt  []time.Time
 	// dataKeyErr is what the key service answers for a data key; closedKey hands out a key that cannot seal.
@@ -330,7 +334,9 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	idem := mocks.NewMockIdempotencyStore(ctrl)
 	idem.EXPECT().Lookup(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
-	idem.EXPECT().Claim(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	idem.EXPECT().Claim(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, string, string, *time.Time) (*idempotency.Record, error) { return r.claimed, nil }).AnyTimes()
+	idem.EXPECT().TakeOver(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	idem.EXPECT().Complete(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	idem.EXPECT().Release(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
@@ -415,10 +421,16 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 		}).AnyTimes()
 	sealed := mocks.NewMockSealedObjects(ctrl)
 	sealed.EXPECT().PutSealed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, body []byte, retain time.Time, _ map[string]string) error {
-			r.putBody, r.putRetain = body, retain
+		func(_ context.Context, _ string, body []byte, retain time.Time, meta map[string]string) error {
+			r.putBody, r.putRetain, r.putMeta = body, retain, meta
 			return nil
 		}).AnyTimes()
+	sealed.EXPECT().GetSealed(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, string) ([]byte, map[string]string, error) {
+		if r.putMeta == nil {
+			return nil, nil, port.ErrObjectMissing
+		}
+		return r.putBody, r.putMeta, nil
+	}).AnyTimes()
 	log := mocks.NewMockEvidenceLog(ctrl)
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, evidence.Draft) (evidence.Entry, error) {
 		return evidence.Entry{Seq: 1}, nil
@@ -663,6 +675,22 @@ func TestSubmissionsRecord_PackageLockFails_AnswersObjectStoreUnavailableAndStor
 	requireCode(t, err, errcode.ObjectStoreUnavailable)
 	assert.Equal(t, p.ObjectKeys, r.locked, "the lock stops at the failing object")
 	assert.Empty(t, r.inserted)
+}
+
+func TestSubmissionsRecord_RetryAfterAFailedPackageLock_LocksEveryObjectBeforeTheRecord(t *testing.T) {
+	r := newSubPkgRig(t, true)
+	p := r.pkg()
+	r.reads(p, 3) // once for the failed attempt, then the check and the recheck of the retry
+	r.locks(errors.New("object store down"), 1)
+	_, err := r.record(r.offer(&p.ID))
+	requireCode(t, err, errcode.ObjectStoreUnavailable)
+	r.claimed = &idempotency.Record{Fingerprint: "fp"}
+
+	_, err = r.record(r.offer(&p.ID))
+
+	require.NoError(t, err)
+	assert.Equal(t, p.ObjectKeys, r.locked[1:], "the retry reuses the sealed record and still locks the package")
+	require.Len(t, r.inserted, 1)
 }
 
 func TestSubmissionsRecord_PackageLockRefusalWithACode_IsAnsweredAsIs(t *testing.T) {
