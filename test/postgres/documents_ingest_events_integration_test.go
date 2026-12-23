@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events/mock"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -167,6 +168,71 @@ func workingDepartment(t *testing.T, tenant, tender uuid.UUID) uuid.UUID {
 		uuid.New(), tenant, tender, stage, department)
 	require.NoError(t, err)
 	return department
+}
+
+// beforeLock runs a hook before each Tender lock, as another writer that committed while the caller waited for it.
+type beforeLock struct {
+	portlc.TenderAccess
+	hook func()
+}
+
+func (g beforeLock) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	g.hook()
+	return g.TenderAccess.Lock(ctx, tenantID, tenderID)
+}
+
+func TestIngestionEventAfterALockWaitActsOnTheStateTheVersionThenHas(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc := pglc.NewStore(pool)
+	tid := e.tender(t)
+	for _, c := range []struct {
+		name, event, meanwhile, want string
+		data                         map[string]any
+		reindexed                    int
+	}{
+		{name: "indexed, classified meanwhile", event: "DocumentIndexed", meanwhile: "classified", want: "indexed",
+			data: map[string]any{"role_version": 4}, reindexed: 4},
+		{name: "indexed, indexed meanwhile", event: "DocumentIndexed", meanwhile: "indexed", want: "indexed",
+			data: map[string]any{"role_version": 4}, reindexed: 4},
+		{name: "quarantined, classified meanwhile", event: "DocumentQuarantined", meanwhile: "classified", want: "quarantined",
+			data: map[string]any{"reason": "parse_failed", "stage": "parsing", "failure_count": 1}},
+	} {
+		v := e.record(t, tid, c.name+".pdf", []byte(c.name))
+		locks, moved := 0, false
+		gate := beforeLock{TenderAccess: svclc.NewLockGate(lc), hook: func() {
+			// The first lock reads the audience before the event's own transaction, which takes the second.
+			if locks++; locks != 2 {
+				return
+			}
+			moved = true
+			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = $2::ingest_state WHERE id = $1`, v.ID, c.meanwhile)
+			require.NoError(t, err)
+		}}
+		send := ingestSenderOver(t, e, svcdoc.NewIngestEvents(postgres.NewTransactor(pool), gate, pgdoc.NewStore(pool),
+			&fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}, pgevidence.NewLog(), postgres.NewOutbox(),
+			svclc.NewExtractionTrigger(lc, &fixedEntitlements{state: "active"}, 5*time.Minute), &unknownTypes{}, nopLog{}))
+		c.data["document_version_id"] = v.ID
+
+		send(c.event, c.data)
+
+		require.True(t, moved, "%s: the other writer ran before the lock", c.name)
+		r := ingestOf(t, v.ID)
+		assert.Equal(t, c.want, r.State, c.name)
+		if c.reindexed > 0 {
+			assert.Equal(t, c.reindexed, r.Reindexed, c.name)
+		}
+		rows, err := admin(t).Query(context.Background(), `SELECT payload->>'from_state' FROM evidence_log
+			WHERE chain_key = $1 AND entry_type = $2 AND payload->>'document_version_id' = $3`, tid, documents.EntryIngestMoved, v.ID.String())
+		require.NoError(t, err)
+		from, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		if c.meanwhile == c.want {
+			assert.Empty(t, from, "%s: a version already in the state moves no further", c.name)
+		} else {
+			assert.Equal(t, []string{c.meanwhile}, from, "%s: the entry names the state the version had under the lock", c.name)
+		}
+	}
 }
 
 func TestIngestionEventsOnARestrictedTenderNameOnlyGrantHolders(t *testing.T) {
