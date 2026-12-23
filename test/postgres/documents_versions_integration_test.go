@@ -1175,6 +1175,80 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 }
 
+// foreignVersion stores a live version that belongs to a handover and no Tender, with its staged object.
+func (e *versionsEnv) foreignVersion(t *testing.T) (document, version uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	handover := uuid.New()
+	document, version = uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		version, e.id.TenantID, handover, document)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
+	return document, version
+}
+
+// stoppingObjects stops the request at its first object delete, as a process that dies there does.
+type stoppingObjects struct{ port.ObjectStore }
+
+func (stoppingObjects) DeleteStaged(context.Context, string) error {
+	panic("stopped before the delete")
+}
+
+func TestVersionPurgeRetriedAfterItsFirstAttemptStoppedTakesTheKeyOver(t *testing.T) {
+	e := newVersionsEnv(t)
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
+	document, version := e.foreignVersion(t)
+	key := e.key()
+	stopping := e.documentsVersions(t, documentsMoveParts{objects: stoppingObjects{ObjectStore: e.objects}})
+
+	require.Panics(t, func() { _, _, _ = stopping.Purge(e.ctx, tenantAdmin, key, document, version, "") })
+	purged, _ := documentsPurgeState(t, version)
+	require.False(t, purged)
+	rows, results, leases := documentsKeyState(t, e.id.TenantID, key.Value)
+	require.Equal(t, []int{1, 0, 1}, []int{rows, results, leases}, "the key stays leased with no result")
+	require.Equal(t, []string{documents.EntryDeleted}, entryTypes(t, e.id.TenantID))
+
+	documentsExpireLease(t, e.id.TenantID, key.Value)
+	got, _, err := e.vers.Purge(e.ctx, tenantAdmin, key, document, version, "")
+
+	require.NoError(t, err)
+	assert.NotNil(t, got.PurgedAt)
+	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "the soft delete is not run again")
+	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, version))
+	assert.ErrorIs(t, err, port.ErrObjectMissing)
+	rows, results, _ = documentsKeyState(t, e.id.TenantID, key.Value)
+	assert.Equal(t, []int{1, 1}, []int{rows, results})
+}
+
+func TestVersionPurgeWhoseReasonCannotBeEncryptedDeletesNothing(t *testing.T) {
+	e := newVersionsEnv(t)
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
+	document, version := e.foreignVersion(t)
+	down := errcode.New(errcode.EncryptionUnavailable, "")
+	crypto := mocks.NewMockEncrypter(gomock.NewController(t))
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("", down)
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	vers := e.documentsVersions(t, documentsMoveParts{objects: objects, crypto: crypto})
+	key := e.key()
+	before := tenantRows(t, e.id.TenantID)
+
+	_, _, err := vers.Purge(e.ctx, tenantAdmin, key, document, version, "uploaded to the wrong tenant")
+
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err))
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
+	assert.Empty(t, objects.deleted())
+	rows, _, _ := documentsKeyState(t, e.id.TenantID, key.Value)
+	assert.Zero(t, rows, "no key is claimed")
+}
+
 // permissiveHooks accept every call, so that a sweep reaches the Authoring hooks of a write.
 type permissiveHooks struct{}
 

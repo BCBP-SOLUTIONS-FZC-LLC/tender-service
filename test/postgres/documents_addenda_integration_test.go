@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -621,6 +622,34 @@ func TestAddendumDecisionRefusals(t *testing.T) {
 			x.untouched(t, v)
 		})
 	}
+}
+
+// unplannableGeneric cannot plan the generic Stage, as when the workflow or the domain profile cannot be read.
+type unplannableGeneric struct {
+	portlc.GenericStages
+	err error
+}
+
+func (g unplannableGeneric) PlanGeneric(context.Context, identity.Identity, lifecycle.Tender, *uuid.UUID) (portlc.GenericPlan, error) {
+	return portlc.GenericPlan{}, g.err
+}
+
+func TestAddendumConfirmationWhoseStageCannotBePlannedAnswersThePeerErrorAndClaimsNoKey(t *testing.T) {
+	x := newDocumentsAddendum(t)
+	v := x.flagged(t, x.tender, "addendum.pdf")
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	add := svcdoc.NewAddenda(svclc.NewGate(x.plan.tenders), store, store, store, unplannableGeneric{err: errcode.New(errcode.WorkflowEngineUnavailable, "")},
+		svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()), pgevidence.NewLog(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	api := newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Addenda: add}))
+	key := uuid.NewString()
+
+	api.do(x.id, http.MethodPost, x.path(x.tender, v), map[string]any{"material": true}, "Idempotency-Key", key).
+		refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+
+	x.untouched(t, v)
+	rows, _, _ := documentsKeyState(t, x.id.TenantID, key)
+	assert.Zero(t, rows)
 }
 
 func TestAddendumDecisionDismissal(t *testing.T) {

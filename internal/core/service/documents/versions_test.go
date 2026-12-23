@@ -12,10 +12,62 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 )
+
+func TestDropCopyKeepsTheObjectWhenTheMoveCommittedDespiteItsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store := documentsmocks.NewMockStore(ctrl)
+	tenant := uuid.New()
+	draft := documents.Version{ID: uuid.New(), TenantID: tenant}
+	store.EXPECT().Get(gomock.Any(), tenant, draft.ID).Return(draft, nil)
+	// The object store expects no call, so any delete of the copy fails the test.
+	s := &Versions{store: store, objects: mocks.NewMockObjectStore(ctrl)}
+
+	s.dropCopy(context.Background(), tenant, draft)
+}
+
+func TestMarkPurgedOfAVersionHandedToIngestionAnnouncesThePurge(t *testing.T) {
+	tenant, at := uuid.New(), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	library := documents.PurposeLibraryItem
+	cases := map[string]struct {
+		announced *time.Time
+		events    int
+	}{
+		"handed over":       {announced: &at, events: 1},
+		"never handed over": {},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			writer := documentsmocks.NewMockVersionWriter(ctrl)
+			log, outbox := mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl)
+			v := documents.Version{ID: uuid.New(), TenantID: tenant, TenantLevel: true, TenantPurpose: &library, AnnouncedAt: c.announced}
+			writer.EXPECT().GetForUpdate(gomock.Any(), tenant, v.ID).Return(v, nil)
+			writer.EXPECT().MarkPurged(gomock.Any(), tenant, v.ID).Return(v, nil)
+			log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+			var sent []port.Event
+			outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, e ...port.Event) error {
+				sent = append(sent, e...)
+				return nil
+			}).Times(c.events)
+			s := &Versions{writer: writer, evidence: log, outbox: outbox, now: func() time.Time { return at }}
+
+			_, err := s.markPurged(context.Background(), identity.Identity{TenantID: tenant, UserID: uuid.New()}, v, uuid.New(), nil)
+
+			require.NoError(t, err)
+			require.Len(t, sent, c.events)
+			if c.events == 1 {
+				assert.Equal(t, documents.EventDocumentPurged, sent[0].Type)
+				assert.Equal(t, tenant, sent[0].OrderingKey)
+			}
+		})
+	}
+}
 
 func TestCopyToTargetOfAVersionWhoseStagedObjectIsGone(t *testing.T) {
 	tenant, tender, target, document := uuid.New(), uuid.New(), uuid.New(), uuid.New()

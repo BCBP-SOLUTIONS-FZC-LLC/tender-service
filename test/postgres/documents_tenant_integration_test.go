@@ -123,11 +123,15 @@ func TestTenantDocumentsAreRecordedEncryptedAndAnnounced(t *testing.T) {
 	require.Error(t, err)
 	_, err = svc.TenantVersion(ctx, uuid.New(), library.ID)
 	require.Error(t, err, "another tenant's version is not found")
-	for _, sql := range []string{`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`,
-		`UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`} {
-		_, err = admin(t).Exec(context.Background(), sql, prequal.ID)
-		require.NoError(t, err)
-	}
+	_, err = admin(t).Exec(context.Background(),
+		`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, prequal.ID)
+	require.NoError(t, err)
+	gone, err := svc.TenantVersion(ctx, id.TenantID, prequal.ID)
+	require.NoError(t, err, "a deleted version that is not purged is still found")
+	assert.True(t, gone.Deleted)
+	_, err = admin(t).Exec(context.Background(),
+		`UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, prequal.ID)
+	require.NoError(t, err)
 	_, err = store.TenantView(ctx, id.TenantID, prequal.ID)
 	require.ErrorIs(t, err, documents.ErrNotFound, "a purged version is not found")
 }
