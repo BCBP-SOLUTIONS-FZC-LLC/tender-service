@@ -27,15 +27,28 @@ func (a *Authoring) SealedInputs(ctx context.Context, tenantID, tenderID uuid.UU
 }
 
 // RegisterItems reads the named Register items of the Tender; an item that is not the Tender's is left out.
-func (a *Authoring) RegisterItems(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]portauth.RegisterItem, error) {
+func (a *Authoring) RegisterItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, ids []uuid.UUID) ([]portauth.RegisterItem, error) {
 	out := make([]portauth.RegisterItem, 0, len(ids))
-	for _, id := range ids {
-		c, err := a.d.Store.Clarification(ctx, tenantID, tenderID, id)
+	var insider *bool
+	for _, itemID := range ids {
+		c, err := a.d.Store.Clarification(ctx, id.TenantID, tenderID, itemID)
 		if errors.Is(err, authoring.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		if c.Confidential {
+			if insider == nil {
+				in, err := a.insider(ctx, id, tenderID)
+				if err != nil {
+					return nil, err
+				}
+				insider = &in
+			}
+			if !*insider {
+				continue
+			}
 		}
 		out = append(out, portauth.RegisterItem{ID: c.ID, State: c.State, Round: c.Round})
 	}

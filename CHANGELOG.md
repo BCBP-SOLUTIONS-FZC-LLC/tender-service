@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A clarification Submission cannot issue a hidden confidential item.** A caller outside the working departments who is no Tender Admin could name a confidential Register item by id and issue it. Such an item is now refused `SUBMISSION_REFERENCE_INVALID`, as an unknown one is (LLD §7.3.21 steps 7 and 9).
 - **A job's work is not recorded as a person.** A Stage the package deadline job started recorded each new Deliverable as moved by a person with an all-zero id. The entry now names the job (LLD §3.9, §7.5.3 step 7).
 - **A duplicate keeps its file when the original is purged first.** An original purged before its encryption was never claimed, so the duplicates sharing its staging object got no encrypted copy and lost the bytes to the bucket's lifecycle rule. The job now encrypts a purged version while an unpurged one shares its object (LLD §7.2.19 step 1).
 - **A restored or filed duplicate stays readable.** The row of a stored object and its data key was taken from the recorded original, which a restore or a filed handover can point at another file, so such a version failed to decrypt or was never encrypted. It is now the row the object key names (LLD §7.2.19 step 10).

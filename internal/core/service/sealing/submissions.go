@@ -636,7 +636,7 @@ func (s *Submissions) checkItems(ctx context.Context, t lifecycle.Tender, p *pre
 	if len(ids) == 0 {
 		return errcode.New(errcode.SubmissionReferenceInvalid, "a clarification names at least one Register item")
 	}
-	items, err := s.d.Authoring.RegisterItems(ctx, t.TenantID, t.ID, ids)
+	items, err := s.d.Authoring.RegisterItems(ctx, p.recordedBy, t.ID, ids)
 	if err != nil {
 		return err
 	}
