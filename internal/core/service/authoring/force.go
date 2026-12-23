@@ -497,9 +497,20 @@ func (a *Authoring) alignOne(ctx context.Context, ref portauth.Ref) (bool, error
 		return false, nil
 	}
 	id := identity.Identity{TenantID: ref.TenantID, RequestID: alignmentJob}
+	aligned := false
 	err = a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
-		_, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil, nil)
+		aligned = false
+		if _, err := a.d.Tenders.Lock(ctx, ref.TenantID, d.TenderID); err != nil {
+			return err
+		}
+		locked, err := a.d.Store.LockDeliverable(ctx, ref.TenantID, d.TenderID, d.ID)
+		// The live step answers the Deliverable as it was read; one changed since is compared again by the next run.
+		if err != nil || locked.RecordVersion != d.RecordVersion {
+			return err
+		}
+		_, err = a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil, nil)
+		aligned = err == nil
 		return err
 	})
-	return err == nil, err
+	return aligned && err == nil, err
 }

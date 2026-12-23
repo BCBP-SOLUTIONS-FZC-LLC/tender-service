@@ -19,6 +19,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
@@ -143,6 +144,37 @@ func TestAlignFromEngineLocksTheTenderBeforeItsDeliverables(t *testing.T) {
 	a := New(Deps{Tenders: tenders, Store: store})
 
 	require.NoError(t, a.AlignFromEngine(context.Background(), tenant, tender, stage, nil, uuid.New()))
+}
+
+func TestAlignmentPassLeavesADeliverableThatChangedDuringTheEngineRead(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tenant, instance := uuid.New(), uuid.New()
+	review := "Eng/Review"
+	prepare := "Eng/Prep"
+	d := authoring.Deliverable{ID: uuid.New(), TenantID: tenant, TenderID: uuid.New(), StageID: uuid.New(), RecordVersion: 3,
+		State: authoring.DeliverableAwaitingApproval, Nodes: authoring.NodeKeys{Prepare: &prepare, Review: &review}}
+	// A person moved the Deliverable while the instance was read, so the read answers a step the row no longer follows.
+	changed := d
+	changed.RecordVersion = 4
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store := authoringmocks.NewMockStore(ctrl)
+	ref := portauth.Ref{TenantID: tenant, ID: d.ID}
+	store.EXPECT().ClaimAlignment(gomock.Any(), 1, time.Minute).Return([]portauth.Ref{ref}, nil)
+	store.EXPECT().DeliverableByID(gomock.Any(), tenant, d.ID).Return(d, nil)
+	store.EXPECT().StageWorkflow(gomock.Any(), tenant, d.StageID).Return(uuid.New(), uuid.New(), &instance, nil)
+	store.EXPECT().LockDeliverable(gomock.Any(), tenant, d.TenderID, d.ID).Return(changed, nil)
+	engine := lifecyclemocks.NewMockWorkflowEngine(ctrl)
+	engine.EXPECT().Instance(gomock.Any(), tenant, instance).Return(portlc.Instance{LiveNodes: []string{prepare}}, nil)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Lock(gomock.Any(), tenant, d.TenderID).Return(lifecycle.Tender{ID: d.TenderID}, nil)
+	a := New(Deps{Tx: tx, Store: store, Engine: engine, Tenders: tenders})
+
+	aligned, err := a.AlignmentPass(context.Background(), 1, time.Minute)
+
+	require.NoError(t, err)
+	assert.Zero(t, aligned)
 }
 
 type forcedCall struct {
