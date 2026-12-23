@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An Automation run on a restricted Tender names only granted users.** The request's recipients were stored and sent as given. Now only users with at least a View grant are kept, no department, and with none left the starter alone (LLD §6.2.3.1, §7.3.16 step 5).
 - **A clarification Submission cannot issue a hidden confidential item.** A caller outside the working departments who is no Tender Admin could name a confidential Register item by id and issue it. Such an item is now refused `SUBMISSION_REFERENCE_INVALID`, as an unknown one is (LLD §7.3.21 steps 7 and 9).
 - **A job's work is not recorded as a person.** A Stage the package deadline job started recorded each new Deliverable as moved by a person with an all-zero id. The entry now names the job (LLD §3.9, §7.5.3 step 7).
 - **A duplicate keeps its file when the original is purged first.** An original purged before its encryption was never claimed, so the duplicates sharing its staging object got no encrypted copy and lost the bytes to the bucket's lifecycle rule. The job now encrypts a purged version while an unpurged one shares its object (LLD §7.2.19 step 1).

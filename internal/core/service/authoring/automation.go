@@ -113,6 +113,9 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 		return RunView{}, false, err
 	}
 	recipients := in.Recipients
+	if t.Restricted {
+		recipients = a.granted(ctx, id, t.ID, recipients)
+	}
 	if len(recipients) == 0 {
 		recipients = []authoring.Recipient{{Kind: "user", ID: id.UserID}}
 	}
@@ -153,6 +156,22 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	}
 	a.cancelOrphan(ctx, id.TenantID, portauth.CallerOf(id), r.ID, orphan)
 	return a.runAnswer(ctx, id, res)
+}
+
+// granted keeps the named users who hold a view grant on a restricted Tender and no department (§6.2.3.1, §7.3.16
+// step 5).
+func (a *Authoring) granted(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in []authoring.Recipient) []authoring.Recipient {
+	var users []uuid.UUID
+	for _, r := range in {
+		if r.Kind == "user" {
+			users = append(users, r.ID)
+		}
+	}
+	var out []authoring.Recipient
+	for _, u := range a.confirmed(ctx, id, tenderID, users) {
+		out = append(out, authoring.Recipient{Kind: "user", ID: u})
+	}
+	return out
 }
 
 // startable refuses a start in the order of §7.3.17 step 2. The run the same key created is no live run, so a retry

@@ -853,6 +853,58 @@ func TestStartRun_PeerCall_CarriesTheDeliverableAndTenderFieldsWhenSet(t *testin
 	}
 }
 
+func TestStartRun_RestrictedTender_SendsOnlyTheUsersWithAGrant(t *testing.T) {
+	t.Parallel()
+	allowed, denied := uuid.New(), uuid.New()
+	cases := []struct {
+		name  string
+		asked []authoring.Recipient
+		want  func(e *authoringStartEnv) []authoring.Recipient
+	}{
+		{
+			name:  "a user with no grant and a department are left out",
+			asked: []authoring.Recipient{{Kind: "user", ID: denied}, {Kind: "department", ID: uuid.New()}, {Kind: "user", ID: allowed}},
+			want:  func(*authoringStartEnv) []authoring.Recipient { return []authoring.Recipient{{Kind: "user", ID: allowed}} },
+		},
+		{
+			name:  "with none left the starter alone",
+			asked: []authoring.Recipient{{Kind: "user", ID: denied}},
+			want: func(e *authoringStartEnv) []authoring.Recipient {
+				return []authoring.Recipient{{Kind: "user", ID: e.admin.UserID}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringStartEnv(t)
+			e.tenderRow.Restricted = true
+			grants := mocks.NewMockGrants(gomock.NewController(t))
+			grants.EXPECT().BatchCheck(gomock.Any(), e.tenant, gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+					out := make([]access.Grant, len(pairs))
+					for i, p := range pairs {
+						if p.UserID == allowed {
+							out[i] = access.Grant{Level: access.LevelView}
+						}
+					}
+					return out, nil
+				})
+			e.svc.d.Grants = grants
+			e.checksPass(nil)
+			var call portauth.RunCall
+			e.peerAccepts(e.admin, &call)
+
+			_, _, err := e.svc.StartRun(context.Background(), e.admin, &write.Key{Value: authoringStartKey, Fingerprint: "fp"},
+				e.tender, e.deliverable.ID, RunStart{Recipients: tc.asked})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want(e), call.Recipients)
+			assert.Equal(t, tc.want(e), e.current.Recipients, "the stored run holds what was sent")
+		})
+	}
+}
+
 func TestStartRun_PeerRefuses_EndsTheRunAsStartFailedAndAnswersTheCode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
