@@ -864,7 +864,9 @@ func TestStartRun_RestrictedTender_SendsOnlyTheUsersWithAGrant(t *testing.T) {
 		{
 			name:  "a user with no grant and a department are left out",
 			asked: []authoring.Recipient{{Kind: "user", ID: denied}, {Kind: "department", ID: uuid.New()}, {Kind: "user", ID: allowed}},
-			want:  func(*authoringStartEnv) []authoring.Recipient { return []authoring.Recipient{{Kind: "user", ID: allowed}} },
+			want: func(*authoringStartEnv) []authoring.Recipient {
+				return []authoring.Recipient{{Kind: "user", ID: allowed}}
+			},
 		},
 		{
 			name:  "with none left the starter alone",
