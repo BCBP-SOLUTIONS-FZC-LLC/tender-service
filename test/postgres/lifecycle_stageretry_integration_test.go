@@ -108,6 +108,10 @@ func (e *fakeEngine) MyOpenSteps(ctx context.Context, caller identity.Identity) 
 	return steps, true, err
 }
 
+func (e *fakeEngine) WorkListSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
+	return e.MyOpenSteps(ctx, caller)
+}
+
 func (e *fakeEngine) unavailable() error {
 	return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
 }
@@ -251,6 +255,19 @@ func TestClaimStageStartRecordsTheFirstStartSent(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, claimed)
 	assert.Equal(t, *first, *sentAt(), "the first send stays")
+}
+
+func TestClaimStageStartLeavesANeverSentStartOfAPausedStage(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_wanted = 'paused' WHERE id = $1`, stage)
+	require.NoError(t, err)
+
+	claimed, err := store.ClaimStageStart(asTenant(tenant), tenant, stage, 0)
+
+	require.NoError(t, err)
+	assert.False(t, claimed, "the start waits for the resume (§7.1.20 steps 1 and 5)")
 }
 
 func TestStageRetryTransientFailureBacksOff(t *testing.T) {

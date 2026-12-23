@@ -258,6 +258,8 @@ UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int)
   engine_start_sent_at = COALESCE(engine_start_sent_at, now())
 WHERE tenant_id = $2 AND id = $3 AND workflow_instance_id IS NULL
   AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled' AND engine_next_attempt_at <= now()
+  -- A start never sent waits for the resume of a paused Stage (§7.1.20 step 5).
+  AND NOT (engine_wanted = 'paused' AND engine_start_sent_at IS NULL)
 RETURNING id
 `
 
