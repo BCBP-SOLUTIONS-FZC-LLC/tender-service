@@ -135,8 +135,9 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	return questions + completed + recorded, errors.Join(qerr, derr, cerr)
 }
 
-// projectionWindow is one hourly run of authoring_projection with its one-hour overlap (§7.3.26 item 1).
-const projectionWindow = 2 * time.Hour
+// projectionWindow is how far back the hourly authoring_projection reads. No time of the last success is stored, so it
+// covers a day of failed runs and the one-hour overlap (§7.3.26 item 1).
+const projectionWindow = 25 * time.Hour
 
 func authoringProjection(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
 	since := time.Now().Add(-projectionWindow)

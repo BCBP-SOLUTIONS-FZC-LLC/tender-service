@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The hourly content projection reads 25 hours back.** Chains that changed while the job failed for more than an
+  hour waited for the weekly full pass (LLD §7.3.26 item 1).
 - **A profile move is refused when the Tender closed or went On hold during the force-back.** The state was checked
   only before the engine was called (LLD §7.3.14 step 1).
 - **A retry of a profile move sends a force-back the engine never got.** It answered
