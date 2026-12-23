@@ -459,11 +459,6 @@ func TestPackagingJob_RunOnce_NoFailureRecordedFor(t *testing.T) {
 	}{
 		{name: "claim fails", setup: func(r *pjRig) { r.claimErr = io.ErrClosedPipe }, wantIs: io.ErrClosedPipe},
 		{name: "package read fails", setup: func(r *pjRig) { r.pkgErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},
-		{name: "sources read fails", setup: func(r *pjRig) { r.sourcesErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},
-		{name: "profile read fails", setup: func(r *pjRig) { r.profErr = io.ErrShortWrite }, wantIs: io.ErrShortWrite},
-		{name: "client reference read fails", setup: func(r *pjRig) { r.clientErr = io.ErrShortBuffer }, wantIs: io.ErrShortBuffer},
-		{name: "rules stored with the package do not parse", setup: func(r *pjRig) { r.p.Rules = []byte(`{"bogus":1}`) }},
-		{name: "temporary directory missing", setup: func(r *pjRig) { r.job.d.TempDir = filepath.Join(r.job.d.TempDir, "absent") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -477,6 +472,40 @@ func TestPackagingJob_RunOnce_NoFailureRecordedFor(t *testing.T) {
 			assert.Zero(t, done)
 			assert.Empty(t, r.fails)
 			assert.Empty(t, r.assembled)
+		})
+	}
+}
+
+// A failure that no step names, such as a full temporary disk, backs off and ends the package on the third attempt, so
+// the converted copies are never left behind (§7.4.26 step 9).
+func TestPackagingJob_RunOnce_AnUnnamedFailureIsATransientAttempt(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(r *pjRig)
+		wantIs error
+	}{
+		{name: "sources read fails", setup: func(r *pjRig) { r.sourcesErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},
+		{name: "profile read fails", setup: func(r *pjRig) { r.profErr = io.ErrShortWrite }, wantIs: io.ErrShortWrite},
+		{name: "client reference read fails", setup: func(r *pjRig) { r.clientErr = io.ErrShortBuffer }, wantIs: io.ErrShortBuffer},
+		{name: "rules stored with the package do not parse", setup: func(r *pjRig) { r.p.Rules = []byte(`{"bogus":1}`) }},
+		{name: "temporary directory missing", setup: func(r *pjRig) { r.job.d.TempDir = filepath.Join(r.job.d.TempDir, "absent") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPJRig(t)
+			tt.setup(r)
+
+			done, err := r.run(context.Background())
+
+			require.Error(t, err)
+			if tt.wantIs != nil {
+				require.ErrorIs(t, err, tt.wantIs)
+			}
+			assert.Zero(t, done)
+			require.Len(t, r.fails, 1)
+			assert.False(t, r.fails[0].giveUp)
+			assert.Equal(t, commercial.FailObjectStore, r.fails[0].reason)
+			assert.NotContains(t, r.objects.objs, commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1))
 		})
 	}
 }
