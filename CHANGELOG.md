@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A job's work is not recorded as a person.** A Stage the package deadline job started recorded each new Deliverable as moved by a person with an all-zero id. The entry now names the job (LLD §3.9, §7.5.3 step 7).
 - **A duplicate keeps its file when the original is purged first.** An original purged before its encryption was never claimed, so the duplicates sharing its staging object got no encrypted copy and lost the bytes to the bucket's lifecycle rule. The job now encrypts a purged version while an unpurged one shares its object (LLD §7.2.19 step 1).
 - **A restored or filed duplicate stays readable.** The row of a stored object and its data key was taken from the recorded original, which a restore or a filed handover can point at another file, so such a version failed to decrypt or was never encrypted. It is now the row the object key names (LLD §7.2.19 step 10).
 - **An ingestion event is not dropped after waiting for the Tender.** The version's state was read before the Tender lock, so a state another writer set during the wait made the event move nothing. It is read again under the lock.

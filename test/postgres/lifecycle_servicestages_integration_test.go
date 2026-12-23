@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -168,6 +169,22 @@ func TestServiceStageStartsThePackageWorkflowUnderThePrincipal(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'cause' FROM evidence_log
 		WHERE chain_key = $1 AND entry_type = 'StageStarted'`, e.tender).Scan(&cause))
 	assert.Equal(t, "package_created", cause)
+}
+
+func TestServiceStageStartedByAJobRecordsTheJobAsItsActor(t *testing.T) {
+	e := newSvcStartEnv(t, true)
+	e.id = identity.Identity{TenantID: e.tenant, System: true, RequestID: "deadline"}
+
+	_, err := e.run(t, uuid.New())
+
+	require.NoError(t, err)
+	rows, err := admin(t).Query(context.Background(), `SELECT entry_type || ':' || actor_kind::text || ':' || coalesce(actor_sub_at_time, '')
+		FROM evidence_log WHERE chain_key = $1 ORDER BY seq`, e.tender)
+	require.NoError(t, err)
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"DeliverableMoved:system:tender-service/deadline", "StageStarted:system:tender-service/deadline"}, got,
+		"a job's entries name no person (§7.5.3 step 7)")
 }
 
 // revisedOffer gives the tenant a Stage-level binding for bid_preparation and the Tender an Approved offer

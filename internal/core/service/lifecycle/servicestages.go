@@ -8,7 +8,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -111,7 +110,7 @@ func (s *ServiceStages) InsertService(ctx context.Context, id identity.Identity,
 	err = s.a.stages.Created(ctx, portauth.StageStart{
 		TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, PackageID: p.Start.PackageID,
 		ProfileVersion: sp.plan.ProfileVersion, Set: sp.plan.Set, Reopen: reopened(p.Start.Reopen),
-		Actor:   evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
+		Actor:   actorOf(id),
 		TraceID: id.RequestID,
 	})
 	if err != nil {
