@@ -136,6 +136,18 @@ for line in "serviceAccountName: tender-worker" "app.kubernetes.io/name: tender-
     FAILED=1
   fi
 done
+# The migration Job is a pre-install hook, so Helm runs it before it creates any object of the release: its
+# ServiceAccount must be a hook of the same events with a lower weight.
+migrate=$(document Job tender-service-migrate)
+account=$(sed -n 's/^ *serviceAccountName: //p' <<<"${migrate}")
+identity=$(document ServiceAccount "${account}")
+hook_weight() { sed -n 's/^ *"helm.sh\/hook-weight": "\(-\{0,1\}[0-9]*\)"$/\1/p' <<<"$1"; }
+job_weight=$(hook_weight "${migrate}")
+identity_weight=$(hook_weight "${identity}")
+if ! grep -q '"helm.sh/hook": pre-install,pre-upgrade$' <<<"${identity}" || [ "${identity_weight:-0}" -ge "${job_weight:-0}" ]; then
+  echo "::error file=${CHART_DIR},title=job identity::the migration Job runs before its ServiceAccount ${account} exists"
+  FAILED=1
+fi
 echo "::endgroup::"
 
 if [ "${FAILED}" -ne 0 ]; then

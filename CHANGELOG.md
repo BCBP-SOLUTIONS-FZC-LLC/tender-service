@@ -118,6 +118,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **A term that does not apply to a Tender no longer raises its risk score.** A `not_applicable` field scored 50 like a missing one. It scores 0 and is noted, and a field that turns out not to apply makes a new Risk Profile version (LLD 0.38 §7.4.20 steps 5 and 7).
 - **The initial migration applies under a migration role that is no superuser.** It failed handing the claim functions to `tender_system`, which held no `CREATE` on the schema, and it granted their execution after the hand-over. It now grants first and lends `CREATE` only while it hands them over. The migration role must be a member of `tender_system` with `SET` (LLD §3.2). The initial migration changed, so a local database is recreated.
 - **The purge jobs append to the evidence log when the migration role is no superuser.** `chain_append` runs as the schema owner, which forced row-level security hid the chain head from unless the caller had set a tenant, so departure, document purge, retention purge and erasure were refused. It now works on the head under the tenant of the appended row and puts the caller's tenant back (LLD §3.2, §10.5). The initial migration changed, so a local database is recreated.
+- **A first install runs the migration Job.** The pre-install hook Job used the API's ServiceAccount, which Helm creates only after the hooks. The Job has its own account, `tender-migrate`, a hook of a lower weight with no AWS role (LLD §17.6, §17.8 rule 3).
 
 ### Changed
 

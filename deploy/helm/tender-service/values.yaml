@@ -551,6 +551,9 @@ serviceAccounts:
   departure:
     name: tender-departure
     roleArn: ""
+  # The migration Job's own account, created as a hook before the Job; no AWS role.
+  migrate:
+    name: tender-migrate
 
 # Mesh (§17.10). enabled false (development without Istio) skips the
 # AuthorizationPolicies, VirtualServices and DestinationRules.
