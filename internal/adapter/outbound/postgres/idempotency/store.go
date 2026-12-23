@@ -32,21 +32,34 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 		return nil, postgres.ErrNoTx
 	}
 	q := sqlcgen.New(tx)
-	_, err := q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
-		TenantID: tenantID, IdempotencyKey: key, Fingerprint: fingerprint,
-		LeaseUntil: timestamp(leaseUntil), ExpiresAt: s.now().Add(idempotency.TTL),
-	})
-	if err == nil {
-		return nil, nil
+	// The row an insert met can be expired, or released or pruned before the locking read: the insert then runs again.
+	for {
+		_, err := q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
+			TenantID: tenantID, IdempotencyKey: key, Fingerprint: fingerprint,
+			LeaseUntil: timestamp(leaseUntil), ExpiresAt: s.now().Add(idempotency.TTL),
+		})
+		if err == nil {
+			return nil, nil
+		}
+		if !errors.Is(err, pgcommon.ErrNoRows) {
+			return nil, fmt.Errorf("insert idempotency key: %w", err)
+		}
+		expired, err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{TenantID: tenantID, IdempotencyKey: key})
+		if err != nil {
+			return nil, fmt.Errorf("delete expired idempotency key: %w", err)
+		}
+		if expired > 0 {
+			continue
+		}
+		row, err := q.GetIdempotencyKeyForUpdate(ctx, sqlcgen.GetIdempotencyKeyForUpdateParams{TenantID: tenantID, IdempotencyKey: key})
+		if errors.Is(err, pgcommon.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read idempotency key: %w", err)
+		}
+		return record(sqlcgen.GetIdempotencyKeyRow(row)), nil
 	}
-	if !errors.Is(err, pgcommon.ErrNoRows) {
-		return nil, fmt.Errorf("insert idempotency key: %w", err)
-	}
-	row, err := q.GetIdempotencyKeyForUpdate(ctx, sqlcgen.GetIdempotencyKeyForUpdateParams{TenantID: tenantID, IdempotencyKey: key})
-	if err != nil {
-		return nil, fmt.Errorf("read idempotency key: %w", err)
-	}
-	return record(sqlcgen.GetIdempotencyKeyRow(row)), nil
 }
 
 // Lookup reads a key without claiming it; a missing key is nil.

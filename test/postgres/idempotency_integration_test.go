@@ -169,6 +169,101 @@ func TestReleasedKeyRunsAgainButACompletedOneStays(t *testing.T) {
 	assert.Equal(t, &result, rec.Result)
 }
 
+// A key past its expiry that the prune has not yet removed counts as absent: the request runs as new, whatever its
+// body (§10.3 rule 12). A connector submission with no response is kept past its expiry and still counts.
+func TestAnExpiredKeyNotYetPrunedCountsAsAbsent(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	store := pgidem.NewStore()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	run := func(fn func(ctx context.Context) error) { require.NoError(t, tx.RunInTx(ctx, fn)) }
+	claim := func(key, fp string) (rec *idempotency.Record) {
+		run(func(ctx context.Context) (err error) { rec, err = store.Claim(ctx, tenant, key, fp, nil); return err })
+		return rec
+	}
+	lookup := func(key string) (rec *idempotency.Record) {
+		run(func(ctx context.Context) (err error) { rec, err = store.Lookup(ctx, tenant, key); return err })
+		return rec
+	}
+	expire := func(key string) {
+		_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET expires_at = now() - interval '1 hour'
+			WHERE tenant_id = $1 AND idempotency_key = $2`, tenant, key)
+		require.NoError(t, err)
+	}
+
+	require.Nil(t, claim("done", "fp"))
+	run(func(ctx context.Context) error {
+		return store.Complete(ctx, tenant, "done", idempotency.Result{Status: 201, Type: "tender", ID: uuid.New()})
+	})
+	expire("done")
+	assert.Nil(t, lookup("done"), "an expired result is not replayed")
+	assert.Nil(t, claim("done", "other"), "another body runs as new")
+	rec := lookup("done")
+	require.NotNil(t, rec)
+	assert.Equal(t, "other", rec.Fingerprint)
+	assert.Nil(t, rec.Result)
+
+	require.Nil(t, claim("connector", "fp"))
+	run(func(ctx context.Context) error {
+		return store.SetPending(ctx, tenant, "connector", "connector_submission", uuid.New())
+	})
+	expire("connector")
+	require.NotNil(t, lookup("connector"))
+	require.NotNil(t, claim("connector", "fp"), "a connector submission with no response stays")
+}
+
+// A release or the prune can remove the row between the insert that met it and the read that locks it. The claim then
+// inserts it.
+func TestAKeyRemovedBeforeItsLockingReadIsInserted(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	store := pgidem.NewStore()
+	tenant := uuid.New()
+	ctx, cancel := context.WithTimeout(asTenant(tenant), 30*time.Second)
+	defer cancel()
+	claim := func(fp string) (rec *idempotency.Record, err error) {
+		err = tx.RunInTx(ctx, func(ctx context.Context) (err error) {
+			rec, err = store.Claim(ctx, tenant, "k", fp, nil)
+			return err
+		})
+		return rec, err
+	}
+	_, err := claim("fp")
+	require.NoError(t, err)
+
+	holder, watcher := admin(t), admin(t)
+	held, err := holder.Begin(ctx)
+	require.NoError(t, err)
+	var pid int
+	require.NoError(t, held.QueryRow(ctx, `SELECT pg_backend_pid() FROM idempotency_key
+		WHERE tenant_id = $1 AND idempotency_key = 'k' FOR UPDATE`, tenant).Scan(&pid))
+
+	type outcome struct {
+		rec *idempotency.Record
+		err error
+	}
+	second := make(chan outcome, 1)
+	go func() {
+		rec, err := claim("other")
+		second <- outcome{rec, err}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, pid).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 10*time.Second, 10*time.Millisecond, "the claim met the row and waits to lock it")
+	_, err = held.Exec(ctx, `DELETE FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'k'`, tenant)
+	require.NoError(t, err)
+	require.NoError(t, held.Commit(ctx))
+
+	got := <-second
+	require.NoError(t, got.err)
+	assert.Nil(t, got.rec, "the claim holds a row of its own")
+	rec, err := claim("other")
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	assert.Equal(t, "other", rec.Fingerprint)
+}
+
 // Two keyed writes at once: the second waits on the key insert of the first, then replays it, or runs when the first
 // rolled back (§10.3 rule 4).
 func TestIdempotencyASecondWriteWaitsForTheFirst(t *testing.T) {

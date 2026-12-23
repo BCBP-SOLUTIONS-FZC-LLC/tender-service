@@ -9,6 +9,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **Calls to the transit engine are recorded as the `openbao` dependency**, so the key store alert can fire.
+- **An expired `Idempotency-Key` counts as absent.** A key past its 24 hours that the prune has not removed replayed
+  the old answer or refused with `422`; the request now runs as new. A connector submission with no response stays.
+- **A repeat that finds its key row gone inserts it.** A row released or pruned between the insert and the locking
+  read answered `500`.
 - **The API's cursor limit takes every cursor a list issues.** A name-filtered document list keys on the name, up to
   4068 characters encoded; the `cursor` parameter's `maxLength` is 4096, where it was 512.
 - **The first event of a counted kind raises its alert.** The counters of fixed names start at 0, and the alerts on a
