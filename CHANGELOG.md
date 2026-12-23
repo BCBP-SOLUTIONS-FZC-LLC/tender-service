@@ -11,8 +11,12 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **platform-encryption v0.4.0.** A data key opened again now only opens; a resumed upload opens its key with the library's call for that, so it still seals the parts that are missing (LLD §7.2.19 step 4).
 - **New optional setting `ENCRYPTION_PROBE_TENANT_ID`.** It names Platform's probe tenant. With it set, the departure job and the destruction reconciler count an absent key as destroyed only after the probe tenant's key was read, and never destroy the probe tenant's keys. A malformed id or the nil id stops start-up. Unset changes nothing (LLD §16.16 rule 6).
 - **`/readyz` reports `encryption` as information.** With a probe tenant set it is a round trip under each key purpose; without one the key checks are skipped. It never gates readiness (LLD §12.14 rule 9).
+- **A packaging file name no longer takes `{tender_reference}`.** It printed the Tender's internal id, because a Tender has no number of its own. A rule set that holds it answers `422 PACKAGING_RULES_INVALID`; `{client_reference}` stays (LLD §2.13.9).
 
 ### Fixed
+
+- **A restore no longer brings back an offer the service had refused.** An offer refused after sealing leaves the same sealed object as an issued one, and the restore job recreated both as issued. It now recreates a Submission record only when the Audit Log holds its issue, and lists the others and every correction for the operator (LLD §20.6).
+- **A late `cancelled` message no longer opens a departure for a company that is active again.** The time of the last status was kept only for companies with a departure record, so the first two messages delivered in the wrong order started an export. The time is now kept for every company (LLD §3.9, §19.6 rule 2).
 
 - **Abandon, force-back and reopen no longer change a Tender closed or put On hold under them.** Their transactions locked the Tender and did not look at its state again, so a close or hold that committed during the engine call was followed by the write. They now answer `409 TENDER_CLOSED` or `409 TENDER_ON_HOLD` on the locked row (LLD §7.3.1 rule 4).
 - **A packaging attempt that fails outside its named steps is now counted.** A full temporary disk or a failed read returned before the attempt was recorded, so the package had no backoff, never failed and kept its converted copies. It is now a transient failure, `object_store_unavailable`, and the third ends the package (LLD §7.4.26 step 9).
