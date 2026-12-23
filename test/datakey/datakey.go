@@ -68,6 +68,17 @@ func (s *Source) Unwrap(row uuid.UUID, wrapped keys.WrappedKey) *envelope.DataKe
 	return key
 }
 
+// UnwrapForResume opens a wrapped key of the row with a key that can seal, as a resumed upload does.
+func (s *Source) UnwrapForResume(row uuid.UUID, wrapped keys.WrappedKey) *envelope.DataKey {
+	s.tb.Helper()
+	key, err := envelope.UnwrapForResume(context.Background(), s.client, s.binding(row), wrapped)
+	if err != nil {
+		s.tb.Fatal(err)
+	}
+	s.tb.Cleanup(key.Close)
+	return key
+}
+
 func (s *Source) binding(row uuid.UUID) keys.Binding {
 	b, err := keys.NewBinding(s.Tenant, keys.PurposeDocuments, "document_version", row)
 	if err != nil {

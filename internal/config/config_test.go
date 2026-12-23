@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -118,6 +119,26 @@ func TestLoadReadsTheEncryptionSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Second, cfg.Storage.EncryptionTimeout)
 	assert.Equal(t, 3, cfg.Storage.EncryptionRetries)
+}
+
+func TestLoadReadsTheProbeTenant(t *testing.T) {
+	const id = "00000000-0000-4000-8000-0000000000b0"
+	for w, env := range map[Workload]map[string]string{API: apiEnv(), Worker: workerEnv(), Reconciler: apiEnv()} {
+		cfg, err := Load(w, MapSource(env))
+		require.NoError(t, err, w)
+		assert.Equal(t, uuid.Nil, cfg.Storage.ProbeTenant, "%s: unset skips the probe checks", w)
+
+		env["ENCRYPTION_PROBE_TENANT_ID"] = id
+		cfg, err = Load(w, MapSource(env))
+		require.NoError(t, err, w)
+		assert.Equal(t, uuid.MustParse(id), cfg.Storage.ProbeTenant, w)
+	}
+	for name, value := range map[string]string{"malformed": "probe", "the nil id": uuid.Nil.String()} {
+		env := apiEnv()
+		env["ENCRYPTION_PROBE_TENANT_ID"] = value
+		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, "ENCRYPTION_PROBE_TENANT_ID", name)
+	}
 }
 
 func TestLoadRefusesAKeyTemplateThatDoesNotNameTheTenantOnceOrNamesTheOtherKey(t *testing.T) {

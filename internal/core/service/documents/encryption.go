@@ -179,7 +179,8 @@ func (e *Encryption) resume(ctx context.Context, v documents.Version) (up *pendi
 	if err != nil {
 		return nil, false, err
 	}
-	key, err := e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
+	// The staging version is pinned and write compares every listed part with its reseal (§7.2.19 step 4).
+	key, err := e.keys.UnwrapDataKeyForResume(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
 	if err != nil {
 		return nil, false, err
 	}

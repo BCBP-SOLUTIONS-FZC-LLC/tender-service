@@ -422,6 +422,9 @@ env:
   TRANSIT_DOCUMENT_KEY_TEMPLATE: ""
   ENCRYPTION_TRANSIT_TIMEOUT: 1s
   ENCRYPTION_TRANSIT_RETRIES: "1"
+  # Platform's probe tenant, whose keys always exist. /readyz checks key access with it, and the departure jobs believe an
+  # absent key only after reading its key (LLD §12.14 rule 9, §16.16 rule 6). Empty skips both.
+  ENCRYPTION_PROBE_TENANT_ID: ""
   # Read by the platform-sealing library, not by the service's own settings
   TRANSIT_SEALING_KEY_TEMPLATE: ""
   TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: ""

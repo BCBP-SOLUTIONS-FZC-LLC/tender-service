@@ -74,7 +74,7 @@ func TestDependencyHistogramIsSharedWhicheverLibraryRegistersFirst(t *testing.T)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+strings.Split(t.Name(), "/")[0]+"$", "-test.v")
-			cmd.Env = append(os.Environ(), orderVar+"="+order)
+			cmd.Env = []string{orderVar + "=" + order}
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, string(out))
 			assert.Contains(t, string(out), "--- PASS", "the child process ran the registrations")

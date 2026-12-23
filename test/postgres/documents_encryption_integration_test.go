@@ -91,6 +91,16 @@ func (b *keyBook) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uu
 	return b.src.Unwrap(from.row, libkeys.WrappedKey(from.wrapped)), nil
 }
 
+func (b *keyBook) UnwrapDataKeyForResume(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	b.mu.Lock()
+	issued := b.issued[wrapped]
+	b.mu.Unlock()
+	if !issued {
+		return nil, errors.New("the wrapped key was not issued by this key service")
+	}
+	return b.src.UnwrapForResume(row, libkeys.WrappedKey(wrapped)), nil
+}
+
 func (b *keyBook) Rebind(_ context.Context, _ uuid.UUID, _ string, fromRow uuid.UUID, _ string, toRow uuid.UUID, wrapped string) (string, int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -32,6 +32,21 @@ func TestBuildFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	assert.Contains(t, err.Error(), "app pool")
 }
 
+type keyProbe struct{ err error }
+
+func (p keyProbe) Probe(context.Context) error { return p.err }
+
+func TestReadinessReportsTheCacheSealingAndKeyAccess(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	info := readinessInfo(ok, ok, keyProbe{err: assert.AnError})
+
+	got := map[string]error{}
+	for _, d := range info {
+		got[d.Name] = d.Ping.Ping(context.Background())
+	}
+	assert.Equal(t, map[string]error{"cache": nil, "sealing": nil, "encryption": assert.AnError}, got)
+}
+
 type nopLog struct{}
 
 func (nopLog) Debug(string, map[string]any) {}

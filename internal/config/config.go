@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type Workload string
@@ -142,6 +144,9 @@ type Storage struct {
 	// EncryptionTimeout bounds one transit call and EncryptionRetries counts its retries (LLD §17.7).
 	EncryptionTimeout time.Duration
 	EncryptionRetries int
+	// ProbeTenant is Platform's probe tenant, whose keys always exist (LLD §12.14 rule 9, §16.16 rule 6). The nil id skips
+	// both checks that read them.
+	ProbeTenant uuid.UUID
 }
 
 type Rules struct {
@@ -420,6 +425,13 @@ func loadStorage(r *reader, w Workload) Storage {
 	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
 	st.OpenBaoCAFile, _ = r.raw("OPENBAO_CA_FILE")
 	checkKeyTemplates(r, st.ErasureKeyTemplate, st.DocumentKeyTemplate)
+	if raw, ok := r.raw("ENCRYPTION_PROBE_TENANT_ID"); ok {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			r.invalid = append(r.invalid, "ENCRYPTION_PROBE_TENANT_ID (a tenant id)")
+		}
+		st.ProbeTenant = id
+	}
 	set := 0
 	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
 		if v != "" {

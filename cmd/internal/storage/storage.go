@@ -65,7 +65,7 @@ func Destroyer(cfg *config.Config) (*encryption.Destroyer, error) {
 	d, err := encryption.NewDestroyer(encryption.Config{
 		Addr: st.OpenBaoAddr, CAFile: st.OpenBaoCAFile, Mount: st.TransitMount, ErasureKeyTemplate: st.ErasureKeyTemplate,
 		DocumentKeyTemplate: st.DocumentKeyTemplate, AuthRole: st.OpenBaoAuthRole, TokenFile: string(st.OpenBaoTokenFile),
-		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries,
+		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries, ProbeTenant: st.ProbeTenant,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("platform-encryption: %w", err)
@@ -81,7 +81,7 @@ func Encryption(cfg *config.Config, m port.Metrics, gate encryption.WriteGate) (
 	keys, err := encryption.New(encryption.Config{
 		Addr: st.OpenBaoAddr, CAFile: st.OpenBaoCAFile, Mount: st.TransitMount, ErasureKeyTemplate: st.ErasureKeyTemplate,
 		DocumentKeyTemplate: st.DocumentKeyTemplate, AuthRole: st.OpenBaoAuthRole, TokenFile: string(st.OpenBaoTokenFile),
-		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries,
+		Timeout: st.EncryptionTimeout, Retries: st.EncryptionRetries, ProbeTenant: st.ProbeTenant,
 	}, gate, m)
 	if err != nil {
 		return nil, fmt.Errorf("platform-encryption: %w", err)

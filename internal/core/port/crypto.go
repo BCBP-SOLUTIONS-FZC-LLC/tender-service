@@ -23,11 +23,15 @@ type Encrypter interface {
 
 // KeyService issues and unwraps the per-object data keys of document envelope encryption under the tenant's document
 // key (LLD §7.2.19). A data key never leaves platform-encryption's type: the caller persists its Wrapped and Version,
-// seals with it, and closes it. A key seals each part number with one content only, so it serves one object.
+// seals with it, and closes it. A key seals each part number with one content only, so it serves one object. A key
+// opened again by UnwrapDataKey only opens (LLD §7.2.19 step 4).
 type KeyService interface {
 	// DataKey issues a new data key for the row; it is refused for a departing tenant (LLD §3.10).
 	DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error)
 	UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error)
+	// UnwrapDataKeyForResume is UnwrapDataKey with a key that can also seal, for a resumed upload alone. Call it only
+	// when the source is pinned and every uploaded part is compared with its reseal (LLD §7.2.19 step 4).
+	UnwrapDataKeyForResume(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error)
 	// Rebind wraps an object's data key again for another row, because a wrapped key opens for its own row only; the
 	// object bytes do not change (LLD §7.2.7 step 3).
 	Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string, fromRow uuid.UUID, toTable string, toRow uuid.UUID,

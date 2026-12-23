@@ -235,6 +235,7 @@ type bucket struct {
 	omitListed           int32 // a part the listing leaves out
 	cutFinal             bool  // the completed object loses its last byte
 	failFinalDelete      bool
+	failPart             int32 // the part whose upload fails once
 }
 
 func newBucket(v documents.Version, staged []byte) *bucket {
@@ -294,6 +295,10 @@ func (b *bucket) StartUpload(_ context.Context, _ string, metadata map[string]st
 }
 
 func (b *bucket) UploadPart(_ context.Context, _, uploadID string, part int32, body []byte) error {
+	if part == b.failPart {
+		b.failPart = 0
+		return assert.AnError
+	}
 	b.uploads[uploadID][part] = bytes.Clone(body)
 	b.uploaded = append(b.uploaded, part)
 	return nil
@@ -411,8 +416,8 @@ func (k *sourceKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.
 	return k.src.Key(row), nil
 }
 
-func (k *sourceKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
-	return k.src.Unwrap(row, pekeys.WrappedKey(wrapped)), nil
+func (k *sourceKeys) UnwrapDataKeyForResume(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return k.src.UnwrapForResume(row, pekeys.WrappedKey(wrapped)), nil
 }
 
 type encryptionRun struct {
@@ -484,11 +489,14 @@ func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
 
 func TestEncryptionResumesFromTheListedPartsWhenTheyMatchTheSource(t *testing.T) {
 	r := newEncryptionRun(t, bytes.Repeat([]byte("p"), envelope.PartSize+3))
-	r.pending(t, 1)
+	r.bucket.failPart = 2
+	require.ErrorIs(t, r.job.encrypt(context.Background(), r.store.v), assert.AnError, "the first run stops after part 1")
+	require.Equal(t, []int32{1}, r.bucket.uploaded)
 
 	require.NoError(t, r.job.encrypt(context.Background(), r.store.v))
-	assert.Equal(t, []int32{2}, r.bucket.uploaded, "only the part the earlier pass did not upload is sent")
-	assert.Zero(t, r.keys.issued, "the pending data key is reused")
+	assert.Equal(t, []int32{1, 2}, r.bucket.uploaded, "the second run sends only the part the first did not upload")
+	assert.Equal(t, 1, r.keys.issued, "the pending data key is reused")
+	assert.Zero(t, r.store.cleared, "the upload is resumed, not started again")
 	assert.Equal(t, r.plain, r.opened(t))
 }
 

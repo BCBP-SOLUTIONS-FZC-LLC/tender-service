@@ -3,7 +3,7 @@ module github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service
 go 1.27.5
 
 require (
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption v0.3.0
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption v0.4.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.7.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.13.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1

@@ -39,6 +39,7 @@ import (
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
@@ -239,7 +240,9 @@ func TestRoutesWireTheDecisionStepReplay(t *testing.T) {
 	require.NoError(t, err)
 	sealing, err := storage.Sealing(src, nopLog{})
 	require.NoError(t, err)
-	table, err := routes(ctx, cfg, pool, memoryCache{}, m, nopLog{}, sealing)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	require.NoError(t, err)
+	table, err := routes(ctx, cfg, pool, memoryCache{}, m, nopLog{}, sealing, crypto)
 	require.NoError(t, err)
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	router, err := httpadapter.NewRouter(httpadapter.Config{
