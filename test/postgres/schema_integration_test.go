@@ -411,6 +411,7 @@ func TestRoleGrantsFollowTheTableClasses(t *testing.T) {
 		{postgres.RoleApp, "state_transition", "S", "the move table is reference data the move triggers read"},
 		{postgres.RoleApp, "tenant_departure", "S,I,U", "INSERT, SELECT and UPDATE on tenant_departure (§3.2)"},
 		{postgres.RoleApp, "key_destruction", "", "no rights on key_destruction (§3.2)"},
+		{postgres.RoleSystem, "key_destruction", "S", "the destruction reconciler reads the register and writes nothing (§15.2)"},
 		{postgres.RoleSystem, "tender", "S", "the system role inserts and deletes nothing (§3.2)"},
 		{postgres.RolePurge, "evidence_log", "S,I,U,D", "the purge role deletes under retention (§3.11)"},
 		{postgres.RolePurge, "tenant_departure", "S,I,U", "departure rows outlive the tenant's deletion (§3.2)"},

@@ -103,7 +103,7 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 const pruneBatch = 10000
 
 // pruning removes expired idempotency keys, old integrity checks, expired generation citations, published
-// outbox rows and old inbox claims under the retention purge role (§15.2).
+// outbox rows under the retention purge role, and old inbox claims through the inbox connection (§15.2).
 func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
@@ -118,7 +118,12 @@ func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 	for _, k := range consumer.QueueKeys {
 		keys = append(keys, k)
 	}
-	inbox, err := postgres.NewInbox(pool, keys...)
+	loop, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = loop.DrainAndClose(context.Background()) }()
+	inbox, err := postgres.NewInbox(loop, keys...)
 	if err != nil {
 		return 0, err
 	}
