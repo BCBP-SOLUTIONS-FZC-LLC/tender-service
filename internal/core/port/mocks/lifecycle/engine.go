@@ -362,6 +362,22 @@ func (mr *MockWorkflowEngineMockRecorder) SystemTask(ctx, tenantID, taskID any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SystemTask", reflect.TypeOf((*MockWorkflowEngine)(nil).SystemTask), ctx, tenantID, taskID)
 }
 
+// WorkListSteps mocks base method.
+func (m *MockWorkflowEngine) WorkListSteps(ctx context.Context, caller identity.Identity) ([]lifecycle0.Step, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WorkListSteps", ctx, caller)
+	ret0, _ := ret[0].([]lifecycle0.Step)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// WorkListSteps indicates an expected call of WorkListSteps.
+func (mr *MockWorkflowEngineMockRecorder) WorkListSteps(ctx, caller any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WorkListSteps", reflect.TypeOf((*MockWorkflowEngine)(nil).WorkListSteps), ctx, caller)
+}
+
 // MockEngineStore is a mock of EngineStore interface.
 type MockEngineStore struct {
 	ctrl     *gomock.Controller

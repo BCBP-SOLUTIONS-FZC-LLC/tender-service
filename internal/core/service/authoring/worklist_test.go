@@ -36,7 +36,7 @@ func TestWorkItems_OwnStoreFailsAfterTheEngineAnswered_ReturnsTheErrorWithoutThe
 	t.Parallel()
 	engine, store, _, r := workPrepare(t)
 	tenant, instance := uuid.New(), uuid.New()
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "Eng/Prep"}}, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "Eng/Prep"}}, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return(nil, assert.AnError)
 
 	_, err := r.WorkItems(context.Background(), identity.Identity{TenantID: tenant, UserID: uuid.New()}, 0, uuid.Nil, 50)
@@ -57,7 +57,7 @@ func TestWorkItems_TwoReadyTasksOfOneDeliverable_ListThatDeliverableOnceAcrossPa
 		{ID: uuid.New(), InstanceID: instance, NodeKey: prepare},
 		{ID: uuid.New(), InstanceID: instanceB, NodeKey: prepare},
 	}
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil).Times(3)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil).Times(3)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance, instanceB}).Return([]portauth.WorkCandidate{
 		{Deliverable: workDeliverable(first, authoring.DeliverableInPreparation, nodes), InstanceID: &instance},
 		{Deliverable: workDeliverable(second, authoring.DeliverableInPreparation, nodes), InstanceID: &instanceB},
@@ -108,7 +108,7 @@ func TestWorkItems_ApproveStep_CarriesTheRenderedArtifactAndOtherTiersCarryNone(
 		candidates = append(candidates, portauth.WorkCandidate{Deliverable: d, InstanceID: &inst})
 		order = append(order, inst)
 	}
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, order).Return(candidates, nil)
 	store.EXPECT().Sections(gomock.Any(), tenant, gomock.Any(), 0, sectionReadLimit).Return(nil, nil).AnyTimes()
 	rendered := portauth.ArtifactSummary{ID: uuid.New(), State: "rendered", RenderedHash: "abc", RenderedAt: time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)}
@@ -131,7 +131,7 @@ func TestWorkItems_ArtifactReadFails_ReturnsTheError(t *testing.T) {
 	tenant, instance := uuid.New(), uuid.New()
 	approve := "Eng/Approve"
 	d := workDeliverable(uuid.New(), authoring.DeliverableAwaitingApproval, authoring.NodeKeys{Approve: &approve})
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: approve}}, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: approve}}, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return([]portauth.WorkCandidate{{Deliverable: d, InstanceID: &instance}}, nil)
 	store.EXPECT().Sections(gomock.Any(), tenant, gomock.Any(), 0, sectionReadLimit).Return(nil, nil).AnyTimes()
 	artifacts.EXPECT().Live(gomock.Any(), tenant, []uuid.UUID{d.ID}).Return(nil, assert.AnError)
@@ -215,7 +215,7 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 				for i := range steps {
 					steps[i].InstanceID = instance
 				}
-				engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
+				engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
 				store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return([]portauth.WorkCandidate{
 					{Deliverable: d, InstanceID: &instance, TenderTitle: "Tender"},
 				}, nil)
@@ -226,7 +226,7 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 		{
 			name: "a caller with no departments, when the engine cannot be read, gets an empty department list",
 			wire: func(engine *lifecyclemocks.MockWorkflowEngine, store *authoringmocks.MockReadStore, tenant, _ uuid.UUID, _ authoring.Deliverable, _ []portlc.Step) {
-				engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, false, assert.AnError)
+				engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(nil, false, assert.AnError)
 				store.EXPECT().AwaitingByDepartments(gomock.Any(), tenant, []uuid.UUID{}, workListLimit).Return(nil, nil)
 			},
 			wantSource: WorkSourceDepartment,

@@ -457,6 +457,47 @@ func TestMyOpenSteps(t *testing.T) {
 	assert.False(t, complete, "a full page marks the list incomplete (§7.1.4 step 8)")
 }
 
+// openStepsServer fails the first read of each status as unavailable and answers the second with no task.
+func openStepsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		status := r.URL.Query().Get("status")
+		seen[status]++
+		if seen[status] == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestOpenStepsOfTheCallerRetryOnceOnTheDashboard(t *testing.T) {
+	srv := openStepsServer(t)
+	e := NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Minute, time.Minute, time.Minute)
+
+	_, complete, err := e.MyOpenSteps(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()})
+
+	require.NoError(t, err)
+	assert.True(t, complete)
+}
+
+// The work list is no dashboard: it has the read timeout. A dashboard timeout of one nanosecond has always expired.
+func TestWorkListStepsReadWithTheReadTimeoutAndOneRetry(t *testing.T) {
+	srv := openStepsServer(t)
+	e := NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Minute, time.Minute, time.Nanosecond)
+
+	_, complete, err := e.WorkListSteps(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()})
+
+	require.NoError(t, err)
+	assert.True(t, complete)
+}
+
 func TestStepActions(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
 	task, inst := uuid.New(), uuid.New()
