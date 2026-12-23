@@ -140,11 +140,16 @@ func testProfile(t *testing.T) profile.Profile {
 
 func documentsService(t *testing.T) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
 	t.Helper()
+	return documentsServiceUpTo(t, 1<<20)
+}
+
+func documentsServiceUpTo(t *testing.T, documentMaxBytes int64) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
+	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	tenders := tenderService(t)
 	objects := &memObjects{objects: map[string][]byte{}}
 	tx := postgres.NewTransactor(pool)
-	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders),
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: documentMaxBytes, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders),
 		pgdoc.NewStore(pool), objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(tx, pgidem.NewStore()))
 	return svc, tenders, objects
 }
