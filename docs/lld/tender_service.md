@@ -6340,7 +6340,7 @@ Evidence entries and events named in each table are written in the transaction o
 | Purpose | List the Deliverables and Sections that wait for the caller: the steps the caller holds, with the artifact hash for an approval. |
 | Who may call | Any authenticated member. Each item is checked for standing, and for a grant on a restricted Tender, before it is returned. The route sits outside the restricted-Tender gateway overlay because it names no Tender. |
 | Request | Query: `step` (`prepare`, `review`, `approve`), `cursor`, `limit`. |
-| Response | `200` `items[]` of `tender_id`, `tender_title`, `deliverable_id`, `title`, `step` (the tier waiting), `deliverable_state`, `task_id`, `due_at`, `sections_needing_action` (count), `artifact` (`id`, `rendered_hash`, `rendered_at`, only at the approve step), `holder_verified`; `source` (`engine` or `department`); `next_cursor`. |
+| Response | `200` `items[]` of `tender_id`, `tender_title`, `deliverable_id`, `title`, `step` (the tier waiting), `deliverable_state`, `task_id`, `due_at`, `sections_needing_action` (count), `artifact` (`id`, `state`, `rendered_hash`, `rendered_at`, only at the approve step), `holder_verified`; `source` (`engine` or `department`); `next_cursor`. |
 | Errors | `INVALID_CURSOR` (400) The cursor is not one this route issued. |
 | Idempotency and concurrency | Not applicable. Read route. |
 | Fresh authentication | No. |
@@ -10363,7 +10363,7 @@ The Deliverable approval route belongs to the sealing module. This module suppli
 1. The route reads the caller's ready tasks from the Workflow Engine with the caller's identity headers, 200 tasks at most, and maps each task to a Stage by `workflow_instance_id` and to a Deliverable by its node key.
 2. A task whose node key equals the prepare, review or approve node key of a Deliverable gives the tier `prepare`, `review` or `approve`. The service keeps a Deliverable whose state matches the tier: In preparation for prepare, In review for review, Awaiting approval for approve.
 3. The service drops an item for a restricted Tender unless the batch grant check confirms a grant of the level the tier needs. A failed grant check drops every restricted-Tender item.
-4. The count `sections_needing_action` is the number of Sections of the Deliverable not yet at the tier the caller works: for review, Sections that declare tier 2 with `tier_reached` below 2, and for approve, Sections that declare tier 3 with `tier_reached` below 3. For prepare it is the mandatory Sections that are Not started or Drafting.
+4. The count `sections_needing_action` is the number of Sections of the Deliverable not yet at the tier the caller works: for review, Sections that declare tier 2 with `tier_reached` below 2, and for approve, Sections that declare tier 3 with `tier_reached` below 3. For prepare it is the mandatory Sections that are Not started or Drafting. An Abandoned Section never counts, and neither does an optional Section that nobody submitted.
 5. At the approve tier the item carries the rendered artifact's id, hash and render time.
 6. A failed engine read answers from the caller's departments with `source` department and `holder_verified` false, so the list is a visibility list and never a permission list.
 7. An item appears only when the caller can act on it or, in the fallback, when the caller's department owns it. A department member who is not the holder sees the Deliverable through the Tender and not through the work list.
