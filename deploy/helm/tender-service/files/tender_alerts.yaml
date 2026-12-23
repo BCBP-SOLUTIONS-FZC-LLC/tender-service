@@ -675,7 +675,7 @@ groups:
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
       - alert: TenderPodRestarting
         expr: |
-          sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace="tender-app",container=~"tender-service|tender-worker"}[30m])) > 3
+          sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace="tender-app",container=~"api|worker",pod=~"tender-(service|worker)-.+"}[30m])) > 3
         labels:
           severity: ticket
         annotations:
