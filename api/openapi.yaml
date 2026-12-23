@@ -5855,8 +5855,8 @@ components:
               file_name:
                 type: string
                 maxLength: 150
-                description: File-name template with the tokens {tender_reference}, {client_reference},
-                  {source_title}, {original_name} and {n}.
+                description: File-name template with the tokens {client_reference}, {source_title},
+                  {original_name} and {n}.
               format:
                 type: string
                 enum:

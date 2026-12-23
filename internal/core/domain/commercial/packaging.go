@@ -142,7 +142,7 @@ var (
 	sourceShape  = regexp.MustCompile(`^(deliverable|document_role):[a-z0-9_]{1,64}$`)
 	formKeyShape = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 	tokenShape   = regexp.MustCompile(`\{[^{}]*\}`)
-	tokens       = []string{"{tender_reference}", "{client_reference}", "{source_title}", "{original_name}", "{n}"}
+	tokens       = []string{"{client_reference}", "{source_title}", "{original_name}", "{n}"}
 )
 
 const forbiddenNameChars = "\\:*?\"<>|"
@@ -242,7 +242,7 @@ func templateProblem(t string) string {
 	}
 	for _, tok := range tokenShape.FindAllString(t, -1) {
 		if !slices.Contains(tokens, tok) {
-			return "holds the token " + tok + ", which is not one of the five"
+			return "holds the token " + tok + ", which is not one of the four"
 		}
 	}
 	literal := tokenShape.ReplaceAllString(t, "")
@@ -273,7 +273,7 @@ type File struct {
 }
 
 // NameValues are the tender-wide tokens of a name template.
-type NameValues struct{ TenderReference, ClientReference string }
+type NameValues struct{ ClientReference string }
 
 // Placed is a file at its place in the package (§7.4.26 step 2). Convert is true when the rule needs a format the bytes
 // are not in. A sealed artifact is never PDF/A, because its signature would not survive a conversion.
@@ -363,8 +363,6 @@ func (r PackagingRules) entryFor(f File) *RuleEntry {
 func expand(template string, f File, base string, n int, v NameValues) string {
 	return tokenShape.ReplaceAllStringFunc(template, func(tok string) string {
 		switch tok {
-		case "{tender_reference}":
-			return v.TenderReference
 		case "{client_reference}":
 			return v.ClientReference
 		case "{source_title}":

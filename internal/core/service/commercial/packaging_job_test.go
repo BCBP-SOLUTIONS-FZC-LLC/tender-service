@@ -258,7 +258,7 @@ func TestPackagingJob_RunOnce_Assembles(t *testing.T) {
 
 func TestPackagingJob_RunOnce_NumbersConvertedCopiesAndChecksRules(t *testing.T) {
 	r := newPJRig(t)
-	r.p.Rules = []byte(`{"entries":[{"source":"deliverable:tech","format":"pdf_a","folder":"Part A","file_name":"{tender_reference}-{client_reference}-{n}"},` +
+	r.p.Rules = []byte(`{"entries":[{"source":"deliverable:tech","format":"pdf_a","folder":"Part A","file_name":"{client_reference}-{n}"},` +
 		`{"source":"deliverable:price","format":"pdf"}],"max_file_bytes":4,"max_package_bytes":4,` +
 		`"required_forms":[{"form_key":"f1","title":"Form 1","source":"deliverable:missing"},{"form_key":"f2","title":"Form 2","source":"deliverable:price"}]}`)
 	done, err := r.run(context.Background())
@@ -270,7 +270,7 @@ func TestPackagingJob_RunOnce_NumbersConvertedCopiesAndChecksRules(t *testing.T)
 	a := r.assembled[0]
 	assert.Equal(t, map[string]bool{commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1): true, commercial.ConvertedKey(r.p.TenantID, r.p.ID, 2): true},
 		map[string]bool{a.Manifest[0].ConvertedKey: true, a.Manifest[1].ConvertedKey: true})
-	assert.Equal(t, "Part A/"+r.p.TenderID.String()+"-CL-1-1.pdf", a.Manifest[0].Path)
+	assert.Equal(t, "Part A/CL-1-1.pdf", a.Manifest[0].Path)
 
 	failed := map[string]int{}
 	for _, c := range a.Checks {

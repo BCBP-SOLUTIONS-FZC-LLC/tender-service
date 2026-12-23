@@ -74,7 +74,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/packaging-rules
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-{"record_version": {{tender_version}}, "rules": {"entries": [{"source": "document_role:specification", "folder": "02_Specs/Volume 1", "file_name": "{tender_reference}-{n}", "format": "pdf_a"}], "max_package_bytes": 52428800, "required_forms": [{"form_key": "bid_form", "title": "Form of bid", "source": "deliverable:offer"}]}}
+{"record_version": {{tender_version}}, "rules": {"entries": [{"source": "document_role:specification", "folder": "02_Specs/Volume 1", "file_name": "{client_reference}-{n}", "format": "pdf_a"}], "max_package_bytes": 52428800, "required_forms": [{"form_key": "bid_form", "title": "Form of bid", "source": "deliverable:offer"}]}}
 HTTP 200
 [Asserts]
 jsonpath "$.rules_source" == "tender"

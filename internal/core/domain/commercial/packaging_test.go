@@ -43,7 +43,7 @@ func TestPackagingRulesValidate(t *testing.T) {
 	}{
 		{"an empty rule set", PackagingRules{}, ""},
 		{"a full rule set", PackagingRules{
-			Entries:       []RuleEntry{{Source: "deliverable:technical_proposal", Folder: "Technical/Part 1", FileName: "{tender_reference}-{n}", Format: FormatPDFA}},
+			Entries:       []RuleEntry{{Source: "deliverable:technical_proposal", Folder: "Technical/Part 1", FileName: "{client_reference}-{n}", Format: FormatPDFA}},
 			MaxFileBytes:  i64(MinPackageBytes),
 			RequiredForms: []RequiredForm{{FormKey: "form_a", Title: "Form A", Source: "deliverable:forms"}},
 		}, ""},
@@ -57,6 +57,7 @@ func TestPackagingRulesValidate(t *testing.T) {
 		{"an empty folder level", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a//b"}}}, "rules.entries[0].folder"},
 		{"a forbidden folder character", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a|b"}}}, "rules.entries[0].folder"},
 		{"an unknown template token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{title}"}}}, "rules.entries[0].file_name"},
+		{"a tender reference, which a Tender does not have", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{tender_reference}-{n}"}}}, "rules.entries[0].file_name"},
 		{"a slash in a template", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{n}/x"}}}, "rules.entries[0].file_name"},
 		{"an over-long template", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: strings.Repeat("a", 151)}}}, "rules.entries[0].file_name"},
 		{"a format outside the list", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Format: "docx"}}}, "rules.entries[0].format"},
@@ -117,7 +118,7 @@ func file(key, title, name string) File {
 }
 
 func TestPlace(t *testing.T) {
-	v := NameValues{TenderReference: "T-77", ClientReference: "C/9"}
+	v := NameValues{ClientReference: "C/9"}
 	sealed := File{Kind: SourceArtifact, ID: uuid.New(), DeliverableKey: "technical_proposal", DeliverableTitle: "Technical Proposal", Role: "compiled_offer",
 		OriginalName: "Technical Proposal.pdf", PDF: true, Sealed: true}
 	cases := []struct {
@@ -130,8 +131,8 @@ func TestPlace(t *testing.T) {
 	}{
 		{"no entry goes to the Deliverable folder with its original name", PackagingRules{},
 			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Forms/a.xlsx"}, []bool{false}, []bool{false}},
-		{"each token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "Pack/Part 1", FileName: "{tender_reference}_{client_reference}_{source_title}_{original_name}_{n}"}}},
-			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Pack/Part 1/T-77_C_9_Forms_a_1.xlsx"}, []bool{false}, []bool{false}},
+		{"each token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "Pack/Part 1", FileName: "{client_reference}_{source_title}_{original_name}_{n}"}}},
+			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Pack/Part 1/C_9_Forms_a_1.xlsx"}, []bool{false}, []bool{false}},
 		{"two files that resolve to one path", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "form"}}},
 			[]File{file("forms", "Forms", "a.xlsx"), file("forms", "Forms", "b.xlsx"), file("forms", "Forms", "c.xlsx")},
 			[]string{"Forms/form.xlsx", "Forms/form-2.xlsx", "Forms/form-3.xlsx"}, []bool{false, false, false}, []bool{false, true, true}},
@@ -204,7 +205,7 @@ func TestSourcesAndTemplateHelpers(t *testing.T) {
 	for tmpl, want := range map[string]string{
 		"{original_name}":        "",
 		strings.Repeat("a", 151): "is longer than 150 characters",
-		"{bogus}":                "holds the token {bogus}, which is not one of the five",
+		"{bogus}":                "holds the token {bogus}, which is not one of the four",
 		"a{b":                    "holds an unmatched brace",
 		"a/b":                    "holds a slash or ..",
 		"a?b":                    "holds a character a file system refuses",
@@ -214,7 +215,7 @@ func TestSourcesAndTemplateHelpers(t *testing.T) {
 	assert.Equal(t, "a.pdf", joinPath("", "a", ".pdf"))
 	assert.Equal(t, "f/a.pdf", joinPath("f", "a", ".pdf"))
 	f := File{DeliverableTitle: "Title"}
-	assert.Equal(t, "T-C-Title-base-3", expand("{tender_reference}-{client_reference}-{source_title}-{original_name}-{n}", f, "base", 3, NameValues{TenderReference: "T", ClientReference: "C"}))
+	assert.Equal(t, "C-Title-base-3", expand("{client_reference}-{source_title}-{original_name}-{n}", f, "base", 3, NameValues{ClientReference: "C"}))
 	assert.Equal(t, "file", safeName(".", ""))
 	assert.Equal(t, "folder", safeName(" . ", "folder"))
 	assert.Len(t, []rune(safeName(strings.Repeat("é", 300), "file")), 100)

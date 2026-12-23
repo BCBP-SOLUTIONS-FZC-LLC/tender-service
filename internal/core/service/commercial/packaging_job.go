@@ -244,7 +244,7 @@ func (j *PackagingJob) build(ctx context.Context, p commercial.SubmissionPackage
 		}
 		files[i] = f
 	}
-	placed := rules.Place(files, commercial.NameValues{TenderReference: p.TenderID.String(), ClientReference: clientRef})
+	placed := rules.Place(files, commercial.NameValues{ClientReference: clientRef})
 	return j.archive(ctx, p, rules, sources, placed)
 }
 
