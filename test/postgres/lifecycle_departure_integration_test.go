@@ -182,9 +182,12 @@ func TestDepartureStateMachine(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "a token only while the export is ready")
 
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET protected = 'former-owner' WHERE departing_tenant_id = $1`, tenant)
+	require.NoError(t, err)
 	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureWindowOpen, portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at})
 	require.NoError(t, err)
 	assert.True(t, ok)
+	assert.Empty(t, departureWork(t, store, tenant).Protected, "the owner the closed window wrote to may no longer be the owner (LLD §19.6)")
 	reopened := departureWork(t, store, tenant)
 	assert.Equal(t, lifecycle.DepartureWindowOpen, reopened.State)
 	assert.Nil(t, reopened.ExportID, "a reopened window offers no export of the closed one (LLD §19.6)")
