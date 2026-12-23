@@ -58,6 +58,8 @@ type ChainLink struct {
 	ID    uuid.UUID
 	State ClarificationState
 	Round int
+	// Confidential keeps the link from a caller who may not read the item.
+	Confidential bool
 }
 
 // SubmissionClarification is the Submission record kind that issues company questions (§7.3.21 step 7).

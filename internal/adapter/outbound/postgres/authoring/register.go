@@ -152,7 +152,7 @@ func (s *Store) ClarificationChain(ctx context.Context, tenantID, itemID uuid.UU
 		return e
 	})
 	return mapAll(rows, func(r sqlcgen.ClarificationChainRow) authoring.ChainLink {
-		return authoring.ChainLink{ID: r.ID, State: authoring.ClarificationState(r.State), Round: int(r.Round)}
+		return authoring.ChainLink{ID: r.ID, State: authoring.ClarificationState(r.State), Round: int(r.Round), Confidential: r.Confidential}
 	}), err
 }
 

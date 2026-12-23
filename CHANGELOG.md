@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A clarification chain no longer names a confidential item to a caller who may not read it** (LLD §7.3.21
+  step 15).
 - **The hourly content projection reads 25 hours back.** Chains that changed while the job failed for more than an
   hour waited for the weekly full pass (LLD §7.3.26 item 1).
 - **A profile move is refused when the Tender closed or went On hold during the force-back.** The state was checked

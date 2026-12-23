@@ -611,12 +611,13 @@ WITH RECURSIVE up AS (
   UNION ALL
   SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = $1
 ), down AS (
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN up ON c.id = up.id
   WHERE c.tenant_id = $1 AND up.parent_item_id IS NULL
   UNION ALL
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = $1
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN down ON c.parent_item_id = down.id
+  WHERE c.tenant_id = $1
 )
-SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id
+SELECT down.id, down.state, down.round, down.confidential FROM down ORDER BY down.round, down.id
 `
 
 type ClarificationChainParams struct {
@@ -625,9 +626,10 @@ type ClarificationChainParams struct {
 }
 
 type ClarificationChainRow struct {
-	ID    uuid.UUID          `db:"id"`
-	State ClarificationState `db:"state"`
-	Round int32              `db:"round"`
+	ID           uuid.UUID          `db:"id"`
+	State        ClarificationState `db:"state"`
+	Round        int32              `db:"round"`
+	Confidential bool               `db:"confidential"`
 }
 
 // The chain an item belongs to, from its first item through every follow-up.
@@ -640,7 +642,12 @@ func (q *Queries) ClarificationChain(ctx context.Context, arg ClarificationChain
 	items := []ClarificationChainRow{}
 	for rows.Next() {
 		var i ClarificationChainRow
-		if err := rows.Scan(&i.ID, &i.State, &i.Round); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Round,
+			&i.Confidential,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

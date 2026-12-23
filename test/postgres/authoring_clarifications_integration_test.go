@@ -309,6 +309,30 @@ func TestStaleRegisterAndGapWritesNameTheCurrentVersion(t *testing.T) {
 	names(t, err, g.RecordVersion)
 }
 
+func TestClarificationChainLeavesOutAConfidentialItemForAnOutsider(t *testing.T) {
+	e := newRegisterEnv(t)
+	first := e.question(t, "q1", "Which damages rate applies?")
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", time.Now())
+	first, err := e.svc.IssueClarification(e.ctx, e.id, &write.Key{Value: "i1", Fingerprint: "i1"}, e.tender, first.ID, record, first.RecordVersion)
+	require.NoError(t, err)
+	first, err = e.svc.RespondClarification(e.ctx, e.id, &write.Key{Value: "r1", Fingerprint: "r1"}, e.tender, first.ID,
+		svcauth.ClarificationResponse{Response: "8.7", RecordVersion: first.RecordVersion})
+	require.NoError(t, err)
+	secret := true
+	_, next, err := e.svc.FollowUpClarification(e.ctx, e.id, &write.Key{Value: "f1", Fingerprint: "f1"}, e.tender, first.ID,
+		svcauth.FollowUp{Question: "Can we cap it?", DepartmentID: engDept, Confidential: &secret, RecordVersion: first.RecordVersion})
+	require.NoError(t, err)
+	require.Len(t, next.Chain, 2)
+
+	seen, err := e.svc.Clarification(e.ctx, e.outsider, e.tender, first.ID)
+	require.NoError(t, err)
+	require.Len(t, seen.Chain, 1, "a confidential item is not listed for an outsider, in a chain either (§7.3.21 step 15)")
+	assert.Equal(t, first.ID, seen.Chain[0].ID)
+	seen, err = e.svc.Clarification(e.ctx, e.preparator, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.Len(t, seen.Chain, 2)
+}
+
 func TestCounterpartyItemsConfidentialityAndDiscard(t *testing.T) {
 	e := newRegisterEnv(t)
 	bulletin, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "b1", Fingerprint: "b1"}, e.tender,

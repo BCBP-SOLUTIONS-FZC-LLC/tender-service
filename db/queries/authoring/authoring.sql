@@ -639,12 +639,13 @@ WITH RECURSIVE up AS (
   UNION ALL
   SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = sqlc.arg(tenant_id)
 ), down AS (
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN up ON c.id = up.id
   WHERE c.tenant_id = sqlc.arg(tenant_id) AND up.parent_item_id IS NULL
   UNION ALL
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = sqlc.arg(tenant_id)
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN down ON c.parent_item_id = down.id
+  WHERE c.tenant_id = sqlc.arg(tenant_id)
 )
-SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id;
+SELECT down.id, down.state, down.round, down.confidential FROM down ORDER BY down.round, down.id;
 
 -- name: GetSubmissionRecord :one
 SELECT id, tender_id, kind, sent_at FROM submission_record
