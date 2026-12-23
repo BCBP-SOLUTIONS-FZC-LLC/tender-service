@@ -137,6 +137,22 @@ func (a *Authoring) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) 
 	return open(t)
 }
 
+// lockWorkable is lockOpen for a route that acts on a workflow, which also refuses a Tender put On hold since the
+// unlocked check (§7.3.1 rule 4).
+func (a *Authoring) lockWorkable(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	t, err := a.d.Tenders.Lock(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	if err := open(t); err != nil {
+		return err
+	}
+	if t.State == lifecycle.StateOnHold {
+		return errcode.New(errcode.TenderOnHold, "")
+	}
+	return nil
+}
+
 // engineReadError maps a failed read of the Workflow Engine: a refusal of the service's rights and an answer the
 // service does not map are INTERNAL_ERROR; a transport failure, a timeout and a 5xx are WORKFLOW_ENGINE_UNAVAILABLE
 // (§16.1.5 rule 4).

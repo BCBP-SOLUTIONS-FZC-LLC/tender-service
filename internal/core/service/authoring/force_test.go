@@ -131,6 +131,49 @@ func (k *reopenKeys) lapse() {
 	k.rec.LeaseUntil = &past
 }
 
+func TestForcedMovesRefuseATenderClosedOrPutOnHoldUnderTheLock(t *testing.T) {
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	d := authoring.Deliverable{ID: uuid.New(), TenantID: id.TenantID, TenderID: uuid.New(), RecordVersion: 3, State: authoring.DeliverableApproved}
+	closed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	align := func(kind string) func(*Authoring) error {
+		return func(a *Authoring) error {
+			_, err := a.align(context.Background(), id, d, d.RecordVersion, authoring.TierPrepare, kind, uuid.New(), nil, nil)
+			return err
+		}
+	}
+	moves := map[string]func(*Authoring) error{
+		"force-back": align(KindForceBack),
+		"reopen":     align(KindReopen),
+		"abandon": func(a *Authoring) error {
+			_, _, err := a.abandon(context.Background(), id, d, d.RecordVersion, uuid.New(), nil)
+			return err
+		},
+	}
+	tenders := []struct {
+		name string
+		got  lifecycle.Tender
+		want errcode.Code
+	}{
+		{"closed", lifecycle.Tender{ID: d.TenderID, TerminalAt: &closed}, errcode.TenderClosed},
+		{"on hold", lifecycle.Tender{ID: d.TenderID, State: lifecycle.StateOnHold}, errcode.TenderOnHold},
+	}
+	for name, move := range moves {
+		for _, tt := range tenders {
+			t.Run(name+" "+tt.name, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				access := lifecyclemocks.NewMockTenderAccess(ctrl)
+				access.EXPECT().Lock(gomock.Any(), id.TenantID, d.TenderID).Return(tt.got, nil)
+				// The store has no expected call: the refusal comes before any read or write of the Deliverable.
+				a := New(Deps{Tenders: access, Store: authoringmocks.NewMockStore(ctrl)})
+
+				e, ok := errcode.As(move(a))
+				require.True(t, ok)
+				assert.Equal(t, tt.want, e.Code)
+			})
+		}
+	}
+}
+
 func TestAlignFromEngineLocksTheTenderBeforeItsDeliverables(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tenant, tender, stage := uuid.New(), uuid.New(), uuid.New()

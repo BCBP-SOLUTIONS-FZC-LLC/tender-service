@@ -318,7 +318,12 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	kind string, entryID uuid.UUID, text *evidence.Text, seen []authoring.Section,
 ) (Forced, error) {
 	actor := person(id)
-	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+	// An engine-initiated alignment follows a move the engine has made, whatever the Tender's state.
+	if kind == KindEngineInitiated {
+		if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+			return Forced{}, err
+		}
+	} else if err := a.lockWorkable(ctx, id.TenantID, d.TenderID); err != nil {
 		return Forced{}, err
 	}
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)

@@ -131,7 +131,7 @@ func (a *Authoring) forwardPlan(ctx context.Context, id identity.Identity, d aut
 }
 
 func (a *Authoring) abandon(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, entryID uuid.UUID, text *evidence.Text) (Forced, uuid.UUID, error) {
-	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+	if err := a.lockWorkable(ctx, id.TenantID, d.TenderID); err != nil {
 		return Forced{}, uuid.Nil, err
 	}
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
