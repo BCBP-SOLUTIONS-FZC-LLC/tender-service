@@ -1037,6 +1037,12 @@ func (s *Submissions) announce(ctx context.Context, id identity.Identity, cur li
 	if rec.Envelope != nil {
 		p["envelope"], p["submission_group_id"] = *rec.Envelope, *rec.GroupID
 	}
+	if rec.PackageID != nil {
+		p["package_id"] = *rec.PackageID
+	}
+	if rec.RevisesID != nil {
+		p["revises_submission_id"] = *rec.RevisesID
+	}
 	return s.d.Outbox.Enqueue(ctx, port.Event{Type: sealing.EventSubmissionIssued, TenantID: rec.TenantID, OrderingKey: rec.TenderID,
 		Subject: rec.TenderID.String(), Payload: p})
 }

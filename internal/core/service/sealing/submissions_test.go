@@ -311,6 +311,8 @@ type subPkgRig struct {
 	putMeta   map[string]string
 	// claimed is the key row a repeat finds; nil is a first attempt.
 	claimed   *idempotency.Record
+	issuer    *sealingmocks.MockPackageIssuer
+	events    []port.Event
 	locked    []string
 	lockedAt  []time.Time
 	// dataKeyErr is what the key service answers for a data key; closedKey hands out a key that cannot seal.
@@ -436,9 +438,14 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 		return evidence.Entry{Seq: 1}, nil
 	}).AnyTimes()
 	outbox := mocks.NewMockOutbox(ctrl)
-	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, e port.Event) error {
+		r.events = append(r.events, e)
+		return nil
+	}).AnyTimes()
+	r.issuer = sealingmocks.NewMockPackageIssuer(ctrl)
 
 	deps := svcseal.SubmissionDeps{
+		Packages: r.issuer,
 		Tx: tx, Store: r.store, Tenders: tenders, Moves: moves, Roles: roles, Authoring: hooks, Keys: keys, Cited: cited,
 		Sealer: records, KeyService: dataKeys, Sealed: sealed, Evidence: log, Outbox: outbox,
 		Writes: write.NewRunner(tx, idem), LockYears: 7, Lease: time.Minute,
@@ -691,6 +698,45 @@ func TestSubmissionsRecord_RetryAfterAFailedPackageLock_LocksEveryObjectBeforeTh
 	require.NoError(t, err)
 	assert.Equal(t, p.ObjectKeys, r.locked[1:], "the retry reuses the sealed record and still locks the package")
 	require.Len(t, r.inserted, 1)
+}
+
+// announced is the data of the one event the record wrote.
+func (r *subPkgRig) announced(t *testing.T) map[string]any {
+	t.Helper()
+	require.Len(t, r.events, 1)
+	data, ok := r.events[0].Payload.(map[string]any)
+	require.True(t, ok)
+	return data
+}
+
+func TestSubmissionsRecord_RevisedOffer_AnnouncesTheRecordItRevises(t *testing.T) {
+	r := newSubPkgRig(t, false)
+	current := uuid.New()
+	r.store.EXPECT().CurrentOfferRecords(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return([]sealing.OfferRecord{{ID: current, Kind: sealing.SubmissionMainOffer}}, nil)
+	body := r.offer(nil)
+	body.Kind, body.RevisesID = sealing.SubmissionRevisedOffer, &current
+
+	_, err := r.record(body)
+
+	require.NoError(t, err)
+	assert.Equal(t, current, r.announced(t)["revises_submission_id"])
+	assert.NotContains(t, r.announced(t), "package_id")
+}
+
+func TestSubmissionsIssuePackage_AnnouncesThePackage(t *testing.T) {
+	r := newSubPkgRig(t, false)
+	pkg, invitation := uuid.New(), uuid.New()
+	r.issuer.EXPECT().CheckIssue(gomock.Any(), gomock.Any(), r.tender.ID, pkg, int64(1), gomock.Any(), gomock.Any()).
+		Return([]uuid.UUID{uuid.New()}, nil)
+	r.issuer.EXPECT().ApplyIssue(gomock.Any(), gomock.Any(), r.tender.ID, pkg, int64(1), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+	_, _, err := r.svc.IssuePackage(context.Background(), r.id, &write.Key{Value: "k1", Fingerprint: "fp"}, r.tender.ID, pkg, 1,
+		sealing.SubmissionBody{Channel: "email", SentAt: r.sentAt, InvitationIDs: []uuid.UUID{invitation}})
+
+	require.NoError(t, err)
+	assert.Equal(t, pkg, r.announced(t)["package_id"])
+	assert.NotContains(t, r.announced(t), "revises_submission_id")
 }
 
 func TestSubmissionsRecord_PackageLockRefusalWithACode_IsAnsweredAsIs(t *testing.T) {
