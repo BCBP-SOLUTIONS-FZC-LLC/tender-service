@@ -6,13 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/sealing"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -51,6 +54,67 @@ func TestPeerCallsAreRecordedBesideTheEventLibrarysSeries(t *testing.T) {
 		}
 	}
 	assert.Equal(t, uint64(1), count)
+}
+
+// The libraries keep their registrations for the life of the process, and platform-encryption and platform-sealing take
+// only the process registry, so each order runs in a test process of its own (LLD §13.1).
+func TestDependencyHistogramIsSharedWhicheverLibraryRegistersFirst(t *testing.T) {
+	const orderVar = "METRICS_TEST_ORDER"
+	if order := os.Getenv(orderVar); order != "" {
+		registerInOrder(t, strings.Split(order, ","))
+		return
+	}
+	for _, order := range []string{
+		"events,sealing,encryption,service",
+		"service,events,sealing,encryption",
+		"sealing,service,encryption,events",
+		"encryption,service,events,sealing",
+	} {
+		t.Run(order, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+strings.Split(t.Name(), "/")[0]+"$", "-test.v")
+			cmd.Env = append(os.Environ(), orderVar+"="+order)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), "--- PASS", "the child process ran the registrations")
+		})
+	}
+}
+
+func registerInOrder(t *testing.T, order []string) {
+	var m *Metrics
+	register := map[string]func(){
+		"events": func() {
+			warnings, err := events.InitMetrics(events.MetricsIdentityFromLabels(gincommon.MetricsConstLabels()), gincommon.MetricsRegisterer())
+			require.NoError(t, err)
+			assert.Empty(t, warnings)
+		},
+		"sealing":    func() { assert.Empty(t, sealing.InitMetrics()) },
+		"encryption": func() { assert.Empty(t, encryption.InitMetrics()) },
+		"service": func() {
+			var err error
+			m, err = New(gincommon.MetricsRegisterer(), LabelWorkload)
+			require.NoError(t, err)
+		},
+	}
+	for _, name := range order {
+		register[name]()
+	}
+	m.DependencyRequest("tender-acl", "batch_check", "error", time.Second)
+
+	families, err := gincommon.MetricsGatherer().Gather()
+	require.NoError(t, err)
+	var bounds []float64
+	for _, f := range families {
+		if f.GetName() == "platform_dependency_request_seconds" {
+			require.Len(t, f.GetMetric(), 1)
+			for _, b := range f.GetMetric()[0].GetHistogram().GetBucket() {
+				bounds = append(bounds, b.GetUpperBound())
+			}
+		}
+	}
+	assert.Equal(t, []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}, bounds)
 }
 
 func TestMain(m *testing.M) {
