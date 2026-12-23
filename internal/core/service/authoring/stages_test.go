@@ -50,9 +50,12 @@ func newAuthoringStageEndEnv(t *testing.T, liveRun authoring.Run, runEnds bool) 
 	e.store.EXPECT().MoveDeliverable(ctx, e.open, authoring.DeliverableAbandoned).Return(abandoned, nil)
 	e.store.EXPECT().LiveRun(ctx, e.end.TenantID, e.open.ID).Return(liveRun, nil)
 	entries := 1
-	if runEnds {
+	switch {
+	case runEnds:
 		entries = 2
-		e.store.EXPECT().EndRun(ctx, liveRun, e.stages.now(), authoring.EndCancelled).Return(liveRun, nil)
+		e.store.EXPECT().EndStartingRun(ctx, liveRun, e.stages.now(), authoring.EndCancelled).Return(liveRun, nil)
+	case liveRun.GenerationID == nil:
+		e.store.EXPECT().EndStartingRun(ctx, liveRun, e.stages.now(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
 	}
 	log.EXPECT().Append(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
 		e.appended = append(e.appended, d)
@@ -61,6 +64,14 @@ func newAuthoringStageEndEnv(t *testing.T, liveRun authoring.Run, runEnds bool) 
 	outbox.EXPECT().Enqueue(ctx, gomock.Any()).Return(nil).Times(3)
 	tenders.EXPECT().DepartmentsChanged(ctx, e.end.TenantID, e.end.TenderID, gomock.Any()).Return(map[string]any{}, nil)
 	return e
+}
+
+func TestStagesEnded_RunThatStartsBeforeItIsEnded_IsLeftToTheJob(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringStageEndEnv(t, authoring.Run{ID: uuid.New()}, false)
+
+	require.NoError(t, e.stages.Ended(context.Background(), e.end))
+	assert.Len(t, e.appended, 1, "only the Deliverable's move; the started run is the job's to cancel (§2.15.6)")
 }
 
 func TestStagesEnded_DeliverableWithARunInStarting_EndsTheRunAsCancelledWithoutACall(t *testing.T) {

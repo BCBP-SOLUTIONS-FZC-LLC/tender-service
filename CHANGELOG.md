@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A run that starts while it is being cancelled is left to the job.** Abandoning a Deliverable or ending a Stage ended such a run without cancelling its generation (LLD §2.15.6, §7.3.19 step 3).
 - **A sealed record leaves out work that was abandoned.** It listed the open gaps of abandoned Deliverables and the Register items of abandoned Packages (LLD §2.11.1, §2.11.2, §7.3.20 step 12).
 - **Erasure and subject access reach compliance items.** The free text a person recorded on a compliance item or a deviation was in neither; it is now tombstoned and exported (LLD §19.4 step 3, §19.5 item 4).
 - **An erasure waits for a decision or a response another transaction holds.** It skipped the locked row and completed, leaving the person's text; it now waits, and a wait that fails leaves the request pending (LLD §19.4 step 3).

@@ -592,5 +592,8 @@ func (a *Authoring) cancelStartingRuns(ctx context.Context, id identity.Identity
 	if err != nil {
 		return err
 	}
-	return a.endRun(ctx, person(id), id.RequestID, d.TenderID, r, a.now(), authoring.EndCancelled, sourcePerson)
+	if err := a.endStartingRun(ctx, id, d.TenderID, r); !errors.Is(err, errRunStarted) {
+		return err
+	}
+	return nil
 }

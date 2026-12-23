@@ -451,6 +451,18 @@ func TestCancelRun_RunTheSubsystemNoLongerHas_EndsItAsCancelled(t *testing.T) {
 	assert.Equal(t, authoring.RunEnded, got.State())
 }
 
+func TestCancelStartingRuns_RunThatStartsBeforeItIsEnded_IsLeftToTheJob(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCancelEnv(t)
+	starting := e.run
+	starting.GenerationID = nil
+	e.store.EXPECT().LiveRun(gomock.Any(), e.tenant, e.deliverable.ID).Return(starting, nil)
+	e.store.EXPECT().EndStartingRun(gomock.Any(), starting, gomock.Any(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
+
+	require.NoError(t, e.svc.cancelStartingRuns(context.Background(), e.starter, e.deliverable))
+	assert.Empty(t, e.appended, "the started run is the job's to cancel (§7.3.13 step 6)")
+}
+
 func TestCancelRun_RunStartedAfterItWasRead_CancelsItAtTheGenerationSubsystem(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringCancelEnv(t)
