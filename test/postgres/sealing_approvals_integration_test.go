@@ -276,6 +276,9 @@ func TestApprovalRefusals(t *testing.T) {
 	stale.RecordVersion++
 	_, err = e.approve(board, "r5", stale, nil)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "§7.4.6 step 4")
+	conflict, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, d.RecordVersion, conflict.Extensions["current_record_version"], "§10.3")
 	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "r5"), "a refusal before the claim leaves no key row")
 	noAuth := board
 	noAuth.AuthTime = ""

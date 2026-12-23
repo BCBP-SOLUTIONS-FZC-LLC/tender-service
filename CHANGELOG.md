@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A stale approval or cancellation of a decision names the current record version.** The refusal carried none (LLD §10.3).
 - **A stale write to a clarification, gap, draft or profile move names the current record version.** The refusal carried none (LLD §10.3).
 - **Key-information gap texts are encrypted before the extraction is applied.** The encryption ran while the Tender was locked (LLD §7.2.14 step 10).
 - **A clarification can be discarded after the gap that waited on it closed.** The closed gap kept the link, so the discard was refused (LLD §7.3.20 step 13).

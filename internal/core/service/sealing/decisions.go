@@ -1093,7 +1093,7 @@ func (s *Decisions) Cancel(ctx context.Context, id identity.Identity, key *write
 		case d.State != sealing.DecisionAwaiting:
 			return idempotency.Result{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
 		case d.RecordVersion != recordVersion:
-			return idempotency.Result{}, errcode.New(errcode.OptimisticLockConflict, "")
+			return idempotency.Result{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 		}
 		if err := s.d.Store.CancelByAuthor(ctx, id.TenantID, decisionID, id.UserID, s.now()); err != nil {
 			return idempotency.Result{}, err

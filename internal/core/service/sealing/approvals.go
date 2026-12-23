@@ -118,7 +118,7 @@ func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, t
 	case d.State != sealing.DecisionAwaiting:
 		return approval{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
 	case d.RecordVersion != recordVersion:
-		return approval{}, errcode.New(errcode.OptimisticLockConflict, "")
+		return approval{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 	}
 	idx, err := pickSlot(d, id, slotID)
 	if err != nil {
