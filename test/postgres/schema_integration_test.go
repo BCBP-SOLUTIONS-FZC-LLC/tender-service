@@ -23,6 +23,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
 
@@ -284,6 +285,85 @@ func TestMigrationsApplyAsAPlainSchemaOwner(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, down(ctx))
 	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}), "the schema comes back after a full down")
+}
+
+// A migration role that is no superuser is subject to the forced row-level security of chain_head, and chain_append
+// runs as it, so every job's append must carry the chain's tenant.
+func TestAppendsUnderASchemaOwnerThatBypassesNothing(t *testing.T) {
+	ctx := context.Background()
+	dsn, db := plainSchemaOwner(t)
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}))
+
+	dir := t.TempDir()
+	cfg := config.Database{StatementTimeout: 5 * time.Second, LockTimeout: 2 * time.Second, PGBouncerMode: true}
+	open := func(role string, tenantScoped bool) *pgcommon.Pool {
+		file := filepath.Join(dir, role)
+		require.NoError(t, os.WriteFile(file, []byte(roleDSN(role, db)), 0o600))
+		pool, err := postgres.Open(ctx, postgres.PoolSpec{
+			Name: role, URLFile: config.SecretFile(file), MaxConns: 2, Role: role, TenantScoped: tenantScoped,
+		}, cfg, nopLog{})
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	purge, loop, app := open(postgres.RolePurge, false), open(postgres.RoleLoop, true), open(postgres.RoleApp, true)
+
+	tenant := uuid.New()
+	log := pgevidence.NewLog()
+	old := time.Date(2000, time.June, 1, 0, 0, 0, 0, time.UTC)
+	// The purge role starts the chain and then meets the head another login advanced.
+	for i, pool := range []*pgcommon.Pool{purge, loop, purge} {
+		draft := gapDraft(tenant, tenant)
+		draft.OccurredAt = old
+		var seq int64
+		require.NoError(t, postgres.NewTransactor(pool).RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+			e, err := log.Append(ctx, draft)
+			seq = e.Seq
+			return err
+		}), "append %d", i+1)
+		assert.Equal(t, int64(i+1), seq)
+	}
+
+	// One transaction of the document purge appends to several tenants' chains and carries none of them (§7.2.9).
+	other := uuid.New()
+	require.NoError(t, postgres.NewTransactor(purge).RunInTx(ctx, func(ctx context.Context) error {
+		for _, id := range []uuid.UUID{tenant, other} {
+			draft := gapDraft(id, id)
+			draft.OccurredAt = old
+			if _, err := log.Append(ctx, draft); err != nil {
+				return err
+			}
+		}
+		tx, _ := postgres.TxFrom(ctx)
+		var left string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(current_setting('app.tenant_id', true), '')`).Scan(&left); err != nil {
+			return err
+		}
+		assert.Empty(t, left, "the append leaves the caller's tenant as it found it")
+		return nil
+	}))
+	// The append gives a tenant-scoped caller no way into another tenant's chain.
+	err := postgres.NewTransactor(app).RunInTenantTx(ctx, other, func(ctx context.Context) error {
+		draft := gapDraft(tenant, tenant)
+		draft.ChainKey = uuid.New()
+		draft.OccurredAt = old
+		_, err := log.Append(ctx, draft)
+		return err
+	})
+	require.ErrorContains(t, err, "row-level security")
+
+	// The other functions that run as the migration role.
+	var partitions, inDefault int
+	require.NoError(t, loop.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, `SELECT create_evidence_partitions(6), evidence_default_partition_rows()`).Scan(&partitions, &inDefault)
+	}))
+	assert.Positive(t, partitions)
+	assert.Equal(t, 5, inDefault, "the count reads past row-level security")
+	var version int64
+	require.NoError(t, app.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, `SELECT version FROM schema_version()`).Scan(&version)
+	}))
+	assert.Positive(t, version)
 }
 
 func TestPoolsRefuseTheWrongRole(t *testing.T) {

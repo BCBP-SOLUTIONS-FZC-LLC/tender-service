@@ -1739,10 +1739,14 @@ END $$;
 CREATE TRIGGER stage_move_ins BEFORE INSERT ON stage FOR EACH ROW EXECUTE FUNCTION stage_move();
 CREATE TRIGGER stage_move_upd BEFORE UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION stage_move();
 
+-- The function runs as the schema owner, which forced row-level security binds when it is no superuser. It therefore
+-- works on the head under the tenant of the appended row, and puts the caller's tenant back before the row itself is
+-- checked: a job that bypasses row-level security appends without a tenant of its own (LLD §3.2).
 CREATE FUNCTION chain_append() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp AS $$
-DECLARE h chain_head%ROWTYPE;
+DECLARE h chain_head%ROWTYPE; caller text := coalesce(current_setting('app.tenant_id', true), '');
 BEGIN
+  PERFORM set_config('app.tenant_id', NEW.tenant_id::text, true);
   SELECT * INTO h FROM chain_head WHERE chain_key = NEW.chain_key AND tenant_id = NEW.tenant_id FOR UPDATE;
   IF NOT FOUND THEN
     IF NEW.seq <> 1 OR NEW.prev_hash <> repeat('0', 64) THEN
@@ -1767,6 +1771,7 @@ BEGIN
     END IF;
     UPDATE chain_head SET last_seq = NEW.seq, last_hash = NEW.hash WHERE chain_key = NEW.chain_key;
   END IF;
+  PERFORM set_config('app.tenant_id', caller, true);
   RETURN NEW;
 END $$;
 CREATE TRIGGER evidence_log_chain BEFORE INSERT ON evidence_log FOR EACH ROW EXECUTE FUNCTION chain_append();
