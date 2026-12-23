@@ -248,8 +248,13 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 	code := errorCode(cause)
 	kind, _ := portlc.EngineErrorKindOf(cause)
 	recorded := false
-	err := r.result(ctx, st, func(ctx context.Context) error {
+	err := r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
 		recorded = false
+		// A hold, resume or cancel re-armed the call during the attempt, and the job makes the new one (§7.1.0 terminal
+		// failure item 3).
+		if locked.Wanted != st.Wanted {
+			return nil
+		}
 		n, err := r.store.RecordAttemptFailed(ctx, st.TenantID, st.ID, r.cfg.Policy.NextAttempt(r.now(), st.Attempts))
 		if err != nil {
 			return err

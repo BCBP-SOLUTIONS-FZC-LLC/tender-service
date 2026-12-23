@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A failed engine call no longer parks a Stage whose hold, resume or cancel changed.** A failure was counted against the Stage even when the wanted posture changed during the call, which could park it and drop the new call. Such a failure now records nothing and the job makes the new call (LLD §7.1.0 terminal failure item 3).
 - **An erasure does not complete with a text left.** A row another write changed between its read and its replacement was passed over and the request completed. The page is now read again, up to three times, and otherwise the request stays pending (LLD §19.4 steps 3 and 7).
 - **An Automation run on a restricted Tender names only granted users.** The request's recipients were stored and sent as given. Now only users with at least a View grant are kept, no department, and with none left the starter alone (LLD §6.2.3.1, §7.3.16 step 5).
 - **A clarification Submission cannot issue a hidden confidential item.** A caller outside the working departments who is no Tender Admin could name a confidential Register item by id and issue it. Such an item is now refused `SUBMISSION_REFERENCE_INVALID`, as an unknown one is (LLD §7.3.21 steps 7 and 9).
