@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A post-bid item can no longer be made its own parent**, directly or through a loop of items. The edit answers a
+  `parent_item_id` field error (LLD §7.5.9 step 3).
 - **A validity end amended during a warning pass no longer uses up its own warning.** The new end was announced at
   once under the old offset, so the warning due later counted as already sent (LLD §7.6.4 steps 2 and 9).
 - **A stale approval or cancellation of a decision names the current record version.** The refusal carried none (LLD §10.3).

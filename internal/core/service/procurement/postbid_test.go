@@ -581,6 +581,27 @@ func TestPostBidUpdate(t *testing.T) {
 		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.item, 3, procurement.PostBidPatch{Text: &text})
 		code(t, err, errcode.OptimisticLockConflict)
 	})
+	for name, chain := range map[string]int{"the item itself": 0, "an item that follows it": 1, "a longer loop": 2} {
+		t.Run("a parent that is "+name+" answers POST_BID_REFERENCE_INVALID", func(t *testing.T) {
+			r := newPbRig(t)
+			r.loads(lifecycle.StateSubmitted)
+			r.locks(lifecycle.StateSubmitted)
+			cur := r.stored(procurement.PostBidGrading)
+			r.holds(cur, old)
+			parent := r.item
+			next := r.item
+			for range chain {
+				id, up := uuid.New(), next
+				r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, id).
+					Return(procurement.PostBidItem{ID: id, Kind: procurement.PostBidGrading, ParentItemID: &up}, nil).AnyTimes()
+				parent, next = id, id
+			}
+			_, err := r.svc.Update(context.Background(), r.id, r.tender, r.item, 3, procurement.PostBidPatch{ParentItemID: &parent})
+			e := codeOf(t, err, errcode.PostBidReferenceInvalid)
+			require.Len(t, e.Fields, 1)
+			assert.Equal(t, "parent_item_id", e.Fields[0].Field)
+		})
+	}
 	t.Run("a reference that no longer fits the kind answers POST_BID_REFERENCE_INVALID", func(t *testing.T) {
 		r := newPbRig(t)
 		r.loads(lifecycle.StateSubmitted)
