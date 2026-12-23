@@ -294,7 +294,7 @@ func (t Trigger) conditionMet(value any) bool {
 	}
 	equals, ok := c["equals"]
 	if !ok {
-		return true
+		return len(c) == 0
 	}
 	var want, got any
 	b, err := json.Marshal(value)

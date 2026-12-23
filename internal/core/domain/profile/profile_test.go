@@ -153,6 +153,16 @@ func TestStageTypesTriggeredByField(t *testing.T) {
 	assert.Empty(t, p.StageTypesTriggeredByField("lots", func() {}), "a value that is no JSON is no match for an equals condition")
 }
 
+func TestAConditionWithNoEqualsIsUnreadableUnlessEmpty(t *testing.T) {
+	p, err := Parse([]byte(`{"intake_flow": {"stage_types": {
+		"bid_no_bid": {"trigger": {"kind": "key_field", "value": "bond", "condition": {"equal": "required"}}},
+		"prequalification": {"trigger": {"kind": "key_field", "value": "bond", "condition": {}}}
+	}}}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"prequalification"}, p.StageTypesTriggeredByField("bond", "required"), "§7.1.34 rule 1")
+}
+
 func TestParseFailures(t *testing.T) {
 	_, err := Parse([]byte(`{`))
 	assert.Error(t, err)
