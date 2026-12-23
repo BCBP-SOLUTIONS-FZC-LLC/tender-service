@@ -642,6 +642,20 @@ func TestSubmissionsRecord_PackageReader_RefusesAPackageThatDoesNotFit(t *testin
 	}
 }
 
+func TestSubmissionsRecord_ARepeatedArtifactForAMissingOne_IsAMismatch(t *testing.T) {
+	r := newSubPkgRig(t, true)
+	r.also = uuid.New()
+	// The package names one artifact twice, so the offer's second artifact is not of the package.
+	p := r.pkg(func(p *portcomm.OfferPackage) { p.ArtifactIDs = []uuid.UUID{r.artifact, r.artifact} })
+	r.reads(p, 1)
+	body := r.offer(&p.ID)
+	body.ArtifactIDs = []uuid.UUID{r.artifact, r.also}
+
+	_, err := r.record(body)
+
+	r.refused(t, err, errcode.SubmissionPackageMismatch)
+}
+
 func TestSubmissionsRecord_AssembledPackage_SealsItsFieldsStoresItAndLocksEveryObject(t *testing.T) {
 	r := newSubPkgRig(t, true)
 	second := uuid.New()

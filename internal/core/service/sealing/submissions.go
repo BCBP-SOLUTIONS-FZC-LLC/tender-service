@@ -516,7 +516,10 @@ func (s *Submissions) checkPackage(ctx context.Context, t lifecycle.Tender, p *p
 func sameEnvelope(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
 func sameIDs(a, b []uuid.UUID) bool {
-	return len(a) == len(b) && !slices.ContainsFunc(a, func(id uuid.UUID) bool { return !slices.Contains(b, id) })
+	sorted := func(ids []uuid.UUID) []uuid.UUID {
+		return slices.SortedFunc(slices.Values(ids), func(x, y uuid.UUID) int { return bytes.Compare(x[:], y[:]) })
+	}
+	return slices.Equal(sorted(a), sorted(b))
 }
 
 // CheckPackageRequest is what a package request names, checked as a main or revised offer would be: sealed artifacts of the
