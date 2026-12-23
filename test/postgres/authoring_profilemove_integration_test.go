@@ -762,6 +762,21 @@ func TestProfileMoveRoute_EngineMovedButTheFollowUpReadFails_RetryAfterTheLeaseS
 	assert.Contains(t, entryTypes(t, e.tender), "DeliverableProfileMoved")
 }
 
+func TestProfileMoveRoute_TakeoverOfAForceBackThatNeverReachedTheEngine_SendsItAgain(t *testing.T) {
+	e := authoringProfileReviewed(t)
+	steps := &authoringForceSteps{StepActions: e.engine, forceErr: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}}
+	api := authoringProfileAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	path, body := authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", "unsent-move").refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+	steps.forceErr = nil
+	authoringForceExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-move'`, e.id.TenantID)
+
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", "unsent-move").ok(t, http.StatusOK)
+
+	assert.Equal(t, "v8", authoringProfileSnapshot(t, e).version)
+	assert.Equal(t, 2, steps.forceCalls(), "the step the engine never got is sent again (§7.3.1 rule 9)")
+}
+
 func TestProfileMoveRoute_SameKeyWhileTheFirstHoldsTheLease_AnswersKeyInFlight(t *testing.T) {
 	e := authoringProfileReviewed(t)
 	entered := make(chan struct{})

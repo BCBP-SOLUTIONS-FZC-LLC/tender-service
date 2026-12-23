@@ -103,14 +103,15 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 			if !pt.returns {
 				return nil
 			}
-			if !repeat {
+			send := !repeat || stepUnmoved(d, liveTier(d, view.LiveNodes))
+			if send {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "profile-move-"+view.ID.String()+"-"+key.Value); err != nil {
 					return stepError(err)
 				}
 			}
 			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
 				return slices.Contains(v.LiveNodes, *d.Nodes.Prepare)
-			}, repeat)
+			}, !send)
 			if err != nil {
 				return err
 			}

@@ -101,6 +101,15 @@ func sameNodes(a, b []string) bool {
 // liveTier is the highest tier of the Deliverable whose node is live, or 0.
 func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.Nodes.HeldTier(live) }
 
+// stepUnmoved reports whether a repeat of a lapsed request may send its workflow step again: the workflow shows the
+// Deliverable's own step, or none for an Approved one. No step otherwise is a move still being applied (§7.3.1 rule 9).
+func stepUnmoved(d authoring.Deliverable, was authoring.Tier) bool {
+	if was == 0 {
+		return d.State == authoring.DeliverableApproved
+	}
+	return authoring.LandingState(was) == d.State
+}
+
 // ForceBack moves the workflow one completed step back and aligns the Deliverable and its Sections; Reopen does the
 // same from Approved, repeating the step until the prepare node is live (§7.3.12).
 func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, reason string, recordVersion int64, reopen bool) (Forced, bool, error) {
@@ -167,9 +176,7 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 				return err
 			}
 			was := liveTier(d, view.LiveNodes)
-			// A repeat sends again only while the workflow has not moved: it shows the Deliverable's own step, or none for
-			// an Approved one. No step otherwise is a move the engine is still applying.
-			send := !repeat || (was == 0 && d.State == authoring.DeliverableApproved) || (was != 0 && authoring.LandingState(was) == d.State)
+			send := !repeat || stepUnmoved(d, was)
 			if send {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "force-back-"+view.ID.String()+"-"+key.Value); err != nil {
 					return stepError(err)

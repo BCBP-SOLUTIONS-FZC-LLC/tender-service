@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A retry of a profile move sends a force-back the engine never got.** It answered
+  `409 DELIVERABLE_STEP_MISALIGNED` for good (LLD §7.3.1 rule 9).
 - **A post-bid item can no longer be made its own parent**, directly or through a loop of items. The edit answers a
   `parent_item_id` field error (LLD §7.5.9 step 3).
 - **A validity end amended during a warning pass no longer uses up its own warning.** The new end was announced at
