@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -226,6 +227,62 @@ func TestMigrationsRoundTrip(t *testing.T) {
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('tender','evidence_log','stage')`).Scan(&left))
 	assert.Zero(t, left)
 
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}), "the schema comes back after a full down")
+}
+
+// plainSchemaOwner creates a database owned by a migration role with only what the design gives it: it is no
+// superuser and bypasses nothing. It may act as the system role, which owns the claim functions (LLD §3.2).
+func plainSchemaOwner(t *testing.T) (ownerDSN, db string) {
+	t.Helper()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	role, db := "migrate_"+suffix, "owned_"+suffix
+	conn := admin(t)
+	for _, stmt := range []string{
+		"CREATE ROLE " + role + " LOGIN NOSUPERUSER NOCREATEROLE NOBYPASSRLS PASSWORD '" + rolePassword + "'",
+		"GRANT " + postgres.RoleSystem + " TO " + role + " WITH INHERIT FALSE, SET TRUE",
+		"CREATE DATABASE " + db + " OWNER " + role,
+	} {
+		_, err := conn.Exec(context.Background(), stmt)
+		require.NoError(t, err)
+	}
+	return roleDSN(role, db), db
+}
+
+func superuser(t *testing.T, db string) *pgx.Conn {
+	t.Helper()
+	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/%s?sslmode=disable", suite.host, suite.port, db)
+	conn, err := pgx.Connect(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func TestMigrationsApplyAsAPlainSchemaOwner(t *testing.T) {
+	ctx := context.Background()
+	dsn, db := plainSchemaOwner(t)
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}))
+
+	conn := superuser(t, db)
+	var claims, otherOwner, wrongGrant int
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*),
+		count(*) FILTER (WHERE pg_get_userbyid(proowner) <> 'tender_system'),
+		count(*) FILTER (WHERE NOT has_function_privilege('tender_loop', oid, 'EXECUTE')
+		                    OR has_function_privilege('tender_app', oid, 'EXECUTE'))
+		FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND starts_with(proname, 'claim_')`).
+		Scan(&claims, &otherOwner, &wrongGrant))
+	assert.Positive(t, claims)
+	assert.Zero(t, otherOwner, "the system role owns every claim function (§3.2)")
+	assert.Zero(t, wrongGrant, "the loop login, and not the application, runs every claim function (§3.2)")
+	var purgeClaims, systemCreates bool
+	require.NoError(t, conn.QueryRow(ctx, `SELECT
+		has_function_privilege('tender_purge', 'claim_privacy_requests(privacy_request_kind, int, interval)', 'EXECUTE'),
+		has_schema_privilege('tender_system', 'public', 'CREATE')`).Scan(&purgeClaims, &systemCreates))
+	assert.True(t, purgeClaims, "the erasure job claims under the retention purge role (§19.4 step 2)")
+	assert.False(t, systemCreates, "the system role keeps no right to create in the schema")
+
+	down, err := downRunner(dsn)
+	require.NoError(t, err)
+	require.NoError(t, down(ctx))
 	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}), "the schema comes back after a full down")
 }
 
