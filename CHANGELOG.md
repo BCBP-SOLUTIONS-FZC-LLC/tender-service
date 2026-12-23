@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The alignment of an engine move back locks the Tender first.** It locked the Deliverables before the Tender, against the order every other write takes, so the two could deadlock (LLD §10.2 rule 2).
 - **Register, gap and comment writes no longer change a Tender closed under them.** Their transactions did not lock the Tender, so a close that committed after the check was followed by the write. Each now locks the Tender first and answers `409 TENDER_CLOSED` on the locked row (LLD §7.3.1 rules 4 and 12).
 - **A submission no longer writes content to a Tender closed while it was prepared.** The write locked the Tender and went on. It now answers `409 TENDER_CLOSED` on the locked row (LLD §7.3.1 rule 4).
 - **A `422` from Company Records on a library creation answers `500 INTERNAL_ERROR`.** It was passed on as the caller's own `LIBRARY_VALIDITY_REQUIRED`, `VALIDATION_FAILED` or `IDEMPOTENCY_KEY_REUSED`, though the service checks the body and derives the key itself (LLD §16.19).

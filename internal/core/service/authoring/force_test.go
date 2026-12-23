@@ -130,6 +130,21 @@ func (k *reopenKeys) lapse() {
 	k.rec.LeaseUntil = &past
 }
 
+func TestAlignFromEngineLocksTheTenderBeforeItsDeliverables(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tenant, tender, stage := uuid.New(), uuid.New(), uuid.New()
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	store := authoringmocks.NewMockStore(ctrl)
+	gomock.InOrder(
+		tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{ID: tender}, nil),
+		store.EXPECT().LockOpenDeliverablesOfStage(gomock.Any(), tenant, stage).Return(nil, nil),
+		store.EXPECT().ApprovedDeliverablesOfStage(gomock.Any(), tenant, stage).Return(nil, nil),
+	)
+	a := New(Deps{Tenders: tenders, Store: store})
+
+	require.NoError(t, a.AlignFromEngine(context.Background(), tenant, tender, stage, nil, uuid.New()))
+}
+
 type forcedCall struct {
 	key     string
 	version int64

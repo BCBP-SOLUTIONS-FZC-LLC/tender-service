@@ -427,6 +427,10 @@ func (a *Authoring) LiveNodes(ctx context.Context, tenantID, instanceID uuid.UUI
 // AlignFromEngine applies the alignment of §7.3.12 step 9 to the Deliverables of a Stage whose instance the engine
 // moved back, in the caller's transaction. A Deliverable already aligned changes nothing.
 func (a *Authoring) AlignFromEngine(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, live []string, actor uuid.UUID) error {
+	// The Tender is locked before its Deliverables (§10.2 rule 2).
+	if _, err := a.d.Tenders.Lock(ctx, tenantID, tenderID); err != nil {
+		return err
+	}
 	deliverables, err := a.d.Store.LockOpenDeliverablesOfStage(ctx, tenantID, stageID)
 	if err != nil {
 		return err
