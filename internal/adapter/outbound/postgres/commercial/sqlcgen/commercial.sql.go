@@ -2351,7 +2351,8 @@ WITH open AS (
   FOR UPDATE OF x
 )
 UPDATE invitation i
-SET status = CASE WHEN $1::timestamptz > p.offer_due_at THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
+SET status = CASE WHEN o.status = 'no_response' OR $1::timestamptz > p.offer_due_at
+  THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
 FROM package p, open o
 WHERE i.id = o.id AND i.tenant_id = $2 AND p.tenant_id = i.tenant_id AND p.id = i.package_id
 RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status, i.status
@@ -2374,6 +2375,7 @@ type MarkInvitationOfferArrivedRow struct {
 }
 
 // A vendor's offer document is filed. The invitation becomes offer_received, or late when the offer is after the due date.
+// One closed as no_response becomes late even when the due date was moved since (LLD §7.6.2 step 15).
 func (q *Queries) MarkInvitationOfferArrived(ctx context.Context, arg MarkInvitationOfferArrivedParams) (MarkInvitationOfferArrivedRow, error) {
 	row := q.db.QueryRow(ctx, markInvitationOfferArrived,
 		arg.ArrivedAt,

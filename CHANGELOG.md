@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An offer from a vendor closed as not responding is filed as late, even after the due date was moved.** The upload
+  answered 500 (LLD §7.6.2 step 15).
 - **A clarification chain no longer names a confidential item to a caller who may not read it** (LLD §7.3.21
   step 15).
 - **The hourly content projection reads 25 hours back.** Chains that changed while the job failed for more than an

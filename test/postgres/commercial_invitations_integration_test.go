@@ -755,9 +755,11 @@ func TestInvitationStoreMarksAnOfferOnAnOpenInvitation(t *testing.T) {
 	}{
 		{commercial.InvitationAcknowledged, commercial.InvitationOfferReceived, due},
 		{commercial.InvitationNoResponse, commercial.InvitationLate, due.Add(time.Minute)},
+		// The due date was moved past the arrival after the invitation was closed as no_response.
+		{commercial.InvitationNoResponse, commercial.InvitationLate, due.Add(-time.Minute)},
 	}
 	for _, c := range cases {
-		t.Run(string(c.from), func(t *testing.T) {
+		t.Run(string(c.from)+" "+c.arrived.Format("15:04"), func(t *testing.T) {
 			e := newInvsEnv(t)
 			vendor := e.vendor(t, "A", false)
 			inv := e.invite(t, vendor)
