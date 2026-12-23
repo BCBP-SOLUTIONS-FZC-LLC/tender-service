@@ -163,7 +163,7 @@ func (c *Client) storeLatest(ctx context.Context, key string, l latest) {
 func (c *Client) fetch(ctx context.Context, tenantID uuid.UUID, query string) (json.RawMessage, error) {
 	var body json.RawMessage
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/domains/tender/profile" + query,
+		Operation: "profile", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/domains/tender/profile" + query,
 		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &body,
 	})
 	return body, err

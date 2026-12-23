@@ -98,7 +98,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 	}
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
+		Operation: "start_instance", Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
 		Header: key(startKey), Timeout: e.writes, Response: &out, KeepErrorBody: true,
 	})
 	if err != nil {
@@ -110,7 +110,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (portlc.Instance, error) {
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/instances/" + instanceID.String() + "?tenant_id=" + tenantID.String(),
+		Operation: "read_instance", Method: http.MethodGet, Path: "/api/v1/internal/instances/" + instanceID.String() + "?tenant_id=" + tenantID.String(),
 		Tenant: tenantID, Caller: peer.SystemInternal,
 		Timeout: e.read, Retries: 1, Response: &out,
 	})
@@ -127,7 +127,7 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 		Items []instanceJSON `json:"items"`
 	}
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
+		Operation: "list_instances", Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
 		Timeout: e.read, Retries: 1, Response: &page,
 	})
 	if err != nil {
@@ -159,7 +159,7 @@ func (e *Execution) ListLiveInstances(ctx context.Context, tenantID uuid.UUID) (
 			NextCursor string         `json:"next_cursor"`
 		}
 		err := e.peer.Do(ctx, peer.Call{
-			Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
+			Operation: "list_instances", Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
 			Timeout: e.read, Retries: 1, Response: &page,
 		})
 		if err != nil {
@@ -229,7 +229,7 @@ func (e *Execution) Task(ctx context.Context, caller identity.Identity, taskID u
 func (e *Execution) SystemTask(ctx context.Context, tenantID, taskID uuid.UUID) (portlc.Task, error) {
 	var out taskJSON
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tasks/" + taskID.String() + "?tenant_id=" + tenantID.String(),
+		Operation: "read_task", Method: http.MethodGet, Path: "/api/v1/internal/tasks/" + taskID.String() + "?tenant_id=" + tenantID.String(),
 		Tenant: tenantID, Caller: peer.SystemInternal, Timeout: e.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
@@ -289,7 +289,7 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 		body["reason"] = reason
 	}
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
+		Operation: "override_node", Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
 		Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out, KeepErrorBody: true,
 		Body: body,
 	})
@@ -302,7 +302,7 @@ func (e *Execution) act(ctx context.Context, caller identity.Identity, path stri
 
 func (e *Execution) send(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string, classify func(error) error) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Body: body, Header: key(k), Timeout: e.writes,
+		Operation: "act_on_task", Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Body: body, Header: key(k), Timeout: e.writes,
 		KeepErrorBody: true,
 	})
 	return classify(err)
@@ -312,7 +312,7 @@ func (e *Execution) send(ctx context.Context, caller identity.Identity, path str
 func (e *Execution) internal(ctx context.Context, tenantID uuid.UUID, path string, body map[string]any, k string, classify func(error) error) error {
 	body["tenant_id"] = tenantID
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: path, Tenant: tenantID, Caller: peer.SystemInternal, Body: body, Header: key(k), Timeout: e.writes,
+		Operation: "act_on_task_internal", Method: http.MethodPost, Path: path, Tenant: tenantID, Caller: peer.SystemInternal, Body: body, Header: key(k), Timeout: e.writes,
 		KeepErrorBody: true,
 	})
 	return classify(err)
@@ -337,7 +337,7 @@ func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) (
 				Items []taskJSON `json:"items"`
 			}
 			errs[i] = e.classify(e.peer.Do(ctx, peer.Call{
-				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.PersonWithDepartments,
+				Operation: "dashboard_tasks", Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.PersonWithDepartments,
 				Timeout: e.dashboard, Response: &page,
 			}))
 			pages[i] = page.Items
@@ -416,7 +416,7 @@ func (e *Execution) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.
 			NextCursor string     `json:"next_cursor"`
 		}
 		err := e.peer.Do(ctx, peer.Call{
-			Method: http.MethodGet, Path: "/api/v1/internal/tasks?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
+			Operation: "list_tasks", Method: http.MethodGet, Path: "/api/v1/internal/tasks?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
 			Timeout: e.read, Retries: 1, Response: &page,
 		})
 		if err != nil {
@@ -439,7 +439,7 @@ func (e *Execution) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.
 
 func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, out any) error {
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.PersonWithDepartments, Timeout: e.read, Retries: 1, Response: out,
+		Operation: "read_as_person", Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.PersonWithDepartments, Timeout: e.read, Retries: 1, Response: out,
 	})
 	return e.classify(err)
 }
@@ -463,7 +463,7 @@ func (e *Execution) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst p
 func (e *Execution) signal(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, action string, body map[string]any) error {
 	body["tenant_id"] = tenantID
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/internal/instances/%s/%s", inst.ID, action), Tenant: tenantID,
+		Operation: "instance_action", Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/internal/instances/%s/%s", inst.ID, action), Tenant: tenantID,
 		Caller: peer.SystemInternal, Body: body, Timeout: e.writes,
 		Header: key(fmt.Sprintf("stage-%s-%s-%d", action, inst.ID, inst.RecordVersion)),
 	})

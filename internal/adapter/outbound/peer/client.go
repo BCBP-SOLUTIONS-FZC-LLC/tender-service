@@ -126,6 +126,14 @@ type Call struct {
 	MaxBytes int64
 	// Only is the one status below 300 the call accepts; any other answers a StatusError. Zero accepts them all.
 	Only int
+	// Operation names the call in platform_dependency_request_seconds (LLD §13.1).
+	Operation string
+}
+
+// Recorder records a call to a peer on platform_dependency_request_seconds. A Metrics that is one gets every attempt
+// (LLD §13.1, §16.1.2).
+type Recorder interface {
+	DependencyRequest(dependency, operation, outcome string, d time.Duration)
 }
 
 // Raw is a request body sent as is, with its media type. A Response of type *[]byte reads the answer as is.
@@ -135,10 +143,11 @@ type Raw struct {
 }
 
 type Client struct {
-	name    string
-	base    string
-	http    *http.Client
-	metrics Metrics
+	name     string
+	base     string
+	http     *http.Client
+	metrics  Metrics
+	recorder Recorder
 }
 
 // Metrics counts the answers that no mapping covers. port.Metrics is one.
@@ -153,8 +162,30 @@ func (nopMetrics) PeerUnmapped(string, string) {}
 // Option sets a part of a Client that has a default.
 type Option func(*Client)
 
-// WithMetrics sets where the client counts the answers that no mapping covers.
-func WithMetrics(m Metrics) Option { return func(c *Client) { c.metrics = m } }
+// WithMetrics sets where the client counts the answers that no mapping covers, and records its calls when m is a
+// Recorder.
+func WithMetrics(m Metrics) Option {
+	return func(c *Client) {
+		c.metrics = m
+		c.recorder, _ = m.(Recorder)
+	}
+}
+
+// record puts one attempt on the dependency metric: a refusal is a failure, a missing or unreadable answer an error.
+func (c *Client) record(operation string, started time.Time, err error) {
+	if c.recorder == nil {
+		return
+	}
+	var refused *StatusError
+	outcome := "error"
+	switch {
+	case err == nil, errors.Is(err, ErrNotModified):
+		outcome = "success"
+	case errors.As(err, &refused):
+		outcome = "failure"
+	}
+	c.recorder.DependencyRequest(c.name, operation, outcome, time.Since(started))
+}
 
 // New builds the client of one peer. name is the peer's `dependency` value of LLD §13.1.
 func New(name, baseURL string, transport http.RoundTripper, opts ...Option) *Client {
@@ -197,7 +228,8 @@ func (c *Client) Do(ctx context.Context, call Call) error {
 	return err
 }
 
-func (c *Client) once(ctx context.Context, call Call) error {
+func (c *Client) once(ctx context.Context, call Call) (err error) {
+	defer func(started time.Time) { c.record(call.Operation, started, err) }(time.Now())
 	ctx, cancel := context.WithTimeout(ctx, call.Timeout)
 	defer cancel()
 	req, err := c.request(ctx, call)
@@ -235,8 +267,9 @@ func (c *Client) once(ctx context.Context, call Call) error {
 }
 
 // Stream makes one call whose answer is a stream and returns its open body; the caller closes it. Call.Timeout bounds
-// the wait for the answer's headers only, and ctx bounds the stream.
-func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
+// the wait for the answer's headers only, and ctx bounds the stream. The call is recorded when the headers arrive.
+func (c *Client) Stream(ctx context.Context, call Call) (body io.ReadCloser, err error) {
+	defer func(started time.Time) { c.record(call.Operation, started, err) }(time.Now())
 	ctx, cancel := context.WithCancel(ctx)
 	req, err := c.request(ctx, call)
 	if err != nil {

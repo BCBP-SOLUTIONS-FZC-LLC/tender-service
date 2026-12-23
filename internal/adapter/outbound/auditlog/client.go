@@ -56,7 +56,7 @@ func (c *Client) TenantEntries(ctx context.Context, tenantID uuid.UUID, from tim
 		}
 		var got answer
 		err := c.peer.Do(ctx, peer.Call{
-			Method: http.MethodGet, Path: "/api/v1/internal/audit/events?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
+			Operation: "audit_events", Method: http.MethodGet,Path: "/api/v1/internal/audit/events?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
 			Timeout: c.timeout, Retries: 1, Response: &got,
 		})
 		if err != nil {

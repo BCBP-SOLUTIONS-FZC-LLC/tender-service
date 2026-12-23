@@ -76,7 +76,7 @@ func (c *Client) Principal(ctx context.Context, tenantID uuid.UUID) (portauth.Pr
 	h.Set("x-user-id", fixedUser)
 	h.Set("x-tenant-id", tenantID.String())
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/service-accounts/platform-automation",
+		Operation: "service_account", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/service-accounts/platform-automation",
 		Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: h, Response: &got,
 	})
 	var se *peer.StatusError

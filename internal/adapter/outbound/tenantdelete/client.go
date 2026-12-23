@@ -41,7 +41,7 @@ func New(p *peer.Client, suffix string, timeout time.Duration, absentIsDone bool
 // is safe to repeat, so the departure job repeats it until it answers 204 and no retry is made here.
 func (c *Client) DeleteTenantData(ctx context.Context, tenantID uuid.UUID) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodDelete, Path: "/api/v1/internal/tenants/" + tenantID.String() + c.suffix, Tenant: tenantID,
+		Operation: "delete_tenant", Method: http.MethodDelete,Path: "/api/v1/internal/tenants/" + tenantID.String() + c.suffix, Tenant: tenantID,
 		Caller: peer.System, Timeout: c.timeout, Only: http.StatusNoContent,
 	})
 	var se *peer.StatusError

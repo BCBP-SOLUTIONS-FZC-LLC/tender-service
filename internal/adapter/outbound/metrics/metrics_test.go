@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -19,6 +20,38 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
+
+// The service starts platform-events' metrics first, which register the dependency histogram under the same name, and
+// the service's own recording joins that series (LLD §13.1).
+func TestPeerCallsAreRecordedBesideTheEventLibrarysSeries(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	_, err := events.InitMetrics(events.MetricsIdentity{Domain: "tender_management", Service: "tender-service", Environment: "dev"}, reg)
+	require.NoError(t, err)
+
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.DependencyRequest("tender-acl", "batch_check", "error", time.Second)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var count uint64
+	for _, f := range families {
+		if f.GetName() != "platform_dependency_request_seconds" {
+			continue
+		}
+		for _, s := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range s.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["dependency"] == "tender-acl" && labels["operation"] == "batch_check" && labels["outcome"] == "error" {
+				count += s.GetHistogram().GetSampleCount()
+				assert.Equal(t, "tender-service", labels["service"])
+			}
+		}
+	}
+	assert.Equal(t, uint64(1), count)
+}
 
 func TestMain(m *testing.M) {
 	_ = gincommon.ObservabilityMiddlewares(gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"})

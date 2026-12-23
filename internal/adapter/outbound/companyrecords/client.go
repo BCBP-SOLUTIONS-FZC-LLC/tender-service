@@ -55,7 +55,7 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 		body["review_by"] = *call.ReviewBy
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/library/items", Tenant: tenantID,
+		Operation: "create_library_item", Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/library/items", Tenant: tenantID,
 		Caller: peer.System, Body: body, Timeout: c.writeTimeout, Retries: 1, Response: &out,
 		Header: http.Header{"Idempotency-Key": []string{key}},
 	})
@@ -94,7 +94,7 @@ func (c *Client) RecordsPage(ctx context.Context, tenantID uuid.UUID, cursor str
 		NextCursor *string           `json:"next_cursor"`
 	}
 	if err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System, Timeout: c.readTimeout, Response: &body,
+		Operation: "list_records", Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System, Timeout: c.readTimeout, Response: &body,
 	}); err != nil {
 		return portcomm.RecordsPage{}, err
 	}

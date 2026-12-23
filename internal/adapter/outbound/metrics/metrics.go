@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
@@ -35,7 +36,7 @@ type Metrics struct {
 	quietRuns                                                                                      *gincommon.GaugeVec
 	stagingMismatches, resultStoreFailures, citationStoreFailures, moveCopyDeleteFailures          gincommon.Counter
 	securitiesExpired                                                                              gincommon.Counter
-	recorded                                                                                       *gincommon.HistogramVec
+	recorded, dependency                                                                           *gincommon.HistogramVec
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                           *gincommon.GaugeVec
 	interval, staleAfter                                                                           *gincommon.GaugeVec
 	loops                                                                                          bool
@@ -148,6 +149,8 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 		m.backlog, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_backlog", "1 when the latest pass left due items.", jobLabels...))
 		add(err)
 	}
+	m.dependency, err = dependencyHistogram(reg)
+	add(err)
 	m.integrityMetrics, err = newIntegrityMetrics(reg)
 	add(err)
 	if !m.loops {
@@ -171,6 +174,36 @@ func (m *Metrics) StagingHashMismatch()              { m.stagingMismatches.Inc()
 func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValues(chain).Inc() }
 func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
 func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }
+
+// DependencyRequest records one call to a peer on platform_dependency_request_seconds (LLD §13.1).
+func (m *Metrics) DependencyRequest(dependency, operation, outcome string, d time.Duration) {
+	m.dependency.WithLabelValues(dependency, operation, outcome).Observe(d.Seconds())
+}
+
+const dependencyMetric = "platform_dependency_request_seconds"
+
+// Bucket bounds of a peer call, up to the longest read timeout.
+var dependencyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
+
+// dependencyHistogram gives platform_dependency_request_seconds. platform-events registers this histogram first, for
+// its queue calls, with its own help text, and gincommon's shared constructor would conflict with that. A collector built
+// with platform-events' help text is the same descriptor, so registering it hands back the one already held.
+func dependencyHistogram(reg gincommon.Registerer) (*gincommon.HistogramVec, error) {
+	if reg == nil {
+		reg = gincommon.MetricsRegisterer()
+	}
+	var help string
+	for _, e := range events.MetricsRegistry() {
+		if e.Name == dependencyMetric {
+			help = e.HelpText()
+		}
+	}
+	// metric-guard: shared with platform-events
+	h := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name: dependencyMetric, Help: help, ConstLabels: gincommon.MetricsConstLabels(), Buckets: dependencyBuckets,
+	}, []string{"dependency", "operation", "outcome"})
+	return reuse(h, reg.Register(h))
+}
 
 func (m *Metrics) PeerUnmapped(dependency, code string) {
 	m.peerUnmapped.WithLabelValues(dependency, m.capped(m.codes, code)).Inc()

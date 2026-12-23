@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -210,6 +215,141 @@ func TestNotModified(t *testing.T) {
 	var out map[string]any
 	err := New("profile", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Response: &out})
 	assert.ErrorIs(t, err, ErrNotModified, "a 304 has no body to decode (§16.12)")
+}
+
+// recorded is one attempt as the dependency metric gets it.
+type recorded struct{ dependency, operation, outcome string }
+
+// recorder keeps the attempts a client records. The tests call the client from one goroutine.
+type recorder struct{ calls []recorded }
+
+func (*recorder) PeerUnmapped(string, string) {}
+
+func (r *recorder) DependencyRequest(dependency, operation, outcome string, _ time.Duration) {
+	r.calls = append(r.calls, recorded{dependency, operation, outcome})
+}
+
+// Every attempt and every stream is recorded (LLD §13.1): a refusal is a failure, a missing or unreadable answer an
+// error, anything else a success.
+func TestEveryAttemptIsRecordedByItsOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/refused":
+			w.WriteHeader(http.StatusConflict)
+		case "/down":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/unchanged":
+			w.WriteHeader(http.StatusNotModified)
+		case "/garbled":
+			_, _ = w.Write([]byte("{"))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	m := &recorder{}
+	c := New("catalog", srv.URL, nil, WithMetrics(m))
+	call := func(path string, retries int) {
+		var out map[string]any
+		_ = c.Do(context.Background(), Call{Method: http.MethodGet, Path: path, Operation: "read", Retries: retries, Timeout: time.Second, Response: &out})
+	}
+	stream := func(path string) {
+		body, err := c.Stream(context.Background(), Call{Method: http.MethodPost, Path: path, Operation: "draft", Timeout: time.Second})
+		if err == nil {
+			require.NoError(t, body.Close())
+		}
+	}
+
+	call("/ok", 0)
+	call("/unchanged", 0)
+	call("/refused", 1)
+	call("/down", 1)
+	call("/garbled", 0)
+	stream("/ok")
+	stream("/refused")
+	stream("/down")
+
+	read := func(outcome string) recorded { return recorded{"catalog", "read", outcome} }
+	draft := func(outcome string) recorded { return recorded{"catalog", "draft", outcome} }
+	assert.Equal(t, []recorded{
+		read("success"), read("success"), read("failure"), read("error"), read("error"), read("error"),
+		draft("success"), draft("failure"), draft("error"),
+	}, m.calls)
+}
+
+// Every call an adapter builds names its operation, so the dependency metric tells the calls of one peer apart.
+func TestEveryPeerCallNamesItsOperation(t *testing.T) {
+	files, err := filepath.Glob("../*/*.go")
+	require.NoError(t, err)
+	seen := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			sel, ok := lit.Type.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Call" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "peer" {
+				return true
+			}
+			seen++
+			assert.True(t, slices.ContainsFunc(lit.Elts, func(e ast.Expr) bool {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					return false
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				return ok && key.Name == "Operation"
+			}), "%s names no Operation", fset.Position(lit.Pos()))
+			return true
+		})
+	}
+	assert.NotZero(t, seen, "the adapters' calls are found")
+}
+
+// Every client a binary builds is given the service's metrics, so its calls reach the dependency metric.
+func TestEveryPeerClientOfABinaryIsGivenMetrics(t *testing.T) {
+	var files []string
+	for _, pattern := range []string{"../../../../cmd/*/*.go", "../../../../cmd/internal/*/*.go"} {
+		found, err := filepath.Glob(pattern)
+		require.NoError(t, err)
+		files = append(files, found...)
+	}
+	seen := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "New" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "peer" {
+				return true
+			}
+			seen++
+			assert.Len(t, call.Args, 4, "%s builds a peer client without metrics", fset.Position(call.Pos()))
+			return true
+		})
+	}
+	assert.NotZero(t, seen, "the binaries' clients are found")
 }
 
 func TestProblemCode(t *testing.T) {

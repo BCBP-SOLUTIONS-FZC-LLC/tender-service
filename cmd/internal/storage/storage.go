@@ -113,6 +113,6 @@ func Sealing(src config.Source, log port.Logger) (*platformsealing.Set, error) {
 // Signatures reads an approver's signature image from the User Profile service (§16.5).
 func Signatures(cfg *config.Config, m port.Metrics) *userprofile.Client {
 	up := cfg.Peers["USER_PROFILE"]
-	return userprofile.New(peer.New("user-profile", up.BaseURL, nil, peer.WithMetrics(m)), peer.New("signature-image", "https://"+cfg.Storage.SignatureHost, nil),
+	return userprofile.New(peer.New("user-profile", up.BaseURL, nil, peer.WithMetrics(m)), peer.New("signature-image", "https://"+cfg.Storage.SignatureHost, nil, peer.WithMetrics(m)),
 		cfg.Storage.SignatureHost, up.Timeout(""), 800*time.Millisecond)
 }

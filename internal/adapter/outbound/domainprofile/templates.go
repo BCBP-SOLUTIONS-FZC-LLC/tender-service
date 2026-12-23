@@ -31,7 +31,7 @@ func NewTemplates(p *peer.Client, timeout time.Duration) *Templates {
 func (t *Templates) TemplateFile(ctx context.Context, tenantID uuid.UUID, templateID, version string) ([]byte, error) {
 	var body []byte
 	err := t.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Tenant: tenantID, Caller: peer.System, Timeout: t.timeout, Response: &body, MaxBytes: maxTemplate,
+		Operation: "rendering_template", Method: http.MethodGet, Tenant: tenantID, Caller: peer.System, Timeout: t.timeout, Response: &body, MaxBytes: maxTemplate,
 		Path: "/api/v1/internal/tenants/" + tenantID.String() + "/domains/tender/rendering-templates/" + url.PathEscape(templateID) +
 			"/versions/" + url.PathEscape(version) + "/content",
 	})

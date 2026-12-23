@@ -34,7 +34,7 @@ func (d *Departments) Holders(ctx context.Context, tenantID, roleID uuid.UUID) (
 			NextCursor *string `json:"next_cursor"`
 		}
 		err := d.peer.Do(ctx, peer.Call{
-			Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/members?" + q.Encode(), Tenant: tenantID,
+			Operation: "tenant_members", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/members?" + q.Encode(), Tenant: tenantID,
 			Caller: peer.System, Timeout: d.timeout, Retries: 1, Response: &resp,
 		})
 		if err != nil {

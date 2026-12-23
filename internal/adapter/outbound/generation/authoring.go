@@ -52,7 +52,7 @@ func recipients(rs []portauth.Recipient) []portauth.Recipient {
 
 // Draft opens the Assistance draft stream, or a regeneration's (§7.3.16 step 5).
 func (c *Client) Draft(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, call portauth.DraftCall) (io.ReadCloser, error) {
-	p := peer.Call{Method: http.MethodPost, Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Header: headers(tenantID, who, call.Key)}
+	p := peer.Call{Operation: "stream_generation", Method: http.MethodPost, Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Header: headers(tenantID, who, call.Key)}
 	if r := call.Regenerate; r != nil {
 		p.Path = "/api/v1/artefacts/" + url.PathEscape(r.ArtefactID) + "/sections/" + url.PathEscape(call.SectionRef) + "/regenerate"
 		p.Body = map[string]any{
@@ -94,7 +94,7 @@ func (c *Client) StartRun(ctx context.Context, tenantID uuid.UUID, who portauth.
 		ArtefactID   string `json:"artefact_id"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations", Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
+		Operation: "start_generation", Method: http.MethodPost, Path: "/api/v1/generations",Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
 		Header: headers(tenantID, who, call.RunID.String()), Response: &out,
 		Body: map[string]any{
 			"capability": call.Capability, "tender_id": call.TenderID, "target_ref": call.DeliverableID.String(),
@@ -125,7 +125,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 		} `json:"progress"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID), Tenant: tenantID, Caller: peer.System,
+		Operation: "read_generation", Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID),Tenant: tenantID, Caller: peer.System,
 		Timeout: c.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
@@ -143,7 +143,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 // or answers 500 and is counted.
 func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, generationID string, version int, key string) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/outline/approve", Tenant: tenantID,
+		Operation: "approve_outline", Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/outline/approve", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{"outline_version": version},
 	})
 	var se *peer.StatusError
@@ -164,7 +164,7 @@ func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who por
 // CancelRun asks the generation subsystem to cancel a run (§7.3.19 step 3).
 func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, generationID, key string) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
+		Operation: "cancel_generation", Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{},
 	})
 	mapped := c.generationError(err, errcode.LlmUnavailable)
@@ -193,7 +193,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 	}
 	base := "/api/v1/artefacts/" + url.PathEscape(artefactID)
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: base + "/sections/" + url.PathEscape(sectionRef) + "/versions/" + url.PathEscape(versionNo) + "/content",
+		Operation: "read_section_version", Method: http.MethodGet, Path: base + "/sections/" + url.PathEscape(sectionRef) + "/versions/" + url.PathEscape(versionNo) + "/content",
 		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &content,
 	})
 	if err != nil {
@@ -211,7 +211,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 		} `json:"sections"`
 	}
 	err = c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: base + "/versions/" + url.PathEscape(versionNo), Tenant: tenantID, Caller: peer.System,
+		Operation: "read_artefact_version", Method: http.MethodGet, Path: base + "/versions/" + url.PathEscape(versionNo), Tenant: tenantID, Caller: peer.System,
 		Timeout: c.read, Retries: 1, Response: &version,
 	})
 	if err != nil {

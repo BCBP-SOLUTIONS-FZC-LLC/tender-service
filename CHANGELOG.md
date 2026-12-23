@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
+  the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **A Package close starts no evaluation when its offers are gone by the time it holds the lock.** The offers are
   counted again under the lock (LLD §7.5.3 steps 7 and 8).
 - **A replayed Stage start moves its Package as the original would have.** A replayed evaluation left the Package in
