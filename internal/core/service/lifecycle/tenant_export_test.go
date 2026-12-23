@@ -319,15 +319,14 @@ func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", r.token, "198.51.100.1")
 	assert.Equal(t, errcode.RateLimited, teCode(t, err), "the export's own limit covers every client address")
 
-	elsewhere := uuid.New()
-	r.store.EXPECT().DepartureByExport(gomock.Any(), elsewhere).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
-	_, err = r.svc.ByLink(context.Background(), elsewhere, "part-0001.zip", r.token, "203.0.113.9")
-	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "the same address has its own allowance for another export")
+	_, err = r.svc.ByLink(context.Background(), uuid.New(), "part-0001.zip", r.token, "203.0.113.9")
+	assert.Equal(t, errcode.RateLimited, teCode(t, err), "naming another export does not give an address a new allowance")
 
-	count := "tnd:rl:" + r.export.String() + ":export_download:"
-	assert.Equal(t, int64(4), r.counter.n[count+uuid.NewSHA1(uuid.NameSpaceURL, []byte("203.0.113.9")).String()],
-		"the address is counted as an id of its own, never as itself")
-	assert.Equal(t, int64(4), r.counter.n[count+"tenant"], "the export's count, over every client address")
+	address := uuid.NewSHA1(uuid.NameSpaceURL, []byte("203.0.113.9")).String()
+	assert.Equal(t, int64(5), r.counter.n["tnd:rl:"+uuid.Nil.String()+":export_download:"+address],
+		"the address is counted over every export, as an id of its own and never as itself")
+	assert.Equal(t, int64(4), r.counter.n["tnd:rl:"+r.export.String()+":export_download:tenant"],
+		"the export's count, over every client address")
 }
 
 func TestTenantExportsRecordADownloadEvent(t *testing.T) {

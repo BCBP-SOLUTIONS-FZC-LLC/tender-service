@@ -129,8 +129,12 @@ func (e *TenantExports) Part(ctx context.Context, id identity.Identity, name str
 // token is looked at, so a wrong token counts too.
 func (e *TenantExports) ByLink(ctx context.Context, exportID uuid.UUID, name, token, client string) (PartContent, error) {
 	if e.d.Limiter != nil {
-		lim := ratelimit.Limit{PerUser: e.d.PerMinute, PerTenant: e.d.PerMinute}
-		if err := e.d.Limiter.Allow(ctx, exportID, uuid.NewSHA1(uuid.NameSpaceURL, []byte(client)), exportLimiterName, lim); err != nil {
+		address := uuid.NewSHA1(uuid.NameSpaceURL, []byte(client))
+		// The address is counted under no export, so a caller that names another export id gets no new allowance.
+		if err := e.d.Limiter.Allow(ctx, uuid.Nil, address, exportLimiterName, ratelimit.Limit{PerUser: e.d.PerMinute}); err != nil {
+			return PartContent{}, err
+		}
+		if err := e.d.Limiter.Allow(ctx, exportID, address, exportLimiterName, ratelimit.Limit{PerTenant: e.d.PerMinute}); err != nil {
 			return PartContent{}, err
 		}
 	}
