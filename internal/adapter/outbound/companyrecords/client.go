@@ -57,7 +57,7 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 	err := c.peer.Do(ctx, peer.Call{
 		Operation: "create_library_item", Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/library/items", Tenant: tenantID,
 		Caller: peer.System, Body: body, Timeout: c.writeTimeout, Retries: 1, Response: &out,
-		Header: http.Header{"Idempotency-Key": []string{key}},
+		Header: http.Header{"Idempotency-Key": []string{key}}, RetryCode: errcode.IdempotencyKeyInFlight.Name(),
 	})
 	var se *peer.StatusError
 	switch {
@@ -70,6 +70,8 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.IdempotencyKeyReused, "", err)
 	case errors.As(err, &se) && se.Code == errcode.ValidationFailed.Name():
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.ValidationFailed, "", err)
+	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyInFlight.Name():
+		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	case errors.As(err, &se):
 		return portauth.LibraryItem{}, c.peer.Unmapped(se)
 	case errors.Is(err, peer.ErrUnavailable):

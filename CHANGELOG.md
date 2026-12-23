@@ -9,6 +9,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **Calls to the transit engine are recorded as the `openbao` dependency**, so the key store alert can fire.
+- **A library promotion still in flight at Company Records is retried, then answers `503`.** A
+  `409 IDEMPOTENCY_KEY_IN_FLIGHT` answered `500`.
 - **An expired `Idempotency-Key` counts as absent.** A key past its 24 hours that the prune has not removed replayed
   the old answer or refused with `422`; the request now runs as new. A connector submission with no response stays.
 - **A repeat that finds its key row gone inserts it.** A row released or pruned between the insert and the locking

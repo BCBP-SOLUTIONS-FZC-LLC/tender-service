@@ -199,6 +199,34 @@ func TestPromote(t *testing.T) {
 		assert.Len(t, seen, 2)
 	})
 
+	inFlight := answer(http.StatusConflict, `{"errorCode":"IDEMPOTENCY_KEY_IN_FLIGHT"}`)
+
+	t.Run("one retry with the same key follows a key still in flight", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){inFlight, answer(http.StatusOK, created)}, &seen, &bodies)
+
+		got, err := c.Promote(context.Background(), tenant, "k1", call)
+
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.Len(t, seen, 2)
+		assert.Equal(t, "k1", seen[1].Header.Get("Idempotency-Key"))
+	})
+
+	t.Run("a second key still in flight is COMPANY_RECORDS_UNAVAILABLE", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){inFlight}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
+		assert.Len(t, seen, 2)
+	})
+
 	t.Run("a refused connection is COMPANY_RECORDS_UNAVAILABLE", func(t *testing.T) {
 		c := New(peer.New("company_records", "http://127.0.0.1:1", nil), time.Second).WithWriteTimeout(time.Second)
 

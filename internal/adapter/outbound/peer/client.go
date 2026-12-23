@@ -128,6 +128,8 @@ type Call struct {
 	Only int
 	// Operation names the call in platform_dependency_request_seconds (LLD §13.1).
 	Operation string
+	// RetryCode is a refusal the retry also follows: the peer still works on the same key (LLD §16.19).
+	RetryCode string
 }
 
 // Recorder records a call to a peer on platform_dependency_request_seconds. A Metrics that is one gets every attempt
@@ -221,11 +223,19 @@ func (c *Client) Do(ctx context.Context, call Call) error {
 	var err error
 	for attempt := 0; attempt <= call.Retries; attempt++ {
 		err = c.once(ctx, call)
-		if err == nil || !errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+		if !retried(call, err) || ctx.Err() != nil {
 			return err
 		}
 	}
 	return err
+}
+
+func retried(call Call, err error) bool {
+	var refused *StatusError
+	if errors.As(err, &refused) {
+		return call.RetryCode != "" && refused.Code == call.RetryCode
+	}
+	return errors.Is(err, ErrUnavailable)
 }
 
 func (c *Client) once(ctx context.Context, call Call) (err error) {
