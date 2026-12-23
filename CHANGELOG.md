@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An unreachable key service fails the sealed-record recovery.** Every object was listed as unopenable and the run reported success; only a refused or damaged key or object is listed now (LLD §20.6).
 - **A recovered correction waits for the record it corrects.** Records were recreated in key order, so a correction listed before its lost original was given up (LLD §20.6).
 - **A replaced correction no longer fails the sealed-record recovery.** A lost correction whose original had been corrected again failed the whole run; its object is now listed (LLD §20.6).
 - **A recovered Submission record keeps its source and submission package.** After a database restore a connector record came back as manual, and an offer lost its package id and hash (LLD §20.6).

@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -221,7 +223,10 @@ func (r *RestoreObjects) read(ctx context.Context, tenantID uuid.UUID, c candida
 	if err != nil {
 		return nil, "", err
 	}
-	plain, reason := r.open(ctx, tenantID, c.id, body, meta)
+	plain, reason, err := r.open(ctx, tenantID, c.id, body, meta)
+	if err != nil {
+		return nil, "", err
+	}
 	if reason != "" {
 		return nil, reason, nil
 	}
@@ -257,21 +262,31 @@ func (r *RestoreObjects) insert(ctx context.Context, tenantID uuid.UUID, rec sea
 }
 
 // open decrypts the sealed record with the data key its metadata wraps and checks it against the hash the metadata keeps.
-func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body []byte, meta map[string]string) ([]byte, string) {
+// A reason answers a key or an object that is refused or damaged; a key service that cannot answer is an error.
+func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body []byte, meta map[string]string) ([]byte, string, error) {
 	key, err := r.d.Keys.UnwrapDataKey(ctx, tenantID, sealing.TableSubmission, id, meta[metaWrappedKey])
+	if keyRefused(err) {
+		return nil, "the data key of the object cannot be opened: " + err.Error(), nil
+	}
 	if err != nil {
-		return nil, "the data key of the object cannot be opened: " + err.Error()
+		return nil, "", err
 	}
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 	if err != nil {
 		_ = port.CountTampered(r.d.Metrics, err)
-		return nil, "the object cannot be decrypted: " + err.Error()
+		return nil, "the object cannot be decrypted: " + err.Error(), nil
 	}
 	sum := sha256.Sum256(plain)
 	if hex.EncodeToString(sum[:]) != meta[metaSealedHash] {
-		return nil, "the hash in the object's metadata does not match the object"
+		return nil, "the hash in the object's metadata does not match the object", nil
 	}
-	return plain, ""
+	return plain, "", nil
+}
+
+// keyRefused answers a failure that another run would meet again: it is about this wrapped key, not the key service.
+func keyRefused(err error) bool {
+	return errors.Is(err, encerr.ErrKeyMissing) || errors.Is(err, encerr.ErrContextMismatch) ||
+		errors.Is(err, encerr.ErrTampered) || errors.Is(err, encerr.ErrInvalidInput)
 }
 
 // restoredSubmission reads the row from the sealed record and the object's metadata. A reason answers a record that lacks

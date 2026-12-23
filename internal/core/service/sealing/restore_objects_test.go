@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -371,13 +373,30 @@ func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
 		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 		require.ErrorIs(t, err, down)
 	})
+	t.Run("a key service that cannot answer fails the run", func(t *testing.T) {
+		for _, reason := range []encerr.Reason{encerr.ReasonEngineUnavailable, encerr.ReasonTimeout, encerr.ReasonAccessDenied} {
+			r := newRestoreObjectsRig(t)
+			id := uuid.New()
+			r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+			r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+			r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return([]byte("x"), map[string]string{metaWrappedKey: "w"}, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").
+				Return(nil, errcode.Wrap(errcode.EncryptionUnavailable, "", encerr.New(reason, nil)))
+
+			got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+
+			require.ErrorIs(t, err, encerr.ErrEncryptionUnavailable, reason)
+			assert.Zero(t, got.NotRecreated, "the object is not reported as lost")
+		}
+	})
+
 	t.Run("a key that no longer unwraps lists the object", func(t *testing.T) {
 		r := newRestoreObjectsRig(t)
 		id := uuid.New()
 		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 		r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return([]byte("x"), map[string]string{metaWrappedKey: "w"}, nil)
-		r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(nil, errors.New("key destroyed"))
+		r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(nil, errcode.Wrap(errcode.EncryptionUnavailable, "", encerr.New(encerr.ReasonKeyMissing, nil)))
 		got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 		require.NoError(t, err, "a destroyed key is a finding, not a failure of the run")
 		assert.Equal(t, 1, got.NotRecreated)
