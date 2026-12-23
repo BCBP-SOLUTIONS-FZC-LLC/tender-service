@@ -157,6 +157,44 @@ func TestUnknownTypeLabelIsCapped(t *testing.T) {
 }
 
 // series gathers reg and gives every series as name{label="value",...} to its value, without the identity labels.
+// increase() sees nothing in a series that first appears at 1, so the fixed names the alerts read exist at 0 from
+// the start (LLD §13.3).
+func TestCountersOfFixedNamesStartAtZero(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	_, err := New(prometheus.NewRegistry(), LabelWorkload)
+	require.NoError(t, err)
+	_, err = New(reg, LabelWorkload)
+	require.NoError(t, err)
+
+	got := series(t, reg)
+
+	const prefix = "tender_management_tender_service_"
+	var want []string
+	for _, event := range []string{
+		"tenancy_violation", "caller_not_admitted", "fresh_auth_refused", "grant_read_failed", "key_destroyed",
+		"erasure_applied", "export_download",
+	} {
+		want = append(want, prefix+`security_events_total{event="`+event+`"}`)
+	}
+	for _, reason := range []string{
+		"engine_unavailable", "timeout", "canceled", "access_denied", "protocol_error", "key_misconfigured", "key_missing",
+		"context_mismatch", "tampered",
+	} {
+		want = append(want, prefix+`decrypt_failures_total{reason="`+reason+`"}`)
+	}
+	for _, kind := range []string{"submission", "artifact"} {
+		for _, reason := range []string{"missing", "mismatch"} {
+			want = append(want, prefix+`evidence_integrity_failures_total{kind="`+kind+`",reason="`+reason+`"}`)
+		}
+	}
+	want = append(want, prefix+`cache_requests_total{family="profile",result="stale"}`)
+	for _, name := range want {
+		value, ok := got[name]
+		assert.True(t, ok, "%s is not there", name)
+		assert.Zero(t, value, name)
+	}
+}
+
 func series(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 	t.Helper()
 	families, err := reg.Gather()

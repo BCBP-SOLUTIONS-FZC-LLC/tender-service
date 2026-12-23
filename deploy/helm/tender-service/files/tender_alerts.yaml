@@ -554,8 +554,13 @@ groups:
           summary: "More than half of the sealing calls (keys, timestamps, augmenter) fail with an outage reason"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
       - alert: TenderSealingRefused
+        # The second branch catches a series that first appears above 0, which increase() reads as no change.
         expr: |
           sum by (domain, service, environment, reason) (increase(platform_sealing_operations_total{service="tender-service",outcome="error",reason=~"invalid_input|cert_expired|cert_untrusted|cert_revoked|timestamp_untrusted|augment_invalid|token_untrusted|signature_invalid"}[30m])) > 0
+          or sum by (domain, service, environment, reason) (
+            platform_sealing_operations_total{service="tender-service",outcome="error",reason=~"invalid_input|cert_expired|cert_untrusted|cert_revoked|timestamp_untrusted|augment_invalid|token_untrusted|signature_invalid"}
+            unless platform_sealing_operations_total offset 30m
+          ) > 0
         labels:
           severity: ticket
         annotations:
@@ -740,8 +745,13 @@ groups:
           summary: "More than half of the calls to {{ $labels.dependency }} fail"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-outage
       - alert: TenderPeerIdentityRefused
+        # The code is the peer's, so its series cannot exist beforehand: the second branch catches a new one.
         expr: |
           sum by (domain, service, environment, dependency, code) (increase(tender_management_tender_service_peer_unmapped_errors_total{service="tender-service"}[10m])) > 0
+          or sum by (domain, service, environment, dependency, code) (
+            tender_management_tender_service_peer_unmapped_errors_total{service="tender-service"}
+            unless tender_management_tender_service_peer_unmapped_errors_total offset 10m
+          ) > 0
         labels:
           severity: page
         annotations:

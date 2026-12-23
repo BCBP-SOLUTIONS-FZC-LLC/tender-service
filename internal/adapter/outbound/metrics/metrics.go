@@ -157,7 +157,34 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 		m.durability, err = newDurabilityGauges(reg)
 		add(err)
 	}
-	return m, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return m, err
+	}
+	m.startAtZero()
+	return m, nil
+}
+
+// startAtZero creates the series of the fixed label values the alerts read. increase() sees nothing in a series that
+// first appears at 1, so the first event of each would raise no alert (LLD §13.3).
+func (m *Metrics) startAtZero() {
+	for _, event := range []string{
+		"tenancy_violation", "caller_not_admitted", "fresh_auth_refused", "grant_read_failed", "key_destroyed",
+		"erasure_applied", "export_download",
+	} {
+		m.securityEvents.WithLabelValues(event)
+	}
+	for _, reason := range []string{
+		"engine_unavailable", "timeout", "canceled", "access_denied", "protocol_error", "key_misconfigured", "key_missing",
+		"context_mismatch", "tampered",
+	} {
+		m.decryptFailures.WithLabelValues(reason)
+	}
+	for _, kind := range []string{"submission", "artifact"} {
+		for _, reason := range []string{"missing", "mismatch"} {
+			m.evidenceFailures.WithLabelValues(kind, reason)
+		}
+	}
+	m.cacheRequests.WithLabelValues("profile", port.CacheStale)
 }
 
 func (m *Metrics) StageEngineCall(call, result string) {

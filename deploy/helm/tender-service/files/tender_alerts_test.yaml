@@ -4,6 +4,47 @@ rule_files:
 - tender_alerts.yaml
 evaluation_interval: 1m
 tests:
+# A series that first appears at 1, which increase() alone reads as no change.
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_peer_unmapped_errors_total{domain="tender_management", service="tender-service",
+      environment="prod", dependency="tender-acl", code="CALLER_NOT_ADMITTED"}
+    values: _x5 1x20
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf",
+      outcome="error", reason="cert_revoked"}
+    values: _x5 1x20
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        dependency: tender-acl
+        code: CALLER_NOT_ADMITTED
+        severity: page
+      exp_annotations:
+        summary: tender-acl answered an unmapped code CALLER_NOT_ADMITTED; the service may be sending the wrong identity
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-identity
+  - eval_time: 25m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: TenderSealingRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        reason: cert_revoked
+        severity: ticket
+      exp_annotations:
+        summary: The sealing library refused a call with cert_revoked; a defect or a trust problem, not an outage
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
 # The containers the chart renders: api and worker (CronJob pods run reconciler and have their own alerts).
 - interval: 1m
   input_series:
