@@ -235,11 +235,15 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 			id, tenant, tender, uuid.New(), objectKey, id.String(), duplicateOf)
 		require.NoError(t, err)
 	}
-	original, shared, own := uuid.New(), uuid.New(), uuid.New()
-	ownKey := fmt.Sprintf("tenants/%s/tenders/%s/documents/%s", tenant, tender, own)
-	insert(original, "k-"+original.String(), nil)
-	insert(shared, "k-"+shared.String(), &original)
-	insert(own, ownKey, &original)
+	original, shared, own, repointed := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	keyOf := func(row uuid.UUID) string {
+		return fmt.Sprintf("tenants/%s/tenders/%s/documents/%s", tenant, tender, row)
+	}
+	insert(original, keyOf(original), nil)
+	insert(shared, keyOf(original), &original)
+	insert(own, keyOf(own), &original)
+	// A restore recorded another original than the row whose object and key this duplicate holds.
+	insert(repointed, keyOf(original), &own)
 
 	docs, err := store.DocumentsPage(ctx, tenant, uuid.Nil, 10)
 	require.NoError(t, err)
@@ -250,7 +254,7 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 		assert.Equal(t, tender, *doc.TenderID)
 		assert.EqualValues(t, 7, doc.SizeBytes)
 	}
-	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own}, keyRow)
+	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own, repointed: original}, keyRow)
 }
 
 func TestLifecycleExportTendersCarryTheHeldState(t *testing.T) {

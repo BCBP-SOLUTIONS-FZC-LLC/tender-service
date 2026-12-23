@@ -9,7 +9,7 @@ import (
 )
 
 func TestKeyRowID(t *testing.T) {
-	tenant, tender, id, original := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	tenant, tender, id, original, restored := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	own := ObjectKey(tenant, tender, id)
 	tests := []struct {
 		name string
@@ -19,6 +19,11 @@ func TestKeyRowID(t *testing.T) {
 		{"an original uses its own row", Version{ID: id, TenantID: tenant, TenderID: &tender, ObjectKey: own}, id},
 		{"a duplicate uses its original's row", Version{ID: id, TenantID: tenant, TenderID: &tender, DuplicateOfID: &original, ObjectKey: ObjectKey(tenant, tender, original)}, original},
 		{"a restored duplicate with its own object uses its own row", Version{ID: id, TenantID: tenant, TenderID: &tender, DuplicateOfID: &original, ObjectKey: own}, id},
+		{"a duplicate whose recorded original is another row than its key names uses the named row",
+			Version{ID: id, TenantID: tenant, TenderID: &tender, DuplicateOfID: &restored, ObjectKey: ObjectKey(tenant, tender, original)}, original},
+		{"a restored or filed version whose object is its own uses its own row, whatever it duplicates",
+			Version{ID: id, TenantID: tenant, TenantLevel: true, DuplicateOfID: &original, ObjectKey: "tenants/t/documents/" + id.String()}, id},
+		{"a key that names no row is the version's own", Version{ID: id, ObjectKey: "tenants/t/documents/object"}, id},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, tc.v.KeyRowID()) })

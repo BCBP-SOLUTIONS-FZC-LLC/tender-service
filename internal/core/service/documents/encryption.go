@@ -101,7 +101,8 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	if err != nil {
 		return port.ItemRetry, err
 	}
-	if v.Encrypted() || v.PurgedAt != nil || v.DuplicateOfID != nil {
+	// A version on another row's object takes that row's key when it is encrypted (LLD §7.2.19 step 5).
+	if v.Encrypted() || v.PurgedAt != nil || v.KeyRowID() != v.ID {
 		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)

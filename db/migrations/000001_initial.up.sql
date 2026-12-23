@@ -2447,7 +2447,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   UPDATE document_version v SET encryption_next_attempt_at = now() + p_lease
   WHERE v.id IN (
     SELECT id FROM document_version
-    WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND duplicate_of_id IS NULL
+    WHERE wrapped_data_key IS NULL AND purged_at IS NULL
+      AND split_part(object_key, '/', -1) = id::text
       AND ingest_state <> 'quarantined'
       AND (encryption_next_attempt_at IS NULL OR encryption_next_attempt_at <= now())
       AND NOT EXISTS (SELECT 1 FROM tenant_departure d

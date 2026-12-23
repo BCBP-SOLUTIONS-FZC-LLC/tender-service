@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"path"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -139,14 +140,13 @@ func (s *Store) RowsPage(ctx context.Context, table string, tenantID, after uuid
 	return out, err
 }
 
-// documentKeyRow is the row whose data key wraps the version's bytes: a duplicate shares its original's object, unless it
-// holds an object of its own under its own key (LLD §8.2, documents Version.KeyRowID).
-func documentKeyRow(id, tenantID uuid.UUID, tender *uuid.UUID, objectKey string, duplicateOf *uuid.UUID) uuid.UUID {
-	own := tender != nil && objectKey == "tenants/"+tenantID.String()+"/tenders/"+tender.String()+"/documents/"+id.String()
-	if duplicateOf == nil || own {
-		return id
+// documentKeyRow is the row whose data key wraps the version's bytes: the one the last segment of its object key names
+// (LLD §7.2.19 step 10, documents Version.KeyRowID).
+func documentKeyRow(id uuid.UUID, objectKey string) uuid.UUID {
+	if row, err := uuid.Parse(path.Base(objectKey)); err == nil {
+		return row
 	}
-	return *duplicateOf
+	return id
 }
 
 func textOf(t pgtype.Text) string { return t.String }
@@ -161,7 +161,7 @@ func (s *Store) DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, li
 	out := make([]portlc.ExportDocument, len(rows))
 	for i, r := range rows {
 		tender := pg.FromUUID(r.TenderID)
-		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, tenantID, tender, r.ObjectKey, pg.FromUUID(r.DuplicateOfID)), SizeBytes: r.SizeBytes}
+		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, r.ObjectKey), SizeBytes: r.SizeBytes}
 		if s := pg.FromText(r.ObjectVersionID); s != nil {
 			d.ObjectVersionID = *s
 		}

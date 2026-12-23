@@ -270,6 +270,88 @@ func TestVersionRestoreAsDuplicate(t *testing.T) {
 	assert.Equal(t, bytes, read(other, moved.Target), "a restored duplicate moves with its own key")
 }
 
+// versionsContent reads a version's bytes through the download path.
+func (e *versionsEnv) versionsContent(t *testing.T, tender uuid.UUID, v documents.Version) []byte {
+	t.Helper()
+	_, body, err := e.docs.Content(e.ctx, e.id, tender, v.DocumentID, v.ID)
+	require.NoError(t, err)
+	defer func() { _ = body.Close() }()
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	return plain
+}
+
+func TestVersionRestoredAsDuplicateOfALaterOriginalIsReadWithTheKeyOfItsObject(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	content := []byte("bill of quantities")
+	first := e.record(t, tid, "boq.pdf", content)
+	e.encrypt(t, tid, first, content)
+	twin := e.record(t, tid, "boq-twin.pdf", content)
+	require.NotNil(t, twin.DuplicateOfID)
+	for _, v := range []documents.Version{twin, first} {
+		_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, v.DocumentID, v.ID, "")
+		require.NoError(t, err)
+	}
+	later := e.record(t, tid, "boq-again.pdf", content)
+	e.encrypt(t, tid, later, content)
+
+	restored, _, err := e.vers.Restore(e.ctx, e.id, e.key(), tid, twin.DocumentID, twin.ID)
+
+	require.NoError(t, err)
+	require.NotNil(t, restored.DuplicateOfID)
+	require.Equal(t, later.ID, *restored.DuplicateOfID)
+	assert.Equal(t, content, e.versionsContent(t, tid, restored), "the object and its key are still the first original's (§7.2.19 step 10)")
+	other := e.tender(t)
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), tid, restored.DocumentID, restored.ID, other, "")
+	require.NoError(t, err)
+	assert.Equal(t, content, e.versionsContent(t, other, moved.Target))
+}
+
+func TestVersionNotYetEncryptedAndRestoredAsDuplicateIsEncryptedUnderItsOwnObject(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	content := []byte("site drawing")
+	first := e.record(t, tid, "site.pdf", content)
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID, "")
+	require.NoError(t, err)
+	later := e.record(t, tid, "site-again.pdf", content)
+	restored, _, err := e.vers.Restore(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID)
+	require.NoError(t, err)
+	require.NotNil(t, restored.DuplicateOfID)
+	require.Equal(t, later.ID, *restored.DuplicateOfID)
+
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, later.ID}, versionsDueForEncryption(t, e.id.TenantID),
+		"each version with an object of its own is claimed (§7.2.19 step 2)")
+	e.versionsEncryptOnly(t, later.ID, first.ID)
+
+	assert.Equal(t, content, e.versionsContent(t, tid, later))
+	assert.Equal(t, content, e.versionsContent(t, tid, restored))
+}
+
+// versionsDueForEncryption is what the claim function hands the encryption job of one tenant, in a transaction that
+// rolls back and in which no other tenant's version is due.
+func versionsDueForEncryption(t *testing.T, tenant uuid.UUID) []uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
+	require.NoError(t, err)
+	rows, err := tx.Query(ctx, `SELECT document_version_id FROM claim_document_encryptions(100, interval '1 minute')`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		require.NoError(t, rows.Scan(&id))
+		out = append(out, id)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 // versionsEncryptOnly runs the encryption job over the given versions only.
 func (e *versionsEnv) versionsEncryptOnly(t *testing.T, ids ...uuid.UUID) {
 	t.Helper()
@@ -2945,6 +3027,7 @@ func newDocumentsPurgeEnv(t *testing.T) *documentsPurgeEnv {
 }
 
 type documentsPurgeRow struct {
+	id        uuid.UUID
 	objectKey string
 	sealed    bool
 	deleted   bool
@@ -2957,6 +3040,9 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 	t.Helper()
 	ctx := context.Background()
 	version, document = uuid.New(), uuid.New()
+	if r.id != uuid.Nil {
+		version = r.id
+	}
 	if r.objectKey == "" {
 		r.objectKey = "obj-" + version.String()
 	}
@@ -3102,7 +3188,11 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			row.objectKey = key
 			var original uuid.UUID
 			if tc.duplicate {
-				original, _ = e.insert(t, documentsPurgeRow{objectKey: key, purged: true})
+				// The shared object key ends in the original's row, which names its staging object.
+				original = uuid.New()
+				key = documents.TenantObjectKey(tenant, original)
+				row.objectKey = key
+				e.insert(t, documentsPurgeRow{id: original, objectKey: key, purged: true})
 				row.duplicate = &original
 			}
 			version, document := e.insert(t, row)

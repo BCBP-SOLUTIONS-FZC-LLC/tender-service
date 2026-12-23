@@ -372,13 +372,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_uploa
 RETURNING *;
 
 -- name: CopyEncryptionToDuplicates :many
--- Each duplicate that names the version takes its object and key (§7.2.19 step 5).
+-- Each row that shares the version's object key takes its object and key (§7.2.19 step 5).
 UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_data_key = o.wrapped_data_key,
   data_key_version = o.data_key_version, encrypted_at = o.encrypted_at,
   announced_at = CASE WHEN (d.tender_id IS NOT NULL OR d.tenant_purpose = 'library_item') AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
-WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
-  AND d.wrapped_data_key IS NULL
+WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.object_key = o.object_key
+  AND d.id <> o.id AND d.wrapped_data_key IS NULL
 RETURNING d.*;
 
 -- name: FailEncryption :one

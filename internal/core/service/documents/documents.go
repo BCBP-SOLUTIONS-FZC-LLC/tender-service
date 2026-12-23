@@ -655,12 +655,10 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, v.SizeBytes, object)), Closer: object}, nil
 }
 
-// stagedKey is the staging object that holds the bytes of a version not yet encrypted: a duplicate's are its original's.
+// stagedKey is the staging object that holds the bytes of a version not yet encrypted: that of the row its object key
+// names (LLD §7.2.19 step 10).
 func stagedKey(tenantID uuid.UUID, v documents.Version) string {
-	if v.DuplicateOfID != nil {
-		return documents.StagingKey(tenantID, *v.DuplicateOfID)
-	}
-	return documents.StagingKey(tenantID, v.ID)
+	return documents.StagingKey(tenantID, v.KeyRowID())
 }
 
 // Source reads document versions for the pricing package of another module: the version's row, and its bytes opened

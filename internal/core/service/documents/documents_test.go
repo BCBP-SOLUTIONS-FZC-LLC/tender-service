@@ -71,7 +71,8 @@ func TestSourceOpen(t *testing.T) {
 		WrappedDataKey: &wrapped, SizeBytes: int64(len(plain))}
 	staged := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender}
 	original := uuid.New()
-	duplicate := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, DuplicateOfID: &original}
+	duplicate := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, DuplicateOfID: &original,
+		ObjectKey: documents.ObjectKey(tenant, tender, original)}
 
 	read := func(t *testing.T, body io.ReadCloser, err error) string {
 		t.Helper()
