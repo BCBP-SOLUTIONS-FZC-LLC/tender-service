@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The attachment name limit of a connector step counts characters.** A name of 200 characters in Arabic was refused as too long (LLD §7.4.15).
 - **A repeated artifact id no longer hides a missing one.** An offer naming an artifact its submission package did not hold was recorded when the package named another twice; it is refused with `SUBMISSION_PACKAGE_MISMATCH` (LLD §7.4.15 step 9).
 - **An unreachable key service fails the sealed-record recovery.** Every object was listed as unopenable and the run reported success; only a refused or damaged key or object is listed now (LLD §20.6).
 - **A recovered correction waits for the record it corrects.** Records were recreated in key order, so a correction listed before its lost original was given up (LLD §20.6).

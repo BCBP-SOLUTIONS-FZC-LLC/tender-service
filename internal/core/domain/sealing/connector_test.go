@@ -34,6 +34,16 @@ func TestConnectorRecordFromOutputs(t *testing.T) {
 	assert.Empty(t, got.Attachments)
 }
 
+func TestConnectorRecordAttachmentNameLimitCountsCharacters(t *testing.T) {
+	name := strings.Repeat("ع", maxExternalInputName)
+	outputs := `{"recipients":["a@x.example"],"attachments":[{"name":"` + name + `","sha256":"` + hashA + `"}]}`
+
+	got, err := ConnectorRecordFromOutputs("send-email", SubmissionClientLetter, json.RawMessage(outputs), eventTime)
+
+	require.NoError(t, err, "200 characters are within the limit whatever their bytes")
+	assert.Equal(t, name, got.Attachments[0].Name)
+}
+
 func TestConnectorRecordRefusals(t *testing.T) {
 	long := strings.Repeat("n", maxExternalInputName+1)
 	many := make([]string, maxConnectorRecipients+1)
