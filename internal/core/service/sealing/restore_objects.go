@@ -122,6 +122,7 @@ func (r *RestoreObjects) RecoverSealed(ctx context.Context, tenantID uuid.UUID, 
 	if err != nil {
 		return out, err
 	}
+	var lost []sealing.Submission
 	for _, c := range records {
 		known, err := r.rowExists(ctx, tenantID, sealing.TableSubmission, c.id)
 		if err != nil {
@@ -130,18 +131,61 @@ func (r *RestoreObjects) RecoverSealed(ctx context.Context, tenantID uuid.UUID, 
 		if known {
 			continue
 		}
-		recreated, reason, err := r.recreate(ctx, tenantID, c)
+		rec, reason, err := r.read(ctx, tenantID, c)
 		if err != nil {
 			return out, err
 		}
 		switch {
 		case reason != "":
 			found(c.key, reason)
-		case recreated:
-			out.Recreated++
+		case rec != nil:
+			lost = append(lost, *rec)
 		}
 	}
-	return out, nil
+	return out, r.recreateAll(ctx, tenantID, lost, &out.Recreated, found)
+}
+
+// recreateAll inserts the lost records, a correction after the record it corrects: each round takes those whose named
+// rows are all present, and what a round without one leaves is listed.
+func (r *RestoreObjects) recreateAll(ctx context.Context, tenantID uuid.UUID, lost []sealing.Submission, recreated *int,
+	found func(key, reason string),
+) error {
+	for len(lost) > 0 {
+		var waiting []sealing.Submission
+		var reasons []string
+		for _, rec := range lost {
+			var missing []string
+			err := r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) (err error) {
+				missing, err = r.d.Store.MissingSubmissionReferences(ctx, rec)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if len(missing) > 0 {
+				waiting = append(waiting, rec)
+				reasons = append(reasons, "the record names rows the database no longer holds: "+strings.Join(missing, ", "))
+				continue
+			}
+			reason, err := r.insert(ctx, tenantID, rec)
+			switch {
+			case err != nil:
+				return err
+			case reason != "":
+				found(rec.SealedObjectKey, reason)
+			default:
+				*recreated++
+			}
+		}
+		if len(waiting) == len(lost) {
+			for i, rec := range waiting {
+				found(rec.SealedObjectKey, reasons[i])
+			}
+			return nil
+		}
+		lost = waiting
+	}
+	return nil
 }
 
 // rowExists reads under the tenant's row-level security, which the store's pool applies to a transaction of the tenant.
@@ -167,35 +211,30 @@ func (r *RestoreObjects) newerThan(ctx context.Context, tenantID uuid.UUID, sinc
 	return out, err
 }
 
-// recreate rebuilds one Submission record from its sealed object. A reason answers an object that is found and left.
-func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c candidate) (bool, string, error) {
+// read rebuilds the row of one sealed object. A reason answers an object that is found and left, and no row with no
+// reason an object that is gone since the listing.
+func (r *RestoreObjects) read(ctx context.Context, tenantID uuid.UUID, c candidate) (*sealing.Submission, string, error) {
 	body, meta, err := r.d.Sealed.GetSealed(ctx, c.key)
 	if errors.Is(err, port.ErrObjectMissing) {
-		return false, "", nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
 	plain, reason := r.open(ctx, tenantID, c.id, body, meta)
 	if reason != "" {
-		return false, reason, nil
+		return nil, reason, nil
 	}
 	rec, reason := restoredSubmission(tenantID, c, plain, meta)
 	if reason != "" {
-		return false, reason, nil
+		return nil, reason, nil
 	}
-	var missing []string
-	err = r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) (err error) {
-		missing, err = r.d.Store.MissingSubmissionReferences(ctx, rec)
-		return err
-	})
-	if err != nil {
-		return false, "", err
-	}
-	if len(missing) > 0 {
-		return false, "the record names rows the database no longer holds: " + strings.Join(missing, ", "), nil
-	}
-	err = r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+	return &rec, "", nil
+}
+
+// insert writes the recreated record with its evidence entry. A reason answers a record the database refuses.
+func (r *RestoreObjects) insert(ctx context.Context, tenantID uuid.UUID, rec sealing.Submission) (string, error) {
+	err := r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		if err := r.d.Submissions.InsertSubmission(ctx, rec); err != nil {
 			return err
 		}
@@ -212,9 +251,9 @@ func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c can
 	})
 	// The refusal leaves the transaction: its failed insert has aborted it, and a commit would fail the run.
 	if errors.Is(err, sealing.ErrAlreadyCorrected) {
-		return false, "another record already corrects the same Submission record", nil
+		return "another record already corrects the same Submission record", nil
 	}
-	return err == nil, "", err
+	return "", err
 }
 
 // open decrypts the sealed record with the data key its metadata wraps and checks it against the hash the metadata keeps.

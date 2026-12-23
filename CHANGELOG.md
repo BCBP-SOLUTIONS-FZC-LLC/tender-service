@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A recovered correction waits for the record it corrects.** Records were recreated in key order, so a correction listed before its lost original was given up (LLD §20.6).
 - **A replaced correction no longer fails the sealed-record recovery.** A lost correction whose original had been corrected again failed the whole run; its object is now listed (LLD §20.6).
 - **A recovered Submission record keeps its source and submission package.** After a database restore a connector record came back as manual, and an offer lost its package id and hash (LLD §20.6).
 - **A connector Submission record states the open gaps, the unresolved Register items and the partners.** It sealed empty lists without reading them, and in phase 2 named no partners (LLD §7.4.15 step 13).

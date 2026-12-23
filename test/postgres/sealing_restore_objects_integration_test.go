@@ -164,6 +164,48 @@ func TestRestoreObjectsListALostCorrectionThatAnotherRecordReplaced(t *testing.T
 	assert.Contains(t, got.Listed[0].Reason, "already corrects")
 }
 
+// orderedSealed lists exactly the keys given, in that order.
+type orderedSealed struct {
+	keys     []string
+	modified time.Time
+}
+
+func (l orderedSealed) ListSealed(_ context.Context, prefix string, fn func(port.SealedObject) error) error {
+	for _, k := range l.keys {
+		if strings.HasPrefix(k, prefix) {
+			if err := fn(port.SealedObject{Key: k, ModifiedAt: l.modified}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func TestRestoreObjectsRecreateACorrectionAfterTheRecordItCorrects(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	letter := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()}
+	original, _, err := e.record("letter", letter)
+	require.NoError(t, err)
+	first, _, err := e.correct("first", original.ID, svcseal.CorrectionInput{SubmissionBody: letter})
+	require.NoError(t, err)
+	second, _, err := e.correct("second", first.ID, svcseal.CorrectionInput{SubmissionBody: letter})
+	require.NoError(t, err)
+	loseSubmissions(t, second.ID, first.ID, original.ID)
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := pgseal.NewStore(pool)
+	job := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
+		Listing: orderedSealed{keys: []string{second.SealedObjectKey, first.SealedObjectKey, original.SealedObjectKey}, modified: time.Now()},
+	})
+
+	got, err := job.RecoverSealed(context.Background(), e.id.TenantID, time.Now().Add(-time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.Recreated, "%v", got.Listed)
+	assert.Zero(t, got.NotRecreated, "%v", got.Listed)
+}
+
 func TestRestoreObjectsLeaveARecordWhoseReferencesTheRestoreLost(t *testing.T) {
 	ctx := context.Background()
 	e := newSubEnv(t)
