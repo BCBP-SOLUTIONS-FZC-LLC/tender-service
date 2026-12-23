@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/enctest"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
@@ -43,6 +44,42 @@ type failures struct {
 }
 
 func (f *failures) DecryptFailure(reason string) { f.reasons = append(f.reasons, reason) }
+
+// calls records the dependency metric's labels beside the failed decrypts.
+type calls struct {
+	failures
+	seen []string
+}
+
+func (c *calls) DependencyRequest(dependency, operation, outcome string, _ time.Duration) {
+	c.seen = append(c.seen, dependency+" "+operation+" "+outcome)
+}
+
+func TestEveryEngineCallIsRecordedOnTheDependencyMetric(t *testing.T) {
+	r := newRig(t)
+	m := &calls{}
+	r.keys.metrics = m
+	ctx, row := context.Background(), uuid.New()
+
+	token, err := r.keys.Encrypt(ctx, r.tenant, "tender", row, []byte("x"))
+	require.NoError(t, err)
+	_, err = r.keys.Decrypt(ctx, r.tenant, []port.Protected{{Table: "tender", RowID: row, Ciphertext: token}})
+	require.NoError(t, err)
+	key, err := r.keys.DataKey(ctx, r.tenant, "document_version", row)
+	require.NoError(t, err)
+	_, _, err = r.keys.Rebind(ctx, r.tenant, "document_version", row, "document_version", uuid.New(), string(key.Wrapped()))
+	require.NoError(t, err)
+	_, err = r.keys.UnwrapDataKey(ctx, r.tenant, "document_version", row, string(key.Wrapped()))
+	require.NoError(t, err)
+	r.fake.Inject(enctest.FaultOutage, 5, "encrypt")
+	_, err = r.keys.Encrypt(ctx, r.tenant, "tender", row, []byte("x"))
+	require.Error(t, err)
+
+	assert.Equal(t, []string{
+		"openbao encrypt success", "openbao decrypt success", "openbao data_key success", "openbao rebind success",
+		"openbao unwrap success", "openbao encrypt error",
+	}, m.seen)
+}
 
 type rig struct {
 	fake    *enctest.Transit

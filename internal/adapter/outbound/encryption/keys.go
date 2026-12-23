@@ -88,7 +88,9 @@ func (k *Keys) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, ro
 	if err := k.open(ctx, tenantID); err != nil {
 		return "", err
 	}
+	started := time.Now()
 	token, err := k.tc.Encrypt(ctx, b, plaintext)
+	k.record("encrypt", started, err)
 	if err != nil {
 		return "", answer(err)
 	}
@@ -109,7 +111,9 @@ func (k *Keys) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.Pro
 		}
 		batch[i] = keys.DecryptItem{Binding: b, Ciphertext: it.Ciphertext}
 	}
+	started := time.Now()
 	results, err := k.tc.DecryptBatch(ctx, batch)
+	k.record("decrypt", started, err)
 	if err != nil {
 		return nil, k.failed(err)
 	}
@@ -133,7 +137,9 @@ func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, ro
 	if err := k.open(ctx, tenantID); err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	key, err := envelope.NewDataKey(ctx, k.tc, b)
+	k.record("data_key", started, err)
 	if err != nil {
 		return nil, answer(err)
 	}
@@ -147,7 +153,9 @@ func (k *Keys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table stri
 	if err != nil {
 		return nil, answer(err)
 	}
+	started := time.Now()
 	key, err := envelope.Unwrap(ctx, k.tc, b, keys.WrappedKey(wrapped))
+	k.record("unwrap", started, err)
 	if err != nil {
 		return nil, k.failed(err)
 	}
@@ -171,11 +179,32 @@ func (k *Keys) Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string,
 	if err := k.open(ctx, tenantID); err != nil {
 		return "", 0, err
 	}
+	started := time.Now()
 	moved, version, err := envelope.Rebind(ctx, k.tc, from, to, keys.WrappedKey(wrapped))
+	k.record("rebind", started, err)
 	if err != nil {
 		return "", 0, k.failed(err)
 	}
 	return string(moved), version, nil
+}
+
+// record puts one transit call on the dependency metric (LLD §13.1): an error when the engine gave no answer, a failure
+// when it refused.
+func (k *Keys) record(operation string, started time.Time, err error) {
+	r, ok := k.metrics.(interface {
+		DependencyRequest(dependency, operation, outcome string, d time.Duration)
+	})
+	if !ok {
+		return
+	}
+	outcome := "success"
+	switch {
+	case encerr.Retryable(err):
+		outcome = "error"
+	case err != nil:
+		outcome = "failure"
+	}
+	r.DependencyRequest("openbao", operation, outcome, time.Since(started))
 }
 
 // failed counts a failed decrypt or unwrap with the library's reason and gives its answer.
