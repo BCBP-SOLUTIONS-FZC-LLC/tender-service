@@ -90,6 +90,11 @@ STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 for path, text in sources.items():
     for m in NEW_PATTERN.finditer(text):
         line = text[: m.start()].count("\n") + 1
+        # platform_dependency_request_seconds is registered by platform-events with its own help text, and
+        # gincommon.NewSharedHistogramVec registers the same name with a different one, so the two conflict. The one
+        # collector built with platform-events' help text carries the marker and is the only exception.
+        if "// metric-guard: shared with platform-events" in text[: m.start()].rsplit("\n", 2)[-2]:
+            continue
         errors.append(f"{path}:{line}: prometheus.New{m.group(1)}; build collectors with gincommon's constructors")
 
     for m in CTOR.finditer(text):
