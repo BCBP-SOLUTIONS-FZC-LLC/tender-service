@@ -242,11 +242,17 @@ type riskRead struct {
 	rules         profile.RiskRules
 	record        sealing.RiskInputsRecord
 	score         sealing.RiskScore
+	latestID      uuid.UUID
 }
 
 // read makes the reads of steps 3 and 4 and the scoring of steps 5 to 8, before the transaction: the key service, the
 // Domain Profile and a scorer may be peers.
 func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead, error) {
+	// Read before the field values, so that a version stored after them shows in apply (LLD §7.4.20 steps 2 and 12).
+	before, err := r.d.Store.LatestRisk(ctx, tenantID, tenderID)
+	if err != nil && !errors.Is(err, sealing.ErrNotFound) {
+		return riskRead{}, err
+	}
 	v, info, err := r.d.Keys.LatestKeyInformation(ctx, tenantID, tenderID)
 	if errors.Is(err, documents.ErrNotFound) {
 		return riskRead{}, errcode.New(errcode.NoKeyInformation, "")
@@ -272,7 +278,7 @@ func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead
 	if err != nil {
 		return riskRead{}, err
 	}
-	return riskRead{tenantID: tenantID, kti: v, values: values, notApplicable: notApplicable, rules: rules, record: record, score: score}, nil
+	return riskRead{tenantID: tenantID, latestID: before.ID, kti: v,values: values, notApplicable: notApplicable, rules: rules, record: record, score: score}, nil
 }
 
 // inputs reads the positions, the active deviations and the earlier outcomes and signs them with the version, the field
@@ -350,6 +356,10 @@ func (r *Risk) apply(ctx context.Context, tenderID uuid.UUID, in riskRead, actor
 	}
 	if err == nil && latest.Inputs.Signature == in.record.Signature {
 		return latest, false, nil
+	}
+	// A version stored since the field values were read may come from newer ones, which these must not replace.
+	if err == nil && latest.ID != in.latestID {
+		return sealing.RiskProfile{}, false, errInputsMoved
 	}
 	p, err := r.d.Store.InsertRisk(ctx, sealing.RiskProfile{
 		ID: r.newID(), TenantID: in.tenantID, TenderID: tenderID, KTIVersionID: in.kti.ID, RuleVersion: in.rules.RuleVersion,

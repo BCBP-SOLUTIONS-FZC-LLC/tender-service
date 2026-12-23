@@ -478,6 +478,49 @@ func TestRiskComputationRepeatsItsReadsWhenItsInputsMovedBeforeTheLock(t *testin
 	}
 }
 
+// An edit in place keeps the Key Tender Information version id, so a computation that read before the edit can only tell
+// by the Risk Profile the edit's own computation inserted (§7.4.20 steps 2 and 12).
+func TestRiskComputationThatReadBeforeAFieldEditDoesNotStoreOverTheEditsOwn(t *testing.T) {
+	callers := []struct {
+		name string
+		run  func(e *riskEnv) error
+	}{
+		{"the automatic computation", func(e *riskEnv) error { _, err := e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender); return err }},
+		{"the recompute of a user", func(e *riskEnv) error { _, _, err := e.recompute("older"); return err }},
+	}
+	for _, c := range callers {
+		for _, earlier := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, earlier profile %t", c.name, earlier), func(t *testing.T) {
+				e := newRiskEnv(t)
+				kti := e.key(t, 75.0, "30")
+				versions := 1
+				if earlier {
+					_, _, err := e.recompute("earlier")
+					require.NoError(t, err)
+					// The older computation reads its own values, unlike the earlier profile's.
+					sealingRiskRewriteKey(t, e, kti, 75.0, "6")
+					versions = 2
+				}
+				edited := false
+				e.lock.before = func() {
+					edited = true
+					sealingRiskRewriteKey(t, e, kti, 120.0, "30")
+					_, _, err := e.recompute("edit")
+					require.NoError(t, err)
+				}
+
+				require.NoError(t, c.run(e))
+
+				require.True(t, edited, "the edit and its computation ran between the reads and the lock")
+				got, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+				require.NoError(t, err)
+				assert.Equal(t, "75.00", got.Score, "the latest Risk Profile is that of the edited values")
+				assert.Equal(t, versions, riskVersions(t, e.tender), "the older computation stored nothing")
+			})
+		}
+	}
+}
+
 // riskJob is the risk reconciler of §7.4.20 step 13 on the loop role. Every other Assessing Tender is parked for a day,
 // because the claim reads all tenants.
 func riskJob(t *testing.T, e *riskEnv) *svcseal.Risk {
