@@ -555,7 +555,7 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	// The engine's list and the candidates read for it fall back to the caller's departments, and a failed grant check
 	// drops the restricted items; the Section read is the call that fails the list.
 	fr := newArmedFaults(t)
-	fr.spare("Engine.MyOpenSteps", "Store.AwaitingByInstances", "Grants.BatchCheck")
+	fr.spare("Engine.WorkListSteps", "Store.AwaitingByInstances", "Grants.BatchCheck")
 	reads := svcauth.NewReads(faultyReadsDeps(fr, e.deps))
 	var page svcauth.WorkPage
 	failed := sweepInSubtest(t, "engine", fr, tenant, func(int) error {
@@ -575,7 +575,7 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	assert.Nil(t, rest.Next)
 
 	ft := newArmedFaults(t)
-	err = failNamedCall(t, ft, "Engine.MyOpenSteps", func() error {
+	err = failNamedCall(t, ft, "Engine.WorkListSteps", func() error {
 		var err error
 		page, err = svcauth.NewReads(faultyReadsDeps(ft, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
 		return err
@@ -584,7 +584,7 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	assert.Equal(t, svcauth.WorkSourceDepartment, page.Source, "a failed engine read answers from the caller's departments")
 
 	fi := newArmedFaults(t)
-	fi.spare("Engine.MyOpenSteps")
+	fi.spare("Engine.WorkListSteps")
 	err = failNamedCall(t, fi, "Store.AwaitingByInstances", func() error {
 		_, err := svcauth.NewReads(faultyReadsDeps(fi, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
 		return err
@@ -605,7 +605,7 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	member := identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
 	e.engine.down = true
 	fd := newArmedFaults(t)
-	fd.spare("Engine.MyOpenSteps", "Grants.BatchCheck")
+	fd.spare("Engine.WorkListSteps", "Grants.BatchCheck")
 	failed = sweepInSubtest(t, "departments", fd, tenant, func(int) error {
 		var err error
 		page, err = svcauth.NewReads(faultyReadsDeps(fd, e.deps)).WorkItems(e.ctx, member, authoring.TierPrepare, uuid.Nil, 10)
@@ -670,14 +670,14 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	assert.Equal(t, artifactID, page.Items[0].Artifact.ID)
 	assert.Equal(t, "abc", page.Items[0].Artifact.RenderedHash)
 	fa := newArmedFaults(t)
-	fa.spare("Engine.MyOpenSteps", "Store.AwaitingByInstances", "Grants.BatchCheck")
+	fa.spare("Engine.WorkListSteps", "Store.AwaitingByInstances", "Grants.BatchCheck")
 	err = failNamedCall(t, fa, "Artifacts.Live", func() error {
 		_, err := svcauth.NewReads(faultyReadsDeps(fa, e.deps)).WorkItems(e.ctx, e.id, authoring.TierApprove, uuid.Nil, 10)
 		return err
 	})
 	require.Error(t, err, "a failed artifact read is an error and not an item without its artifact")
 	fg := newArmedFaults(t)
-	fg.spare("Engine.MyOpenSteps", "Store.AwaitingByInstances")
+	fg.spare("Engine.WorkListSteps", "Store.AwaitingByInstances")
 	err = failNamedCall(t, fg, "Grants.BatchCheck", func() error {
 		var err error
 		page, err = svcauth.NewReads(faultyReadsDeps(fg, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
