@@ -52,6 +52,32 @@ func TestRevokeAnswersAnOpenStepReadFailureByItsKind(t *testing.T) {
 	}
 }
 
+// A revoke whose first read of the grant list fails has sent nothing. A key left behind would be read by the stale
+// sweep as a revoke that took effect, so it is released (§7.1.29 step 8, §8.6).
+func TestRevokeReleasesItsKeyWhenTheFirstGrantReadFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, engine := lifecyclemocks.NewMockStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+	acl, crypto := lifecyclemocks.NewMockGrantAdmin(ctrl), mocks.NewMockEncrypter(ctrl)
+	id := admin()
+	tender, user := uuid.New(), uuid.New()
+	down := errcode.New(errcode.TenderACLUnavailable, "")
+	store.EXPECT().Get(gomock.Any(), id.TenantID, tender).Return(lifecycle.Tender{ID: tender, TenantID: id.TenantID, Restricted: true}, nil)
+	engine.EXPECT().OpenSteps(gomock.Any(), id, nil, &user).Return(nil, nil)
+	crypto.EXPECT().Encrypt(gomock.Any(), id.TenantID, gomock.Any(), user, gomock.Any()).Return("sealed", nil)
+	acl.EXPECT().Grants(gomock.Any(), id, tender, grantPage, 0).Return(nil, false, down)
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "f", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().SetPending(gomock.Any(), id.TenantID, "k", resultRevoke, user).Return(nil)
+	keys.EXPECT().SetPendingRequest(gomock.Any(), id.TenantID, "k", "sealed").Return(nil)
+	keys.EXPECT().Release(gomock.Any(), id.TenantID, "k").Return(nil)
+	svc := NewGrants(GrantDeps{Store: store, Engine: engine, ACL: acl, Crypto: crypto, Writes: grantsRunner(ctrl, keys)})
+
+	_, err := svc.Revoke(context.Background(), id, &write.Key{Value: "k", Fingerprint: "f"}, tender, user)
+
+	assert.Equal(t, errcode.TenderACLUnavailable, codeOf(t, err))
+}
+
 func TestGrantLookupFollowsTheGrantListAcrossPages(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	id := admin()

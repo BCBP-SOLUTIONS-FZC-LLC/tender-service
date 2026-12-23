@@ -167,7 +167,10 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 		Pending: &write.Pending{Type: resultRevoke, ID: userID, Protected: protected},
 		Call:    func(ctx context.Context, repeat bool) error { return s.revoke(ctx, id, tenderID, userID, repeat) },
 		// The sweep reads an absent grant behind a key as a revoke that took effect (§8.6).
-		ReleaseCall: write.Refused,
+		ReleaseCall: func(err error) bool {
+			var unsent nothingSent
+			return errors.As(err, &unsent) || write.Refused(err)
+		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			return s.revoked(ctx, id, tenderID, userID, steps)
 		},
@@ -227,6 +230,9 @@ func (s *Grants) revoke(ctx context.Context, id identity.Identity, tenderID, use
 			return nil
 		}
 		if err != nil {
+			if !repeat && attempt == 0 {
+				return nothingSent{err}
+			}
 			return err
 		}
 		err = s.acl.Revoke(ctx, id, tenderID, userID, held.RecordVersion)
@@ -236,6 +242,11 @@ func (s *Grants) revoke(ctx context.Context, id identity.Identity, tenderID, use
 	}
 	return errcode.New(errcode.TenderACLUnavailable, "the grant kept changing")
 }
+
+// nothingSent marks a failure that came before the revoke call of a first attempt.
+type nothingSent struct{ error }
+
+func (e nothingSent) Unwrap() error { return e.error }
 
 func notFoundGrant(err error) bool {
 	e, ok := errcode.As(err)
