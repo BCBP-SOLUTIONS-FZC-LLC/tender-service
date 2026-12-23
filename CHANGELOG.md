@@ -6,6 +6,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A replayed Stage start moves its Package as the original would have.** A replayed evaluation left the Package in
+  offers_received, so no vendor could be selected. A Package in another state now answers `PACKAGE_STATE_INVALID`
+  (LLD §7.1.30 step 4, §7.5.7 step 6).
 - **A reopened package list can be approved again.** The approval started a second Stage for a Package that had one
   and failed every time (LLD §7.5.4 step 8).
 - **An offer from a vendor closed as not responding is filed as late, even after the due date was moved.** The upload

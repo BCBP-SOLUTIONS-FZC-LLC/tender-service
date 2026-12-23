@@ -22,6 +22,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -32,6 +33,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -915,9 +917,12 @@ type ssrPackages struct {
 	asked []uuid.UUID
 }
 
-func (p *ssrPackages) PackageOpen(_ context.Context, _, packageID uuid.UUID) (bool, error) {
+func (p *ssrPackages) TakeStage(_ context.Context, _ identity.Identity, _, packageID uuid.UUID, _ string, _ bool) error {
 	p.asked = append(p.asked, packageID)
-	return p.open, nil
+	if !p.open {
+		return errcode.New(errcode.PackageStateInvalid, "")
+	}
+	return nil
 }
 
 // ssrEnv is a classified Tender with one Package and its per-package binding, whose service Stage start failed
@@ -1022,6 +1027,83 @@ func TestReplayOfAServiceStageStartWithTheFaultStillThereWritesANewRecord(t *tes
 	assert.Equal(t, 1, open, "the start fails again and records its fault (§7.1.22 step 5)")
 	assert.Equal(t, 1, resolved)
 	assert.NotEqual(t, failure, ssrOpenFailure(t, e.tender))
+}
+
+// failEvaluationStart records the failed start of the Package's evaluation Stage, as the close job does, with the Package
+// in offers_received, and has the replay ask the real Packages.
+func (e *ssrEnv) failEvaluationStart(t *testing.T) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `UPDATE stage_workflow_binding SET stage_type = 'vendor_bid_evaluation' WHERE tenant_id = $1`, e.tenant)
+	require.NoError(t, err)
+	for _, state := range []string{"issued", "offers_received"} {
+		_, err = admin(t).Exec(ctx, `UPDATE package SET state = $2, offer_due_at = now() WHERE id = $1`, e.pkg, state)
+		require.NoError(t, err)
+	}
+	p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), portlc.ServiceStart{
+		StageType: lifecycle.StageVendorBidEvaluation, PackageID: &e.pkg, Cause: "package_closed",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "WORKFLOW_NOT_PUBLISHED", p.Fault)
+	require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.InsertService(ctx, e.id, e.tender, uuid.New(), p)
+	}))
+	e.failures.WithStageStarts(e.svc, svcproc.NewPackages(svcproc.PackageDeps{
+		Store: pgproc.NewStore(tenantPool(t, postgres.RoleApp)), Evidence: pgevidence.NewLog(),
+	}))
+	return ssrOpenFailure(t, e.tender)
+}
+
+func (e *ssrEnv) packageState(t *testing.T) (state string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM package WHERE id = $1`, e.pkg).Scan(&state))
+	return state
+}
+
+func TestReplayOfAnEvaluationStartMovesThePackageToUnderEvaluation(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failEvaluationStart(t)
+	e.fix()
+
+	require.NoError(t, e.replay(failure, "ssr-eval"))
+
+	assert.Equal(t, "under_evaluation", e.packageState(t), "as the close job does with the start it makes (§7.5.3 step 8)")
+	assert.Contains(t, entryTypes(t, e.tender), "PackageMoved")
+}
+
+func TestReplayOfAStageStartTheStateOfThePackageRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail    func(*ssrEnv, *testing.T) uuid.UUID
+		arrange string
+	}{
+		"an evaluation that is already live": {(*ssrEnv).failEvaluationStart, "live"},
+		"a package workflow of a Package that was issued": {(*ssrEnv).failPackageStart, "issued"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSsrEnv(t)
+			failure := c.fail(e, t)
+			e.fix()
+			e.failures.WithStageStarts(e.svc, svcproc.NewPackages(svcproc.PackageDeps{
+				Store: pgproc.NewStore(tenantPool(t, postgres.RoleApp)), Evidence: pgevidence.NewLog(),
+			}))
+			switch c.arrange {
+			case "live":
+				stage := insertStage(t, e.tenant, e.tender, "vendor_bid_evaluation", true)
+				_, err := admin(t).Exec(context.Background(), `UPDATE stage SET package_id = $2 WHERE id = $1`, stage, e.pkg)
+				require.NoError(t, err)
+			case "issued":
+				_, err := admin(t).Exec(context.Background(), `UPDATE package SET state = 'issued', offer_due_at = now() WHERE id = $1`, e.pkg)
+				require.NoError(t, err)
+			}
+
+			err := e.replay(failure, "ssr-refused")
+
+			assert.Equal(t, "PACKAGE_STATE_INVALID", codeName(t, err))
+			_, open, resolved := ssrState(t, e.tender)
+			assert.Equal(t, 1, open)
+			assert.Zero(t, resolved)
+		})
+	}
 }
 
 func TestReplayOfAServiceStageStartOfAClosedPackageIsRefused(t *testing.T) {

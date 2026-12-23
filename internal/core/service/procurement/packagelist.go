@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
@@ -71,16 +72,52 @@ func (s *Packages) StartPackageStages(ctx context.Context, id identity.Identity,
 	return nil
 }
 
-// PackageOpen reports whether the Package can still take a service Stage (§7.1.30 step 4).
-func (s *Packages) PackageOpen(ctx context.Context, tenantID, packageID uuid.UUID) (bool, error) {
-	pkg, err := s.d.Store.Find(ctx, tenantID, packageID)
+// TakeStage admits the Package of a replayed service Stage start: an evaluation needs a Package in offers_received and
+// a package workflow a drafting one, each with no live Stage of the type. A Stage of another type needs a Package
+// neither selected nor abandoned (§7.1.30 step 4, §7.5.7 step 6).
+func (s *Packages) TakeStage(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, stageType string, starts bool) error {
+	row, err := s.d.Store.GetForUpdate(ctx, id.TenantID, tenderID, packageID)
 	if errors.Is(err, procurement.ErrNotFound) {
-		return false, nil
+		return errcode.New(errcode.PackageStateInvalid, "")
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	return pkg.State != procurement.PackageAbandoned && pkg.State != procurement.PackageSelected, nil
+	takes, alone := row.State != procurement.PackageAbandoned && row.State != procurement.PackageSelected, false
+	switch stageType {
+	case lifecycle.StageVendorBidEvaluation:
+		takes, alone = row.State == procurement.PackageOffersReceived, true
+	case lifecycle.StageSubcontractorProcurement:
+		takes, alone = row.State == procurement.PackageDrafting, true
+	}
+	if takes && alone {
+		live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, packageID, stageType)
+		if err != nil {
+			return err
+		}
+		takes = !live
+	}
+	if !takes {
+		return errcode.New(errcode.PackageStateInvalid, "")
+	}
+	if starts && stageType == lifecycle.StageVendorBidEvaluation {
+		return s.toEvaluation(ctx, person(id), id.RequestID, row)
+	}
+	return nil
+}
+
+// toEvaluation moves a Package in offers_received to under_evaluation, with its entry, in the transaction that inserts
+// its evaluation Stage (§7.5.3 step 8, §7.5.7 step 6).
+func (s *Packages) toEvaluation(ctx context.Context, actor evidence.Actor, traceID string, p procurement.Package) error {
+	if err := s.d.Store.MoveToEvaluation(ctx, p.TenantID, p.ID); err != nil {
+		return err
+	}
+	_, err := s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: p.TenantID, ChainKey: p.TenderID, OccurredAt: s.now(), EntryType: procurement.EntryPackageMoved,
+		Actor: actor, Payload: procurement.MovedFacts(p, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation),
+		TraceID: traceID,
+	})
+	return err
 }
 
 // AnyPackageOpen reports whether a Package of the Tender is neither selected nor abandoned (§7.1.25 item 5).

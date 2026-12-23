@@ -101,9 +101,5 @@ func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderI
 	if plan.Fault != "" {
 		return nil
 	}
-	if err := s.d.Store.MoveToEvaluation(ctx, id.TenantID, packageID); err != nil {
-		return err
-	}
-	return s.append(ctx, id, tenderID, procurement.EntryPackageMoved,
-		procurement.MovedFacts(row, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation))
+	return s.toEvaluation(ctx, person(id), id.RequestID, row)
 }

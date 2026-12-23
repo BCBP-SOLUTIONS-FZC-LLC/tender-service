@@ -340,12 +340,8 @@ func (s *Failures) replayStageStart(ctx context.Context, id identity.Identity, t
 		return errcode.New(errcode.TenderClosed, "")
 	}
 	if pkg := p.Start.PackageID; pkg != nil {
-		open, err := s.packages.PackageOpen(ctx, id.TenantID, *pkg)
-		if err != nil {
+		if err := s.packages.TakeStage(ctx, id, tenderID, *pkg, p.Start.StageType, p.Fault == ""); err != nil {
 			return err
-		}
-		if !open {
-			return errcode.New(errcode.PackageStateInvalid, "")
 		}
 	} else if p.Start.PerPackage && p.Fault == "" {
 		return nil

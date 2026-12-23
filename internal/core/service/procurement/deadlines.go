@@ -195,11 +195,8 @@ func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (boo
 		if plan.Fault != "" {
 			return nil
 		}
-		if err := d.p.d.Store.MoveToEvaluation(ctx, ref.TenantID, row.ID); err != nil {
-			return err
-		}
 		result = string(procurement.PackageUnderEvaluation)
-		return d.appendMoved(ctx, actor, row, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation)
+		return d.p.toEvaluation(ctx, actor, "", row)
 	})
 	if err == nil && closed {
 		d.metrics.PackageClosed(result)
