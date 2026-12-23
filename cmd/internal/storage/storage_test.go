@@ -15,11 +15,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 // The departure job's key destroyer names both of a tenant's keys from the two templates (LLD §19.6 step 4).
+func TestSealedCeilingsAreThoseOfTheDesign(t *testing.T) {
+	assert.Equal(t, objectstore.SealedLimits{Put: 1200 * time.Millisecond, PutPerPart: 2 * time.Second, Read: 2 * time.Second}, sealedLimits,
+		"LLD §16.15")
+}
+
 func TestDestroyerNamesBothKeysOfATenant(t *testing.T) {
 	t.Setenv("APP_ENV", "local")
 	token := filepath.Join(t.TempDir(), "token")

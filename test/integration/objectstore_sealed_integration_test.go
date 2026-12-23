@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,7 +27,7 @@ import (
 )
 
 func TestSealedObjectsAreListedByPrefixInKeyOrder(t *testing.T) {
-	sealed := objectstore.NewSealed(s3Client, artifactBucket, 30*time.Second)
+	sealed := objectstore.NewSealed(s3Client, artifactBucket, objectstore.EveryCall(30*time.Second))
 	ctx := context.Background()
 	tenant := uuid.NewString()
 	retain := time.Now().Add(time.Hour).UTC()
@@ -58,7 +59,7 @@ func TestSealedObjectsAreListedByPrefixInKeyOrder(t *testing.T) {
 	assert.Equal(t, 1, calls)
 
 	dead := objectstore.NewSealed(s3.New(s3.Options{Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true}),
-		artifactBucket, time.Second)
+		artifactBucket, objectstore.EveryCall(time.Second))
 	err = dead.ListSealed(ctx, "tenants/", func(port.SealedObject) error { return nil })
 	e, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
@@ -72,7 +73,7 @@ func TestSealedObjectCutShortWhileReadingIsUnavailable(t *testing.T) {
 			Body: io.NopCloser(io.MultiReader(strings.NewReader("%PDF"), iotest.ErrReader(errors.New("connection reset")))),
 		}, nil
 	}}
-	sealed := objectstore.NewSealed(scriptedClient(store), artifactBucket, 30*time.Second)
+	sealed := objectstore.NewSealed(scriptedClient(store), artifactBucket, objectstore.EveryCall(30*time.Second))
 
 	body, meta, err := sealed.GetSealed(context.Background(), "tenants/t/artifacts/a/sealed.pdf")
 	e, ok := errcode.As(err)
@@ -82,8 +83,27 @@ func TestSealedObjectCutShortWhileReadingIsUnavailable(t *testing.T) {
 	assert.Nil(t, meta)
 }
 
+func TestSealedObjectLargerThanOneRangeIsReadBackWhole(t *testing.T) {
+	sealed := objectstore.NewSealed(s3Client, artifactBucket, objectstore.EveryCall(60*time.Second))
+	ctx := context.Background()
+	key := "tenants/" + uuid.NewString() + "/artifacts/" + uuid.NewString() + "/native"
+	body := bytes.Repeat([]byte("0123456789"), 900_000)
+	require.NoError(t, sealed.PutSealed(ctx, key, body, time.Now().Add(time.Hour).UTC(), map[string]string{"key-version": "3"}))
+
+	got, meta, err := sealed.GetSealed(ctx, key)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(body, got))
+	assert.Equal(t, "3", meta["key-version"])
+
+	empty := key + "-empty"
+	require.NoError(t, sealed.PutSealed(ctx, empty, nil, time.Now().Add(time.Hour).UTC(), nil))
+	got, _, err = sealed.GetSealed(ctx, empty)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
 func TestSealedObjectIsWrittenOnceUnderComplianceLock(t *testing.T) {
-	sealed := objectstore.NewSealed(s3Client, artifactBucket, 30*time.Second)
+	sealed := objectstore.NewSealed(s3Client, artifactBucket, objectstore.EveryCall(30*time.Second))
 	ctx := context.Background()
 	key := "tenants/" + uuid.NewString() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
 	body := []byte("%PDF-1.7 sealed")
@@ -117,7 +137,7 @@ func TestSealedObjectIsWrittenOnceUnderComplianceLock(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 
 	dead := objectstore.NewSealed(s3.New(s3.Options{Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true}),
-		artifactBucket, time.Second)
+		artifactBucket, objectstore.EveryCall(time.Second))
 	err = dead.PutSealed(ctx, key, body, retain, nil)
 	e, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)

@@ -24,5 +24,5 @@ func SealedAudit(ctx context.Context, cfg *config.Config) (*objectstore.Sealed, 
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
 	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.IsDev() })
-	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, auditTimeout), nil
+	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, objectstore.EveryCall(auditTimeout)), nil
 }

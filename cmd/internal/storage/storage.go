@@ -40,7 +40,7 @@ func Sealed(ctx context.Context, cfg *config.Config) (*objectstore.Sealed, error
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
 	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.IsDev() })
-	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, sealedPutTimeout), nil
+	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, sealedLimits), nil
 }
 
 // Packages reaches the artifact bucket as Client Packaging writes archives and converted copies (§7.4.26); each call and
@@ -54,8 +54,9 @@ func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, e
 	return objectstore.NewPackages(client, cfg.Storage.ArtifactBucket, cfg.Rules.ObjectPartTimeout), nil
 }
 
-// sealedPutTimeout is the sealed object put ceiling of the approval's time budget (§7.4.13).
-const sealedPutTimeout = 1200 * time.Millisecond
+// sealedLimits are the sealed object ceilings of §16.15. The put's first figure is the one of the approval's time budget
+// (§7.4.13).
+var sealedLimits = objectstore.SealedLimits{Put: 1200 * time.Millisecond, PutPerPart: 2 * time.Second, Read: 2 * time.Second}
 
 // Destroyer builds the library's key destroyer for the departure job and the destruction reconciler, the only workloads
 // that destroy a tenant key (LLD §19.6 step 4, §20.4 rule 6). A setting the library refuses stops the job at start-up.

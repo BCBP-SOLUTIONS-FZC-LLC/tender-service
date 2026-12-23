@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A large sealed file can be read back.** Every call on the artifact bucket had the approval's 1.2 s put ceiling. A read now takes the object in 8 MiB ranges of 2 s each with one retry, a head and a listing page get 2 s, and a put gets 2 s more for each further 8 MiB (LLD §16.15).
 - **The plain bytes of an upload are deleted for good.** The bucket keeps versions, so a delete left them readable; every version of a staging object is now deleted, and a departing company's staging objects go with the rest. The API and worker roles need `s3:ListBucketVersions` and `s3:DeleteObjectVersion` on the document bucket (LLD §7.2.19 step 7, §19.6 step 5).
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
