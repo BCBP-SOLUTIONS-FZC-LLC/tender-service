@@ -480,6 +480,21 @@ func TestListCursor_NameFilter_KeysOnTheLastNameAndID(t *testing.T) {
 	}
 }
 
+// The spec's limit on a cursor takes every cursor the name filter can issue: a name is at most 500 characters, and
+// "<" is written as six bytes.
+func TestListCursorOfTheLongestNameFitsTheSpecsLimit(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
+	require.NoError(t, err)
+	limit := *doc.Components.Parameters["CursorQuery"].Value.Schema.Value.MaxLength
+	filter := "ab"
+
+	for _, unit := range []string{"ع", "标", "𠜎", "<"} {
+		name := strings.Repeat(unit, 500)
+		cursor := encodeListCursor(portdoc.ListFilter{NameContains: &filter}, documents.Version{ID: uuid.New(), Name: &name})
+		assert.LessOrEqual(t, uint64(len(cursor)), limit, "a name of 500 %q", unit)
+	}
+}
+
 func TestBatchAndFileValidation(t *testing.T) {
 	ok := "a.pdf"
 	size := int64(10)

@@ -306,7 +306,7 @@ components:
       description: Opaque cursor from `next_cursor` of the previous page. Absent reads the first page.
       schema:
         type: string
-        maxLength: 512
+        maxLength: 4096
       example: eyJrIjoiMjAyNi0xMi0wMSJ9
     DecisionIdPath:
       name: decision_id

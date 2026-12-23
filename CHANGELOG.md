@@ -9,6 +9,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **Calls to the transit engine are recorded as the `openbao` dependency**, so the key store alert can fire.
+- **The API's cursor limit takes every cursor a list issues.** A name-filtered document list keys on the name, up to
+  4068 characters encoded; the `cursor` parameter's `maxLength` is 4096, where it was 512.
 - **The first event of a counted kind raises its alert.** The counters of fixed names start at 0, and the alerts on a
   peer's code and on a sealing refusal see a series that first appears (LLD §13.3).
 - **The pod restart alert selects the containers the chart renders**, `api` and `worker`, on the Tender pods.
