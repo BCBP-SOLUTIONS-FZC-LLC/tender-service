@@ -7,7 +7,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 ### Fixed
 
 - **A packaging attempt that fails outside its named steps is now counted.** A full temporary disk or a failed read returned before the attempt was recorded, so the package had no backoff, never failed and kept its converted copies. It is now a transient failure, `object_store_unavailable`, and the third ends the package (LLD §7.4.26 step 9).
-- **The work list waits as long as any other engine read.** It used the dashboard's 300 ms read with no retry. It now uses the read timeout, and both it and the dashboard read retry once (LLD §16.2.1).
+- **The work list waits as long as any other engine read.** It used the dashboard's 300 ms read with no retry. It now uses the read timeout and retries once. The dashboard keeps its single 300 ms read (LLD §16.2.1).
 - **A revoke that failed before it was sent no longer reads as done.** When the first read of the grant list failed, the key stayed, and the stale sweep took the absent grant for a revoke that took effect. The key is now released (LLD §7.1.29 step 8, §8.6).
 - **A paused Stage is not started.** The inline start claimed a never-sent start of a paused Stage, which the retry job already left for the resume (LLD §7.1.20 steps 1 and 5).
 - **Erasure counts each row once.** A transaction run again after a deadlock added its rows twice to the counts of `ErasureApplied` (LLD §19.4 step 7).

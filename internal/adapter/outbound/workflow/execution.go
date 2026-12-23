@@ -325,15 +325,15 @@ const (
 )
 
 func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
-	return e.assignedSteps(ctx, caller, "dashboard_tasks", e.dashboard)
+	return e.assignedSteps(ctx, caller, "dashboard_tasks", e.dashboard, 0)
 }
 
 func (e *Execution) WorkListSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
-	return e.assignedSteps(ctx, caller, "work_list_tasks", e.read)
+	return e.assignedSteps(ctx, caller, "work_list_tasks", e.read, 1)
 }
 
-// assignedSteps reads the caller's open tasks of both statuses at once, each with one retry (§16.2.1).
-func (e *Execution) assignedSteps(ctx context.Context, caller identity.Identity, operation string, timeout time.Duration) ([]portlc.Step, bool, error) {
+// assignedSteps reads the caller's open tasks of both statuses at once (§16.2.1).
+func (e *Execution) assignedSteps(ctx context.Context, caller identity.Identity, operation string, timeout time.Duration, retries int) ([]portlc.Step, bool, error) {
 	ctx = identity.With(ctx, caller)
 	statuses := []string{"READY", "IN_PROGRESS"}
 	pages := make([][]taskJSON, len(statuses))
@@ -347,7 +347,7 @@ func (e *Execution) assignedSteps(ctx context.Context, caller identity.Identity,
 			}
 			errs[i] = e.classify(e.peer.Do(ctx, peer.Call{
 				Operation: operation, Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.PersonWithDepartments,
-				Timeout: timeout, Retries: 1, Response: &page,
+				Timeout: timeout, Retries: retries, Response: &page,
 			}))
 			pages[i] = page.Items
 		})

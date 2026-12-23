@@ -477,14 +477,17 @@ func openStepsServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func TestOpenStepsOfTheCallerRetryOnceOnTheDashboard(t *testing.T) {
+// A second attempt would take the dashboard over its share of 500 ms (LLD §14.2 dashboard batch).
+func TestOpenStepsOfTheCallerAreReadOnceForTheDashboard(t *testing.T) {
 	srv := openStepsServer(t)
 	e := NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Minute, time.Minute, time.Minute)
 
 	_, complete, err := e.MyOpenSteps(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()})
 
-	require.NoError(t, err)
-	assert.True(t, complete)
+	kind, ok := portlc.EngineErrorKindOf(err)
+	require.True(t, ok, "the first failed attempt is the answer")
+	assert.Equal(t, portlc.EngineUnavailable, kind)
+	assert.False(t, complete)
 }
 
 // The work list is no dashboard: it has the read timeout. A dashboard timeout of one nanosecond has always expired.
