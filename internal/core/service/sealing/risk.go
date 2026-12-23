@@ -278,7 +278,7 @@ func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead
 	if err != nil {
 		return riskRead{}, err
 	}
-	return riskRead{tenantID: tenantID, latestID: before.ID, kti: v,values: values, notApplicable: notApplicable, rules: rules, record: record, score: score}, nil
+	return riskRead{tenantID: tenantID, latestID: before.ID, kti: v, values: values, notApplicable: notApplicable, rules: rules, record: record, score: score}, nil
 }
 
 // inputs reads the positions, the active deviations and the earlier outcomes and signs them with the version, the field
