@@ -71,13 +71,6 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 	switch {
 	case err == nil:
 		return portauth.LibraryItem{ItemID: out.ItemID, VersionID: out.VersionID, VersionNo: out.VersionNo}, nil
-	case errors.As(err, &se) && se.Code == errcode.LibraryValidityRequired.Name():
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.LibraryValidityRequired, "", err)
-	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyReused.Name():
-		// The content version's key was first sent with other values (LLD §7.6.9 step 7, open item B16).
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.IdempotencyKeyReused, "", err)
-	case errors.As(err, &se) && se.Code == errcode.ValidationFailed.Name():
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.ValidationFailed, "", err)
 	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyInFlight.Name():
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	case errors.As(err, &se):

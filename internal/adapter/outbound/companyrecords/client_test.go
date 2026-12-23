@@ -151,25 +151,19 @@ func TestPromote(t *testing.T) {
 		assert.NotContains(t, bodies[0], "valid_until")
 	})
 
-	for _, tc := range []struct {
-		peer, want string
-		status     int
-	}{
-		{"IDEMPOTENCY_KEY_REUSED", "IDEMPOTENCY_KEY_REUSED", http.StatusUnprocessableEntity},
-		{"VALIDATION_FAILED", "VALIDATION_FAILED", http.StatusBadRequest},
-	} {
-		t.Run("a refusal "+tc.peer+" is answered as "+tc.want, func(t *testing.T) {
+	// The service checks the body first and derives the key from the content version, so a 422 is its own fault (§16.19).
+	for _, peerCode := range []string{"IDEMPOTENCY_KEY_REUSED", "VALIDATION_FAILED", "LIBRARY_VALIDITY_REQUIRED"} {
+		t.Run("a 422 "+peerCode+" is an internal error and is not retried", func(t *testing.T) {
 			var seen []*http.Request
 			var bodies []map[string]any
-			problem := `{"code":"` + tc.peer + `"}`
-			c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, problem)}, &seen, &bodies)
+			c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, `{"errorCode":"`+peerCode+`"}`)}, &seen, &bodies)
 
 			_, err := c.Promote(context.Background(), tenant, "k", call)
 
 			var e *errcode.Error
 			require.ErrorAs(t, err, &e)
-			assert.Equal(t, tc.want, e.Code.Name())
-			assert.Equal(t, tc.status, e.Code.Status())
+			assert.Equal(t, errcode.InternalError, e.Code)
+			assert.Len(t, seen, 1)
 		})
 	}
 
@@ -236,19 +230,6 @@ func TestPromote(t *testing.T) {
 		e, ok := errcode.As(err)
 		require.True(t, ok)
 		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
-	})
-
-	t.Run("a validity refusal keeps its code and is not retried", func(t *testing.T) {
-		var seen []*http.Request
-		var bodies []map[string]any
-		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, `{"errorCode":"LIBRARY_VALIDITY_REQUIRED"}`)}, &seen, &bodies)
-
-		_, err := c.Promote(context.Background(), tenant, "k", call)
-
-		e, ok := errcode.As(err)
-		require.True(t, ok)
-		assert.Equal(t, errcode.LibraryValidityRequired, e.Code)
-		assert.Len(t, seen, 1)
 	})
 
 	t.Run("a refusal no mapping covers is an internal error", func(t *testing.T) {
