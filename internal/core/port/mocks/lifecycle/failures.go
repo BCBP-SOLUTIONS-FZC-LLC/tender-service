@@ -374,3 +374,42 @@ func (mr *MockPackageStatesMockRecorder) PackageOpen(ctx, tenantID, packageID an
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackageOpen", reflect.TypeOf((*MockPackageStates)(nil).PackageOpen), ctx, tenantID, packageID)
 }
+
+// MockTenderPackages is a mock of TenderPackages interface.
+type MockTenderPackages struct {
+	ctrl     *gomock.Controller
+	recorder *MockTenderPackagesMockRecorder
+	isgomock struct{}
+}
+
+// MockTenderPackagesMockRecorder is the mock recorder for MockTenderPackages.
+type MockTenderPackagesMockRecorder struct {
+	mock *MockTenderPackages
+}
+
+// NewMockTenderPackages creates a new mock instance.
+func NewMockTenderPackages(ctrl *gomock.Controller) *MockTenderPackages {
+	mock := &MockTenderPackages{ctrl: ctrl}
+	mock.recorder = &MockTenderPackagesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTenderPackages) EXPECT() *MockTenderPackagesMockRecorder {
+	return m.recorder
+}
+
+// AnyPackageOpen mocks base method.
+func (m *MockTenderPackages) AnyPackageOpen(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AnyPackageOpen", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AnyPackageOpen indicates an expected call of AnyPackageOpen.
+func (mr *MockTenderPackagesMockRecorder) AnyPackageOpen(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AnyPackageOpen", reflect.TypeOf((*MockTenderPackages)(nil).AnyPackageOpen), ctx, tenantID, tenderID)
+}

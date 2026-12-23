@@ -3,6 +3,7 @@ package procurement
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -72,4 +73,13 @@ func (s *Packages) PackageOpen(ctx context.Context, tenantID, packageID uuid.UUI
 		return false, err
 	}
 	return pkg.State != procurement.PackageAbandoned && pkg.State != procurement.PackageSelected, nil
+}
+
+// AnyPackageOpen reports whether a Package of the Tender is neither selected nor abandoned (§7.1.25 item 5).
+func (s *Packages) AnyPackageOpen(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	pkgs, err := s.d.Store.List(ctx, tenantID, tenderID, portproc.PackageFilter{Limit: packagesPerTender})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pkgs, func(p procurement.Package) bool { return p.State.Open() }), nil
 }

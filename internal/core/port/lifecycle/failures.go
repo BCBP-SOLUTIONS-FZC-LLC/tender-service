@@ -61,3 +61,9 @@ type ResponseAnswerReplay interface {
 type PackageStates interface {
 	PackageOpen(ctx context.Context, tenantID, packageID uuid.UUID) (bool, error)
 }
+
+// TenderPackages tells the Stage-level row of Vendor Bid Evaluation whether a Package of the Tender is still neither
+// selected nor abandoned (§7.1.25 item 5). It runs in the caller's transaction, with the Tender locked.
+type TenderPackages interface {
+	AnyPackageOpen(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
+}

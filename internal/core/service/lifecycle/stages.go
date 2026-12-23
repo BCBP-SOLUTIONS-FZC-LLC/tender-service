@@ -14,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -55,11 +56,12 @@ type stageRows interface {
 	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 }
 
-// completeStageRow moves the Stage row of the type to completed when no package workflow of it is live any more
-// (§7.1.25 item 5), and hands the row to moved. The caller has just ended a package workflow of the type under the
-// Tender row lock, so at least one has run.
-func completeStageRow(ctx context.Context, rows stageRows, tenantID, tenderID uuid.UUID, stageType string,
-	moved func(lifecycle.LiveStage) error,
+// completeStageRow moves the Stage row of the type to completed when no package workflow of it is live any more and,
+// for Vendor Bid Evaluation, whose evaluations start one Package at a time, every Package of the Tender is selected or
+// abandoned (§7.1.25 item 5). It hands the row to moved. The caller has just ended a Package or a package workflow of
+// the type under the Tender row lock. packages is nil where nothing can have ended a Package.
+func completeStageRow(ctx context.Context, rows stageRows, packages portlc.TenderPackages, tenantID, tenderID uuid.UUID,
+	stageType string, moved func(lifecycle.LiveStage) error,
 ) error {
 	if !lifecycle.PackageCapable(stageType) {
 		return nil
@@ -67,6 +69,14 @@ func completeStageRow(ctx context.Context, rows stageRows, tenantID, tenderID uu
 	live, err := rows.LockLiveStages(ctx, tenantID, tenderID)
 	if err != nil || slices.ContainsFunc(live, func(st lifecycle.LiveStage) bool { return st.Type == stageType && st.PackageID != nil }) {
 		return err
+	}
+	if stageType == lifecycle.StageVendorBidEvaluation {
+		if packages == nil {
+			return nil
+		}
+		if open, err := packages.AnyPackageOpen(ctx, tenantID, tenderID); err != nil || open {
+			return err
+		}
 	}
 	for _, st := range live {
 		if st.Type != stageType || st.State != "in_progress" {
@@ -86,7 +96,7 @@ func completeStageRow(ctx context.Context, rows stageRows, tenantID, tenderID uu
 func (s *Tenders) completeStageRow(ctx context.Context, id identity.Identity, tenderID uuid.UUID, stageType string,
 	deliverables portauth.StageDeliverables,
 ) error {
-	return completeStageRow(ctx, s.store, id.TenantID, tenderID, stageType, func(st lifecycle.LiveStage) error {
+	return completeStageRow(ctx, s.store, s.packages, id.TenantID, tenderID, stageType, func(st lifecycle.LiveStage) error {
 		if deliverables != nil {
 			err := deliverables.Ended(ctx, portauth.StageEnd{
 				TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, Cause: lifecycle.CausePackageWorkflowsEnded,

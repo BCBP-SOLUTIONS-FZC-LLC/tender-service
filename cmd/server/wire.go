@@ -241,7 +241,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{
 		Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Evidence: log, Outbox: postgres.NewOutbox(),
 	})
-	tenders.WithClosedHook(packages).WithClosedHook(securities).WithOutcomeHook(outcomes)
+	tenders.WithClosedHook(packages).WithClosedHook(securities).WithOutcomeHook(outcomes).WithPackages(packages)
 	lifecycle.Restriction.WithHook(outcomes)
 	decisions.WithSelector(packages).WithSecurities(securities)
 	responses.WithConditions(postBids).WithSecurities(securities, docs.Keys).WithOutcomes(outcomes)

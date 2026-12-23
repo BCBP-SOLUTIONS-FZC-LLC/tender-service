@@ -323,7 +323,8 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 	if err := r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled)); err != nil || locked.PackageID == nil {
 		return err
 	}
-	return completeStageRow(ctx, r.store, locked.TenantID, locked.TenderID, locked.Type, func(st lifecycle.LiveStage) error {
+	// A refused start ends no Package, so it never completes the evaluation's row (§7.1.25 item 5).
+	return completeStageRow(ctx, r.store, nil, locked.TenantID, locked.TenderID, locked.Type, func(st lifecycle.LiveStage) error {
 		return r.completed(ctx, locked.TenantID, st)
 	})
 }

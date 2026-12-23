@@ -163,6 +163,10 @@ func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identi
 		}
 		ended = append(ended, st.Type)
 	}
+	// A Package abandoned before its evaluation ran ends no Stage and can still be the last one the evaluation waits for.
+	if _, named := to[lifecycle.StageVendorBidEvaluation]; named && !slices.Contains(ended, lifecycle.StageVendorBidEvaluation) {
+		ended = append(ended, lifecycle.StageVendorBidEvaluation)
+	}
 	for _, stageType := range ended {
 		if err := s.a.t.completeStageRow(ctx, id, tenderID, stageType, s.a.stages); err != nil {
 			return err

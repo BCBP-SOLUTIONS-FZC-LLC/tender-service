@@ -18,6 +18,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -31,6 +32,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -46,6 +48,7 @@ const svcStartProfile = `{"version":"v9","required_facts":{"descriptive":[]},
 type svcStartEnv struct {
 	svc       *svclc.ServiceStages
 	tx        port.Transactor
+	tenders   *svclc.Tenders
 	id        identity.Identity
 	tenant    uuid.UUID
 	tender    uuid.UUID
@@ -90,7 +93,7 @@ func newSvcStartEnv(t *testing.T, binding bool) *svcStartEnv {
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
 		write.NewRunner(tx, pgidem.NewStore()), crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), pgevidence.NewLog(), postgres.NewOutbox())
-	tenders.WithDeliverables(stages)
+	tenders.WithDeliverables(stages).WithPackages(svcproc.NewPackages(svcproc.PackageDeps{Store: pgproc.NewStore(pool)}))
 
 	env := &svcStartEnv{published: &version}
 	catalog := lifecyclemocks.NewMockWorkflowCatalog(ctrl)
@@ -112,8 +115,8 @@ func newSvcStartEnv(t *testing.T, binding bool) *svcStartEnv {
 	assign := svclc.NewAssignment(tenders, store, catalog, profiles, mocks.NewMockEntitlementSource(ctrl), stages, nil, 0)
 
 	*env = svcStartEnv{
-		svc: svclc.NewServiceStages(assign, principals, svclc.NewRecorder(store, pgevidence.NewLog(), "test")),
-		tx:  tx, id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}},
+		svc:     svclc.NewServiceStages(assign, principals, svclc.NewRecorder(store, pgevidence.NewLog(), "test")),
+		tenders: tenders, tx: tx, id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}},
 		tenant: tenant, tender: tender, pkg: pkg, principal: principal, workflow: workflow, ctx: asTenant(tenant), published: &version,
 	}
 	return env
@@ -456,11 +459,9 @@ func TestStageLevelRowCompletesWithItsLastPackageWorkflow(t *testing.T) {
 			require.NoError(t, err)
 		}},
 		{"a vendor is selected", eval, func(t *testing.T, e *svcStartEnv, _, pkg uuid.UUID) {
-			require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
-				return tenderService(t).ApplyDecision(ctx, e.id, e.tenderRow(), portlc.DecisionMove{
-					DecisionID: uuid.New(), Kind: "vendor_selection", PackageID: &pkg,
-				})
-			}))
+			setPackageState(t, e.pkg, "abandoned")
+			setPackageState(t, pkg, "selected")
+			e.selectVendor(t, pkg)
 		}},
 		{"its start is refused", sub, func(t *testing.T, e *svcStartEnv, stage, _ uuid.UUID) {
 			asReplica(t, "UPDATE stage SET workflow_instance_id = NULL, engine_applied = NULL WHERE id = '"+stage.String()+"'")
@@ -491,7 +492,7 @@ func TestStageLevelRowCompletesWithItsLastPackageWorkflow(t *testing.T) {
 	}
 }
 
-// A Package abandoned before its evaluation started ends no evaluation row, so the evaluation's Stage row stays.
+// A Package still pursued keeps the evaluation's Stage row, though no evaluation of it ran.
 func TestStageLevelRowWithNoPackageWorkflowStaysInProgress(t *testing.T) {
 	e := newSvcStartEnv(t, false)
 	whole := insertStage(t, e.tenant, e.tender, lifecycle.StageVendorBidEvaluation, true)
@@ -532,4 +533,74 @@ func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
 			assert.Equal(t, c.code, codeName(t, err), "the causing route refuses and writes nothing (§7.1.22 steps 3 and 4)")
 		})
 	}
+}
+
+func TestEvaluationStageRowWaitsForEveryPackageToBeSelectedOrAbandoned(t *testing.T) {
+	const eval = lifecycle.StageVendorBidEvaluation
+	cases := []struct {
+		name string
+		// end ends the second Package, which has no live evaluation.
+		end func(t *testing.T, e *svcStartEnv, pkg uuid.UUID)
+	}{
+		{"the second is abandoned", func(t *testing.T, e *svcStartEnv, pkg uuid.UUID) {
+			setPackageState(t, pkg, "abandoned")
+			require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+				return e.svc.EndPackageStages(ctx, e.id, e.tender, pkg, map[string]string{eval: "cancelled"}, "package_abandoned")
+			}))
+		}},
+		{"the second is selected", func(t *testing.T, e *svcStartEnv, pkg uuid.UUID) {
+			setPackageState(t, pkg, "selected")
+			e.selectVendor(t, pkg)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSvcStartEnv(t, false)
+			setPackageState(t, e.pkg, "selected")
+			whole := insertStage(t, e.tenant, e.tender, eval, true)
+			first := insertStage(t, e.tenant, e.tender, eval, true)
+			_, err := admin(t).Exec(context.Background(), `UPDATE stage SET package_id = $2 WHERE id = $1`, first, e.pkg)
+			require.NoError(t, err)
+			open := uuid.New()
+			_, err = admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key,
+				title, profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'evaluation_report', 'Report', 'v1',
+				'not_generatable', $5)`, open, e.tenant, e.tender, whole, engDept)
+			require.NoError(t, err)
+			_, second := packageStage(t, e.tenant, e.tender, lifecycle.StageSubcontractorProcurement, 3)
+			setPackageState(t, second, "issued")
+
+			e.selectVendor(t, e.pkg)
+			assert.Equal(t, "in_progress", stageState(t, whole), "the second Package is still out for offers")
+			assert.Equal(t, "not_started", deliverableStateOf(t, open))
+
+			c.end(t, e, second)
+			assert.Equal(t, "completed", stageState(t, whole), "every Package is selected or abandoned")
+			assert.Equal(t, "abandoned", deliverableStateOf(t, open))
+		})
+	}
+}
+
+func (e *svcStartEnv) selectVendor(t *testing.T, pkg uuid.UUID) {
+	t.Helper()
+	require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.tenders.ApplyDecision(ctx, e.id, e.tenderRow(), portlc.DecisionMove{
+			DecisionID: uuid.New(), Kind: "vendor_selection", PackageID: &pkg,
+		})
+	}))
+}
+
+func setPackageState(t *testing.T, pkg uuid.UUID, state string) {
+	t.Helper()
+	reason := "NULL"
+	if state == "abandoned" {
+		reason = "'by_user'"
+	}
+	asReplica(t, "UPDATE package SET offer_due_at = now() + interval '1 day', abandon_reason = "+reason+", state = '"+state+"' WHERE id = '"+pkg.String()+"'")
+}
+
+func deliverableStateOf(t *testing.T, id uuid.UUID) string {
+	t.Helper()
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, id).Scan(&state))
+	return state
 }

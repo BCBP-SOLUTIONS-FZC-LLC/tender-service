@@ -169,14 +169,15 @@ func (s *Tenders) moveLiveStage(ctx context.Context, id identity.Identity, cur l
 	return err
 }
 
-// movePackageStage moves the Package's live Stage of the type from in_progress, when it has one (§7.4.5).
+// movePackageStage moves the Package's live Stage of the type from in_progress, when it has one, and tests the Stage
+// row of the type, which a Package ending without a live Stage can also complete (§7.4.5, §7.1.25 item 5).
 func (s *Tenders) movePackageStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, packageID uuid.UUID, stageType, to string,
 	facts map[string]any,
 ) error {
-	moved, err := s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
+	_, err := s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
 		return st.Type == stageType && st.PackageID != nil && *st.PackageID == packageID
 	})
-	if err != nil || !moved {
+	if err != nil {
 		return err
 	}
 	return s.completeStageRow(ctx, id, cur.ID, stageType, s.stages)
