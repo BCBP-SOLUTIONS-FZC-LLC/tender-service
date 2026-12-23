@@ -131,6 +131,39 @@ func TestRestoreObjectsRecreateLostSubmissionRecordsFromTheirSealedObjects(t *te
 	assert.Zero(t, later.Recreated+later.NotRecreated, "an object written before the restore point is left alone")
 }
 
+// restoreJobOf is the reconciliation over the sealed objects of the environment, all written after the restore point.
+func restoreJobOf(t *testing.T, e *subEnv) *svcseal.RestoreObjects {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := pgseal.NewStore(pool)
+	return svcseal.NewRestoreObjects(svcseal.RestoreDeps{
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
+		Listing: listedSealed{subSealed: e.sealed, modified: time.Now()},
+	})
+}
+
+func TestRestoreObjectsListALostCorrectionThatAnotherRecordReplaced(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	letter := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()}
+	original, _, err := e.record("letter", letter)
+	require.NoError(t, err)
+	lost, _, err := e.correct("first", original.ID, svcseal.CorrectionInput{SubmissionBody: letter})
+	require.NoError(t, err)
+	loseSubmissions(t, lost.ID)
+	// The record was corrected again on the restored database, before the reconciliation ran.
+	_, _, err = e.correct("second", original.ID, svcseal.CorrectionInput{SubmissionBody: letter})
+	require.NoError(t, err)
+
+	got, err := restoreJobOf(t, e).RecoverSealed(context.Background(), e.id.TenantID, time.Now().Add(-time.Hour))
+
+	require.NoError(t, err, "a record that cannot be recreated is a finding, not a failure of the run")
+	assert.Zero(t, got.Recreated)
+	require.Equal(t, 1, got.NotRecreated)
+	assert.Equal(t, lost.SealedObjectKey, got.Listed[0].Key)
+	assert.Contains(t, got.Listed[0].Reason, "already corrects")
+}
+
 func TestRestoreObjectsLeaveARecordWhoseReferencesTheRestoreLost(t *testing.T) {
 	ctx := context.Background()
 	e := newSubEnv(t)

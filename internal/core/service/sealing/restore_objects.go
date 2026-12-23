@@ -196,11 +196,7 @@ func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c can
 		return false, "the record names rows the database no longer holds: " + strings.Join(missing, ", "), nil
 	}
 	err = r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
-		reason = ""
-		if err := r.d.Submissions.InsertSubmission(ctx, rec); errors.Is(err, sealing.ErrAlreadyCorrected) {
-			reason = "another record already corrects the same Submission record"
-			return nil
-		} else if err != nil {
+		if err := r.d.Submissions.InsertSubmission(ctx, rec); err != nil {
 			return err
 		}
 		facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
@@ -214,7 +210,11 @@ func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c can
 		})
 		return err
 	})
-	return reason == "" && err == nil, reason, err
+	// The refusal leaves the transaction: its failed insert has aborted it, and a commit would fail the run.
+	if errors.Is(err, sealing.ErrAlreadyCorrected) {
+		return false, "another record already corrects the same Submission record", nil
+	}
+	return err == nil, "", err
 }
 
 // open decrypts the sealed record with the data key its metadata wraps and checks it against the hash the metadata keeps.
