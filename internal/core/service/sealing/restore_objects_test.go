@@ -158,6 +158,49 @@ func TestRestoreObjectsRecreatesASubmissionRecordFromItsSealedRecord(t *testing.
 	assert.Equal(t, inserted.SealedHash, entry.Payload["sealed_hash"])
 }
 
+// recreated runs the recovery over one sealed record and answers the row rebuilt from it.
+func (r *restoreObjectsRig) recreated(t *testing.T, id uuid.UUID, record map[string]any) sealing.Submission {
+	t.Helper()
+	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+	r.object(t, id, record, "")
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), recordOf(id)).Return(nil, nil)
+	var inserted sealing.Submission
+	r.submissions.EXPECT().InsertSubmission(gomock.Any(), recordOf(id)).DoAndReturn(func(_ context.Context, s sealing.Submission) error {
+		inserted = s
+		return nil
+	})
+	r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, got.Recreated)
+	return inserted
+}
+
+func TestRestoreObjectsRecreatesAConnectorRecordAsOne(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	id := uuid.New()
+	rec := r.record(id, uuid.New(), "clarification")
+	rec["source"] = sealing.SourceConnector
+
+	assert.Equal(t, sealing.SourceConnector, r.recreated(t, id, rec).Source)
+}
+
+func TestRestoreObjectsKeepsTheSubmissionPackageOfAnOffer(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	id, pkg := uuid.New(), uuid.New()
+	rec := r.record(id, uuid.New(), "main_offer")
+	rec["proof_of_delivery"] = map[string]any{"document_version_id": uuid.New(), "content_hash": "h", "kind": sealing.ProofEmailWithReceipt}
+	rec["submission_package_id"], rec["submission_package_hash"] = pkg, "package-hash"
+
+	got := r.recreated(t, id, rec)
+
+	assert.Equal(t, &pkg, got.SubmissionPackageID)
+	assert.Equal(t, new("package-hash"), got.SubmissionPackageHash)
+}
+
 func TestRestoreObjectsTakesTheProofKindFromTheSealedRecord(t *testing.T) {
 	r := newRestoreObjectsRig(t)
 	id, tender, proof := uuid.New(), uuid.New(), uuid.New()

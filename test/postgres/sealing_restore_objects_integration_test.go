@@ -194,4 +194,7 @@ func TestRestoreStoreReadsWhichRowsExistAndWhichReferencesAreGone(t *testing.T) 
 	missing, err = store.MissingSubmissionReferences(ctx, sealing.Submission{TenantID: tenant, TenderID: gone})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tender"}, missing)
+	missing, err = store.MissingSubmissionReferences(ctx, sealing.Submission{TenantID: tenant, TenderID: e.tender, SubmissionPackageID: &gone})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"submission_package"}, missing, "an offer whose package was lost is left, not failed on its foreign key")
 }

@@ -197,12 +197,14 @@ func (s *Store) MissingSubmissionReferences(ctx context.Context, r sealing.Submi
 		row, e = q.SubmissionReferencesMissing(ctx, sqlcgen.SubmissionReferencesMissingParams{
 			TenantID: r.TenantID, TenderID: r.TenderID, ProofDocumentVersionID: pg.UUID(r.ProofDocumentVersionID),
 			AboutDocumentVersionID: pg.UUID(r.AboutDocumentVersionID), CorrectsSubmissionID: pg.UUID(r.CorrectsID),
+			SubmissionPackageID: pg.UUID(r.SubmissionPackageID),
 		})
 		return e
 	})
 	var missing []string
 	for name, absent := range map[string]bool{"tender": row.TenderMissing, "proof_document_version": row.ProofMissing,
-		"about_document_version": row.AboutMissing, "corrected_submission": row.CorrectsMissing} {
+		"about_document_version": row.AboutMissing, "corrected_submission": row.CorrectsMissing,
+		"submission_package": row.PackageMissing} {
 		if absent {
 			missing = append(missing, name)
 		}

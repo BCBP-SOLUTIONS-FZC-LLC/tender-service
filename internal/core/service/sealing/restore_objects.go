@@ -73,7 +73,11 @@ type restoredRecord struct {
 	Envelope     *string    `json:"envelope"`
 	GroupID      *uuid.UUID `json:"submission_group_id"`
 	Corrects     *uuid.UUID `json:"corrects_submission_id"`
-	Artifacts    []struct {
+	// Source is stated by a connector record only.
+	Source      string     `json:"source"`
+	PackageID   *uuid.UUID `json:"submission_package_id"`
+	PackageHash *string    `json:"submission_package_hash"`
+	Artifacts   []struct {
 		ID uuid.UUID `json:"artifact_id"`
 	} `json:"artifacts"`
 	Proof *struct {
@@ -271,7 +275,10 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 		ID: rec.SubmissionID, TenantID: tenantID, TenderID: rec.TenderID, Kind: kind, Channel: rec.Channel, SentAt: rec.SentAt, IssuedBy: rec.IssuerID,
 		Envelope: rec.Envelope, GroupID: rec.GroupID, CorrectsID: rec.Corrects, IncludedArtifactIDs: []uuid.UUID{}, SealedObjectKey: c.key,
 		SealedHash: meta[metaSealedHash], SealKeyVersion: version, SealVersion: sealVersion, TSAProfile: tsaProfile, SealedAt: sealedAt,
-		Source: sealing.SourceManual,
+		Source: sealing.SourceManual, SubmissionPackageID: rec.PackageID, SubmissionPackageHash: rec.PackageHash,
+	}
+	if rec.Source == sealing.SourceConnector {
+		out.Source = sealing.SourceConnector
 	}
 	for _, a := range rec.Artifacts {
 		out.IncludedArtifactIDs = append(out.IncludedArtifactIDs, a.ID)
