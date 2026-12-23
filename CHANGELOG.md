@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A reopened package list can be approved again.** The approval started a second Stage for a Package that had one
+  and failed every time (LLD §7.5.4 step 8).
 - **An offer from a vendor closed as not responding is filed as late, even after the due date was moved.** The upload
   answered 500 (LLD §7.6.2 step 15).
 - **A clarification chain no longer names a confidential item to a caller who may not read it** (LLD §7.3.21

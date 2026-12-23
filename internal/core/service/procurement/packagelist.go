@@ -54,6 +54,14 @@ func (s *Packages) StartPackageStages(ctx context.Context, id identity.Identity,
 		return s.d.Stages.InsertService(ctx, id, tenderID, s.newID(), p)
 	}
 	for _, pkg := range pkgs {
+		// A reopened list is approved again, and a Package keeps the Stage it already has (§7.5.4 step 8).
+		live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, pkg.ID, p.Start.StageType)
+		if err != nil {
+			return err
+		}
+		if live {
+			continue
+		}
 		one := p
 		one.Start.PackageID = &pkg.ID
 		if err := s.d.Stages.InsertService(ctx, id, tenderID, s.newID(), one); err != nil {

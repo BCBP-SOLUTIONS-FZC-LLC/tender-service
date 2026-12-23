@@ -44,6 +44,16 @@ func TestPackagesStartPackageStagesStartsOneStagePerDraftingPackage(t *testing.T
 	assert.Equal(t, 3, r.stageStarts, "§7.4.13 step 32 one Stage for every drafting Package")
 }
 
+func TestPackagesStartPackageStagesSkipsAPackageWithALiveStage(t *testing.T) {
+	r := newPkRig(t)
+	r.list = []procurement.Package{r.pkg}
+	r.live = true
+
+	require.NoError(t, r.svc.StartPackageStages(context.Background(), r.id, r.tender.ID, r.plan))
+
+	assert.Zero(t, r.stageStarts, "§7.5.4 step 8 a Package approved again keeps the Stage it has")
+}
+
 func TestPackagesStartPackageStagesWithAFaultAndNoPackageRecordsOneFailure(t *testing.T) {
 	r := newPkRig(t)
 	r.plan.Fault = "profile_unresolvable"
