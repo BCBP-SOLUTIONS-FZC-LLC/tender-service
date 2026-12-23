@@ -18,7 +18,7 @@ export DOCKER_HOST ?= $(DOCKER_SOCKET)
 # Test tiers. Unit tests sit beside the code and need no tag or Docker. The
 # postgres and integration tiers use the integration tag and testcontainers
 # (PostgreSQL 19); the e2e tier uses the e2e tag.
-TEST_POSTGRES_PKGS := ./test/postgres/... ./cmd/server/...
+TEST_POSTGRES_PKGS := ./test/postgres/... ./cmd/server/... ./cmd/reconciler/...
 TEST_INT_PKGS      := ./test/integration/...
 TEST_E2E_PKGS      := ./test/e2e/...
 TEST_POSTGRES_PARALLEL ?= 4
@@ -240,7 +240,7 @@ _test-postgres-ci: $(POSTGRES_SHARD_TARGETS) _test-server-ci
 $(POSTGRES_SHARD_TARGETS): _test-postgres-shard-%: | .coverage
 	@GO=$(GO) RACE=$(DOCKER_TIER_RACE) COVERPKG=$(COVER_PKG_LIST) bash .github/scripts/test-postgres-shard.sh $* $(POSTGRES_SHARDS) .coverage/postgres-$*.out
 _test-server-ci: | .coverage
-	$(GO) test ./cmd/server/... -tags=integration $(DOCKER_TIER_RACE) -count=1 -timeout 900s \
+	$(GO) test ./cmd/server/... ./cmd/reconciler/... -tags=integration $(DOCKER_TIER_RACE) -count=1 -timeout 900s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/server.out
 _test-integration-ci: | .coverage
 	$(GO) test $(TEST_INT_PKGS) -tags=integration $(DOCKER_TIER_RACE) -count=1 -timeout 900s \

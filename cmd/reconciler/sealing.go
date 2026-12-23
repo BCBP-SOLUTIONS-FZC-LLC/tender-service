@@ -15,19 +15,16 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
-	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
-	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -179,46 +176,4 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})
 	return res.Repaired + res.Released, err
-}
-
-// connectorRecords seals the Submission records of the connector send steps that the inbox handler left in an idempotency
-// row (§7.4.17 steps 7 to 9).
-func connectorRecords(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (*svcseal.ConnectorRecords, error) {
-	sealing, err := storage.Sealing(config.OSSource(), log)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := storage.Sealed(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	password, err := cfg.Cache.PasswordFile.Read()
-	if err != nil {
-		return nil, err
-	}
-	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
-	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	crypto, err := storage.Encryption(cfg, m, lcStore)
-	if err != nil {
-		return nil, err
-	}
-	tok := cfg.Peers["TOKEN_SERVICE"]
-	authStore := pgauth.NewStore(pool)
-	deps := svcseal.SubmissionDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, KeyService: crypto, Sealed: sealed,
-		Authoring: svcauth.New(svcauth.Deps{Tx: tx, Store: authStore, Reads: authStore}),
-		Evidence:  evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
-	}
-	if config.DeployedPhase >= 2 {
-		deps.Partners = svccomm.NewPartners(svccomm.PartnerDeps{
-			Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Crypto: crypto, Evidence: evidence,
-			Writes: write.NewRunner(tx, pgidem.NewStore()),
-		})
-	}
-	submissions := svcseal.NewSubmissions(deps)
-	return svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{
-		Tx: tx, Claims: pgidem.NewClaims(pool), Idem: pgidem.NewStore(), Crypto: crypto, Submissions: submissions,
-		Principals: token.New(peer.New("token-service", tok.BaseURL, nil, peer.WithMetrics(m)), cache, tok.Timeout("")).WithMetrics(m),
-		Failures:   svclc.NewRecorder(lcStore, evidence, "decision_step"),
-	}), nil
 }
