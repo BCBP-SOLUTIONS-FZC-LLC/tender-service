@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A duplicate keeps its file when the original is purged first.** An original purged before its encryption was never claimed, so the duplicates sharing its staging object got no encrypted copy and lost the bytes to the bucket's lifecycle rule. The job now encrypts a purged version while an unpurged one shares its object (LLD §7.2.19 step 1).
 - **A restored or filed duplicate stays readable.** The row of a stored object and its data key was taken from the recorded original, which a restore or a filed handover can point at another file, so such a version failed to decrypt or was never encrypted. It is now the row the object key names (LLD §7.2.19 step 10).
 - **An ingestion event is not dropped after waiting for the Tender.** The version's state was read before the Tender lock, so a state another writer set during the wait made the event move nothing. It is read again under the lock.
 - **An immediate purge leaves no live version without its file.** The stored object was deleted before anything was committed, so a failure left a live version whose bytes were gone. The version is now soft-deleted first, the object deleted next and the version marked purged last, and a version deleted or purged while its row lock was waited for is no longer taken as the original of the same bytes (LLD §7.2.8).

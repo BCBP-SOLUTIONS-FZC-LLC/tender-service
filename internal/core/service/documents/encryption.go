@@ -90,9 +90,13 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 // process encrypts one version and gives the item's result when it is not done: skipped, retry or terminal.
 func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (string, error) {
 	var v documents.Version
+	sharers := 0
 	err := e.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
-		v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID)
+		if v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID); err != nil || v.PurgedAt == nil {
+			return err
+		}
+		sharers, err = e.store.ObjectSharers(ctx, v.TenantID, v.ID, v.ObjectKey)
 		return err
 	})
 	if errors.Is(err, documents.ErrNotFound) {
@@ -102,7 +106,8 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 		return port.ItemRetry, err
 	}
 	// A version on another row's object takes that row's key when it is encrypted (LLD §7.2.19 step 5).
-	if v.Encrypted() || v.PurgedAt != nil || v.KeyRowID() != v.ID {
+	// A purged version is still encrypted for the live rows that share its object (§7.2.19 step 1).
+	if v.Encrypted() || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
 		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)

@@ -365,6 +365,51 @@ func TestEncryptionStoreRecordsAndClearsTheStagingVersion(t *testing.T) {
 	assert.Nil(t, v.NextPart)
 }
 
+func TestEncryptionJobEncryptsAPurgedOriginalWhoseObjectADuplicateStillShares(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RolePurge)
+	purge := svcdoc.NewPurge(postgres.NewTransactor(pool), ownedPurges{PurgeStore: pgdoc.NewStore(pool), tenant: e.id.TenantID}, e.objects,
+		pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, 50)
+	tid := e.tender(t)
+	content := []byte("priced schedule")
+	original := e.record(t, tid, "schedule.pdf", content)
+	duplicate := e.record(t, tid, "schedule-copy.pdf", content)
+	require.NotNil(t, duplicate.DuplicateOfID)
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, original.DocumentID, original.ID, "")
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now() - interval '8 days',
+		purge_due_at = now() - interval '1 day' WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	n, err := purge.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	require.Contains(t, versionsDueForEncryption(t, e.id.TenantID), original.ID,
+		"the duplicate's bytes are only in the staging object of the purged original (§7.2.19 step 1)")
+	e.versionsEncryptOnly(t, original.ID)
+
+	assert.Equal(t, content, e.versionsContent(t, tid, duplicate))
+	_, err = e.objects.Head(ctx, documents.StagingKey(e.id.TenantID, original.ID))
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "the staging object is deleted once the final object holds the bytes")
+	rows, err := admin(t).Query(ctx, `SELECT payload::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentVersionReceived'`, tid.String())
+	require.NoError(t, err)
+	events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Len(t, events, 1, "the duplicate is announced and the purged original is not")
+	assert.Contains(t, events[0], `"document_version_id": "`+duplicate.ID.String()+`"`)
+}
+
+func TestEncryptionClaimLeavesAPurgedVersionThatSharesItsObjectWithNoLiveRow(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, version)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, version)
+	require.NoError(t, err)
+
+	assert.NotContains(t, versionsDueForEncryption(t, tenant), version)
+}
+
 // ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
 // a pass touches no other test's rows.
 type ownedClaims struct {

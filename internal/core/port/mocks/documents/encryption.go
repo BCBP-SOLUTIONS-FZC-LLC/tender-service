@@ -133,6 +133,21 @@ func (mr *MockEncryptionStoreMockRecorder) Get(ctx, tenantID, versionID any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockEncryptionStore)(nil).Get), ctx, tenantID, versionID)
 }
 
+// ObjectSharers mocks base method.
+func (m *MockEncryptionStore) ObjectSharers(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ObjectSharers", ctx, tenantID, versionID, objectKey)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ObjectSharers indicates an expected call of ObjectSharers.
+func (mr *MockEncryptionStoreMockRecorder) ObjectSharers(ctx, tenantID, versionID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ObjectSharers", reflect.TypeOf((*MockEncryptionStore)(nil).ObjectSharers), ctx, tenantID, versionID, objectKey)
+}
+
 // QuarantineMismatch mocks base method.
 func (m *MockEncryptionStore) QuarantineMismatch(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
 	m.ctrl.T.Helper()

@@ -1323,7 +1323,7 @@ CREATE INDEX document_archive_pending_idx ON document_version (received_at) WHER
 CREATE INDEX document_version_addendum_queue_idx ON document_version (tenant_id, received_at, id) WHERE addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX document_version_client_addenda_idx ON document_version (tenant_id, tender_id, received_at, id) WHERE deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL;
 CREATE INDEX document_tender_list_idx ON document_version (tenant_id, tender_id, received_at) WHERE tender_id IS NOT NULL;
-CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND ingest_state <> 'quarantined';
+CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND ingest_state <> 'quarantined';
 CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) WHERE ingest_state = 'quarantined';
@@ -2447,7 +2447,11 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   UPDATE document_version v SET encryption_next_attempt_at = now() + p_lease
   WHERE v.id IN (
     SELECT id FROM document_version
-    WHERE wrapped_data_key IS NULL AND purged_at IS NULL
+    WHERE wrapped_data_key IS NULL
+      -- A purged version whose object a live row still shares gives that row its encrypted object (LLD §7.2.19 step 1).
+      AND (purged_at IS NULL OR EXISTS (SELECT 1 FROM document_version s
+                                        WHERE s.tenant_id = document_version.tenant_id AND s.object_key = document_version.object_key
+                                          AND s.purged_at IS NULL))
       AND split_part(object_key, '/', -1) = id::text
       AND ingest_state <> 'quarantined'
       AND (encryption_next_attempt_at IS NULL OR encryption_next_attempt_at <= now())
