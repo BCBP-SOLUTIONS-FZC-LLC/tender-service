@@ -280,6 +280,9 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 	var out authoring.Clarification
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
+		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return idempotency.Result{}, err
+		}
 		if out, err = a.d.Store.InsertClarification(ctx, c); err != nil {
 			return idempotency.Result{}, err
 		}
@@ -471,6 +474,9 @@ func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity
 	}
 	var out authoring.Clarification
 	err = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return err
+		}
 		var err error
 		out, err = write(ctx, next)
 		if errors.Is(err, authoring.ErrNotFound) {
@@ -521,6 +527,9 @@ func (a *Authoring) DiscardClarification(ctx context.Context, id identity.Identi
 	}
 	c.RecordVersion = recordVersion
 	return a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return err
+		}
 		waiting, err := a.d.Store.AwaitingGapsOfItem(ctx, id.TenantID, itemID)
 		if err != nil {
 			return err
@@ -598,6 +607,9 @@ func (a *Authoring) IssueClarification(ctx context.Context, id identity.Identity
 	var out authoring.Clarification
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
+		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return idempotency.Result{}, err
+		}
 		out, err = a.IssueItem(ctx, id, t, holders, c, r)
 		return idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}, err
 	})
@@ -694,6 +706,9 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
+		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return res, err
+		}
 		if out, err = a.d.Store.RespondClarification(ctx, next, at); errors.Is(err, authoring.ErrNotFound) {
 			return res, a.staleItem(ctx, next)
 		} else if err != nil {
@@ -781,6 +796,9 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
+		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return res, err
+		}
 		if out, err = a.d.Store.AcceptClarification(ctx, next); errors.Is(err, authoring.ErrNotFound) {
 			return res, a.staleItem(ctx, next)
 		} else if err != nil {
@@ -852,6 +870,9 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	prev.RecordVersion = in.RecordVersion
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 201, Type: resultClarification, ID: next.ID}
+		if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return res, err
+		}
 		moved, err := a.d.Store.FollowUpClarification(ctx, prev)
 		if errors.Is(err, authoring.ErrNotFound) {
 			return res, a.staleItem(ctx, prev)

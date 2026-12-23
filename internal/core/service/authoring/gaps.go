@@ -286,6 +286,9 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 			return err
 		}
 		_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+			if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
 			if apply != nil {
 				if err := apply(ctx); err != nil {
 					return idempotency.Result{}, err

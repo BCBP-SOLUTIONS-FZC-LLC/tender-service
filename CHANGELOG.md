@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Register, gap and comment writes no longer change a Tender closed under them.** Their transactions did not lock the Tender, so a close that committed after the check was followed by the write. Each now locks the Tender first and answers `409 TENDER_CLOSED` on the locked row (LLD §7.3.1 rules 4 and 12).
 - **A submission no longer writes content to a Tender closed while it was prepared.** The write locked the Tender and went on. It now answers `409 TENDER_CLOSED` on the locked row (LLD §7.3.1 rule 4).
 - **A `422` from Company Records on a library creation answers `500 INTERNAL_ERROR`.** It was passed on as the caller's own `LIBRARY_VALIDITY_REQUIRED`, `VALIDATION_FAILED` or `IDEMPOTENCY_KEY_REUSED`, though the service checks the body and derives the key itself (LLD §16.19).
 - **A library promotion that Company Records refuses is no longer repaired for ever.** The repair of a stale promotion kept its row after every error. A refusal now deletes the row, and a `422` also writes a terminal-failure record of operation `library_promotion`; an unavailable peer, an in-flight key and a failure of the service's own keep the row (LLD §7.4.14 step 8).

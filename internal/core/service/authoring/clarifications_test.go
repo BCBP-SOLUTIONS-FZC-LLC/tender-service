@@ -3,6 +3,7 @@ package authoring
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -13,8 +14,110 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
+
+// closedUnderLock is a Register write whose Tender closed between the check and the transaction: the unlocked read
+// still answers it open and the locked row is closed. The stores are strict, so any write fails the test.
+type closedUnderLock struct {
+	svc          *Authoring
+	store        *authoringmocks.MockStore
+	caller       identity.Identity
+	tender, dept uuid.UUID
+	key          *write.Key
+}
+
+func newClosedUnderLock(t *testing.T) *closedUnderLock {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	keys.EXPECT().Lookup(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	keys.EXPECT().Claim(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("sealed", nil).AnyTimes()
+	crypto.EXPECT().Decrypt(gomock.Any(), gomock.Any(), gomock.Any()).Return([][]byte{[]byte(`{}`)}, nil).AnyTimes()
+	r := &closedUnderLock{store: authoringmocks.NewMockStore(ctrl), tender: uuid.New(), dept: uuid.New(),
+		key: &write.Key{Value: "k", Fingerprint: "f"}}
+	r.caller = identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin},
+		Departments: map[uuid.UUID]identity.Level{r.dept: identity.LevelApprover}}
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	open := lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}
+	closed := open
+	closed.TerminalAt = &time.Time{}
+	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), r.tender, gomock.Any(), gomock.Any()).Return(open, nil).AnyTimes()
+	tenders.EXPECT().Lock(gomock.Any(), r.caller.TenantID, r.tender).Return(closed, nil)
+	tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	tenders.EXPECT().WorkingDepartments(gomock.Any(), gomock.Any(), r.tender).Return([]uuid.UUID{r.dept}, nil).AnyTimes()
+	tenders.EXPECT().Holders(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	r.svc = New(Deps{Tx: tx, Store: r.store, Tenders: tenders, Crypto: crypto, Writes: write.NewRunner(tx, keys)})
+	return r
+}
+
+func (r *closedUnderLock) holds(state authoring.ClarificationState) uuid.UUID {
+	item := authoring.Clarification{ID: uuid.New(), TenantID: r.caller.TenantID, TenderID: r.tender, State: state,
+		RaisedByDepartmentID: &r.dept}
+	r.store.EXPECT().Clarification(gomock.Any(), r.caller.TenantID, r.tender, item.ID).Return(item, nil)
+	return item.ID
+}
+
+func TestRegisterWritesRefuseATenderClosedUnderTheLock(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]func(r *closedUnderLock) error{
+		"create": func(r *closedUnderLock) error {
+			round := 1
+			_, err := r.svc.CreateClarification(ctx, r.caller, r.key, r.tender, NewClarification{DepartmentID: &r.dept, Round: &round})
+			return err
+		},
+		"patch": func(r *closedUnderLock) error {
+			_, err := r.svc.PatchClarification(ctx, r.caller, r.tender, r.holds(authoring.ClarificationDrafted), ClarificationPatch{})
+			return err
+		},
+		"discard": func(r *closedUnderLock) error {
+			return r.svc.DiscardClarification(ctx, r.caller, r.tender, r.holds(authoring.ClarificationDrafted), 1)
+		},
+		"issue": func(r *closedUnderLock) error {
+			submission := uuid.New()
+			r.store.EXPECT().SubmissionRecord(gomock.Any(), r.caller.TenantID, submission).Return(
+				authoring.SubmissionRecord{ID: submission, TenderID: r.tender, Kind: authoring.SubmissionClarification}, nil)
+			_, err := r.svc.IssueClarification(ctx, r.caller, r.key, r.tender, r.holds(authoring.ClarificationDrafted), submission, 1)
+			return err
+		},
+		"respond": func(r *closedUnderLock) error {
+			_, err := r.svc.RespondClarification(ctx, r.caller, r.key, r.tender, r.holds(authoring.ClarificationIssued), ClarificationResponse{})
+			return err
+		},
+		"accept": func(r *closedUnderLock) error {
+			_, err := r.svc.AcceptClarification(ctx, r.caller, r.key, r.tender, r.holds(authoring.ClarificationResponded), nil, 1)
+			return err
+		},
+		"follow up": func(r *closedUnderLock) error {
+			r.store.EXPECT().MaxClarificationRound(gomock.Any(), r.caller.TenantID, r.tender, gomock.Any()).Return(1, nil)
+			_, _, err := r.svc.FollowUpClarification(ctx, r.caller, r.key, r.tender, r.holds(authoring.ClarificationResponded), FollowUp{DepartmentID: r.dept})
+			return err
+		},
+		"resolve a gap": func(r *closedUnderLock) error {
+			gap := authoring.Gap{ID: uuid.New(), TenantID: r.caller.TenantID, TenderID: r.tender, State: authoring.GapOpen}
+			r.store.EXPECT().Gap(gomock.Any(), r.caller.TenantID, r.tender, gap.ID).Return(gap, nil)
+			_, err := r.svc.ResolveGap(ctx, r.caller, r.key, r.tender, gap.ID, GapResolution{Action: ActionNotInScope, RecordVersion: 1})
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := call(newClosedUnderLock(t))
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			require.Equal(t, errcode.TenderClosed, got.Code)
+		})
+	}
+}
 
 func TestClarificationReplayReadsTheItemAsTheCallerStandsNow(t *testing.T) {
 	ctx := context.Background()

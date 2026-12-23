@@ -121,6 +121,49 @@ func TestSetResolved_FlagAlreadyHeld_AnswersCommentStateConflictAndWritesNothing
 	}
 }
 
+// locks answers the locked Tender row of a comment write.
+func (e *authoringCommentEnv) locks(terminal *time.Time) {
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender).Return(lifecycle.Tender{ID: e.tender, TerminalAt: terminal}, nil)
+}
+
+func TestSetResolved_TenderClosedUnderTheLock_AnswersTenderClosedAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCommentEnv(t)
+	e.loadsTender()
+	e.readsTarget()
+	e.readsComment()
+	e.decrypts([]byte(`{"body":"b"}`), nil)
+	e.locks(&time.Time{})
+
+	_, err := e.setResolved(true)
+
+	got, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.TenderClosed, got.Code)
+}
+
+func TestAddComment_TenderClosedUnderTheLock_AnswersTenderClosedAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringAddCommentEnv(t)
+	version := uuid.New()
+	e.section.CurrentContentVersionID = &version
+	dept := uuid.New()
+	e.deliverable.OwningDepartmentID = dept
+	e.caller.Departments = map[uuid.UUID]identity.Level{dept: identity.LevelPreparator}
+	e.keys.EXPECT().Lookup(gomock.Any(), e.tenant, e.key.Value).Return(nil, nil)
+	e.keys.EXPECT().Claim(gomock.Any(), e.tenant, e.key.Value, e.key.Fingerprint, gomock.Any()).Return(nil, nil)
+	e.loadsTender()
+	e.readsTarget()
+	e.crypto.EXPECT().Encrypt(gomock.Any(), e.tenant, tableComment, gomock.Any(), gomock.Any()).Return("sealed", nil)
+	e.locks(&time.Time{})
+
+	_, err := e.add()
+
+	got, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.TenderClosed, got.Code)
+}
+
 func TestSetResolved_CallerNeitherAuthorNorStepHolderOnAComment_AnswersRoleInsufficientBeforeTheStateConflict(t *testing.T) {
 	t.Parallel()
 	resolvedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -207,6 +250,7 @@ func TestSetResolved_StoredPassagePosition_IsKeptWhenSetAndAbsentWhenNot(t *test
 			e.readsTarget()
 			e.readsComment()
 			e.decrypts([]byte(tc.payload), nil)
+			e.locks(nil)
 			resolved := e.comment
 			now := time.Now()
 			resolved.ResolvedAt, resolved.ResolvedBy = &now, &e.caller.UserID
