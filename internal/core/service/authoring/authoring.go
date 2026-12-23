@@ -303,7 +303,12 @@ func (a *Authoring) StepHolderKeys(ctx context.Context, tenantID, stageID uuid.U
 // names in its trace.
 func person(id identity.Identity) evidence.Actor {
 	if id.System || id.UserID == uuid.Nil {
-		return evidence.JobActor(id.RequestID)
+		// A system identity names a subject only when it records for a run's automation principal (§7.3.27).
+		a := evidence.JobActor(id.RequestID)
+		if id.System {
+			a.SubjectID = id.UserID
+		}
+		return a
 	}
 	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
 }

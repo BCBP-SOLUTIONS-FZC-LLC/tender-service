@@ -380,6 +380,11 @@ func TestOutlineReleaseAndGenerationEvents(t *testing.T) {
 	again, err := e.store.Run(e.ctx, e.id.TenantID, v.ID)
 	require.NoError(t, err)
 	assert.Equal(t, authoring.EndInternal, *again.EndReason, "a run is ended once (§7.3.19 step 6)")
+	var written, named int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*), count(*) FILTER (WHERE actor_subject_id = $2) FROM evidence_log
+		WHERE chain_key = $1 AND actor_sub_at_time = 'tender-service/llm_generation'`, e.tender, e.principal).Scan(&written, &named))
+	assert.Positive(t, written)
+	assert.Equal(t, written, named, "what the consumer records for a run names its automation principal (§7.3.27)")
 
 	unknown := svcauth.GenerationEvent{ID: "x", Type: svcauth.GenerationCompleted, TenantID: e.id.TenantID, GenerationID: "missing", TenderID: &e.tender}
 	p, err := e.svc.PrepareGeneration(e.ctx, unknown)

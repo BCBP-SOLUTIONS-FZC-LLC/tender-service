@@ -142,6 +142,11 @@ func TestRunsPassEndsARunByTheStateOfItsGeneration(t *testing.T) {
 		})
 	}
 	assert.Equal(t, 5, count(entryTypes(t, j.tender), "AutomationRunEnded"), "each run ends once")
+	var named int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1
+		AND entry_type = 'AutomationRunEnded' AND actor_subject_id = $2 AND actor_sub_at_time = 'tender-service/authoring_runs'`,
+		j.tender, j.principal).Scan(&named))
+	assert.Equal(t, 5, named, "a run the job ends is recorded under its automation principal (§7.3.27)")
 }
 
 func TestRunsPassReleasesAReadyOutlineAutomatically(t *testing.T) {

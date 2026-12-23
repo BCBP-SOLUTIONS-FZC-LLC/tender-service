@@ -516,7 +516,7 @@ func (a *Authoring) retryStart(ctx context.Context, ref portauth.Ref, cfg RunsCo
 	if err != nil || r.State() != authoring.RunStarting {
 		return false, err
 	}
-	actor := evidence.JobActor(runsJob)
+	actor := runActor(r, runsJob)
 	if a.now().Sub(r.CreatedAt) > cfg.StartWindow {
 		return true, a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 			return a.endRun(ctx, actor, runsJob, d.TenderID, r, a.now(), authoring.EndStartFailed, sourceJob)
@@ -559,7 +559,7 @@ func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsCon
 		*quiet += count(!waiting)
 		return false, nil //nolint:nilerr // the run stays live and the next pass reads it again
 	}
-	actor := evidence.JobActor(runsJob)
+	actor := runActor(r, runsJob)
 	reason := ""
 	switch s.Status {
 	case "complete":
@@ -586,9 +586,8 @@ func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsCon
 	if err := a.approveOutline(ctx, ref.TenantID, principalCaller(r), *r.GenerationID, version, key); err != nil {
 		return false, nil //nolint:nilerr // the outline stays unreleased and the next pass tries again
 	}
-	principal := evidence.Actor{Kind: evidence.ActorSystem, SubjectID: r.PrincipalID, SubAtTime: "tender-service/" + runsJob}
 	err = a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
-		err := a.recordRelease(ctx, principal, runsJob, d.TenderID, r, version, r.StartedBy, true)
+		err := a.recordRelease(ctx, actor, runsJob, d.TenderID, r, version, r.StartedBy, true)
 		if e, ok := errcode.As(err); ok && e.Code == errcode.OutlineNotReady {
 			return nil
 		}
@@ -620,6 +619,6 @@ func (a *Authoring) cancelClosed(ctx context.Context, ref portauth.Ref) (bool, e
 		}
 	}
 	return true, a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
-		return a.endRun(ctx, evidence.JobActor(runsJob), runsJob, d.TenderID, r, a.now(), authoring.EndCancelled, sourceJob)
+		return a.endRun(ctx, runActor(r, runsJob), runsJob, d.TenderID, r, a.now(), authoring.EndCancelled, sourceJob)
 	})
 }
