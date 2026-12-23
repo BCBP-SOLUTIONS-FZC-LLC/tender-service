@@ -360,11 +360,8 @@ func (a *Authoring) renderRows(ctx context.Context, tenantID uuid.UUID, d author
 
 func (a *Authoring) renderSourceOf(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, rows renderRows) (portauth.RenderSource, error) {
 	src := portauth.RenderSource{Title: d.Title, TenderID: d.TenderID, DeliverableKey: d.Key, ProfileVersion: d.ProfileVersion}
-	for _, s := range rows.sections {
-		if s.CurrentContentVersionID == nil || s.State == authoring.SectionAbandoned {
-			continue
-		}
-		v := rows.versions[*s.CurrentContentVersionID]
+	for _, r := range renderedSections(d, rows) {
+		v := r.version
 		src.Versions = append(src.Versions, v.ID)
 		if d.NativeFile && v.IsFile() {
 			src.File = &v
@@ -374,9 +371,31 @@ func (a *Authoring) renderSourceOf(ctx context.Context, tenantID uuid.UUID, d au
 		if err != nil {
 			return src, err
 		}
-		src.Sections = append(src.Sections, portauth.RenderSection{Title: s.Title, Text: text})
+		src.Sections = append(src.Sections, portauth.RenderSection{Title: r.title, Text: text})
 	}
 	return src, nil
+}
+
+type renderedSection struct {
+	title   string
+	version authoring.ContentVersion
+}
+
+// renderedSections are the Sections an artifact renders, each with its current version. A native-file Deliverable ends
+// at its file (§7.4.10 step 4).
+func renderedSections(d authoring.Deliverable, rows renderRows) []renderedSection {
+	var out []renderedSection
+	for _, s := range rows.sections {
+		if s.CurrentContentVersionID == nil || s.State == authoring.SectionAbandoned {
+			continue
+		}
+		v := rows.versions[*s.CurrentContentVersionID]
+		out = append(out, renderedSection{title: s.Title, version: v})
+		if d.NativeFile && v.IsFile() {
+			break
+		}
+	}
+	return out
 }
 
 func (a *Authoring) versionText(ctx context.Context, tenantID uuid.UUID, v authoring.ContentVersion) (string, error) {

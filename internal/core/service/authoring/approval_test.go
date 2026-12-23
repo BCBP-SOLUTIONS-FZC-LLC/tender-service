@@ -55,3 +55,26 @@ func TestTwoPersonViolation_TierThreeSectionPastTheFirstPage_IsChecked(t *testin
 		})
 	}
 }
+
+func TestSourceVersions_AreTheCurrentVersionsOfTheSectionsARenderUses(t *testing.T) {
+	reads := authoringmocks.NewMockReadStore(gomock.NewController(t))
+	a := New(Deps{Reads: reads})
+	tenant, current, dropped := uuid.New(), uuid.New(), uuid.New()
+	d := authoring.Deliverable{ID: uuid.New()}
+	reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).Return([]authoring.Section{
+		{ID: uuid.New()},
+		{ID: uuid.New(), CurrentContentVersionID: &dropped, State: authoring.SectionAbandoned},
+		{ID: uuid.New(), CurrentContentVersionID: &current},
+	}, nil)
+	reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, gomock.Any()).
+		Return(map[uuid.UUID]authoring.ContentVersion{current: {ID: current}, dropped: {ID: dropped}}, nil)
+
+	got, err := a.SourceVersions(context.Background(), tenant, d)
+
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{current}, got)
+
+	reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).Return(nil, context.DeadlineExceeded)
+	_, err = a.SourceVersions(context.Background(), tenant, d)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}

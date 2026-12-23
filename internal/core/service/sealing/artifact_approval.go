@@ -217,6 +217,17 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	if r.reuse, err = s.existingSeal(ctx, id, r); err != nil {
 		return r, err
 	}
+	// A stored seal is finished as it was signed; without one, the artifact must still hold the current content
+	// (§7.3.10 step 2).
+	if r.reuse == nil {
+		current, err := s.d.Handoff.SourceVersions(ctx, id.TenantID, r.d)
+		if err != nil {
+			return r, err
+		}
+		if !slices.Equal(current, r.artifact.SourceVersions) {
+			return r, errcode.New(errcode.ArtifactNotCurrent, "")
+		}
+	}
 	done = s.stage("checks")
 	r.checks, err = s.checks(ctx, id, r.t, r.d)
 	done()

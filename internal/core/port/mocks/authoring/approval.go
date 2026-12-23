@@ -119,6 +119,21 @@ func (mr *MockApprovalHandoffMockRecorder) RenderSource(ctx, tenantID, d any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenderSource", reflect.TypeOf((*MockApprovalHandoff)(nil).RenderSource), ctx, tenantID, d)
 }
 
+// SourceVersions mocks base method.
+func (m *MockApprovalHandoff) SourceVersions(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SourceVersions", ctx, tenantID, d)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SourceVersions indicates an expected call of SourceVersions.
+func (mr *MockApprovalHandoffMockRecorder) SourceVersions(ctx, tenantID, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SourceVersions", reflect.TypeOf((*MockApprovalHandoff)(nil).SourceVersions), ctx, tenantID, d)
+}
+
 // TwoPersonViolation mocks base method.
 func (m *MockApprovalHandoff) TwoPersonViolation(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, approver uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()

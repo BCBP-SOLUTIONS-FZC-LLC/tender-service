@@ -575,6 +575,52 @@ func TestApprovalRetriedAfterTheEngineAcceptedItAndTheWriteFailedIsFinished(t *t
 	assert.Equal(t, 1, e.sealed.puts, "the sealed object of the first attempt is used")
 }
 
+// replaceContent makes a new content version current on one Section without voiding the artifact, as a write that
+// raced the render would.
+func replaceContent(t *testing.T, e *approvalEnv) {
+	t.Helper()
+	id := uuid.New()
+	for _, q := range []string{
+		`INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id)
+			SELECT $1, tenant_id, section_id, 901, object_key, content_hash, author_subject_id FROM content_version
+			WHERE id = (SELECT current_content_version_id FROM section WHERE deliverable_id = $2 AND skeleton_entry_key = 'scope')`,
+		`UPDATE section SET current_content_version_id = $1 WHERE deliverable_id = $2 AND skeleton_entry_key = 'scope'`,
+	} {
+		tag, err := admin(t).Exec(context.Background(), q, id, e.deliverable)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+}
+
+func TestApprovalOfAnArtifactWhoseContentChangedSinceItsRenderSealsNothing(t *testing.T) {
+	e := newApprovalEnv(t)
+	step := *e.approveStep()
+	replaceContent(t, e)
+
+	_, _, err := e.approve(e.signer(), "stale")
+
+	assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 6")
+	assert.Zero(t, e.sealed.puts)
+	assert.Equal(t, "rendered", artifactState(t, e.artifact))
+	assert.NotContains(t, e.engine.completed, step.ID)
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "stale"))
+}
+
+func TestApprovalWithAStoredSealFinishesAfterTheContentChanged(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Outbox = sealingOutboxDownOnce{Outbox: e.deps.Outbox, failed: new(bool)}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	_, _, err := e.approve(e.signer(), "first")
+	require.ErrorContains(t, err, "outbox down")
+	require.Equal(t, 1, e.sealed.puts)
+	replaceContent(t, e)
+
+	_, _, err = e.approve(e.signer(), "second")
+
+	require.NoError(t, err, "an artifact with a sealed object skips the comparison (§7.4.13 step 6)")
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+}
+
 // useNativeFile turns the Deliverable's artifact into a native file and returns the file's hash.
 func useNativeFile(t *testing.T, e *approvalEnv) string {
 	t.Helper()
@@ -589,8 +635,13 @@ func useNativeFile(t *testing.T, e *approvalEnv) string {
 		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
 		file, hash, uuid.New(), e.deliverable)
 	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET current_content_version_id = $2 WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`,
+		e.deliverable, file)
+	require.NoError(t, err)
+	// The artifact's sources are what a render would use now.
 	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2, rendered_hash = $3,
-		source_versions = jsonb_build_array($4::text) WHERE id = $1`, e.artifact, key, hash, file)
+		source_versions = (SELECT jsonb_agg(current_content_version_id::text ORDER BY position) FROM section
+			WHERE deliverable_id = $4 AND current_content_version_id IS NOT NULL AND state <> 'abandoned') WHERE id = $1`, e.artifact, key, hash, e.deliverable)
 	require.NoError(t, err)
 	return hash
 }
