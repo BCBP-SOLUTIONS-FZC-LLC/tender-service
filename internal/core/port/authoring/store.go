@@ -83,6 +83,10 @@ type Store interface {
 	OpenGapsOfSection(ctx context.Context, tenantID, sectionID uuid.UUID, source authoring.GapSource) ([]authoring.Gap, error)
 	Gaps(ctx context.Context, tenantID, tenderID uuid.UUID, f GapFilter) ([]authoring.Gap, error)
 	Gap(ctx context.Context, tenantID, tenderID, gapID uuid.UUID) (authoring.Gap, error)
+	// SubmissionGaps reads the gaps open at a Submission, leaving out those of an abandoned Deliverable.
+	SubmissionGaps(ctx context.Context, tenantID, tenderID uuid.UUID) ([]OpenGap, error)
+	// SubmissionItems reads the unresolved Register items at a Submission, leaving out those of an abandoned Package.
+	SubmissionItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]RegisterItem, error)
 	AwaitGap(ctx context.Context, g authoring.Gap, itemID *uuid.UUID) (authoring.Gap, error)
 	ReopenGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
 	AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error)

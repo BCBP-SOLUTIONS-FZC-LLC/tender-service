@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A sealed record leaves out work that was abandoned.** It listed the open gaps of abandoned Deliverables and the Register items of abandoned Packages (LLD §2.11.1, §2.11.2, §7.3.20 step 12).
 - **Erasure and subject access reach compliance items.** The free text a person recorded on a compliance item or a deviation was in neither; it is now tombstoned and exported (LLD §19.4 step 3, §19.5 item 4).
 - **An erasure waits for a decision or a response another transaction holds.** It skipped the locked row and completed, leaving the person's text; it now waits, and a wait that fails leaves the request pending (LLD §19.4 step 3).
 - **A reopened departure window writes to the current owner.** It kept the owner's address the closed window had used (LLD §19.6).

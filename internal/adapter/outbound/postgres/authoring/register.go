@@ -33,6 +33,30 @@ func (s *Store) Gaps(ctx context.Context, tenantID, tenderID uuid.UUID, f portau
 	return mapAll(rows, gap), err
 }
 
+func (s *Store) SubmissionGaps(ctx context.Context, tenantID, tenderID uuid.UUID) ([]portauth.OpenGap, error) {
+	var rows []sqlcgen.ListOpenGapsForSubmissionRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListOpenGapsForSubmission(ctx, sqlcgen.ListOpenGapsForSubmissionParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return mapAll(rows, func(r sqlcgen.ListOpenGapsForSubmissionRow) portauth.OpenGap {
+		return portauth.OpenGap{ID: r.ID, Source: authoring.GapSource(r.Source), SubjectKey: pg.FromText(r.SubjectKey)}
+	}), err
+}
+
+func (s *Store) SubmissionItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]portauth.RegisterItem, error) {
+	var rows []sqlcgen.ListUnresolvedClarificationItemsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListUnresolvedClarificationItems(ctx, sqlcgen.ListUnresolvedClarificationItemsParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return mapAll(rows, func(r sqlcgen.ListUnresolvedClarificationItemsRow) portauth.RegisterItem {
+		return portauth.RegisterItem{ID: r.ID, State: authoring.ClarificationState(r.State), Round: int(r.Round)}
+	}), err
+}
+
 func (s *Store) Gap(ctx context.Context, tenantID, tenderID, gapID uuid.UUID) (authoring.Gap, error) {
 	return s.oneGap(ctx, func(q *sqlcgen.Queries) (sqlcgen.Gap, error) {
 		return q.GetGap(ctx, sqlcgen.GetGapParams{TenantID: tenantID, TenderID: tenderID, GapID: gapID})
