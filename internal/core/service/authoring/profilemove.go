@@ -209,8 +209,16 @@ func eligibilityIn(p profile.Profile, d authoring.Deliverable) authoring.Eligibi
 func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, version string,
 	pt profileTarget, entryID uuid.UUID, text *evidence.Text,
 ) (Forced, error) {
-	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+	// The Tender may have closed or gone On hold while the engine was called (§7.3.14 step 1).
+	t, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID)
+	if err != nil {
 		return Forced{}, err
+	}
+	if err := open(t); err != nil {
+		return Forced{}, err
+	}
+	if pt.returns && t.State == lifecycle.StateOnHold {
+		return Forced{}, errcode.New(errcode.TenderOnHold, "")
 	}
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
 	if err != nil {

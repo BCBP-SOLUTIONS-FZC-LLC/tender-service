@@ -777,6 +777,24 @@ func TestProfileMoveRoute_TakeoverOfAForceBackThatNeverReachedTheEngine_SendsItA
 	assert.Equal(t, 2, steps.forceCalls(), "the step the engine never got is sent again (§7.3.1 rule 9)")
 }
 
+func TestProfileMoveRoute_TenderStateChangesDuringTheForceBack_IsRefusedUnderTheLock(t *testing.T) {
+	for state, code := range map[string]string{"lost": "TENDER_CLOSED", "on_hold": "TENDER_ON_HOLD"} {
+		t.Run(state, func(t *testing.T) {
+			e := authoringProfileReviewed(t)
+			steps := &authoringProfileSteps{StepActions: e.engine, beforeForce: func() {
+				authoringForceExec(t, `UPDATE tender SET state = '`+state+`' WHERE id = $1`, e.tender)
+			}}
+			api := authoringProfileAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).
+				refused(t, http.StatusConflict, code)
+
+			assert.Equal(t, "v7", authoringProfileSnapshot(t, e).version, "the state is checked again under the lock (§7.3.14 step 1)")
+			assert.NotContains(t, entryTypes(t, e.tender), "DeliverableProfileMoved")
+		})
+	}
+}
+
 func TestProfileMoveRoute_SameKeyWhileTheFirstHoldsTheLease_AnswersKeyInFlight(t *testing.T) {
 	e := authoringProfileReviewed(t)
 	entered := make(chan struct{})

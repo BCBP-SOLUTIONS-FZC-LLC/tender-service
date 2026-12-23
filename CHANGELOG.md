@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A profile move is refused when the Tender closed or went On hold during the force-back.** The state was checked
+  only before the engine was called (LLD §7.3.14 step 1).
 - **A retry of a profile move sends a force-back the engine never got.** It answered
   `409 DELIVERABLE_STEP_MISALIGNED` for good (LLD §7.3.1 rule 9).
 - **A post-bid item can no longer be made its own parent**, directly or through a loop of items. The edit answers a
