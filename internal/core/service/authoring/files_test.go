@@ -348,6 +348,22 @@ func TestFileUploadURL_CompletedKeyForACallerWhoLostEditAccess_IssuesNoUpload(t 
 	assert.Equal(t, errcode.GrantLevelInsufficient, got.Code)
 }
 
+func TestConfirmFile_CompletedKeyWhoseVersionRowIsGone_AnswersContentVersionNotFound(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	tenant, tender, version := uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	a, tenders, _ := completedKeyService(t, tenant, version)
+	reads := authoringmocks.NewMockReadStore(ctrl)
+	a.d.Reads = reads
+	tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+	reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{version}).Return(map[uuid.UUID]authoring.ContentVersion{}, nil)
+
+	_, _, err := a.ConfirmFile(context.Background(), id, &write.Key{Value: "k", Fingerprint: "f"}, tender, uuid.New(), FileConfirm{})
+
+	assertCode(t, err, errcode.ContentVersionNotFound)
+}
+
 func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresignsAgain(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringUploadEnv(t)

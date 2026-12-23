@@ -20,8 +20,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// closedUnderLock is a Register write whose Tender closed between the check and the transaction: the unlocked read
-// still answers it open and the locked row is closed. The stores are strict, so any write fails the test.
+// closedUnderLock is a Register write whose unlocked read answers the Tender open and whose locked row is closed, unless
+// the test asks for an open one. The stores are strict, so any write the test does not expect fails it.
 type closedUnderLock struct {
 	svc          *Authoring
 	store        *authoringmocks.MockStore
@@ -31,6 +31,11 @@ type closedUnderLock struct {
 }
 
 func newClosedUnderLock(t *testing.T) *closedUnderLock {
+	t.Helper()
+	return newRegisterWrite(t, true)
+}
+
+func newRegisterWrite(t *testing.T, closedAtTheLock bool) *closedUnderLock {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	tx := mocks.NewMockTransactor(ctrl)
@@ -50,6 +55,9 @@ func newClosedUnderLock(t *testing.T) *closedUnderLock {
 	open := lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}
 	closed := open
 	closed.TerminalAt = &time.Time{}
+	if !closedAtTheLock {
+		closed = open
+	}
 	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), r.tender, gomock.Any(), gomock.Any()).Return(open, nil).AnyTimes()
 	tenders.EXPECT().Lock(gomock.Any(), r.caller.TenantID, r.tender).Return(closed, nil)
 	tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -119,6 +127,51 @@ func TestRegisterWritesRefuseATenderClosedUnderTheLock(t *testing.T) {
 	}
 }
 
+// The item is read, another request discards it, and the write then matches no row.
+func TestAWriteOnAnItemDiscardedAfterItWasReadAnswersNotFound(t *testing.T) {
+	ctx := context.Background()
+	gone := func(r *closedUnderLock, item uuid.UUID) {
+		r.store.EXPECT().Clarification(gomock.Any(), r.caller.TenantID, r.tender, item).Return(authoring.Clarification{}, authoring.ErrNotFound)
+	}
+	cases := map[string]func(r *closedUnderLock) error{
+		"patch": func(r *closedUnderLock) error {
+			item := r.holds(authoring.ClarificationDrafted)
+			r.store.EXPECT().EditClarification(gomock.Any(), gomock.Any()).Return(authoring.Clarification{}, authoring.ErrNotFound)
+			gone(r, item)
+			_, err := r.svc.PatchClarification(ctx, r.caller, r.tender, item, ClarificationPatch{})
+			return err
+		},
+		"discard": func(r *closedUnderLock) error {
+			item := r.holds(authoring.ClarificationDrafted)
+			r.store.EXPECT().AwaitingGapsOfItem(gomock.Any(), r.caller.TenantID, item).Return(nil, nil)
+			r.store.EXPECT().ClearGapLinks(gomock.Any(), r.caller.TenantID, item).Return(nil, nil)
+			r.store.EXPECT().DeleteClarification(gomock.Any(), gomock.Any()).Return(false, nil)
+			gone(r, item)
+			return r.svc.DiscardClarification(ctx, r.caller, r.tender, item, 1)
+		},
+		"issue": func(r *closedUnderLock) error {
+			submission := uuid.New()
+			r.store.EXPECT().SubmissionRecord(gomock.Any(), r.caller.TenantID, submission).Return(
+				authoring.SubmissionRecord{ID: submission, TenderID: r.tender, Kind: authoring.SubmissionClarification}, nil)
+			item := r.holds(authoring.ClarificationDrafted)
+			r.store.EXPECT().IssueClarification(gomock.Any(), gomock.Any(), submission, gomock.Any(), false).Return(
+				authoring.Clarification{}, authoring.ErrNotFound)
+			gone(r, item)
+			_, err := r.svc.IssueClarification(ctx, r.caller, r.key, r.tender, item, submission, 1)
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := call(newRegisterWrite(t, false))
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			require.Equal(t, errcode.ClarificationNotFound, got.Code)
+		})
+	}
+}
+
 func TestClarificationReplayReadsTheItemAsTheCallerStandsNow(t *testing.T) {
 	ctx := context.Background()
 	tenant, tender, earlier, stored := uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -131,6 +184,14 @@ func TestClarificationReplayReadsTheItemAsTheCallerStandsNow(t *testing.T) {
 		},
 		"follow up": func(a *Authoring) error {
 			_, _, err := a.FollowUpClarification(ctx, id, key, tender, earlier, FollowUp{})
+			return err
+		},
+		"respond": func(a *Authoring) error {
+			_, err := a.RespondClarification(ctx, id, key, tender, stored, ClarificationResponse{})
+			return err
+		},
+		"accept": func(a *Authoring) error {
+			_, err := a.AcceptClarification(ctx, id, key, tender, stored, nil, 1)
 			return err
 		},
 	}

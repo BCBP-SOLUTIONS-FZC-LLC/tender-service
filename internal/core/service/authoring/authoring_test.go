@@ -14,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -279,6 +280,27 @@ func TestRecipientsConfirmEveryHolderOfARestrictedTender(t *testing.T) {
 
 	got := a.recipients(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender, authoring.Deliverable{}, steps)
 	assert.Len(t, got, len(holders), "a restricted Tender names its holders only, and every one of them")
+}
+
+func TestPersonNamesAUserAsThePersonAndAnythingElseAsItsJob(t *testing.T) {
+	user := uuid.New()
+	job := evidence.JobActor("req-1")
+	principal := job
+	principal.SubjectID = user
+	cases := map[string]struct {
+		id   identity.Identity
+		want evidence.Actor
+	}{
+		"a user":                             {identity.Identity{UserID: user, RequestID: "req-1"}, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: user}},
+		"no user":                            {identity.Identity{RequestID: "req-1"}, job},
+		"a system identity with no user":     {identity.Identity{System: true, RequestID: "req-1"}, job},
+		"a system identity with a principal": {identity.Identity{System: true, UserID: user, RequestID: "req-1"}, principal},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, c.want, person(c.id))
+		})
+	}
 }
 
 // A Section event follows §6.2.3.1: each holder once and never the caller, and on a restricted Tender only holders with

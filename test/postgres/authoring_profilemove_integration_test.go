@@ -309,6 +309,27 @@ func (s *authoringProfileSteps) counts() (forces, views int) {
 	return s.forces, s.views
 }
 
+// authoringUnappliedSteps accepts a force-back that the instance never shows.
+type authoringUnappliedSteps struct{ portlc.StepActions }
+
+func (authoringUnappliedSteps) ForceBack(context.Context, identity.Identity, portlc.InstanceView, string) error {
+	return nil
+}
+
+func TestProfileMoveRoute_EngineAcceptsTheForceBackButShowsNoChange_AnswersUnavailableAndMovesNothing(t *testing.T) {
+	e := authoringProfileReviewed(t)
+	api := authoringProfileAPI(t, e, func(d *svcauth.Deps) { d.Steps = authoringUnappliedSteps{StepActions: e.engine} })
+	before := authoringProfileSnapshot(t, e)
+
+	api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).
+		refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+
+	after := authoringProfileSnapshot(t, e)
+	assert.Equal(t, before.state, after.state)
+	assert.Equal(t, before.version, after.version)
+	assert.Equal(t, before.entries, after.entries)
+}
+
 // authoringProfileAPI is the real router over the Authoring service rebuilt on the environment's dependencies, changed by mutate.
 func authoringProfileAPI(t *testing.T, e *reviewEnv, mutate func(*svcauth.Deps)) *httpAPI {
 	t.Helper()

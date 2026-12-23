@@ -374,6 +374,20 @@ func TestCancelRun_RefusedOrFailed_AnswersTheCodeAndChangesNothing(t *testing.T)
 			want: &errcode.LlmUnavailable,
 		},
 		{
+			name:   "a run in Starting that another writer ends before the local end has ended",
+			caller: func(e *authoringCancelEnv) identity.Identity { return e.starter },
+			setup: func(e *authoringCancelEnv) {
+				e.run.GenerationID = nil
+				e.loadsTender()
+				e.readsRun(e.run, nil)
+				e.claims(1)
+				// No peer call and no evidence entry: the strict fakes would fail either.
+				e.store.EXPECT().EndStartingRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
+				e.store.EXPECT().Run(gomock.Any(), e.tenant, e.run.ID).Return(e.ended(e.run), nil)
+			},
+			want: &errcode.AutomationRunEnded,
+		},
+		{
 			name:   "a failed end-run update after the peer cancel leaves the run live with no evidence entry",
 			caller: func(e *authoringCancelEnv) identity.Identity { return e.starter },
 			setup: func(e *authoringCancelEnv) {

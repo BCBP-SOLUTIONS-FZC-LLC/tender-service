@@ -235,6 +235,8 @@ type reopenRig struct {
 	live     [][]string
 	applied  int
 	calls    []forcedCall
+	// unapplied makes the engine accept a force-back and not apply it.
+	unapplied bool
 	// refuse is the answer of the force-back with that number, counted from 1.
 	refuse map[int]error
 	// failRead is the number of the instance read that fails, counted from 1.
@@ -307,7 +309,7 @@ func newReopenRig(t *testing.T, nodes authoring.NodeKeys, live ...[]string) *reo
 			if err := r.refuse[len(r.calls)]; err != nil {
 				return err
 			}
-			if !accepted {
+			if !accepted && !r.unapplied {
 				r.applied++
 			}
 			return nil
@@ -446,6 +448,45 @@ func TestReopen_EngineUnreachableAtALaterCall_KeepsTheKeyForARetry(t *testing.T)
 	assert.Nil(t, r.keys.rec.Result, "no answer is stored, so a retry goes on")
 	assert.Empty(t, r.failures)
 	assert.Equal(t, authoring.DeliverableApproved, r.d.State)
+}
+
+func TestForcedMove_EngineAcceptsButShowsNoChange_AnswersUnavailableAndTheRepeatReadsAgain(t *testing.T) {
+	cases := []struct {
+		name   string
+		reopen bool
+		from   authoring.DeliverableState
+		live   [][]string
+	}{
+		{"reopen", true, authoring.DeliverableApproved, [][]string{nil, atReview, atPrepare}},
+		{"force-back", false, authoring.DeliverableInReview, [][]string{atReview, atPrepare}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReopenRig(t, reopenNodes(true, false))
+			r.d.State, r.live, r.unapplied = tc.from, tc.live, true
+			move := func() (Forced, error) {
+				f, _, err := r.a.ForceBack(context.Background(), r.id, &write.Key{Value: "k", Fingerprint: "f"}, r.d.TenderID, r.d.ID,
+					"Back.", 7, tc.reopen)
+				return f, err
+			}
+
+			_, err := move()
+
+			assertCode(t, err, errcode.WorkflowEngineUnavailable)
+			assert.Nil(t, r.keys.rec.Result, "no answer is stored")
+			assert.Empty(t, r.failures)
+			assert.Equal(t, tc.from, r.d.State, "nothing moves")
+
+			r.unapplied, r.applied = false, 1
+			r.keys.lapse()
+			reads := r.reads
+			got, err := move()
+
+			require.NoError(t, err)
+			assert.Greater(t, r.reads, reads)
+			assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+		})
+	}
 }
 
 func TestReopen_RepeatAfterTheLease_GoesOnFromTheStepTheEngineShows(t *testing.T) {
