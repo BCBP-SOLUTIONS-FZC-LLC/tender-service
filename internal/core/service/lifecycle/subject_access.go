@@ -407,20 +407,22 @@ func (j *SubjectAccess) withhold(ctx context.Context, req lifecycle.PrivacyReque
 	if err != nil || len(restricted) == 0 {
 		return doc, err
 	}
-	pairs := make([]port.GrantPair, len(restricted))
-	for i, t := range restricted {
-		pairs[i] = port.GrantPair{TenderID: t, UserID: req.RequestedBy}
-	}
-	grants, err := j.d.Grants.BatchCheck(ctx, req.TenantID, pairs)
-	if err != nil {
-		return doc, err
-	}
-	if len(grants) != len(pairs) {
-		return doc, fmt.Errorf("subject access: the grant check answered %d of %d Tenders", len(grants), len(pairs))
-	}
 	hidden := map[uuid.UUID]bool{}
-	for i, t := range restricted {
-		hidden[t] = !grants[i].Allows(access.LevelView, j.now())
+	for chunk := range slices.Chunk(restricted, maxGrantPairs) {
+		pairs := make([]port.GrantPair, len(chunk))
+		for i, t := range chunk {
+			pairs[i] = port.GrantPair{TenderID: t, UserID: req.RequestedBy}
+		}
+		grants, err := j.d.Grants.BatchCheck(ctx, req.TenantID, pairs)
+		if err != nil {
+			return doc, err
+		}
+		if len(grants) != len(pairs) {
+			return doc, fmt.Errorf("subject access: the grant check answered %d of %d Tenders", len(grants), len(pairs))
+		}
+		for i, t := range chunk {
+			hidden[t] = !grants[i].Allows(access.LevelView, j.now())
+		}
 	}
 	counts := map[uuid.UUID]map[string]int{}
 	count := func(tender uuid.UUID, kind string) {

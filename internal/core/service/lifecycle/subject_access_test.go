@@ -128,6 +128,9 @@ func newSarRig(t *testing.T) *sarRig {
 	grants := mocks.NewMockGrants(ctrl)
 	grants.EXPECT().BatchCheck(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
 		r.grantCalls++
+		if len(pairs) > 50 {
+			return nil, errors.New("more than 50 pairs")
+		}
 		if err := r.fail["grants"]; err != nil {
 			return nil, err
 		}
@@ -370,6 +373,23 @@ func TestSubjectAccessWithholdsTheEntriesOfARestrictedTender(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"tender_id": hidden.String(), "kind": "evidence_entry", "count": float64(2), "withheld": true},
 	}, doc["withheld"])
+}
+
+func TestSubjectAccessAsksForTheGrantsOfManyRestrictedTendersInBatchesOfFifty(t *testing.T) {
+	r := newSarRig(t)
+	for i, id := range ersIDs(120) {
+		r.entries = append(r.entries, portlc.EvidenceRef{ID: uuid.New(), OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ChainKey: id, Seq: 1, EntryType: "CommentPosted"})
+		r.restricted = append(r.restricted, id)
+		r.granted[id] = i == 110
+	}
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, r.grantCalls)
+	doc := r.export(t)
+	assert.Len(t, doc["evidence_entries"], 1, "the grant of the third batch is read")
+	assert.Len(t, doc["withheld"], 119)
 }
 
 func TestSubjectAccessWithholdsNothingWhenNoTenderIsRestricted(t *testing.T) {
