@@ -171,15 +171,15 @@ func (d *reportedDependents) SectionsDependOn(context.Context, uuid.UUID, uuid.U
 	return d.depends, nil
 }
 
-func (d *reportedDependents) SealKeyGaps(_ context.Context, _ uuid.UUID, missing []string) ([]portdoc.SealedKeyGap, error) {
-	var out []portdoc.SealedKeyGap
+func (d *reportedDependents) SealKeyGaps(_ context.Context, _ uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
+	var out []profile.SealedKeyGap
 	for _, key := range missing {
-		out = append(out, portdoc.SealedKeyGap{Key: key, ID: uuid.New(), Protected: "sealed"})
+		out = append(out, profile.SealedKeyGap{Key: key, ID: uuid.New(), Protected: "sealed"})
 	}
 	return out, nil
 }
 
-func (d *reportedDependents) KeyFieldsExtracted(_ context.Context, _, _ uuid.UUID, missing []portdoc.SealedKeyGap, present []string) error {
+func (d *reportedDependents) KeyFieldsExtracted(_ context.Context, _, _ uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
 	d.missing, d.present = nil, present
 	for _, g := range missing {
 		d.missing = append(d.missing, g.Key)

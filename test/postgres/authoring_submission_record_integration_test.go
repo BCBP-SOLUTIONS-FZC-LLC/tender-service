@@ -47,6 +47,6 @@ func TestSealedInputsLeaveOutAbandonedDeliverablesAndPackages(t *testing.T) {
 		items = append(items, i.ID)
 	}
 	assert.Contains(t, gaps, live.ID)
-	assert.NotContains(t, gaps, dead,"a gap of an abandoned Deliverable is not open work of the Submission")
+	assert.NotContains(t, gaps, dead, "a gap of an abandoned Deliverable is not open work of the Submission")
 	assert.Equal(t, []uuid.UUID{kept}, items, "nor is an item of an abandoned Package (§7.3.20 step 12)")
 }

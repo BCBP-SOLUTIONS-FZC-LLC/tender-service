@@ -205,7 +205,9 @@ func TestWarnValiditySkipsASecurityThatChangedSinceTheClaim(t *testing.T) {
 }
 
 // passDue sets the clock just after the warning of the offset for a validity end of 2027-03-01 falls due.
-func (r *sdRig) passDue(offsetDays int) { r.now = time.Date(2027, 3, 1-offsetDays, 0, 5, 0, 0, time.UTC) }
+func (r *sdRig) passDue(offsetDays int) {
+	r.now = time.Date(2027, 3, 1-offsetDays, 0, 5, 0, 0, time.UTC)
+}
 
 func TestWarnValidityJudgesAnAmendedValidityEndAgainstThePassWindow(t *testing.T) {
 	r := newSdRig(t, 10)

@@ -25,20 +25,13 @@ type AuthoringHooks interface {
 	SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, recipients SourceRecipients) error
 }
 
-// SealedKeyGap is the gap of one field with no supporting evidence: its id and its text encrypted under that id.
-type SealedKeyGap struct {
-	Key       string
-	ID        uuid.UUID
-	Protected string
-}
-
 // KeyDependents is the Authoring module's part of an extraction completion: whether Sections were written against a
 // Key Tender Information version (§7.2.13 step 1), and the gaps of the fields with no supporting evidence, raised and
 // closed in the completion's transaction (§7.2.14 step 10). SealKeyGaps encrypts, so it runs before that transaction.
 type KeyDependents interface {
 	SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error)
-	SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]SealedKeyGap, error)
-	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []SealedKeyGap, present []string) error
+	SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error)
+	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error
 }
 
 // OfferApply runs in the recording transaction, after the offer's version is inserted.

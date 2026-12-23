@@ -10,7 +10,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
-	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
@@ -205,14 +204,14 @@ func namesDepartment(recipients []map[string]any) bool {
 }
 
 // SealKeyGaps encrypts the gap text of each field with no supporting evidence, before the completion's transaction.
-func (a *Authoring) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]portdoc.SealedKeyGap, error) {
-	out := make([]portdoc.SealedKeyGap, 0, len(missing))
+func (a *Authoring) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
+	out := make([]profile.SealedKeyGap, 0, len(missing))
 	for _, key := range missing {
 		g, err := a.sealGap(ctx, tenantID, authoring.GapText{Description: "The extraction found no supporting evidence for " + key + "."})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, portdoc.SealedKeyGap{Key: key, ID: g.id, Protected: g.protected})
+		out = append(out, profile.SealedKeyGap{Key: key, ID: g.id, Protected: g.protected})
 	}
 	return out, nil
 }
@@ -220,7 +219,7 @@ func (a *Authoring) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing
 // KeyFieldsExtracted raises a key-information gap for each field the extraction found no supporting evidence for, and
 // closes as re-extracted an open one whose field now has an outcome, in the completion's transaction (§7.2.14 step 10,
 // §7.3.20 step 11).
-func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []portdoc.SealedKeyGap, present []string) error {
+func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
 	id := systemIdentity(tenantID, generationConsumer)
 	for _, g := range missing {
 		k := g.Key

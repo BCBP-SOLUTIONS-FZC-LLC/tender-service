@@ -821,7 +821,7 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 		if err != nil {
 			return ClarificationView{}, ClarificationView{}, err
 		}
-		return a.followUpPair(ctx, id, tenderID, itemID,res.ID)
+		return a.followUpPair(ctx, id, tenderID, itemID, res.ID)
 	}
 	cur, _, err := a.registerTarget(ctx, id, tenderID, itemID)
 	if err != nil {
@@ -873,9 +873,9 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 		return ClarificationView{}, ClarificationView{}, err
 	}
 	if replayed {
-		return a.followUpPair(ctx, id, tenderID, itemID,done.ID)
+		return a.followUpPair(ctx, id, tenderID, itemID, done.ID)
 	}
-	return a.followUpPair(ctx, id, tenderID, itemID,next.ID)
+	return a.followUpPair(ctx, id, tenderID, itemID, next.ID)
 }
 
 func (a *Authoring) followUpPair(ctx context.Context, id identity.Identity, tenderID, prevID, nextID uuid.UUID) (ClarificationView, ClarificationView, error) {

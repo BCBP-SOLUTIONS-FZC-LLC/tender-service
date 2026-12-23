@@ -98,7 +98,7 @@ func (s *Store) ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUID) (
 		if e != nil {
 			return e
 		}
-		rows, e = q.ClearGapLinkOfItem(ctx,sqlcgen.ClearGapLinkOfItemParams{TenantID: tenantID, ItemID: pg.UUID(&itemID)})
+		rows, e = q.ClearGapLinkOfItem(ctx, sqlcgen.ClearGapLinkOfItemParams{TenantID: tenantID, ItemID: pg.UUID(&itemID)})
 		return e
 	})
 	return mapAll(rows, gap), err

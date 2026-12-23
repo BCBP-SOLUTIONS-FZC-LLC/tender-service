@@ -165,8 +165,7 @@ func (s *Tenders) decisionMoved(ctx context.Context, id identity.Identity, befor
 
 // moveLiveStage moves the Tender's live Stage of the type from in_progress, when it has one (§7.4.5).
 func (s *Tenders) moveLiveStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType, to string, facts map[string]any) error {
-	_, err := s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool { return st.Type == stageType })
-	return err
+	return s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool { return st.Type == stageType })
 }
 
 // movePackageStage moves the Package's live Stage of the type from in_progress, when it has one, and tests the Stage
@@ -174,10 +173,9 @@ func (s *Tenders) moveLiveStage(ctx context.Context, id identity.Identity, cur l
 func (s *Tenders) movePackageStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, packageID uuid.UUID, stageType, to string,
 	facts map[string]any,
 ) error {
-	_, err := s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
+	if err := s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
 		return st.Type == stageType && st.PackageID != nil && *st.PackageID == packageID
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return s.completeStageRow(ctx, id, cur.ID, stageType, s.stages)
@@ -185,26 +183,26 @@ func (s *Tenders) movePackageStage(ctx context.Context, id identity.Identity, cu
 
 func (s *Tenders) moveStageWhere(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to string, facts map[string]any,
 	match func(lifecycle.LiveStage) bool,
-) (bool, error) {
+) error {
 	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	for _, st := range live {
 		if !match(st) || st.State != "in_progress" {
 			continue
 		}
 		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, to); err != nil {
-			return false, err
+			return err
 		}
 		moved := lifecycle.StageMovedFacts(st, to, causeDecision)
 		for k, v := range facts {
 			moved[k] = v
 		}
 		_, err := s.appendFact(ctx, id, cur.ID, lifecycle.EntryStageMoved, moved)
-		return true, err
+		return err
 	}
-	return false, nil
+	return nil
 }
 
 // extendValidity moves the offer validity end and enqueues TenderDeadlineMoved with source validity_extension.

@@ -128,7 +128,7 @@ func (m *MockKeyDependents) EXPECT() *MockKeyDependentsMockRecorder {
 }
 
 // KeyFieldsExtracted mocks base method.
-func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []documents0.SealedKeyGap, present []string) error {
+func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "KeyFieldsExtracted", ctx, tenantID, tenderID, missing, present)
 	ret0, _ := ret[0].(error)
@@ -142,10 +142,10 @@ func (mr *MockKeyDependentsMockRecorder) KeyFieldsExtracted(ctx, tenantID, tende
 }
 
 // SealKeyGaps mocks base method.
-func (m *MockKeyDependents) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]documents0.SealedKeyGap, error) {
+func (m *MockKeyDependents) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SealKeyGaps", ctx, tenantID, missing)
-	ret0, _ := ret[0].([]documents0.SealedKeyGap)
+	ret0, _ := ret[0].([]profile.SealedKeyGap)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

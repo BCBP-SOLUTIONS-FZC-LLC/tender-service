@@ -1076,7 +1076,7 @@ func TestReplayOfAStageStartTheStateOfThePackageRefuses(t *testing.T) {
 		fail    func(*ssrEnv, *testing.T) uuid.UUID
 		arrange string
 	}{
-		"an evaluation that is already live": {(*ssrEnv).failEvaluationStart, "live"},
+		"an evaluation that is already live":              {(*ssrEnv).failEvaluationStart, "live"},
 		"a package workflow of a Package that was issued": {(*ssrEnv).failPackageStart, "issued"},
 	} {
 		t.Run(name, func(t *testing.T) {

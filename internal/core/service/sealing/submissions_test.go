@@ -310,11 +310,11 @@ type subPkgRig struct {
 	putRetain time.Time
 	putMeta   map[string]string
 	// claimed is the key row a repeat finds; nil is a first attempt.
-	claimed   *idempotency.Record
-	issuer    *sealingmocks.MockPackageIssuer
-	events    []port.Event
-	locked    []string
-	lockedAt  []time.Time
+	claimed  *idempotency.Record
+	issuer   *sealingmocks.MockPackageIssuer
+	events   []port.Event
+	locked   []string
+	lockedAt []time.Time
 	// dataKeyErr is what the key service answers for a data key; closedKey hands out a key that cannot seal.
 	dataKeyErr error
 	closedKey  bool
@@ -337,7 +337,9 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 	idem := mocks.NewMockIdempotencyStore(ctrl)
 	idem.EXPECT().Lookup(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	idem.EXPECT().Claim(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(context.Context, uuid.UUID, string, string, *time.Time) (*idempotency.Record, error) { return r.claimed, nil }).AnyTimes()
+		func(context.Context, uuid.UUID, string, string, *time.Time) (*idempotency.Record, error) {
+			return r.claimed, nil
+		}).AnyTimes()
 	idem.EXPECT().TakeOver(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	idem.EXPECT().Complete(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	idem.EXPECT().Release(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -446,7 +448,7 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 
 	deps := svcseal.SubmissionDeps{
 		Packages: r.issuer,
-		Tx: tx, Store: r.store, Tenders: tenders, Moves: moves, Roles: roles, Authoring: hooks, Keys: keys, Cited: cited,
+		Tx:       tx, Store: r.store, Tenders: tenders, Moves: moves, Roles: roles, Authoring: hooks, Keys: keys, Cited: cited,
 		Sealer: records, KeyService: dataKeys, Sealed: sealed, Evidence: log, Outbox: outbox,
 		Writes: write.NewRunner(tx, idem), LockYears: 7, Lease: time.Minute,
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -49,7 +50,7 @@ type PreparedCompletion struct {
 	gapOnMissing map[string]bool
 	// gaps are the sealed gaps of the fields with no supporting evidence that the profile marks, and present the
 	// fields that have an outcome.
-	gaps    []portdoc.SealedKeyGap
+	gaps    []profile.SealedKeyGap
 	present []string
 	// recorded is true when Apply inserted the version, so that the stage trigger check runs for it after the commit.
 	recorded bool

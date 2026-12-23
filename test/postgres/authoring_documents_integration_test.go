@@ -222,13 +222,13 @@ func TestKeyFieldGapsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	tenant := e.id.TenantID
 	f := newArmedFaults(t)
 	svc := e.failing(f)
-	var sealed []portdoc.SealedKeyGap
+	var sealed []profile.SealedKeyGap
 	seal := func(int) (err error) {
 		sealed, err = svc.SealKeyGaps(e.ctx, tenant, []string{"bid_bond"})
 		return err
 	}
 	assert.Contains(t, sweepInSubtest(t, "seal", f, tenant, seal), "Crypto.Encrypt")
-	extracted := func(missing []portdoc.SealedKeyGap, present []string) func(int) error {
+	extracted := func(missing []profile.SealedKeyGap, present []string) func(int) error {
 		return func(int) error {
 			return e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
 				return svc.KeyFieldsExtracted(ctx, tenant, e.tender, missing, present)
