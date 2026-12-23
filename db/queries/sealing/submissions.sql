@@ -46,11 +46,12 @@ WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AN
 ORDER BY s.sent_at, s.id;
 
 -- name: GetLatestRevisedOfferMakeSealedAt :one
--- When the Tender's latest sealed revised-offer decision with outcome make was sealed; no row when there is none.
+-- When the Tender's latest sealed revised-offer decision with outcome make was sealed, of those sealed before the time
+-- given; no row when there is none.
 SELECT sealed_at
 FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND kind = 'revised_offer'
-  AND outcome = 'make' AND state = 'sealed'
+  AND outcome = 'make' AND state = 'sealed' AND (sqlc.narg(before)::timestamptz IS NULL OR sealed_at < sqlc.narg(before)::timestamptz)
 ORDER BY sealed_at DESC
 LIMIT 1;
 

@@ -447,7 +447,11 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 	}
 	var after *time.Time
 	if p.body.Kind == sealing.SubmissionRevisedOffer {
-		made, err := s.d.Store.LatestRevisedOfferMake(ctx, t.TenantID, t.ID)
+		before, err := s.firstSealedAt(ctx, t, p.corrects)
+		if err != nil {
+			return err
+		}
+		made, err := s.d.Store.LatestRevisedOfferMake(ctx, t.TenantID, t.ID, before)
 		if err != nil {
 			return err
 		}
@@ -469,6 +473,23 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 		}
 	}
 	return errcode.New(errcode.OfferNotApproved, "")
+}
+
+// firstSealedAt is when the record a correction goes back to was sealed, or nil for a new record. A correction answers the
+// decision that record answered, however many later ones are sealed (§7.4.16 step 4).
+func (s *Submissions) firstSealedAt(ctx context.Context, t lifecycle.Tender, corrects *sealing.Submission) (*time.Time, error) {
+	if corrects == nil {
+		return nil, nil
+	}
+	first := *corrects
+	for first.CorrectsID != nil {
+		prior, err := s.find(ctx, t.TenantID, t.ID, *first.CorrectsID)
+		if err != nil {
+			return nil, err
+		}
+		first = prior
+	}
+	return &first.SealedAt, nil
 }
 
 // checkPackage checks the submission package a main or revised offer names (§7.4.15 step 9). Phase 1 has no package: the

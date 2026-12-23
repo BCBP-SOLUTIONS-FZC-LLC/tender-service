@@ -24,8 +24,9 @@ type SubmissionStore interface {
 	SealedArtifacts(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.SealedArtifactRef, error)
 	// CurrentOfferRecords lists the main-offer and revised-offer records no record corrects, oldest sent first.
 	CurrentOfferRecords(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.OfferRecord, error)
-	// LatestRevisedOfferMake reads when the latest sealed revised-offer decision with outcome make was sealed, or nil.
-	LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error)
+	// LatestRevisedOfferMake reads when the latest sealed revised-offer decision with outcome make was sealed, or nil. Only
+	// decisions sealed before the given time count, and all of them when it is nil.
+	LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID, before *time.Time) (*time.Time, error)
 	// DocumentVersions reads the named undeleted document versions of the Tender; others are left out.
 	DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.DocumentRef, error)
 	// ReturnablesHardStop reads the tenant setting that refuses an offer while a required returnable is outstanding

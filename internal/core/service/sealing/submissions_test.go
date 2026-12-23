@@ -365,7 +365,7 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 			}
 			return out, nil
 		}).AnyTimes()
-	r.store.EXPECT().LatestRevisedOfferMake(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	r.store.EXPECT().LatestRevisedOfferMake(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	r.store.EXPECT().DocumentVersions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
 		[]sealing.DocumentRef{{ID: r.proof, Role: sealing.RoleProofOfDelivery, ContentHash: "proof-hash"}}, nil).AnyTimes()
 	r.store.EXPECT().CurrentEnvelopes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()

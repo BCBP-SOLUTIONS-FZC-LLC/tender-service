@@ -120,10 +120,10 @@ func (s *Store) CurrentOfferRecords(ctx context.Context, tenantID, tenderID uuid
 	return out, err
 }
 
-func (s *Store) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error) {
+func (s *Store) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID, before *time.Time) (*time.Time, error) {
 	var out *time.Time
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
-		at, err := q.GetLatestRevisedOfferMakeSealedAt(ctx, sqlcgen.GetLatestRevisedOfferMakeSealedAtParams{TenantID: tenantID, TenderID: tenderID})
+		at, err := q.GetLatestRevisedOfferMakeSealedAt(ctx, sqlcgen.GetLatestRevisedOfferMakeSealedAtParams{TenantID: tenantID, TenderID: tenderID, Before: pg.Timestamp(before)})
 		if err == nil && at.Valid {
 			out = &at.Time
 		}

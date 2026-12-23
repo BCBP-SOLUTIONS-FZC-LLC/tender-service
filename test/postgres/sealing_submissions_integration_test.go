@@ -315,6 +315,27 @@ func TestRecordRevisedOfferRevisesTheCurrentOfferAndResubmits(t *testing.T) {
 	assert.Equal(t, got.ID, *second.RevisesID)
 }
 
+func TestCorrectRevisedOfferMeasuresAgainstTheDecisionBeforeTheRecord(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	mainOffer, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	revisedMake(t, e, "-1 hour")
+	e.activate(t)
+	unapproved := revisedArtifact(t, e, "-2 hours")
+	approved := revisedArtifact(t, e, "-30 minutes")
+	revised, _, err := e.record("revised", e.revised(approved, &mainOffer.ID))
+	require.NoError(t, err)
+	revisedMake(t, e, "1 hour")
+
+	_, _, err = e.correct("stale", revised.ID, svcseal.CorrectionInput{SubmissionBody: e.revised(unapproved, &mainOffer.ID)})
+	assert.Equal(t, "OFFER_NOT_APPROVED", codeName(t, err), "the decision the record answered still applies to its correction")
+	first, _, err := e.correct("first", revised.ID, svcseal.CorrectionInput{SubmissionBody: e.revised(approved, &mainOffer.ID)})
+	require.NoError(t, err, "a later decision to revise does not close the record to correction")
+	_, _, err = e.correct("second", first.ID, svcseal.CorrectionInput{SubmissionBody: e.revised(approved, &mainOffer.ID)})
+	require.NoError(t, err, "nor does it close the correction of the correction")
+}
+
 func TestRecordRevisedOfferRefusals(t *testing.T) {
 	e := newSubEnv(t)
 	mainOffer, fresh := revisedSetup(t, e)
