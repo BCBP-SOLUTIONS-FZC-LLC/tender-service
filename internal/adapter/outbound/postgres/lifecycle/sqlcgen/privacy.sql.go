@@ -1014,7 +1014,7 @@ UPDATE counterparty_response SET protected = 'redacted' WHERE id IN (
   SELECT r.id FROM counterparty_response r
   WHERE r.tenant_id = $1 AND r.recorded_by_subject_id = $2 AND r.protected IS NOT NULL
     AND r.protected <> 'redacted'
-  ORDER BY r.id LIMIT $3 FOR UPDATE SKIP LOCKED)
+  ORDER BY r.id LIMIT $3 FOR UPDATE)
 `
 
 type RedactCounterpartyResponsesParams struct {
@@ -1035,7 +1035,7 @@ const redactDecisionRecords = `-- name: RedactDecisionRecords :execrows
 UPDATE decision_record SET protected = 'redacted' WHERE id IN (
   SELECT d.id FROM decision_record d
   WHERE d.tenant_id = $1 AND d.accountable_subject_id = $2 AND d.protected <> 'redacted'
-  ORDER BY d.id LIMIT $3 FOR UPDATE SKIP LOCKED)
+  ORDER BY d.id LIMIT $3 FOR UPDATE)
 `
 
 type RedactDecisionRecordsParams struct {

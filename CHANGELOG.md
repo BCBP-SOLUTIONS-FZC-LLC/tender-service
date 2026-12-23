@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An erasure waits for a decision or a response another transaction holds.** It skipped the locked row and completed, leaving the person's text; it now waits, and a wait that fails leaves the request pending (LLD §19.4 step 3).
 - **A reopened departure window writes to the current owner.** It kept the owner's address the closed window had used (LLD §19.6).
 - **The retention purge keeps outcome records.** It deleted the Tender's outcome record, which the client history and the reporting export read; the record now stays until the tenant departs (LLD §2.18.7).
 - **A revised offer can be corrected after a later decision to revise.** The correction was checked against the newest decision; it is now checked against the decision that preceded the record it corrects (LLD §7.4.16 step 4).

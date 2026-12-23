@@ -692,6 +692,57 @@ func TestLifecyclePurgeRefusesATenderAnotherTenantReissues(t *testing.T) {
 	assert.Contains(t, err.Error(), "purge tender")
 }
 
+// The erasure completes when a redaction finds no row left, so a row another transaction holds is waited for (§19.4).
+func TestRedactionWaitsForARowAnotherTransactionHolds(t *testing.T) {
+	for _, tc := range []struct{ table, author string }{
+		{lifecycle.TableDecision, "accountable_subject_id"}, {lifecycle.TableResponse, "recorded_by_subject_id"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			ctx := context.Background()
+			d := dxpSeed(t)
+			pool := tenantPool(t, postgres.RolePurge)
+			store, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
+			holder, err := admin(t).Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			held, err := holder.Exec(ctx, `SELECT 1 FROM `+tc.table+` WHERE tenant_id = $1 AND `+tc.author+` = $2 FOR UPDATE`, d.tenant, d.subject)
+			require.NoError(t, err)
+			require.Positive(t, held.RowsAffected(), "the seed holds a row of the subject")
+
+			type result struct {
+				n   int64
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				var r result
+				r.err = tx.RunInTenantTx(ctx, d.tenant, func(ctx context.Context) (err error) {
+					r.n, err = store.Redact(ctx, tc.table, d.tenant, d.subject, 100)
+					return err
+				})
+				done <- r
+			}()
+			monitor := admin(t)
+			require.Eventually(t, func() bool {
+				var waiting int
+				require.NoError(t, monitor.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE ' || $1 || ' SET protected%'`, tc.table).Scan(&waiting))
+				return waiting > 0 || len(done) > 0
+			}, 10*time.Second, 10*time.Millisecond)
+			assert.Empty(t, done, "the redaction waits for the held row and does not pass it by")
+			require.NoError(t, holder.Commit(ctx))
+
+			select {
+			case r := <-done:
+				require.NoError(t, r.err)
+				assert.Equal(t, held.RowsAffected(), r.n)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the redaction did not finish after the row was released")
+			}
+		})
+	}
+}
+
 func TestLifecyclePrivacyReadsFindAuthoredTextAndRefuseUnknownTables(t *testing.T) {
 	ctx := context.Background()
 	d := dxpSeed(t)

@@ -119,14 +119,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND entry_id = sqlc.arg(id) AND protected 
 UPDATE decision_record SET protected = 'redacted' WHERE id IN (
   SELECT d.id FROM decision_record d
   WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.accountable_subject_id = sqlc.arg(subject_id) AND d.protected <> 'redacted'
-  ORDER BY d.id LIMIT sqlc.arg(page_limit) FOR UPDATE SKIP LOCKED);
+  ORDER BY d.id LIMIT sqlc.arg(page_limit) FOR UPDATE);
 
 -- name: RedactCounterpartyResponses :execrows
 UPDATE counterparty_response SET protected = 'redacted' WHERE id IN (
   SELECT r.id FROM counterparty_response r
   WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.recorded_by_subject_id = sqlc.arg(subject_id) AND r.protected IS NOT NULL
     AND r.protected <> 'redacted'
-  ORDER BY r.id LIMIT sqlc.arg(page_limit) FOR UPDATE SKIP LOCKED);
+  ORDER BY r.id LIMIT sqlc.arg(page_limit) FOR UPDATE);
 
 -- name: DeleteDraftingPreferences :execrows
 DELETE FROM drafting_preference WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id);
