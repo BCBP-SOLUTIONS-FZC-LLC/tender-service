@@ -184,6 +184,42 @@ func TestTheWaitBeforeARetryEndsWithTheContext(t *testing.T) {
 	assert.NoError(t, sleep(context.Background(), 0))
 }
 
+func TestAnAnswerThatStopsWhileItIsReadCountsAsUnavailability(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/broken" {
+			w.Header().Set("Content-Length", "100")
+		}
+		_, _ = w.Write([]byte(`{"double":`))
+		_ = http.NewResponseController(w).Flush()
+		switch r.URL.Path {
+		case "/broken":
+			panic(http.ErrAbortHandler)
+		case "/slow":
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+	c := New("p", srv.URL, nil, WithWait(func(context.Context, time.Duration) error { return nil }))
+	var out struct{ Double int }
+
+	for path, timeout := range map[string]time.Duration{"/broken": 10 * time.Second, "/slow": 2 * time.Second} {
+		calls.Store(0)
+		err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: path, Timeout: timeout, Retries: 1, Response: &out})
+
+		assert.ErrorIs(t, err, ErrUnavailable, "%s (§16.1.2 rule 4)", path)
+		assert.Equal(t, int32(2), calls.Load(), path)
+	}
+
+	calls.Store(0)
+	err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/malformed", Timeout: 10 * time.Second, Retries: 1, Response: &out})
+
+	assert.ErrorContains(t, err, "decode answer")
+	assert.NotErrorIs(t, err, ErrUnavailable, "the peer answered what it meant to")
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 func TestUnmappedAnswersInternalErrorAndCountsTheCodeElseTheStatus(t *testing.T) {
 	tests := []struct {
 		name string

@@ -9,6 +9,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - **Calls to other services are recorded on the dependency metric.** Every attempt of every client, the converter and
   the stream included, is counted with its operation and outcome, so the peer alerts can fire (LLD §13.1).
 - **Calls to the transit engine are recorded as the `openbao` dependency**, so the key store alert can fire.
+- **An answer cut off while it is read counts as the peer being unavailable.** A timeout or lost connection during a
+  JSON body answered `500`, with no retry and no cached value.
 - **A peer call is retried only where the design allows.** The retry follows a failed connection, a timeout, `502`,
   `503` or `504`, waits 100 to 200 ms and runs only while the request has twice the call's timeout left. It followed
   every `5xx`, at once.

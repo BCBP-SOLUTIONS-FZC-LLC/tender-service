@@ -298,15 +298,21 @@ func (c *Client) once(ctx context.Context, call Call) (err error) {
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	if out, ok := call.Response.(*[]byte); ok {
-		b, err := io.ReadAll(io.LimitReader(resp.Body, cmp.Or(call.MaxBytes, maxBody)))
-		if err != nil {
-			return fmt.Errorf("%w: %s: read answer: %w", ErrUnavailable, c.name, err)
-		}
+	out, raw := call.Response.(*[]byte)
+	limit := int64(maxBody)
+	if raw {
+		limit = cmp.Or(call.MaxBytes, maxBody)
+	}
+	// The answer is read before it is decoded, so a connection lost or timed out on the way is not a malformed body.
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return fmt.Errorf("%w: %s: read answer: %w", ErrUnavailable, c.name, err)
+	}
+	if raw {
 		*out = b
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(call.Response); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(call.Response); err != nil {
 		return fmt.Errorf("%s: decode answer: %w", c.name, err)
 	}
 	return nil
