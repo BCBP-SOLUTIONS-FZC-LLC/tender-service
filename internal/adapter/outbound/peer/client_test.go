@@ -118,6 +118,72 @@ func TestFailures(t *testing.T) {
 	assert.ErrorContains(t, err, "encode request")
 }
 
+// answering serves status to every request and counts them.
+func answering(t *testing.T, status int, calls *atomic.Int32) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestOnlyAGatewayOrUnavailableAnswerIsRetriedAfterAJitteredWait(t *testing.T) {
+	for status, want := range map[int]int32{500: 1, 501: 1, 502: 2, 503: 2, 504: 2, 429: 1} {
+		var calls atomic.Int32
+		var waits []time.Duration
+		c := New("p", answering(t, status, &calls), nil, WithWait(func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return nil
+		}))
+
+		err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Retries: 1})
+
+		assert.Error(t, err, status)
+		assert.Equal(t, want, calls.Load(), "%d (§16.1.3 rule 3)", status)
+		assert.Len(t, waits, int(want-1), "%d", status)
+		for _, d := range waits {
+			assert.GreaterOrEqual(t, d, 100*time.Millisecond, "§16.1.3 rule 4")
+			assert.Less(t, d, 200*time.Millisecond)
+		}
+	}
+}
+
+func TestARetryNeedsTwiceTheTimeoutLeftInTheRequestBudget(t *testing.T) {
+	for timeout, want := range map[time.Duration]int32{time.Second: 2, 6 * time.Minute: 1} {
+		var calls atomic.Int32
+		c := New("p", answering(t, http.StatusServiceUnavailable, &calls), nil,
+			WithWait(func(context.Context, time.Duration) error { return nil }))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+
+		err := c.Do(ctx, Call{Method: http.MethodGet, Path: "/x", Timeout: timeout, Retries: 1})
+
+		assert.ErrorIs(t, err, ErrUnavailable)
+		assert.Equal(t, want, calls.Load(), "a timeout of %s (§16.1.3 rule 5)", timeout)
+	}
+}
+
+func TestTheWaitBeforeARetryEndsWithTheContext(t *testing.T) {
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	c := New("p", answering(t, http.StatusServiceUnavailable, &calls), nil,
+		WithWait(func(context.Context, time.Duration) error {
+			cancel()
+			return ctx.Err()
+		}))
+
+	err := c.Do(ctx, Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Retries: 1})
+
+	assert.ErrorIs(t, err, ErrUnavailable)
+	assert.Equal(t, int32(1), calls.Load())
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	assert.ErrorIs(t, sleep(done, time.Hour), context.Canceled)
+	assert.NoError(t, sleep(context.Background(), 0))
+}
+
 func TestUnmappedAnswersInternalErrorAndCountsTheCodeElseTheStatus(t *testing.T) {
 	tests := []struct {
 		name string

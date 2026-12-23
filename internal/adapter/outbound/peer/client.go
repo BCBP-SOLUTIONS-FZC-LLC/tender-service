@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -150,6 +151,24 @@ type Client struct {
 	http     *http.Client
 	metrics  Metrics
 	recorder Recorder
+	wait     func(context.Context, time.Duration) error
+}
+
+// WithWait replaces the wait before a retry.
+func WithWait(wait func(context.Context, time.Duration) error) Option {
+	return func(c *Client) { c.wait = wait }
+}
+
+// sleep waits for d, and ends with the context.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // Metrics counts the answers that no mapping covers. port.Metrics is one.
@@ -197,7 +216,7 @@ func New(name, baseURL string, transport http.RoundTripper, opts ...Option) *Cli
 	c := &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, metrics: nopMetrics{}}
+	}, metrics: nopMetrics{}, wait: sleep}
 	for _, o := range opts {
 		o(c)
 	}
@@ -223,17 +242,34 @@ func (c *Client) Do(ctx context.Context, call Call) error {
 	var err error
 	for attempt := 0; attempt <= call.Retries; attempt++ {
 		err = c.once(ctx, call)
-		if !retried(call, err) || ctx.Err() != nil {
+		if attempt == call.Retries || !retried(call, err) || ctx.Err() != nil {
+			return err
+		}
+		delay := retryWait + rand.N(retryWait) //nolint:gosec // jitter needs no secure source
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline)-delay < 2*call.Timeout {
+			return err
+		}
+		if c.wait(ctx, delay) != nil {
 			return err
 		}
 	}
 	return err
 }
 
+// retryWait is the wait before a retry, and the bound of its jitter (LLD §16.1.3 rule 4).
+const retryWait = 100 * time.Millisecond
+
+// retried reports whether a retry may follow err: no connection, a timeout, 502, 503 or 504 (LLD §16.1.3 rule 3), or
+// the refusal the call names.
 func retried(call Call, err error) bool {
 	var refused *StatusError
 	if errors.As(err, &refused) {
 		return call.RetryCode != "" && refused.Code == call.RetryCode
+	}
+	var down *UnavailableError
+	if errors.As(err, &down) {
+		return down.Status == http.StatusBadGateway || down.Status == http.StatusServiceUnavailable ||
+			down.Status == http.StatusGatewayTimeout
 	}
 	return errors.Is(err, ErrUnavailable)
 }
