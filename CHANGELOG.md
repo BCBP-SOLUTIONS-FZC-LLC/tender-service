@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **Library promotion checks the grant strongly.** It read the grant from the cache, unlike the other authoring writes, so a grant just removed could still promote content of a restricted Tender (LLD §12 rule 2).
 - **The alignment job no longer moves a Deliverable that changed while it read the engine.** It applied the step it had read to the newer row, which could move a Deliverable back after a person had moved it on. It now skips one whose record version differs, and the next run looks again (LLD §7.3.26 item 7).
 - **The alignment of an engine move back locks the Tender first.** It locked the Deliverables before the Tender, against the order every other write takes, so the two could deadlock (LLD §10.2 rule 2).
 - **Register, gap and comment writes no longer change a Tender closed under them.** Their transactions did not lock the Tender, so a close that committed after the check was followed by the write. Each now locks the Tender first and answers `409 TENDER_CLOSED` on the locked row (LLD §7.3.1 rules 4 and 12).

@@ -133,7 +133,8 @@ func newPromoEnv(t *testing.T) *promoEnv {
 
 // stub answers the reads every promotion makes before its checks.
 func (e *promoEnv) stub() {
-	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender.ID, access.LevelView, false).DoAndReturn(
+	// The route loads with the strong grant check, a replay with the ordinary one.
+	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender.ID, access.LevelView, gomock.Any()).DoAndReturn(
 		func(context.Context, identity.Identity, uuid.UUID, access.Level, bool) (lifecycle.Tender, error) {
 			return e.tender, nil
 		}).AnyTimes()
@@ -176,6 +177,17 @@ func (e *promoEnv) run(t *testing.T) (Promotion, bool, error) {
 	t.Helper()
 	e.stub()
 	return e.svc.PromoteToLibrary(context.Background(), e.caller, e.key, e.tender.ID, e.section.ID, e.version.ID, e.req)
+}
+
+// A grant removed a moment ago must not let a promotion through, so the grant check is the strong one (§12 rule 2).
+func TestPromoteToLibraryLoadsTheTenderWithTheStrongGrantCheck(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelView, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+	_, _, err := e.svc.PromoteToLibrary(context.Background(), e.caller, e.key, e.tender.ID, e.section.ID, e.version.ID, e.req)
+
+	require.ErrorIs(t, err, errcode.New(errcode.TenderNotFound, ""))
 }
 
 func TestPromoteToLibraryRefusals(t *testing.T) {

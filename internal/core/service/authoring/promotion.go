@@ -77,7 +77,7 @@ func (a *Authoring) PromoteToLibrary(ctx context.Context, id identity.Identity, 
 		p, err := a.promoted(ctx, id.TenantID, tenderID, versionID)
 		return p, res.Status == 201, err
 	}
-	tender, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+	tender, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, true)
 	if err != nil {
 		return Promotion{}, false, err
 	}
