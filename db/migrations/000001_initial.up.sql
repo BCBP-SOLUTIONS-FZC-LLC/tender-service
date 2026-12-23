@@ -2294,6 +2294,7 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('privacy_request', 'pending', 'completed'),
   ('privacy_request', 'completed', 'expired'),
   ('tenant_departure', '(none)', 'window_open'),
+  ('tenant_departure', '(none)', 'closed'),
   ('tenant_departure', '(none)', 'destroying'),
   ('tenant_departure', 'window_open', 'export_ready'),
   ('tenant_departure', 'window_open', 'closed'),

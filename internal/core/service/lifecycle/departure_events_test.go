@@ -149,11 +149,48 @@ func TestDepartureEventsNotesAStatusThatMovesNothing(t *testing.T) {
 	assert.Empty(t, r.entries)
 }
 
-func TestDepartureEventsIgnoresAStatusWithoutARecord(t *testing.T) {
+func TestDepartureEventsKeepTheTimeOfAStatusOfATenantThatIsNotLeaving(t *testing.T) {
+	for _, status := range []string{lifecycle.TenantActive, lifecycle.TenantTrial, "suspended"} {
+		r := newDepEvRig(t, "", nil)
+		require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, status, at(5)), status)
+		assert.Equal(t, lifecycle.DepartureClosed, r.inserted, status)
+		require.NotNil(t, r.times.ChangedAt, status)
+		assert.True(t, r.times.ChangedAt.Equal(at(5)), status)
+		assert.Nil(t, r.times.WindowOpenedAt, "no window opened: %s", status)
+		require.NotNil(t, r.noted, "a row that a concurrent event inserted keeps the later time: %s", status)
+		assert.True(t, r.noted.Equal(at(5)), status)
+		assert.Empty(t, r.entries, "no departure moved: %s", status)
+	}
+}
+
+func TestDepartureEventsRetryAStatusWhoseFirstRowAnotherEventInserted(t *testing.T) {
 	r := newDepEvRig(t, "", nil)
-	require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5)))
-	assert.Empty(t, r.inserted)
-	assert.Nil(t, r.noted, "there is no row to note on")
+	r.insertRaced = lifecycle.DepartureWindowOpen
+	err := r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
+	require.ErrorIs(t, err, errDepartureMoved, "the event is judged again against the window, which it may close")
+	assert.Nil(t, r.noted)
+	assert.Empty(t, r.entries)
+}
+
+func TestDepartureEventsRecordTheFirstWindowOfATenantAsMovedFromNone(t *testing.T) {
+	opened := at(1)
+	for name, tc := range map[string]struct {
+		windowOpenedAt *time.Time
+		from           string
+	}{
+		"a tenant that never had a window": {nil, "none"},
+		"a tenant whose window closed":     {&opened, lifecycle.DepartureClosed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			last := at(3)
+			r := newDepEvRig(t, lifecycle.DepartureClosed, &last)
+			r.row.WindowOpenedAt = tc.windowOpenedAt
+			require.NoError(t, r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5)))
+			assert.Equal(t, []string{lifecycle.DepartureClosed, lifecycle.DepartureWindowOpen}, r.moved)
+			require.Len(t, r.entries, 1)
+			assert.Equal(t, tc.from, r.entries[0].Payload["from_state"])
+		})
+	}
 }
 
 func TestDepartureEventsStartsDestructionOnPurge(t *testing.T) {
@@ -241,6 +278,20 @@ func TestDepartureEventsAnswerAFailedReadOrWrite(t *testing.T) {
 			}
 		}, func(r *depEvRig) error {
 			return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5))
+		}},
+		"a failed first insert of a tenant that is not leaving": {"", func(r *depEvRig) { r.insertErr = down },
+			func(r *depEvRig) error {
+				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
+			}},
+		"a failed read after that insert": {"", func(r *depEvRig) {
+			r.lockErr = func(n int) error {
+				if n == 2 {
+					return down
+				}
+				return nil
+			}
+		}, func(r *depEvRig) error {
+			return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
 		}},
 		"a failed move": {"window_open", func(r *depEvRig) { r.moveErr = down },
 			func(r *depEvRig) error {

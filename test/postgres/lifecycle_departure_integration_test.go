@@ -677,6 +677,56 @@ func TestDepartureEventsDoNotLoseAMoveToAConcurrentEvent(t *testing.T) {
 	assert.Equal(t, 2, moves, "each move left its evidence entry")
 }
 
+// TestDepartureEventsIgnoreACancellationDeliveredAfterALaterStatus delivers a cancellation and the reactivation that followed it
+// in the wrong order to a tenant with no departure row. No window opens, and a cancellation later than both opens one (§19.6 rule 2).
+func TestDepartureEventsIgnoreACancellationDeliveredAfterALaterStatus(t *testing.T) {
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	store := pglc.NewStore(pool)
+	events := svclc.NewDepartureEvents(store, pgevidence.NewLog())
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	deliver := func(tenant uuid.UUID, status string, changedAt time.Time) lifecycle.Departure {
+		t.Helper()
+		var row lifecycle.Departure
+		require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+			if err := events.StateChanged(ctx, tenant, status, changedAt); err != nil {
+				return err
+			}
+			var err error
+			row, err = store.LockDeparture(ctx, tenant)
+			return err
+		}))
+		return row
+	}
+	entries := func(tenant uuid.UUID) (n int) {
+		t.Helper()
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND entry_type = $2`,
+			tenant, lifecycle.EntryTenantDepartureMoved).Scan(&n))
+		return n
+	}
+	for _, status := range []string{lifecycle.TenantActive, lifecycle.TenantTrial, "suspended"} {
+		t.Run(status, func(t *testing.T) {
+			tenant := uuid.New()
+			row := deliver(tenant, status, at.Add(time.Hour))
+			assert.Equal(t, lifecycle.DepartureClosed, row.State)
+			assert.Nil(t, row.WindowOpenedAt)
+
+			row = deliver(tenant, lifecycle.TenantCancelled, at)
+			assert.Equal(t, lifecycle.DepartureClosed, row.State, "the cancellation is older than the status the tenant has")
+			require.NotNil(t, row.LastStateChangedAt)
+			assert.True(t, row.LastStateChangedAt.Equal(at.Add(time.Hour)))
+			assert.Zero(t, entries(tenant), "no departure moved")
+
+			row = deliver(tenant, lifecycle.TenantCancelled, at.Add(2*time.Hour))
+			assert.Equal(t, lifecycle.DepartureWindowOpen, row.State)
+			require.NotNil(t, row.WindowOpenedAt)
+			assert.True(t, row.WindowOpenedAt.Equal(at.Add(2*time.Hour)))
+			assert.Equal(t, 1, entries(tenant))
+		})
+	}
+}
+
 // TestEveryDepartureMoveIsATransitionOfTheTable walks every move the two state functions make and finds each one a row of
 // state_transition, the table the enforce_move trigger checks (§19.6 states).
 func TestEveryDepartureMoveIsATransitionOfTheTable(t *testing.T) {
