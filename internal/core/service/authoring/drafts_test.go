@@ -399,6 +399,7 @@ func TestDiscardDraft_DraftGoneBetweenTheReadAndTheDelete_AnswersLockConflictNot
 		{"another caller deletes it after the existence read", func(e *authoringDiscardEnv) {
 			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{SectionID: e.section.ID, RecordVersion: authoringDiscardVersion}, nil)
 			e.store.EXPECT().DeleteDraft(gomock.Any(), e.tenant, e.section.ID, gomock.Eq(authoringDiscardPtr())).Return(false, nil)
+			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{}, authoring.ErrNotFound)
 		}, errcode.OptimisticLockConflict},
 		{"a repeat after the winner has deleted it", func(e *authoringDiscardEnv) {
 			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{}, authoring.ErrNotFound)
@@ -619,6 +620,7 @@ func TestSaveDraft_VersionMatchesNoDraft_AnswersOptimisticLockConflict(t *testin
 			e.store.EXPECT().InsertDraft(gomock.Any(), row).Return(authoring.Draft{}, false, nil)
 		}},
 	}
+	const current = int64(3)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -628,10 +630,14 @@ func TestSaveDraft_VersionMatchesNoDraft_AnswersOptimisticLockConflict(t *testin
 			e.cachedHolder()
 			e.encrypts("text")
 			tc.store(e, authoring.Draft{TenantID: e.tenant, SectionID: e.section.ID, SavedBy: e.caller.UserID, Protected: "protected", RecordVersion: tc.version})
+			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{RecordVersion: current}, nil)
 
 			_, err := e.save("text", tc.version)
 
 			authoringSaveRefusal(t, err, errcode.OptimisticLockConflict, 409)
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, current, got.Extensions["current_record_version"], "§10.3")
 		})
 	}
 }

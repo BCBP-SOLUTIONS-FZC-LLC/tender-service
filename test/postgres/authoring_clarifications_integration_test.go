@@ -266,6 +266,49 @@ func TestDiscardOfAnItemAClosedGapWaitedOnClearsTheLinkAndKeepsTheGapClosed(t *t
 	assert.Equal(t, 1, count(entryTypes(t, e.tender), "GapMoved"), "only the wait; a closed gap does not move")
 }
 
+func TestStaleRegisterAndGapWritesNameTheCurrentVersion(t *testing.T) {
+	e := newRegisterEnv(t)
+	names := func(t *testing.T, err error, current int64) {
+		t.Helper()
+		got, ok := errcode.As(err)
+		require.True(t, ok, "%v", err)
+		assert.Equal(t, errcode.OptimisticLockConflict, got.Code)
+		assert.Equal(t, current, got.Extensions["current_record_version"], "§10.3")
+	}
+	key := func(k string) *write.Key { return &write.Key{Value: k, Fingerprint: k} }
+
+	q := e.question(t, "q1", "Which rate applies?")
+	stale := q.RecordVersion + 7
+	text := "Which damages rate applies?"
+	_, err := e.svc.PatchClarification(e.ctx, e.preparator, e.tender, q.ID, svcauth.ClarificationPatch{RecordVersion: stale, Question: &text})
+	names(t, err, q.RecordVersion)
+	names(t, e.svc.DiscardClarification(e.ctx, e.preparator, e.tender, q.ID, stale), q.RecordVersion)
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", time.Now())
+	_, err = e.svc.IssueClarification(e.ctx, e.id, key("i-stale"), e.tender, q.ID, record, stale)
+	names(t, err, q.RecordVersion)
+	q, err = e.svc.IssueClarification(e.ctx, e.id, key("i1"), e.tender, q.ID, record, q.RecordVersion)
+	require.NoError(t, err)
+
+	_, err = e.svc.RespondClarification(e.ctx, e.id, key("r-stale"), e.tender, q.ID, svcauth.ClarificationResponse{Response: "8.7", RecordVersion: stale})
+	names(t, err, q.RecordVersion)
+	q, err = e.svc.RespondClarification(e.ctx, e.id, key("r1"), e.tender, q.ID, svcauth.ClarificationResponse{Response: "8.7", RecordVersion: q.RecordVersion})
+	require.NoError(t, err)
+
+	_, err = e.svc.AcceptClarification(e.ctx, e.id, key("a-stale"), e.tender, q.ID, nil, stale)
+	names(t, err, q.RecordVersion)
+	_, _, err = e.svc.FollowUpClarification(e.ctx, e.id, key("f-stale"), e.tender, q.ID,
+		svcauth.FollowUp{Question: "Capped?", DepartmentID: engDept, RecordVersion: stale})
+	names(t, err, q.RecordVersion)
+
+	g := e.insertGap(t, authoring.GapRequiredDocument, "drawings")
+	missed := g
+	missed.RecordVersion += 7
+	_, err = e.resolve(e.preparator, "g-stale", missed, svcauth.GapResolution{Action: svcauth.ActionAwaiting, ItemID: &q.ID})
+	names(t, err, g.RecordVersion)
+	_, err = e.resolve(e.preparator, "s-stale", missed, svcauth.GapResolution{Action: svcauth.ActionSupplied})
+	names(t, err, g.RecordVersion)
+}
+
 func TestCounterpartyItemsConfidentialityAndDiscard(t *testing.T) {
 	e := newRegisterEnv(t)
 	bulletin, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "b1", Fingerprint: "b1"}, e.tender,

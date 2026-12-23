@@ -494,9 +494,11 @@ func TestProfileMoveRoute_SectionChangesAfterThePlanWasRead_AnswersConflictAndCh
 	})
 	before := authoringProfileSnapshot(t, e)
 
-	api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).
-		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	current := e.recordVersion(t)
+	resp := api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", current))
 
+	resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(current), "the problem names the current version")
 	assert.Equal(t, 1, changed, "another writer changed a Section between the plan and the lock")
 	assert.Equal(t, before.state, authoringProfileSnapshot(t, e).state)
 	assert.Equal(t, "v7", authoringProfileSnapshot(t, e).version, "the move is not applied on a stale plan")

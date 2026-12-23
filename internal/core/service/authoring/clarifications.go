@@ -458,7 +458,7 @@ func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity
 		var err error
 		out, err = write(ctx, next)
 		if errors.Is(err, authoring.ErrNotFound) {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleItem(ctx, next)
 		}
 		return err
 	})
@@ -526,10 +526,22 @@ func (a *Authoring) DiscardClarification(ctx context.Context, id identity.Identi
 		case err != nil:
 			return err
 		case !deleted:
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleItem(ctx, c)
 		}
 		return nil
 	})
+}
+
+// staleItem is the conflict of a write that matched no row: it names the version the item holds now (§10.3).
+func (a *Authoring) staleItem(ctx context.Context, c authoring.Clarification) error {
+	now, err := a.d.Store.Clarification(ctx, c.TenantID, c.TenderID, c.ID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return errcode.New(errcode.ClarificationNotFound, "")
+	}
+	if err != nil {
+		return err
+	}
+	return staleAt(now.RecordVersion)
 }
 
 // IssueClarification issues a Drafted company question in a recorded Submission of kind clarification of the same
@@ -589,7 +601,7 @@ func (a *Authoring) IssueItem(ctx context.Context, id identity.Identity, t lifec
 	late := t.ClarificationDeadline != nil && r.SentAt.After(*t.ClarificationDeadline)
 	out, err := a.d.Store.IssueClarification(ctx, c, r.ID, r.SentAt, late)
 	if errors.Is(err, authoring.ErrNotFound) {
-		return out, errcode.New(errcode.OptimisticLockConflict, "")
+		return out, a.staleItem(ctx, c)
 	}
 	if err != nil {
 		return out, err
@@ -667,7 +679,7 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
 		if out, err = a.d.Store.RespondClarification(ctx, next, at); errors.Is(err, authoring.ErrNotFound) {
-			return res, errcode.New(errcode.OptimisticLockConflict, "")
+			return res, a.staleItem(ctx, next)
 		} else if err != nil {
 			return res, err
 		}
@@ -754,7 +766,7 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
 		if out, err = a.d.Store.AcceptClarification(ctx, next); errors.Is(err, authoring.ErrNotFound) {
-			return res, errcode.New(errcode.OptimisticLockConflict, "")
+			return res, a.staleItem(ctx, next)
 		} else if err != nil {
 			return res, err
 		}
@@ -826,7 +838,7 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 		res := idempotency.Result{Status: 201, Type: resultClarification, ID: next.ID}
 		moved, err := a.d.Store.FollowUpClarification(ctx, prev)
 		if errors.Is(err, authoring.ErrNotFound) {
-			return res, errcode.New(errcode.OptimisticLockConflict, "")
+			return res, a.staleItem(ctx, prev)
 		} else if err != nil {
 			return res, err
 		}

@@ -197,6 +197,11 @@ func (a *Authoring) answer(ctx context.Context, id identity.Identity, q authorin
 	return out, lockConflict(err)
 }
 
+// staleAt is the conflict of a write whose record version no longer matches: it names the current one (§10.3).
+func staleAt(current int64) error {
+	return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", current)
+}
+
 func lockConflict(err error) error {
 	if errors.Is(err, authoring.ErrNotFound) {
 		return errcode.New(errcode.OptimisticLockConflict, "")

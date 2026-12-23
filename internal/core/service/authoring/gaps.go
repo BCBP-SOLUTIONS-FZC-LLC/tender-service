@@ -77,6 +77,15 @@ func (a *Authoring) raiseGap(ctx context.Context, id identity.Identity, tenderID
 	})
 }
 
+// staleGap is the conflict of a write that matched no row: it names the version the gap holds now (§10.3).
+func (a *Authoring) staleGap(ctx context.Context, g authoring.Gap) error {
+	now, err := a.d.Store.Gap(ctx, g.TenantID, g.TenderID, g.ID)
+	if err != nil {
+		return err
+	}
+	return staleAt(now.RecordVersion)
+}
+
 // closeReExtracted closes a gap whose term is now present, with no closing person (§7.3.20 step 11).
 func (a *Authoring) closeReExtracted(ctx context.Context, id identity.Identity, g authoring.Gap) error {
 	return a.closeGap(ctx, id, g, authoring.ResolutionReExtracted, nil, nil, nil)
@@ -89,7 +98,7 @@ func (a *Authoring) closeGap(ctx context.Context, id identity.Identity, g author
 ) error {
 	closed, err := a.d.Store.CloseGap(ctx, g, res, by, protected)
 	if errors.Is(err, authoring.ErrNotFound) {
-		return errcode.New(errcode.OptimisticLockConflict, "")
+		return a.staleGap(ctx, g)
 	}
 	if err != nil {
 		return err
@@ -312,7 +321,7 @@ func (a *Authoring) resolve(ctx context.Context, id identity.Identity, g authori
 		case errors.Is(err, authoring.ErrItemLinked):
 			return errcode.New(errcode.GapStateConflict, "the Register item serves another gap")
 		case errors.Is(err, authoring.ErrNotFound):
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleGap(ctx, g)
 		case err != nil:
 			return err
 		}

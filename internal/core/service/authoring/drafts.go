@@ -72,13 +72,13 @@ func (a *Authoring) SaveDraft(ctx context.Context, id identity.Identity, tenderI
 			var inserted bool
 			saved, inserted, err = a.d.Store.InsertDraft(ctx, row)
 			if err == nil && !inserted {
-				return errcode.New(errcode.OptimisticLockConflict, "a draft exists")
+				return a.staleDraft(ctx, id.TenantID, sectionID, "a draft exists")
 			}
 			return err
 		}
 		saved, err = a.d.Store.UpdateDraft(ctx, row)
 		if errors.Is(err, authoring.ErrNotFound) {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleDraft(ctx, id.TenantID, sectionID, "")
 		}
 		return err
 	})
@@ -125,8 +125,18 @@ func (a *Authoring) DiscardDraft(ctx context.Context, id identity.Identity, tend
 		}
 		deleted, err := a.d.Store.DeleteDraft(ctx, id.TenantID, sectionID, &recordVersion)
 		if err == nil && !deleted {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleDraft(ctx, id.TenantID, sectionID, "")
 		}
 		return err
 	})
+}
+
+// staleDraft is the conflict of a draft write that matched no row. It names the stored version, 0 where the Section
+// holds no draft (§10.3).
+func (a *Authoring) staleDraft(ctx context.Context, tenantID, sectionID uuid.UUID, detail string) error {
+	now, err := a.d.Store.Draft(ctx, tenantID, sectionID)
+	if err != nil && !errors.Is(err, authoring.ErrNotFound) {
+		return err
+	}
+	return errcode.New(errcode.OptimisticLockConflict, detail).With("current_record_version", now.RecordVersion)
 }

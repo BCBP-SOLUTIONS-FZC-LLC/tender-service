@@ -224,7 +224,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 		}
 		aligned = true
 	}
-	from := locked.ProfileVersion
+	from, current := locked.ProfileVersion, locked.RecordVersion
 	if locked, err = a.d.Store.SetProfileVersion(ctx, locked, version, pt.eligibility); err != nil {
 		return Forced{}, err
 	}
@@ -233,7 +233,8 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 		return Forced{}, err
 	}
 	if pt.seen != nil && !sectionsUnchanged(sections, pt.seen, aligned) {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "")
+		// The transaction rolls back, so the Deliverable keeps the version it was locked at.
+		return Forced{}, staleAt(current)
 	}
 	moves := pt.plan.Moves
 	maxPos := 0
