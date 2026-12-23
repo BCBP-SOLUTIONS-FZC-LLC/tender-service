@@ -405,7 +405,7 @@ func (s *Store) PurgeTender(ctx context.Context, tenantID, tenderID uuid.UUID) (
 }
 
 // tenantPurges are the deletes of what a tenant holds beside its Tenders, in an order the foreign keys allow: the settings
-// row names a waiver, and nothing names the rest (§19.6 destruction step 6).
+// row names a waiver, an outcome record names a client, and nothing names the rest (§19.6 destruction step 6).
 var tenantPurges = []struct {
 	table string
 	run   func(q *sqlcgen.Queries, ctx context.Context, tenant uuid.UUID) (int64, error) //nolint:revive // a method expression takes its receiver first
@@ -417,6 +417,7 @@ var tenantPurges = []struct {
 	{"idempotency_key", (*sqlcgen.Queries).DeleteTenantIdempotencyKeys},
 	{"drafting_preference", (*sqlcgen.Queries).DeleteTenantDraftingPreferences},
 	{"stage_workflow_binding", (*sqlcgen.Queries).DeleteTenantWorkflowBindings},
+	{"tender_outcome", (*sqlcgen.Queries).DeleteTenantTenderOutcomes},
 	{"client_copy", (*sqlcgen.Queries).DeleteTenantClientCopies},
 	{"vendor_copy", (*sqlcgen.Queries).DeleteTenantVendorCopies},
 	{"library_item_copy", (*sqlcgen.Queries).DeleteTenantLibraryItemCopies},

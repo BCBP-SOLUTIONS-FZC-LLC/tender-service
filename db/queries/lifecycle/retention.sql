@@ -77,9 +77,6 @@ DELETE FROM pricing_handoff WHERE pricing_handoff.tenant_id = sqlc.arg(tenant_id
 -- name: PurgeSecurityRecordRows :execrows
 DELETE FROM security_record WHERE security_record.tenant_id = sqlc.arg(tenant_id) AND security_record.tender_id = sqlc.arg(tender_id);
 
--- name: PurgeTenderOutcomeRows :execrows
-DELETE FROM tender_outcome WHERE tender_outcome.tenant_id = sqlc.arg(tenant_id) AND tender_outcome.tender_id = sqlc.arg(tender_id);
-
 -- name: PurgeDecisionApprovalRows :execrows
 DELETE FROM decision_approval WHERE decision_approval.tenant_id = sqlc.arg(tenant_id) AND decision_approval.decision_id IN (SELECT decision_record.id FROM decision_record WHERE decision_record.tenant_id = sqlc.arg(tenant_id) AND decision_record.tender_id = sqlc.arg(tender_id));
 

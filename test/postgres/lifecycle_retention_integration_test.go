@@ -129,6 +129,9 @@ func TestRetentionPurgeJob(t *testing.T) {
 		_, _ = admin(t).Exec(context.Background(), `DELETE FROM privacy_request WHERE id = $1`, request)
 	})
 	insertRiskProfile(t, tenant, old, "1")
+	_, err = db.Exec(ctx, `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on)
+		VALUES ($1, $2, $3, 1, 'lost', '2016-01-01')`, uuid.New(), tenant, old)
+	require.NoError(t, err)
 	_, err = db.Exec(ctx, `INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount) VALUES ($1, $2, 'bonds', 1)`, tenant, old)
 	require.NoError(t, err)
 	_, err = db.Exec(ctx, `INSERT INTO integrity_check (id, tenant_id, kind, chain_key, started_at, finished_at, result, first_bad_seq)
@@ -190,8 +193,13 @@ func TestRetentionPurgeJob(t *testing.T) {
 		}
 	}
 	for table, n := range tenderRows(t, db, old) {
-		assert.Zero(t, n, "%s rows of a purged Tender", table)
+		if table != "tender_outcome" {
+			assert.Zero(t, n, "%s rows of a purged Tender", table)
+		}
 	}
+	var outcomes int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM tender_outcome WHERE tender_id = $1`, old).Scan(&outcomes))
+	assert.Equal(t, 1, outcomes, "the outcome record outlives its Tender for the client history and the reporting export (§2.18.7)")
 	assert.Equal(t, 1, tenderRows(t, db, shortNew)["tender"])
 	assert.Equal(t, 1, tenderRows(t, db, recent)["tender"], "inside the default 7 years")
 	assert.Equal(t, 1, tenderRows(t, db, running)["tender"], "a Tender with no terminal_at is never purged")
@@ -263,8 +271,8 @@ func TestRetentionPurgeJob(t *testing.T) {
 		for tables.Next() {
 			var name string
 			require.NoError(t, tables.Scan(&name))
-			if name == "privacy_request" {
-				continue // kept for the tenant's life; its foreign keys set null
+			if name == "privacy_request" || name == "tender_outcome" {
+				continue // kept for the tenant's life: a request's foreign keys set null, and an outcome names no purged row
 			}
 			assert.Contains(t, order, name, "%s holds a tender_id and is purged with its Tender", name)
 		}

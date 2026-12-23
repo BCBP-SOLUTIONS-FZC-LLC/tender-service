@@ -169,6 +169,10 @@ DELETE FROM drafting_preference WHERE tenant_id = sqlc.arg(tenant_id);
 -- name: DeleteTenantWorkflowBindings :execrows
 DELETE FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id);
 
+-- name: DeleteTenantTenderOutcomes :execrows
+-- The retention purge keeps the outcome records, so they leave with the tenant (§2.18.7, §19.6 destruction step 6).
+DELETE FROM tender_outcome WHERE tenant_id = sqlc.arg(tenant_id);
+
 -- name: DeleteTenantClientCopies :execrows
 DELETE FROM client_copy WHERE tenant_id = sqlc.arg(tenant_id);
 

@@ -184,6 +184,19 @@ func (q *Queries) DeleteTenantSettings(ctx context.Context, tenantID uuid.UUID) 
 	return result.RowsAffected(), nil
 }
 
+const deleteTenantTenderOutcomes = `-- name: DeleteTenantTenderOutcomes :execrows
+DELETE FROM tender_outcome WHERE tenant_id = $1
+`
+
+// The retention purge keeps the outcome records, so they leave with the tenant (§2.18.7, §19.6 destruction step 6).
+func (q *Queries) DeleteTenantTenderOutcomes(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTenantTenderOutcomes, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTenantTerminalFailures = `-- name: DeleteTenantTerminalFailures :execrows
 DELETE FROM terminal_failure WHERE tenant_id = $1
 `

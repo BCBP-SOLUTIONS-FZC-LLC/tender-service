@@ -748,23 +748,6 @@ func (q *Queries) PurgeSubmissionRecordRows(ctx context.Context, arg PurgeSubmis
 	return result.RowsAffected(), nil
 }
 
-const purgeTenderOutcomeRows = `-- name: PurgeTenderOutcomeRows :execrows
-DELETE FROM tender_outcome WHERE tender_outcome.tenant_id = $1 AND tender_outcome.tender_id = $2
-`
-
-type PurgeTenderOutcomeRowsParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	TenderID uuid.UUID `db:"tender_id"`
-}
-
-func (q *Queries) PurgeTenderOutcomeRows(ctx context.Context, arg PurgeTenderOutcomeRowsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeTenderOutcomeRows, arg.TenantID, arg.TenderID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const purgeTenderRow = `-- name: PurgeTenderRow :execrows
 DELETE FROM tender WHERE tender.tenant_id = $1 AND tender.id = $2
 `

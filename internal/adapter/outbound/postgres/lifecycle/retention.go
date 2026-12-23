@@ -25,7 +25,8 @@ type purgeStep struct {
 }
 
 // purgeSteps delete a Tender's rows, children first (LLD §19.2 step 5). The foreign keys that form cycles are
-// deferred to the commit, and every other key is restrict, so a table comes after every table that names it.
+// deferred to the commit, and every other key is restrict, so a table comes after every table that names it. The
+// outcome record stays for the client history and the reporting export, until the tenant departs (§2.18.7).
 var purgeSteps = []purgeStep{
 	{"compliance_item", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeComplianceItemRows(ctx, sqlcgen.PurgeComplianceItemRowsParams{TenantID: tenant, TenderID: tender})
@@ -41,9 +42,6 @@ var purgeSteps = []purgeStep{
 	}},
 	{"security_record", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeSecurityRecordRows(ctx, sqlcgen.PurgeSecurityRecordRowsParams{TenantID: tenant, TenderID: tender})
-	}},
-	{"tender_outcome", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
-		return q.PurgeTenderOutcomeRows(ctx, sqlcgen.PurgeTenderOutcomeRowsParams{TenantID: tenant, TenderID: tender})
 	}},
 	{"decision_approval", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeDecisionApprovalRows(ctx, sqlcgen.PurgeDecisionApprovalRowsParams{TenantID: tenant, TenderID: tender})
