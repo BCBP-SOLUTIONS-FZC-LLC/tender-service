@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **A chain purged while it was verified is no longer recorded as broken.** Its head and entries are read separately, so a purge between them looked like a break. The head is read again before a broken verdict is written, and a purged chain writes no row (LLD §3.9).
 - **Library promotion checks the grant strongly.** It read the grant from the cache, unlike the other authoring writes, so a grant just removed could still promote content of a restricted Tender (LLD §12 rule 2).
 - **The alignment job no longer moves a Deliverable that changed while it read the engine.** It applied the step it had read to the newer row, which could move a Deliverable back after a person had moved it on. It now skips one whose record version differs, and the next run looks again (LLD §7.3.26 item 7).
 - **The alignment of an engine move back locks the Tender first.** It locked the Deliverables before the Tender, against the order every other write takes, so the two could deadlock (LLD §10.2 rule 2).
