@@ -222,17 +222,24 @@ func TestKeyFieldGapsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	tenant := e.id.TenantID
 	f := newArmedFaults(t)
 	svc := e.failing(f)
-	extracted := func(missing, present []string) func(int) error {
+	var sealed []portdoc.SealedKeyGap
+	seal := func(int) (err error) {
+		sealed, err = svc.SealKeyGaps(e.ctx, tenant, []string{"bid_bond"})
+		return err
+	}
+	assert.Contains(t, sweepInSubtest(t, "seal", f, tenant, seal), "Crypto.Encrypt")
+	extracted := func(missing []portdoc.SealedKeyGap, present []string) func(int) error {
 		return func(int) error {
 			return e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
 				return svc.KeyFieldsExtracted(ctx, tenant, e.tender, missing, present)
 			})
 		}
 	}
-	failed := sweepInSubtest(t, "raise", f, tenant, extracted([]string{"bid_bond"}, nil))
-	for _, call := range []string{"Crypto.Encrypt", "Evidence.Append", "Store.Gaps"} {
+	failed := sweepInSubtest(t, "raise", f, tenant, extracted(sealed, nil))
+	for _, call := range []string{"Evidence.Append", "Store.Gaps"} {
 		assert.Contains(t, failed, call)
 	}
+	assert.NotContains(t, failed, "Crypto.Encrypt", "the gap text is sealed before the completion's transaction takes the Tender lock")
 	assert.Equal(t, []string{"open"}, keyGapStates(t, e.tender, "bid_bond"))
 
 	failed = sweepInSubtest(t, "close", f, tenant, extracted(nil, []string{"bid_bond"}))
