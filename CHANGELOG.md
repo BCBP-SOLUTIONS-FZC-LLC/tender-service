@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **An erasure does not complete with a text left.** A row another write changed between its read and its replacement was passed over and the request completed. The page is now read again, up to three times, and otherwise the request stays pending (LLD §19.4 steps 3 and 7).
 - **An Automation run on a restricted Tender names only granted users.** The request's recipients were stored and sent as given. Now only users with at least a View grant are kept, no department, and with none left the starter alone (LLD §6.2.3.1, §7.3.16 step 5).
 - **A clarification Submission cannot issue a hidden confidential item.** A caller outside the working departments who is no Tender Admin could name a confidential Register item by id and issue it. Such an item is now refused `SUBMISSION_REFERENCE_INVALID`, as an unknown one is (LLD §7.3.21 steps 7 and 9).
 - **A job's work is not recorded as a person.** A Stage the package deadline job started recorded each new Deliverable as moved by a person with an all-zero id. The entry now names the job (LLD §3.9, §7.5.3 step 7).

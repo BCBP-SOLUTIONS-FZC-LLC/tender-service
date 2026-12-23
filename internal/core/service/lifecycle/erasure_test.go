@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -55,6 +56,8 @@ type ersRig struct {
 	failDecrypt, failEncrypt error
 	// fail names a port call that fails with the error.
 	fail map[string]error
+	// beforeReplace is another writer committing between a page's read and its write.
+	beforeReplace func(table string)
 }
 
 func ersPlain(s string) string { return "enc:" + s }
@@ -130,6 +133,9 @@ func newErsRig(t *testing.T, req lifecycle.PrivacyRequest) *ersRig {
 			assert.LessOrEqual(t, len(changes), erasureRows, "a transaction changes at most 100 rows")
 			if err := r.fail["replace"]; err != nil {
 				return 0, err
+			}
+			if r.beforeReplace != nil {
+				r.beforeReplace(table)
 			}
 			var n int64
 			for _, c := range changes {
@@ -321,6 +327,41 @@ func TestErasureFailuresLeaveTheRequestPending(t *testing.T) {
 			assert.Empty(t, r.events)
 		})
 	}
+}
+
+func TestErasureTombstonesARowChangedBetweenItsReadAndItsWrite(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	writes := 0
+	r.beforeReplace = func(table string) {
+		if writes++; writes == 1 {
+			r.tables[table][0].Protected = ersPlain(`{"body":"edited"}`)
+		}
+	}
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, done)
+	assert.True(t, lifecycle.IsTombstone([]byte(strings.TrimPrefix(r.tables[lifecycle.TableComment][0].Protected, "enc:"))))
+	assert.Equal(t, int64(1), r.completed[0][lifecycle.TableComment])
+}
+
+func TestErasureStaysPendingWhileARowKeepsChanging(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	writes := 0
+	r.beforeReplace = func(table string) {
+		writes++
+		r.tables[table][0].Protected = ersPlain(fmt.Sprintf(`{"body":"edit %d"}`, writes))
+	}
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.Error(t, err)
+	assert.Zero(t, done)
+	assert.Empty(t, r.completed)
+	assert.Equal(t, erasureRowAttempts, writes, "the page is read again a bounded number of times")
 }
 
 func TestErasureRequestAnotherRunCompletedFirstChangesNothing(t *testing.T) {
