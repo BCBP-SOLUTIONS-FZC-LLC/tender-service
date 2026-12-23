@@ -1385,15 +1385,31 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	assert.Equal(t, "Store.Get", name, "the first read is of the version to purge")
 	assert.ErrorIs(t, err, f.err)
 	f.spare("Store.Get")
-	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
-		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version, "")
-		return err
-	})
+	// A failure after the first transaction leaves the version deleted, so it is made live again for each attempt and
+	// every attempt makes the same calls in the same order.
+	var failed []string
+	for call := 1; ; call++ {
+		require.Less(t, call, 100, "the purge made too many dependency calls")
+		_, err := admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL
+			WHERE id = $1`, version)
+		require.NoError(t, err)
+		f.arm(call)
+		_, _, err = vers.Purge(e.ctx, admin1, e.keyOf(call, "purge"), document, version, "")
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err, "no call was failed, so the purge completes")
+			break
+		}
+		failed = append(failed, name)
+		assert.ErrorIs(t, err, f.err, "a failed %s is the refusal's cause", name)
+		purged, _ := documentsPurgeState(t, version)
+		assert.False(t, purged, "a failed %s purges nothing", name)
+	}
 	for _, call := range []string{"Objects.DeleteStaged", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
 		assert.Contains(t, failed, call)
 	}
-	var purged bool
-	require.NoError(t, admin(t).QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM document_version WHERE id = $1`, version).Scan(&purged))
+	purged, _ := documentsPurgeState(t, version)
 	assert.True(t, purged, "the run no failure purged the version")
 }
 
@@ -2922,9 +2938,13 @@ type documentsPurgeObjects struct {
 	mu      sync.Mutex
 	deleted []documentsPurgeDelete
 	fail    error
+	during  func()
 }
 
 func (o *documentsPurgeObjects) Delete(ctx context.Context, key, versionID string) error {
+	if o.during != nil {
+		o.during()
+	}
 	o.mu.Lock()
 	o.deleted = append(o.deleted, documentsPurgeDelete{key: key, versionID: versionID})
 	fail := o.fail
@@ -2937,6 +2957,9 @@ func (o *documentsPurgeObjects) Delete(ctx context.Context, key, versionID strin
 
 // DeleteStaged is recorded with the version "*", for every version of the key.
 func (o *documentsPurgeObjects) DeleteStaged(ctx context.Context, key string) error {
+	if o.during != nil {
+		o.during()
+	}
 	o.mu.Lock()
 	o.deleted = append(o.deleted, documentsPurgeDelete{key: key, versionID: "*"})
 	fail := o.fail
@@ -3121,7 +3144,24 @@ func (w *documentsCountingWriter) MarkPurged(ctx context.Context, tenantID, vers
 	return w.VersionWriter.MarkPurged(ctx, tenantID, versionID)
 }
 
-// The object is deleted before the transaction and its sharers are counted outside it (§7.2.8 step 3).
+// From the first commit no upload of the same bytes can become a duplicate of the version (§7.2.8 step 3).
+func TestDocumentPurge_TheVersionIsDeletedBeforeItsObjectIs(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	var deletedFirst []bool
+	objects := &documentsPurgeObjects{ObjectStore: e.objects, during: func() {
+		_, deleted := documentsPurgeState(t, version)
+		deletedFirst = append(deletedFirst, deleted)
+	}}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects}))
+
+	documentsPurgeCall(api, e.caller, document, version, uuid.NewString()).ok(t, http.StatusOK)
+
+	assert.Equal(t, []bool{true}, deletedFirst)
+}
+
+// The object is deleted between the two transactions and its sharers are counted outside them (§7.2.8 step 4).
 func TestDocumentPurge_FailureAfterTheDeleteAndTwoPurgesAtOnce(t *testing.T) {
 	e := newDocumentsPurgeEnv(t)
 	objects := &documentsPurgeObjects{ObjectStore: e.objects}
@@ -3138,7 +3178,7 @@ func TestDocumentPurge_FailureAfterTheDeleteAndTwoPurgesAtOnce(t *testing.T) {
 	require.Len(t, objects.calls(), 1, "the object is gone")
 	purged, deleted := documentsPurgeState(t, version)
 	assert.False(t, purged)
-	assert.False(t, deleted)
+	assert.True(t, deleted, "no live version is left without its file")
 	writer.markFail = nil
 	documentsPurgeCall(api, e.caller, document, version, key).ok(t, http.StatusOK)
 
@@ -3285,12 +3325,14 @@ func TestDocumentPurge_DependencyFails_AnswersTheErrorAndPurgesNothing(t *testin
 		status     int
 		code       string
 		wantCalls  int
+		// wantDeleted is for a failure after the first transaction, which leaves the version deleted and not purged.
+		wantDeleted bool
 	}{
 		{name: "the object store delete fails", objectFail: errcode.Wrap(errcode.ObjectStoreUnavailable, "", failure),
-			status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", wantCalls: 1},
+			status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", wantCalls: 1, wantDeleted: true},
 		{name: "the idempotency lookup fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR",
 			parts: documentsPurgeParts{lookupFail: failure}},
-		{name: "the object sharer count fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR",
+		{name: "the object sharer count fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR", wantDeleted: true,
 			parts: documentsPurgeParts{writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
 				return documentsPurgeWriter{VersionWriter: w, sharersFail: failure}
 			}}},
@@ -3315,8 +3357,12 @@ func TestDocumentPurge_DependencyFails_AnswersTheErrorAndPurgesNothing(t *testin
 			assert.NoError(t, err, "the object is still stored")
 			purged, deleted := documentsPurgeState(t, version)
 			assert.False(t, purged)
-			assert.False(t, deleted)
-			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the failed purge wrote no entry")
+			assert.Equal(t, tc.wantDeleted, deleted)
+			if tc.wantDeleted {
+				assert.Equal(t, []string{documents.EntryDeleted}, entryTypes(t, e.id.TenantID))
+			} else {
+				assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the failed purge wrote no entry")
+			}
 			assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a failed purge stores no key")
 		})
 	}
@@ -3376,7 +3422,8 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 	var locks int
 	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects, writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
 		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
-			if locks++; locks > 1 {
+			// The second lock is the one after the object is deleted.
+			if locks++; locks != 2 {
 				return
 			}
 			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
@@ -3388,7 +3435,7 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 	got := documentsPurgeCall(api, e.caller, document, version, uuid.NewString()).ok(t, http.StatusOK).JSON(t)
 
 	assert.Equal(t, true, got["purged"])
-	assert.Equal(t, 2, locks, "the purge starts again from the encrypted row")
+	assert.Equal(t, 4, locks, "the purge starts again from the encrypted row")
 	assert.Equal(t, []documentsPurgeDelete{
 		{key: documents.StagingKey(e.id.TenantID, version), versionID: "*"}, {key: "obj-" + version.String(), versionID: "ov-1"},
 	}, objects.calls())

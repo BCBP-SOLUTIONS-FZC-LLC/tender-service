@@ -247,6 +247,32 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	for name, gone := range map[string]func(*documents.Version){
+		"deleted": func(v *documents.Version) { at := time.Now(); v.DeletedAt = &at },
+		"purged":  func(v *documents.Version) { at := time.Now(); v.PurgedAt = &at },
+	} {
+		t.Run("an original "+name+" by the time its row lock is held is no original", func(t *testing.T) {
+			f := newTenantFixture(t)
+			stagedAs(f, r)
+			orig := documents.Version{ID: uuid.New(), ObjectKey: "tenants/t/documents/o", TenantLevel: true}
+			locked := orig
+			gone(&locked)
+			f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), f.id.TenantID, tenantHash).Return(orig, nil)
+			f.tenant.EXPECT().GetForUpdate(gomock.Any(), f.id.TenantID, orig.ID).Return(locked, nil)
+			f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
+				assert.Nil(t, v.DuplicateOfID)
+				assert.Equal(t, documents.TenantObjectKey(f.id.TenantID, r.UploadID), v.ObjectKey)
+				return v, true, nil
+			})
+			f.evidence.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+				assert.Equal(t, documents.EntryReceived, d.EntryType)
+				return evidence.Entry{}, nil
+			})
+			_, _, err := f.docs.TenantRecord(context.Background(), f.id, nil, []documents.Recording{r})
+			require.NoError(t, err)
+		})
+	}
+
 	t.Run("a repeated upload id inserts nothing and returns the version it made", func(t *testing.T) {
 		f := newTenantFixture(t)
 		stagedAs(f, r)

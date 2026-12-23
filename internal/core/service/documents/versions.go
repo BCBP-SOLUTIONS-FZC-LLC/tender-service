@@ -619,6 +619,9 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 	if !id.IsTenantAdmin() {
 		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
+	if key == nil {
+		return documents.Version{}, false, errcode.New(errcode.IdempotencyKeyRequired, "")
+	}
 	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return documents.Version{}, false, err
@@ -661,53 +664,76 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 // and deleted the staging object, so the purge starts again and deletes the final one (§7.2.19 step 7).
 var errEncryptedMeanwhile = errors.New("the version was encrypted while it was purged")
 
-// purge deletes the stored object of v and marks its row purged.
+// purge soft-deletes v, deletes its stored object and marks its row purged, in that order (LLD §7.2.8 steps 3 and 4):
+// a stop in between leaves a deleted version, which a retry or the purge job finishes.
 func (s *Versions) purge(ctx context.Context, id identity.Identity, key *write.Key, v documents.Version, entryID uuid.UUID, text *evidence.Text) (idempotency.Result, bool, error) {
-	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
-		return idempotency.Result{}, false, err
-	}
 	versionID := v.ID
-	return s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-		locked, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
-		if err != nil {
-			return idempotency.Result{}, err
-		}
-		if err := purgeable(locked); err != nil {
-			return idempotency.Result{}, err
-		}
-		if locked.Encrypted() && !v.Encrypted() {
-			return idempotency.Result{}, errEncryptedMeanwhile
-		}
-		// A version a job deleted already keeps that deletion and its entry.
-		deleted := locked.DeletedAt != nil
-		if !deleted {
-			if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
-				return idempotency.Result{}, err
-			}
-		}
-		purged, err := s.writer.MarkPurged(ctx, id.TenantID, versionID)
-		if err != nil {
-			return idempotency.Result{}, err
-		}
-		if !deleted {
-			if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
-				return idempotency.Result{}, err
-			}
-		}
-		if err := s.appendText(ctx, id, entryID, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged), text); err != nil {
-			return idempotency.Result{}, err
-		}
-		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
-		if purged.HandedToIngestion() {
-			if err := s.outbox.Enqueue(ctx, port.Event{
-				Type: documents.EventDocumentPurged, TenantID: purged.TenantID, OrderingKey: purged.TenantID, Subject: purged.TenantID.String(),
-				Payload: documents.PurgedEvent(purged),
-			}); err != nil {
-				return idempotency.Result{}, err
-			}
-		}
-		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
+	// Nothing here depends on an earlier attempt, so every failure frees the key and a retry runs at once.
+	release := func(error) bool { return true }
+	return s.writes.Remote(ctx, id.TenantID, key, write.Remote{
+		Lease: s.lease,
+		Claimed: func(ctx context.Context) error {
+			var err error
+			v, err = s.deleteForPurge(ctx, id, versionID)
+			return err
+		},
+		Call: func(ctx context.Context, _ bool) error {
+			return removeObject(ctx, s.objects, s.writer.ObjectSharers, v)
+		},
+		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			return s.markPurged(ctx, id, v, entryID, text)
+		},
+		ReleaseCall: release,
+		Release:     release,
 	})
+}
+
+// deleteForPurge is the first transaction of a purge. A version a job deleted already keeps that deletion and its entry.
+func (s *Versions) deleteForPurge(ctx context.Context, id identity.Identity, versionID uuid.UUID) (documents.Version, error) {
+	locked, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
+	if err != nil {
+		return locked, err
+	}
+	if err := purgeable(locked); err != nil || locked.DeletedAt != nil {
+		return locked, err
+	}
+	deleted, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge)
+	if err != nil {
+		return locked, err
+	}
+	return deleted, s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(deleted))
+}
+
+// markPurged is the second transaction of a purge; v is the row whose object was deleted.
+func (s *Versions) markPurged(ctx context.Context, id identity.Identity, v documents.Version, entryID uuid.UUID, text *evidence.Text) (idempotency.Result, error) {
+	versionID := v.ID
+	locked, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := purgeable(locked); err != nil {
+		return idempotency.Result{}, err
+	}
+	if locked.Encrypted() && !v.Encrypted() {
+		return idempotency.Result{}, errEncryptedMeanwhile
+	}
+	purged, err := s.writer.MarkPurged(ctx, id.TenantID, versionID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := s.appendText(ctx, id, entryID, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged), text); err != nil {
+		return idempotency.Result{}, err
+	}
+	// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
+	if purged.HandedToIngestion() {
+		if err := s.outbox.Enqueue(ctx, port.Event{
+			Type: documents.EventDocumentPurged, TenantID: purged.TenantID, OrderingKey: purged.TenantID, Subject: purged.TenantID.String(),
+			Payload: documents.PurgedEvent(purged),
+		}); err != nil {
+			return idempotency.Result{}, err
+		}
+	}
+	return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
 }
 
 func purgeable(v documents.Version) error {

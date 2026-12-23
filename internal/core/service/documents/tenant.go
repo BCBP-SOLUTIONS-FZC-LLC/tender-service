@@ -134,6 +134,10 @@ func (s *Documents) insertTenant(ctx context.Context, actor evidence.Actor, trac
 		if orig, err = s.tenant.GetForUpdate(ctx, v.TenantID, orig.ID); err != nil {
 			return v, false, err
 		}
+		// Deleted or purged while the lock was waited for: its object may already be gone (LLD §7.2.8).
+		if orig.DeletedAt != nil || orig.PurgedAt != nil {
+			err = documents.ErrNotFound
+		}
 	}
 	dup := err == nil
 	switch {
