@@ -11,13 +11,17 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 )
 
 func authoringOver(ctrl *gomock.Controller) (*svcauth.Authoring, *authoringmocks.MockStore) {
 	store := authoringmocks.NewMockStore(ctrl)
-	return svcauth.New(svcauth.Deps{Store: store}), store
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Lock(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, nil).AnyTimes()
+	return svcauth.New(svcauth.Deps{Store: store, Tenders: tenders}), store
 }
 
 func TestForceRoutedAlignmentRefusesWhatItCannotRead(t *testing.T) {

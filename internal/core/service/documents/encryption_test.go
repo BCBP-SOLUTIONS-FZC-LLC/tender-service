@@ -43,6 +43,9 @@ func encryptionResults(t *testing.T, v documents.Version, getErr error, setup fu
 	ref := portdoc.VersionRef{TenantID: uuid.New(), VersionID: uuid.New()}
 	store.EXPECT().ClaimEncryptions(gomock.Any(), 10, time.Minute).Return([]portdoc.VersionRef{ref}, nil)
 	store.EXPECT().Get(gomock.Any(), ref.TenantID, ref.VersionID).Return(v, getErr)
+	if v.PurgedAt != nil {
+		store.EXPECT().ObjectSharers(gomock.Any(), v.TenantID, v.ID, v.ObjectKey).Return(0, nil)
+	}
 	if setup != nil {
 		setup(keys, store, failures)
 	}
