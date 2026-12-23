@@ -261,7 +261,7 @@ func TestErasureTombstonesTheTextsAPersonAuthored(t *testing.T) {
 	require.Len(t, r.completed, 1)
 	assert.Equal(t, map[string]int64{
 		lifecycle.TableComment: 250, lifecycle.TableGap: 0, lifecycle.TablePostBidItem: 0, lifecycle.TableWaiver: 0, lifecycle.TableEntryText: 0, lifecycle.TableClarification: 2,
-		lifecycle.TableDecision: 150, lifecycle.TableResponse: 3, lifecycle.TablePreference: 4, lifecycle.TableDraft: 230,
+		lifecycle.TableCompliance: 0, lifecycle.TableDecision: 150, lifecycle.TableResponse: 3, lifecycle.TablePreference: 4, lifecycle.TableDraft: 230,
 	}, r.completed[0])
 	require.Len(t, r.entries, 1)
 	assert.Equal(t, lifecycle.EntryErasureApplied, r.entries[0].EntryType)

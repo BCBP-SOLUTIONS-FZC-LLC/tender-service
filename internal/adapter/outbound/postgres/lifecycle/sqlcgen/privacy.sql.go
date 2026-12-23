@@ -505,6 +505,50 @@ func (q *Queries) ListAuthoredComments(ctx context.Context, arg ListAuthoredComm
 	return items, nil
 }
 
+const listAuthoredComplianceItems = `-- name: ListAuthoredComplianceItems :many
+SELECT id, tender_id, protected FROM compliance_item
+WHERE tenant_id = $1 AND recorded_by_subject_id = $2 AND id > $3
+ORDER BY id LIMIT $4
+`
+
+type ListAuthoredComplianceItemsParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	SubjectID uuid.UUID `db:"subject_id"`
+	AfterID   uuid.UUID `db:"after_id"`
+	PageLimit int32     `db:"page_limit"`
+}
+
+type ListAuthoredComplianceItemsRow struct {
+	ID        uuid.UUID `db:"id"`
+	TenderID  uuid.UUID `db:"tender_id"`
+	Protected string    `db:"protected"`
+}
+
+func (q *Queries) ListAuthoredComplianceItems(ctx context.Context, arg ListAuthoredComplianceItemsParams) ([]ListAuthoredComplianceItemsRow, error) {
+	rows, err := q.db.Query(ctx, listAuthoredComplianceItems,
+		arg.TenantID,
+		arg.SubjectID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAuthoredComplianceItemsRow{}
+	for rows.Next() {
+		var i ListAuthoredComplianceItemsRow
+		if err := rows.Scan(&i.ID, &i.TenderID, &i.Protected); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuthoredDecisions = `-- name: ListAuthoredDecisions :many
 SELECT id, tender_id, protected FROM decision_record
 WHERE tenant_id = $1 AND accountable_subject_id = $2 AND protected <> 'redacted'
@@ -1090,6 +1134,30 @@ type ReplaceCommentProtectedParams struct {
 
 func (q *Queries) ReplaceCommentProtected(ctx context.Context, arg ReplaceCommentProtectedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, replaceCommentProtected,
+		arg.Next,
+		arg.TenantID,
+		arg.ID,
+		arg.Prev,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replaceComplianceItemProtected = `-- name: ReplaceComplianceItemProtected :execrows
+UPDATE compliance_item SET protected = $1 WHERE tenant_id = $2 AND id = $3 AND protected = $4
+`
+
+type ReplaceComplianceItemProtectedParams struct {
+	Next     string    `db:"next"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+	Prev     string    `db:"prev"`
+}
+
+func (q *Queries) ReplaceComplianceItemProtected(ctx context.Context, arg ReplaceComplianceItemProtectedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceComplianceItemProtected,
 		arg.Next,
 		arg.TenantID,
 		arg.ID,

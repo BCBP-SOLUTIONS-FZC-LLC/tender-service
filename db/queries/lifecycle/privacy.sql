@@ -75,6 +75,11 @@ SELECT id, tender_id, protected FROM clarification_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND authored_by_subject_id = sqlc.arg(subject_id) AND id > sqlc.arg(after_id)
 ORDER BY id LIMIT sqlc.arg(page_limit);
 
+-- name: ListAuthoredComplianceItems :many
+SELECT id, tender_id, protected FROM compliance_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND recorded_by_subject_id = sqlc.arg(subject_id) AND id > sqlc.arg(after_id)
+ORDER BY id LIMIT sqlc.arg(page_limit);
+
 -- name: ListAuthoredEntryTexts :many
 -- A text an erasure replaced is not listed again. The chain names the Tender when the entry is in a Tender's chain.
 SELECT x.entry_id AS id, t.id AS tender_id, x.protected FROM evidence_entry_text x
@@ -109,6 +114,9 @@ UPDATE two_person_rule_waiver SET protected = sqlc.arg(next) WHERE tenant_id = s
 
 -- name: ReplaceClarificationProtected :execrows
 UPDATE clarification_item SET protected = sqlc.arg(next) WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected = sqlc.arg(prev);
+
+-- name: ReplaceComplianceItemProtected :execrows
+UPDATE compliance_item SET protected = sqlc.arg(next) WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected = sqlc.arg(prev);
 
 -- name: ReplaceEntryTextProtected :execrows
 UPDATE evidence_entry_text SET protected = sqlc.arg(next), erased_at = now()

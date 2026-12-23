@@ -188,6 +188,11 @@ func (s *Store) AuthoredPage(ctx context.Context, table string, tenantID, subjec
 			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredClarificationsRow) lifecycle.AuthoredRow {
 				return lifecycle.AuthoredRow{ID: r.ID, TenderID: &r.TenderID, Protected: r.Protected}
 			})
+		case lifecycle.TableCompliance:
+			rows, e := q.ListAuthoredComplianceItems(ctx, sqlcgen.ListAuthoredComplianceItemsParams{TenantID: tenantID, SubjectID: subjectID, AfterID: after, PageLimit: n})
+			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredComplianceItemsRow) lifecycle.AuthoredRow {
+				return lifecycle.AuthoredRow{ID: r.ID, TenderID: &r.TenderID, Protected: r.Protected}
+			})
 		case lifecycle.TableEntryText:
 			rows, e := q.ListAuthoredEntryTexts(ctx, sqlcgen.ListAuthoredEntryTextsParams{TenantID: tenantID, SubjectID: subjectID, AfterID: after, PageLimit: n})
 			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredEntryTextsRow) lifecycle.AuthoredRow {
@@ -238,6 +243,8 @@ func (s *Store) ReplaceProtected(ctx context.Context, table string, tenantID uui
 				n, err = q.ReplaceWaiverProtected(ctx, sqlcgen.ReplaceWaiverProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			case lifecycle.TableClarification:
 				n, err = q.ReplaceClarificationProtected(ctx, sqlcgen.ReplaceClarificationProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
+			case lifecycle.TableCompliance:
+				n, err = q.ReplaceComplianceItemProtected(ctx, sqlcgen.ReplaceComplianceItemProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			case lifecycle.TableEntryText:
 				n, err = q.ReplaceEntryTextProtected(ctx, sqlcgen.ReplaceEntryTextProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			default:

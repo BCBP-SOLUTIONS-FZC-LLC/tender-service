@@ -368,10 +368,11 @@ const (
 	TableResponse      = "counterparty_response"
 	TableDraft         = "section_draft"
 	TablePreference    = "drafting_preference"
+	TableCompliance    = "compliance_item"
 )
 
 // ErasureTables lists the tables an erasure of a user reaches by encrypted tombstone, in the order the job takes them.
-var ErasureTables = []string{TableComment, TableGap, TablePostBidItem, TableWaiver, TableEntryText, TableClarification}
+var ErasureTables = []string{TableComment, TableGap, TablePostBidItem, TableWaiver, TableEntryText, TableClarification, TableCompliance}
 
 // RedactedTables lists the tables whose text an erasure of a user replaces with the Redacted marker.
 var RedactedTables = []string{TableDecision, TableResponse}

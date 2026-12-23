@@ -218,6 +218,12 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 		_, err = e.db.Exec(ctx, `INSERT INTO drafting_preference (id, tenant_id, user_id, capability, automation) VALUES ($1, $2, $3, 'summarise', true)`, uuid.New(), e.tenant, who)
 		require.NoError(t, err)
 	}
+	compliance, otherCompliance := uuid.New(), uuid.New()
+	for id, by := range map[uuid.UUID]uuid.UUID{compliance: user, otherCompliance: other} {
+		_, err = e.db.Exec(ctx, `INSERT INTO compliance_item (id, tenant_id, tender_id, statement, recorded_by_subject_id, protected)
+			VALUES ($1, $2, $3, 'complies', $4, $5)`, id, e.tenant, e.tender, by, erSeal(`{"requirement":"my words"}`))
+		require.NoError(t, err)
+	}
 	request := e.request(t, "user", "subject_user_id", user)
 	// The person's rows are on a restricted Tender, and the job holds no grant on it (LLD §19.4 step 8).
 	_, err = e.db.Exec(ctx, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
@@ -230,7 +236,10 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 	state, counts := e.state(t, request)
 	assert.Equal(t, "completed", state)
 	assert.Equal(t, map[string]int64{"comment": 0, "gap": 1, "post_bid_item": 205, "two_person_rule_waiver": 1, "evidence_entry_text": 1, "clarification_item": 1, "decision_record": 1,
-		"counterparty_response": 1, "drafting_preference": 1, "section_draft": 0}, counts)
+		"counterparty_response": 1, "drafting_preference": 1, "section_draft": 0, "compliance_item": 1}, counts)
+	assert.True(t, lifecycle.IsTombstone([]byte(erPlain(t, e.protected(t, "compliance_item", "id", compliance)))), "a compliance item of the person is a tombstone")
+	assert.True(t, e.crypto.sealedAs("compliance_item", compliance), "sealed under its own table and row")
+	assert.Equal(t, erSeal(`{"requirement":"my words"}`), e.protected(t, "compliance_item", "id", otherCompliance), "another person's item stays")
 	assert.Equal(t, lifecycle.Redacted, e.protected(t, "counterparty_response", "id", response))
 	assert.Equal(t, "a note", e.protected(t, "counterparty_response", "id", otherResponse), "another person's note stays")
 	for _, id := range append(items, gap) {
