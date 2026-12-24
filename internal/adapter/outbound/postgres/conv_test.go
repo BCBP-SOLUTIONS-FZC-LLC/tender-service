@@ -18,6 +18,10 @@ func TestConverters(t *testing.T) {
 	assert.Nil(t, FromText(Text(nil)))
 	assert.Equal(t, "a", *FromText(Text(ptr("a"))))
 
+	assert.Nil(t, FromInt4(Int4(nil)))
+	version := 3
+	assert.Equal(t, version, *FromInt4(Int4(&version)))
+
 	assert.Nil(t, FromInt8(Int8(nil)))
 	big := int64(1) << 40
 	assert.Equal(t, big, *FromInt8(Int8(&big)))

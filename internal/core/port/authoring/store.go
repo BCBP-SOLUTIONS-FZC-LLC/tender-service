@@ -65,6 +65,8 @@ type Store interface {
 	SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key, protected string) error
 	UploadRecord(ctx context.Context, tenantID, uploadID uuid.UUID) (string, error)
 	InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error)
+	// LockUploadVersion locks the latest version that records one upload, or answers ErrNotFound.
+	LockUploadVersion(ctx context.Context, tenantID, sectionID uuid.UUID, objectKey string) (authoring.ContentVersion, error)
 	RecordContent(ctx context.Context, s authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error)
 
 	InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error)

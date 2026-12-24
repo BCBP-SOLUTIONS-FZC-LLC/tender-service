@@ -132,10 +132,30 @@ func (s *Store) InsertContentVersion(ctx context.Context, v authoring.ContentVer
 			GenerationSectionVersion: pg.Text(v.GenerationSectionVersion), KtiVersionID: pg.UUID(v.KTIVersionID),
 			CausedByCommentID: pg.UUID(v.CausedByCommentID), FileName: pg.Text(v.FileName), MediaType: pg.Text(v.MediaType),
 			SizeBytes: pg.Int8(v.SizeBytes), CitedDocumentVersionIds: pg.UUIDs(v.CitedDocumentVersions), CreatedAt: createdAt(v.CreatedAt),
+			ScanState: scanStateText(v.ScanState), ScanEngine: pg.Text(v.ScanEngine), ScanClearedAt: pg.Timestamp(v.ScanClearedAt),
+			ScanCompletedAt: pg.Timestamp(v.ScanCompletedAt), ObjectVersionID: pg.Text(v.ObjectVersionID), WrappedDataKey: pg.Text(v.WrappedDataKey),
+			DataKeyVersion: pg.Int4(v.DataKeyVersion), EncryptedAt: pg.Timestamp(v.EncryptedAt), BoundVersionID: pg.UUID(v.BoundVersionID),
 		})
 		return e
 	})
 	return contentVersion(row), err
+}
+
+func scanStateText(s authoring.ScanState) pgtype.Text {
+	return pgtype.Text{String: string(s), Valid: s != ""}
+}
+
+func (s *Store) LockUploadVersion(ctx context.Context, tenantID, sectionID uuid.UUID, objectKey string) (authoring.ContentVersion, error) {
+	var row sqlcgen.ContentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.LockUploadVersion(ctx, sqlcgen.LockUploadVersionParams{TenantID: tenantID, SectionID: sectionID, ObjectKey: objectKey})
+		return e
+	})
+	if err != nil {
+		return authoring.ContentVersion{}, err
+	}
+	return contentVersion(row), nil
 }
 
 func (s *Store) RecordContent(ctx context.Context, sec authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error) {

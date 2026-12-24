@@ -14,6 +14,8 @@ const (
 	EntryAssigned           = "DeliverableAssigned"
 	EntryDepartmentDeclined = "DepartmentDeclined"
 	EntryContentSubmitted   = "ContentSubmitted"
+	EntryContentCleared     = "ContentVersionCleared"
+	EntryContentBlocked     = "ContentVersionBlocked"
 	EntryGapOpened          = "GapOpened"
 	EntryGapClosed          = "GapClosed"
 	EntryGapMoved           = "GapMoved"
@@ -58,8 +60,23 @@ func AssignedFacts(after Deliverable, from *uuid.UUID, cause string) map[string]
 	}
 }
 
+// ClearedFacts is the ContentVersionCleared payload, written when a clean verdict moves a Section (§7.3.27).
+func ClearedFacts(v ContentVersion, tenderID uuid.UUID, s Section) map[string]any {
+	return map[string]any{
+		"content_version_id": v.ID, "section_id": s.ID, "tender_id": tenderID, "section_state": string(s.State),
+		"tier_reached": int(s.TierReached),
+	}
+}
+
+// BlockedFacts is the ContentVersionBlocked payload (§7.3.27).
+func BlockedFacts(v ContentVersion, tenderID uuid.UUID, reason string) map[string]any {
+	return map[string]any{"content_version_id": v.ID, "section_id": v.SectionID, "tender_id": tenderID, "reason": reason}
+}
+
 func init() {
-	evidence.RegisterShape(EntryLibraryPromotion, "content_version_id", "section_id", "library_item_id", "library_item_version_id",
+	evidence.RegisterShape(EntryContentCleared, "content_version_id", "section_id", "tender_id", "section_state", "tier_reached")
+	evidence.RegisterShape(EntryContentBlocked, "content_version_id", "section_id", "tender_id", "reason")
+	evidence.RegisterShape(EntryLibraryPromotion,"content_version_id", "section_id", "library_item_id", "library_item_version_id",
 		"library_item_version_no", "text_replaced", "text_sha256")
 	evidence.RegisterShape(EntryReviewRecorded, "id", "tenant_id", "section_id", "content_version_id", "tier", "approved",
 		"actor_subject_id", "return_target_node_key", "created_at", "comment_ids", "section_state", "tier_reached",

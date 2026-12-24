@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -187,7 +188,8 @@ func (e *authoringUploadEnv) wire() {
 		e.store.EXPECT().SetUploadRecord(ctx, e.tenant, key.Value, "protected").Return(e.at(uploadStoreRecord))
 	}
 	if reach(uploadPresign) {
-		e.objects.EXPECT().PresignPut(ctx, authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID), "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", e.request.SizeBytes, uploadTTL).
+		// The plain bytes go to staging, where the scan reads them (§7.3.7 step 4).
+		e.objects.EXPECT().PresignPut(ctx, "staging/tenants/"+e.tenant.String()+"/"+e.uploadID.String(), "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", e.request.SizeBytes, uploadTTL).
 			Return(port.PresignedPut{URL: "https://objects.test/put"}, e.at(uploadPresign))
 	}
 }
@@ -381,7 +383,7 @@ func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresig
 			return "protected", json.Unmarshal(plain, &e.stored)
 		})
 	e.store.EXPECT().SetUploadRecord(ctx, e.tenant, key.Value, "protected").Return(nil)
-	e.objects.EXPECT().PresignPut(ctx, authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID), "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", e.request.SizeBytes, uploadTTL).
+	e.objects.EXPECT().PresignPut(ctx, "staging/tenants/"+e.tenant.String()+"/"+e.uploadID.String(), "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", e.request.SizeBytes, uploadTTL).
 		Return(port.PresignedPut{URL: "https://objects.test/put"}, nil)
 
 	got, err := e.svc.FileUploadURL(context.Background(), e.caller, key, e.tender.ID, e.deliverable.ID, e.request)
@@ -393,4 +395,157 @@ func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresig
 		DeliverableID: e.deliverable.ID, SectionID: e.sections[0].ID, FileName: "bond.pdf", MediaType: "application/pdf", SizeBytes: 3,
 		SHA256: e.request.SHA256, ObjectKey: authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID),
 	}, e.stored)
+}
+
+// confirmFixture wires ConfirmFile of one upload whose record the upload-URL route kept.
+type confirmFixture struct {
+	*authoringUploadEnv
+	evidence *mocks.MockEvidenceLog
+	outbox   *mocks.MockOutbox
+	record   uploadRecord
+	appended []evidence.Draft
+	events   []port.Event
+	inserted authoring.ContentVersion
+}
+
+func newConfirmFixture(t *testing.T) *confirmFixture {
+	t.Helper()
+	e := newAuthoringUploadEnv(t)
+	ctrl := gomock.NewController(t)
+	f := &confirmFixture{authoringUploadEnv: e, evidence: mocks.NewMockEvidenceLog(ctrl), outbox: mocks.NewMockOutbox(ctrl)}
+	tx := mocks.NewMockTransactor(ctrl)
+	run := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(run).AnyTimes()
+	tx.EXPECT().RunInTenantTx(gomock.Any(), e.tenant, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	e.svc.d.Tx, e.svc.d.Writes = tx, write.NewRunner(tx, e.keys)
+	e.svc.d.Evidence, e.svc.d.Outbox = f.evidence, f.outbox
+	e.deliverable.State = authoring.DeliverableInPreparation
+	f.record = uploadRecord{
+		DeliverableID: e.deliverable.ID, SectionID: e.sections[0].ID, FileName: "bond.pdf", MediaType: "application/pdf", SizeBytes: 3,
+		SHA256: e.request.SHA256, ObjectKey: authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID),
+	}
+	raw, err := json.Marshal(f.record)
+	require.NoError(t, err)
+	ctx := gomock.Any()
+	e.keys.EXPECT().Lookup(ctx, e.tenant, "confirm").Return(nil, nil)
+	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelEdit, true).Return(e.tender, nil)
+	e.store.EXPECT().UploadRecord(ctx, e.tenant, e.uploadID).Return("protected", nil)
+	e.crypto.EXPECT().Decrypt(ctx, e.tenant, gomock.Any()).Return([][]byte{raw}, nil)
+	e.reads.EXPECT().Deliverable(ctx, e.tenant, e.tender.ID, e.deliverable.ID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.Deliverable, error) { return e.deliverable, nil })
+	e.reads.EXPECT().Sections(ctx, e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return(e.sections, nil)
+	return f
+}
+
+// recorded answers the content version an earlier confirmation of the same upload wrote, or none.
+func (f *confirmFixture) recorded(prior *authoring.ContentVersion) {
+	f.store.EXPECT().LockUploadVersion(gomock.Any(), f.tenant, f.record.SectionID, f.record.ObjectKey).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, string) (authoring.ContentVersion, error) {
+			if prior == nil {
+				return authoring.ContentVersion{}, authoring.ErrNotFound
+			}
+			return *prior, nil
+		}).MinTimes(1)
+}
+
+func (f *confirmFixture) staged() {
+	f.objects.EXPECT().Head(gomock.Any(), "staging/tenants/"+f.tenant.String()+"/"+f.uploadID.String()).
+		Return(port.ObjectInfo{Size: 3, SHA256: base64SHA256(f.record.SHA256)}, nil)
+}
+
+func (f *confirmFixture) writes(sec authoring.Section, state authoring.SectionState, tier authoring.Tier) {
+	ctx := gomock.Any()
+	f.reads.EXPECT().LatestKTI(ctx, f.tenant, f.tender.ID).Return(nil, nil)
+	f.keys.EXPECT().Claim(ctx, f.tenant, "confirm", "fp", gomock.Any()).Return(nil, nil)
+	f.tenders.EXPECT().Lock(ctx, f.tenant, f.tender.ID).Return(f.tender, nil)
+	f.store.EXPECT().LockDeliverable(ctx, f.tenant, f.tender.ID, f.deliverable.ID).Return(f.deliverable, nil)
+	f.store.EXPECT().LockSection(ctx, f.tenant, f.tender.ID, sec.ID).Return(sec, nil)
+	f.store.EXPECT().NextVersionNo(ctx, f.tenant, sec.ID).Return(2, nil)
+	f.store.EXPECT().InsertContentVersion(ctx, gomock.Any()).DoAndReturn(
+		func(_ context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error) {
+			f.inserted = v
+			if v.ScanState == "" {
+				v.ScanState = authoring.ScanPending
+			}
+			return v, nil
+		})
+	f.store.EXPECT().RecordContent(ctx, gomock.Any(), f.uploadID, state, tier).DoAndReturn(
+		func(_ context.Context, s authoring.Section, _ uuid.UUID, to authoring.SectionState, t authoring.Tier) (authoring.Section, error) {
+			s.State, s.TierReached = to, t
+			return s, nil
+		})
+	f.evidence.EXPECT().Append(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		f.appended = append(f.appended, d)
+		return evidence.Entry{Seq: 7}, nil
+	})
+	f.keys.EXPECT().Complete(ctx, f.tenant, "confirm", gomock.Any()).Return(nil)
+}
+
+func (f *confirmFixture) confirm() (Submitted, error) {
+	out, _, err := f.svc.ConfirmFile(context.Background(), f.caller, &write.Key{Value: "confirm", Fingerprint: "fp"}, f.tender.ID, f.deliverable.ID,
+		FileConfirm{UploadID: f.uploadID, SHA256: f.record.SHA256})
+	return out, err
+}
+
+func TestConfirmFile_NewUpload_RecordsAPendingVersionAndLeavesTheSectionInDrafting(t *testing.T) {
+	t.Parallel()
+	f := newConfirmFixture(t)
+	sec := f.sections[0]
+	sec.State = authoring.SectionApproved
+	f.recorded(nil)
+	f.staged()
+	f.writes(sec, authoring.SectionDrafting, 0)
+
+	got, err := f.confirm()
+
+	require.NoError(t, err)
+	assert.Equal(t, authoring.SectionDrafting, got.SectionState)
+	assert.Equal(t, authoring.ScanPending, got.Version.ScanState)
+	require.Len(t, f.appended, 1)
+	assert.Equal(t, authoring.EntryContentSubmitted, f.appended[0].EntryType)
+}
+
+func TestConfirmFile_SecondConfirmationOfACleanUpload_TakesItsScanAndKeyColumns(t *testing.T) {
+	t.Parallel()
+	f := newConfirmFixture(t)
+	sec := f.sections[0]
+	sec.State = authoring.SectionDrafting
+	bound, wrapped, keyVersion := uuid.New(), "vault:v1:key", 1
+	f.recorded(&authoring.ContentVersion{
+		ID: bound, ContentHash: f.record.SHA256, ObjectKey: f.record.ObjectKey, FileName: &f.record.FileName,
+		ScanState: authoring.ScanClean, ScanClearedAt: &f.now, ScanCompletedAt: &f.now, WrappedDataKey: &wrapped, DataKeyVersion: &keyVersion,
+		ObjectVersionID: new("v9"), EncryptedAt: &f.now, BoundVersionID: &bound,
+	})
+	f.writes(sec, authoring.SectionApproved, 0)
+	f.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, ev ...port.Event) error {
+		f.events = append(f.events, ev...)
+		return nil
+	})
+
+	got, err := f.confirm()
+
+	require.NoError(t, err)
+	assert.Equal(t, authoring.SectionApproved, got.SectionState)
+	assert.Equal(t, authoring.ScanClean, f.inserted.ScanState)
+	assert.Equal(t, &bound, f.inserted.BoundVersionID)
+	assert.Equal(t, &wrapped, f.inserted.WrappedDataKey)
+	assert.Equal(t, new("v9"), f.inserted.ObjectVersionID)
+	require.Len(t, f.events, 1)
+	assert.Equal(t, authoring.EventSectionSubmitted, f.events[0].Type)
+}
+
+func TestConfirmFile_UploadTheScanBlocked_AnswersDocumentBlocked(t *testing.T) {
+	t.Parallel()
+	for _, state := range []authoring.ScanState{authoring.ScanInfected, authoring.ScanUnscannable, authoring.ScanFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			f := newConfirmFixture(t)
+			f.recorded(&authoring.ContentVersion{ContentHash: f.record.SHA256, FileName: &f.record.FileName, ScanState: state})
+
+			_, err := f.confirm()
+
+			assertCode(t, err, errcode.DocumentBlocked)
+		})
+	}
 }

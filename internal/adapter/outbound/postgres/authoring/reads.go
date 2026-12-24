@@ -348,6 +348,10 @@ func contentVersion(r sqlcgen.ContentVersion) authoring.ContentVersion {
 		GenerationSectionVersion: pg.FromText(r.GenerationSectionVersion), KTIVersionID: pg.FromUUID(r.KtiVersionID),
 		CausedByCommentID: pg.FromUUID(r.CausedByCommentID), FileName: pg.FromText(r.FileName), MediaType: pg.FromText(r.MediaType),
 		SizeBytes: pg.FromInt8(r.SizeBytes), CitedDocumentVersions: r.CitedDocumentVersionIds, CreatedAt: r.CreatedAt,
+		ScanState: authoring.ScanState(r.ScanState.DocumentScanState), ScanEngine: pg.FromText(r.ScanEngine),
+		ScanClearedAt: pg.FromTimestamp(r.ScanClearedAt), ScanCompletedAt: pg.FromTimestamp(r.ScanCompletedAt),
+		ObjectVersionID: pg.FromText(r.ObjectVersionID), WrappedDataKey: pg.FromText(r.WrappedDataKey),
+		DataKeyVersion: pg.FromInt4(r.DataKeyVersion), EncryptedAt: pg.FromTimestamp(r.EncryptedAt), BoundVersionID: pg.FromUUID(r.BoundVersionID),
 	}
 }
 

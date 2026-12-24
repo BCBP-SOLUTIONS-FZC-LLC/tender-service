@@ -19,7 +19,8 @@ var Vocabulary = setOf(
 	"KeyInformationExtracted", "KeyInformationVerified", "ReturnableMarked", "AddendumFlagged",
 	"AddendumDecided",
 	// Authoring.
-	"DeliverableMoved", "DeliverableAssigned", "DeliverableProfileMoved", "ContentSubmitted", "ReviewRecorded", "ReviewForced",
+	"DeliverableMoved", "DeliverableAssigned", "DeliverableProfileMoved", "ContentSubmitted", "ContentVersionCleared", "ContentVersionBlocked", "ReviewRecorded",
+	"ReviewForced",
 	"CommentAdded", "CommentResolved", "CommentReopened", "GapOpened", "GapMoved", "GapClosed",
 	"ClarificationMoved", "AutomationRunStarted", "OutlineReleased", "AutomationRunEnded",
 	"DepartmentDeclined",
