@@ -316,4 +316,147 @@ func TestExpireDue(t *testing.T) {
 	assert.ErrorIs(t, err, assert.AnError)
 }
 
+func TestDecidePassesOnEveryFailure(t *testing.T) {
+	// base answers the reads of a held handover up to its lock.
+	base := func(f *handoverFixture, h lifecycle.Handover) []func(error) {
+		return []func(error){
+			func(err error) { f.store.EXPECT().GetHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+		}
+	}
+	decide := func(t *testing.T, f *handoverFixture, h lifecycle.Handover, d HandoverDecision) func() error {
+		key := f.keyed(t)
+		return func() error {
+			_, _, err := f.svc.Decide(context.Background(), f.person(), key, h.ID, d)
+			return err
+		}
+	}
+	lock := func(f *handoverFixture, h lifecycle.Handover) func(error) {
+		return func(err error) { f.store.EXPECT().LockHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) }
+	}
+
+	t.Run("attach", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h := f.heldHandover(t, lifecycle.HandoverContent{})
+			tender := lifecycle.Tender{ID: uuid.New(), TenantID: f.tenant, State: lifecycle.StateActive}
+			f.tenders.EXPECT().Holders(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			f.tenders.EXPECT().WorkingDepartments(gomock.Any(), f.tenant, tender.ID).Return(nil, nil).AnyTimes()
+			v := heldVersion(f.tenant, 1)
+			steps := append(base(f, h),
+				func(err error) {
+					f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender.ID, access.LevelEdit, true).Return(tender, err)
+				},
+				lock(f, h),
+				func(err error) { f.tenders.EXPECT().Lock(gomock.Any(), f.tenant, tender.ID).Return(tender, err) },
+				func(err error) { f.store.EXPECT().Attach(gomock.Any(), f.tenant, h.ID, gomock.Any()).Return(h, err) },
+				func(err error) {
+					f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return([]documents.Version{v}, err)
+				},
+				func(err error) {
+					filed := v
+					filed.TenderID = &tender.ID
+					f.versions.EXPECT().FileVersion(gomock.Any(), f.tenant, v.ID, tender.ID).Return(filed, err)
+				},
+				func(err error) { f.appendErr = err },
+				func(err error) { f.enqueueErr = err })
+			return steps, decide(t, f, h, HandoverDecision{Decision: DecisionAttach, TenderID: &tender.ID})
+		})
+	})
+
+	t.Run("new Tender", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h := f.heldHandover(t, lifecycle.HandoverContent{Subject: "Bridge"})
+			client := uuid.New()
+			f.intake.EXPECT().TenderBDDepartments(gomock.Any(), f.tenant).Return(nil).AnyTimes()
+			steps := append(base(f, h),
+				func(err error) {
+					f.intake.EXPECT().CheckClient(gomock.Any(), f.tenant, &client).Return(portlc.Client{ID: client}, err)
+				},
+				lock(f, h),
+				func(err error) {
+					f.intake.EXPECT().RecordReceived(gomock.Any(), gomock.Any()).
+						Return(lifecycle.Tender{ID: uuid.New(), State: lifecycle.StateReceived}, int64(1), err)
+				},
+				func(err error) {
+					f.store.EXPECT().RecordNewTender(gomock.Any(), f.tenant, h.ID, gomock.Any()).Return(h, err)
+				},
+				func(err error) { f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return(nil, err) },
+				func(err error) { f.appendErr = err })
+			return steps, decide(t, f, h, HandoverDecision{Decision: DecisionNewTender, ClientID: &client})
+		})
+	})
+
+	t.Run("reject", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h := f.heldHandover(t, lifecycle.HandoverContent{})
+			v := heldVersion(f.tenant, 1)
+			reason, at := reasonRejected, time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+			v.DeletedAt, v.DeletedReason, v.PurgeDueAt = &at, &reason, &at
+			steps := append(base(f, h),
+				func(err error) { f.versions.EXPECT().RetentionDays(gomock.Any(), f.tenant).Return(30, err) },
+				lock(f, h),
+				func(err error) { f.store.EXPECT().Reject(gomock.Any(), f.tenant, h.ID, gomock.Any()).Return(h, err) },
+				func(err error) {
+					f.versions.EXPECT().SoftDeleteHandover(gomock.Any(), f.tenant, h.ID, gomock.Any(), gomock.Any()).
+						Return([]uuid.UUID{v.ID}, err)
+				},
+				func(err error) {
+					f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return([]documents.Version{v}, err)
+				},
+				func(err error) { f.appendErr = err })
+			return steps, decide(t, f, h, HandoverDecision{Decision: DecisionReject})
+		})
+	})
+}
+
+func TestReopenAndExpiryPassOnEveryFailure(t *testing.T) {
+	expired := lifecycle.RejectedExpired
+
+	t.Run("reopen", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h := f.heldHandover(t, lifecycle.HandoverContent{})
+			h.State, h.RejectionReason = lifecycle.HandoverRejected, &expired
+			key := f.keyed(t)
+			steps := []func(error){
+				func(err error) { f.store.EXPECT().GetHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+				func(err error) { f.store.EXPECT().HoldDays(gomock.Any(), f.tenant).Return(14, err) },
+				func(err error) { f.store.EXPECT().LockHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+				func(err error) { f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return(nil, err) },
+				func(err error) { f.store.EXPECT().Reopen(gomock.Any(), f.tenant, h.ID, 14).Return(0, err) },
+				func(err error) { f.appendErr = err },
+			}
+			return steps, func() error {
+				_, _, err := f.svc.Reopen(context.Background(), f.person(), key, h.ID)
+				return err
+			}
+		})
+	})
+
+	t.Run("expiry", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			ctrl := gomock.NewController(t)
+			claims := lifecyclemocks.NewMockHandoverClaimer(ctrl)
+			tx := mocks.NewMockTransactor(ctrl)
+			tx.EXPECT().RunInTenantTx(gomock.Any(), f.tenant, gomock.Any()).DoAndReturn(
+				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			f.svc.WithExpiry(claims, tx)
+			h := lifecycle.Handover{ID: uuid.New(), TenantID: f.tenant}
+			steps := []func(error){
+				func(err error) {
+					claims.EXPECT().ClaimExpired(gomock.Any(), expiryBatch).Return([]lifecycle.Handover{h}, err)
+				},
+				func(err error) { f.store.EXPECT().Expire(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+				func(err error) { f.versions.EXPECT().RetentionDays(gomock.Any(), f.tenant).Return(30, err) },
+				func(err error) {
+					f.versions.EXPECT().SoftDeleteHandover(gomock.Any(), f.tenant, h.ID, gomock.Any(), gomock.Any()).Return(nil, err)
+				},
+				func(err error) { f.appendErr = err },
+			}
+			return steps, func() error {
+				_, err := f.svc.ExpireDue(context.Background())
+				return err
+			}
+		})
+	})
+}
+
 var _ = idempotency.Result{}

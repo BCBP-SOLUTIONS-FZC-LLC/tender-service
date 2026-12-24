@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,8 @@ type handoverFixture struct {
 	tenant   uuid.UUID
 	bd       uuid.UUID
 
+	appendErr, enqueueErr error
+
 	link     lifecycle.FileLink
 	entries  []evidence.Draft
 	events   []port.Event
@@ -60,13 +63,16 @@ func newHandoverFixture(t *testing.T) *handoverFixture {
 	profiles.EXPECT().Latest(gomock.Any(), f.tenant).Return(profile.Profile{}, nil).AnyTimes()
 	log := mocks.NewMockEvidenceLog(ctrl)
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		if f.appendErr != nil {
+			return evidence.Entry{}, f.appendErr
+		}
 		f.entries = append(f.entries, d)
 		return evidence.Entry{Draft: d, Seq: int64(len(f.entries))}, nil
 	}).AnyTimes()
 	out := mocks.NewMockOutbox(ctrl)
 	out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
 		f.events = append(f.events, evs...)
-		return nil
+		return f.enqueueErr
 	}).AnyTimes()
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -161,6 +167,120 @@ func (f *handoverFixture) eventTypes() []string {
 		out = append(out, e.Type)
 	}
 	return out
+}
+
+// failEach runs a use case once per step, failing that step after the earlier ones answered. Each step registers one
+// expectation and answers the error it is given.
+func failEach(t *testing.T, setup func(t *testing.T, f *handoverFixture) ([]func(error), func() error)) {
+	t.Helper()
+	probe := newHandoverFixture(t)
+	steps, _ := setup(t, probe)
+	for i := range steps {
+		t.Run("step "+strconv.Itoa(i+1)+" fails", func(t *testing.T) {
+			f := newHandoverFixture(t)
+			f.admits()
+			steps, run := setup(t, f)
+			for _, step := range steps[:i] {
+				step(nil)
+			}
+			steps[i](assert.AnError)
+			assert.ErrorIs(t, run(), assert.AnError)
+		})
+	}
+}
+
+// or answers the step's error, or else the value's own.
+func or(err, otherwise error) error {
+	if err != nil {
+		return err
+	}
+	return otherwise
+}
+
+func TestDeliverPassesOnEveryFailure(t *testing.T) {
+	common := func(f *handoverFixture, d Delivery) []func(error) {
+		return []func(error){
+			func(err error) {
+				f.store.EXPECT().ByMessageRef(gomock.Any(), f.tenant, d.MessageRef).Return(lifecycle.Handover{}, or(err, lifecycle.ErrNotFound))
+			},
+			func(err error) {
+				raw, _ := hex.DecodeString(d.Attachments[0].SHA256)
+				f.objects.EXPECT().Head(gomock.Any(), gomock.Any()).
+					Return(port.ObjectInfo{Size: d.Attachments[0].SizeBytes, SHA256: base64.StdEncoding.EncodeToString(raw)}, err)
+			},
+			func(err error) { f.store.EXPECT().HoldDays(gomock.Any(), f.tenant).Return(14, err) },
+			func(err error) { f.store.EXPECT().ThreadMatches(gomock.Any(), f.tenant, gomock.Any()).Return(nil, err) },
+			func(err error) { f.store.EXPECT().ReferenceCandidates(gomock.Any(), f.tenant).Return(nil, err) },
+		}
+	}
+	insert := func(f *handoverFixture) []func(error) {
+		return []func(error){
+			func(err error) {
+				f.store.EXPECT().InsertHandover(gomock.Any(), gomock.Any(), 14).DoAndReturn(
+					func(_ context.Context, h lifecycle.Handover, _ int) (lifecycle.Handover, bool, error) {
+						return h, true, err
+					})
+			},
+			func(err error) { f.store.EXPECT().InsertLink(gomock.Any(), f.tenant, gomock.Any()).Return(err) },
+		}
+	}
+	linked := func(f *handoverFixture) Delivery {
+		d := f.delivery("scope.pdf")
+		d.Links = []DeliveredLink{{URL: "https://files.example/a", Text: "tender", Result: "needs_download", Reason: "no_access"}}
+		return d
+	}
+	run := func(f *handoverFixture, d Delivery) func() error {
+		return func() error {
+			_, err := f.svc.Deliver(context.Background(), f.system(), d)
+			return err
+		}
+	}
+
+	t.Run("a held mail", func(t *testing.T) {
+		failEach(t, func(_ *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			d := linked(f)
+			f.matcher.EXPECT().MatchClients(gomock.Any(), f.tenant, gomock.Any()).Return(nil, nil).AnyTimes()
+			f.intake.EXPECT().TenderBDDepartments(gomock.Any(), f.tenant).Return([]uuid.UUID{f.bd}).AnyTimes()
+			steps := append(common(f, d), insert(f)...)
+			steps = append(steps,
+				func(err error) {
+					f.docs.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(documents.Version{}, true, err)
+				},
+				func(err error) { f.appendErr = err },
+				func(err error) { f.enqueueErr = err })
+			return steps, run(f, d)
+		})
+	})
+
+	t.Run("the mail of a known contact", func(t *testing.T) {
+		failEach(t, func(_ *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			d := linked(f)
+			client, tender := uuid.New(), uuid.New()
+			f.matcher.EXPECT().MatchClients(gomock.Any(), f.tenant, gomock.Any()).Return([]uuid.UUID{client}, nil).AnyTimes()
+			f.intake.EXPECT().TenderBDDepartments(gomock.Any(), f.tenant).Return([]uuid.UUID{f.bd}).AnyTimes()
+			steps := append(common(f, d),
+				func(err error) {
+					f.intake.EXPECT().CheckClient(gomock.Any(), f.tenant, &client).Return(portlc.Client{ID: client}, err)
+				},
+				func(err error) {
+					f.intake.EXPECT().RecordReceived(gomock.Any(), gomock.Any()).
+						Return(lifecycle.Tender{ID: tender, TenantID: f.tenant, State: lifecycle.StateReceived}, int64(1), err)
+				})
+			steps = append(steps, insert(f)...)
+			steps = append(steps,
+				func(err error) { f.appendErr = err },
+				func(err error) {
+					f.docs.EXPECT().LiveOriginal(gomock.Any(), f.tenant, tender, gomock.Any()).
+						Return(documents.Version{}, or(err, documents.ErrNotFound))
+				},
+				func(err error) {
+					f.docs.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(
+						func(_ context.Context, v documents.Version) (documents.Version, bool, error) { return v, true, err })
+				},
+				func(err error) { f.enqueueErr = err })
+			return steps, run(f, d)
+		})
+	})
 }
 
 func TestDeliverHoldsMailOfAnUnknownSender(t *testing.T) {

@@ -237,6 +237,93 @@ func TestRecordLinkFiles(t *testing.T) {
 	})
 }
 
+func TestLinkRoutesPassOnEveryFailure(t *testing.T) {
+	// target answers the authorization reads of a link route on a handover filed under a Tender.
+	target := func(f *handoverFixture, h lifecycle.Handover, tender lifecycle.Tender, link lifecycle.FileLink) []func(error) {
+		f.tenders.EXPECT().Holders(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		return []func(error){
+			func(err error) { f.store.EXPECT().GetHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+			func(err error) {
+				f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender.ID, access.LevelEdit, true).Return(tender, err).Times(1)
+			},
+			func(err error) {
+				f.store.EXPECT().Links(gomock.Any(), f.tenant, []uuid.UUID{h.ID}).
+					Return(map[uuid.UUID][]lifecycle.FileLink{h.ID: {link}}, err)
+			},
+		}
+	}
+	lock := func(f *handoverFixture, h lifecycle.Handover, tender lifecycle.Tender, link lifecycle.FileLink) []func(error) {
+		return []func(error){
+			func(err error) { f.store.EXPECT().LockHandover(gomock.Any(), f.tenant, h.ID).Return(h, err) },
+			func(err error) { f.tenders.EXPECT().Lock(gomock.Any(), f.tenant, tender.ID).Return(tender, err) },
+			func(err error) { f.store.EXPECT().LinkForUpdate(gomock.Any(), f.tenant, h.ID, 1).Return(link, err) },
+		}
+	}
+	filed := func(t *testing.T, f *handoverFixture) (lifecycle.Handover, lifecycle.Tender, lifecycle.FileLink) {
+		tender := lifecycle.Tender{ID: uuid.New(), TenantID: f.tenant, State: lifecycle.StateReceived}
+		h := f.heldHandover(t, lifecycle.HandoverContent{})
+		h.State, h.TenderID = lifecycle.HandoverAttached, &tender.ID
+		return h, tender, lifecycle.FileLink{HandoverID: h.ID, LinkNo: 1, State: lifecycle.LinkNeedsDownload}
+	}
+
+	t.Run("mark", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h, tender, link := filed(t, f)
+			f.keyed(t)
+			steps := append(target(f, h, tender, link), lock(f, h, tender, link)...)
+			steps = append(steps,
+				func(err error) {
+					f.store.EXPECT().MoveLink(gomock.Any(), f.tenant, h.ID, 1, lifecycle.LinkNotNeeded, gomock.Any()).Return(link, err)
+				},
+				func(err error) { f.appendErr = err })
+			return steps, func() error {
+				_, err := f.svc.MarkLink(context.Background(), f.person(), h.ID, 1, lifecycle.LinkNotNeeded)
+				return err
+			}
+		})
+	})
+
+	t.Run("record", func(t *testing.T) {
+		failEach(t, func(t *testing.T, f *handoverFixture) ([]func(error), func() error) {
+			h, tender, link := filed(t, f)
+			key := f.keyed(t)
+			it := linkFile(1, "a.pdf")
+			steps := target(f, h, tender, link)
+			steps = append(steps,
+				func(err error) {
+					raw, _ := hex.DecodeString(it.Upload.SHA256)
+					f.objects.EXPECT().Head(gomock.Any(), gomock.Any()).
+						Return(port.ObjectInfo{Size: it.Upload.SizeBytes, SHA256: base64.StdEncoding.EncodeToString(raw)}, err)
+				},
+				func(err error) {
+					f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender.ID, access.LevelEdit, true).Return(tender, err).Times(1)
+				})
+			steps = append(steps, lock(f, h, tender, link)...)
+			steps = append(steps,
+				func(err error) {
+					f.docs.EXPECT().Get(gomock.Any(), f.tenant, it.UploadID).Return(documents.Version{}, or(err, documents.ErrNotFound))
+				},
+				func(err error) {
+					f.docs.EXPECT().LiveOriginal(gomock.Any(), f.tenant, tender.ID, gomock.Any()).
+						Return(documents.Version{}, or(err, documents.ErrNotFound))
+				},
+				func(err error) {
+					f.docs.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(
+						func(_ context.Context, v documents.Version) (documents.Version, bool, error) { return v, true, err })
+				},
+				func(err error) { f.appendErr = err },
+				func(err error) { f.versions.EXPECT().CountLinkUploads(gomock.Any(), f.tenant, h.ID).Return(1, err) },
+				func(err error) {
+					f.store.EXPECT().MoveLink(gomock.Any(), f.tenant, h.ID, 1, lifecycle.LinkUploaded, gomock.Any()).Return(link, err)
+				})
+			return steps, func() error {
+				_, _, err := f.svc.RecordLinkFiles(context.Background(), f.person(), key, h.ID, 1, []documents.Recording{it})
+				return err
+			}
+		})
+	})
+}
+
 func TestMarkLink(t *testing.T) {
 	ctx := context.Background()
 
