@@ -89,14 +89,12 @@ func TestPresignedPutRequiresTheDeclaredChecksum(t *testing.T) {
 	assert.Equal(t, map[string]string{"recorded": "true"}, recorded())
 	assert.ErrorIs(t, s.MarkRecorded(ctx, key+"-missing", ""), port.ErrObjectMissing)
 
-	url, err := s.PresignGet(ctx, key, info.VersionID, 15*time.Minute)
+	stored, err := s.Get(ctx, key, info.VersionID)
 	require.NoError(t, err)
-	resp, err := http.Get(url) //nolint:noctx // a test of the presigned link
+	got, err := io.ReadAll(stored)
+	_ = stored.Close()
 	require.NoError(t, err)
-	got, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	require.NoError(t, err)
-	assert.Equal(t, body, got, "a presigned GET serves the stored version (§7.3.5 step 6)")
+	assert.Equal(t, body, got, "the service reads the stored version itself")
 }
 
 // documentsUploadSlot mints a slot for body through the Documents service over the real store.
@@ -345,12 +343,6 @@ func TestPresigningWithoutCredentialsIsUnavailable(t *testing.T) {
 	e, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
-
-	url, err := s.PresignGet(ctx, "k", "", time.Minute)
-	e, ok = errcode.As(err)
-	require.True(t, ok, "%v", err)
-	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
-	assert.Empty(t, url, "no link is issued")
 }
 
 func TestUnreachableStoreIsUnavailable(t *testing.T) {

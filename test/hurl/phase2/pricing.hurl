@@ -321,7 +321,7 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
-# The detail carries the download link of the package.
+# The detail names the service's content route of the package.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
@@ -331,7 +331,35 @@ HTTP 200
 jsonpath "$.id" == "{{first_id}}"
 jsonpath "$.state" == "sent"
 jsonpath "$.bundle_hash" == "{{first_hash}}"
-jsonpath "$.bundle_download_url" startsWith "http"
+jsonpath "$.bundle_download_url" == "/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content"
+
+# The package is streamed decrypted by the service.
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 200
+Content-Type: application/zip
+Content-Disposition: attachment; filename="pricing-{{first_id}}.zip"
+[Asserts]
+bytes startsWith hex,504b0304;
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{newUuid}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "PRICING_HANDOFF_NOT_FOUND"
+
+# Another tenant has no standing on the Tender.
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content
+x-tenant-id: {{newUuid}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{newUuid}}
 x-tenant-id: {{tenant}}

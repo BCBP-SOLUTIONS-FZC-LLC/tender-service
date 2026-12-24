@@ -161,6 +161,60 @@ func (mr *MockKeyServiceMockRecorder) UnwrapDataKeyForResume(ctx, tenantID, tabl
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapDataKeyForResume", reflect.TypeOf((*MockKeyService)(nil).UnwrapDataKeyForResume), ctx, tenantID, table, rowID, wrapped)
 }
 
+// MockRecordKeys is a mock of RecordKeys interface.
+type MockRecordKeys struct {
+	ctrl     *gomock.Controller
+	recorder *MockRecordKeysMockRecorder
+	isgomock struct{}
+}
+
+// MockRecordKeysMockRecorder is the mock recorder for MockRecordKeys.
+type MockRecordKeysMockRecorder struct {
+	mock *MockRecordKeys
+}
+
+// NewMockRecordKeys creates a new mock instance.
+func NewMockRecordKeys(ctrl *gomock.Controller) *MockRecordKeys {
+	mock := &MockRecordKeys{ctrl: ctrl}
+	mock.recorder = &MockRecordKeysMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRecordKeys) EXPECT() *MockRecordKeysMockRecorder {
+	return m.recorder
+}
+
+// RecordsDataKey mocks base method.
+func (m *MockRecordKeys) RecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordsDataKey", ctx, tenantID, table, rowID)
+	ret0, _ := ret[0].(*envelope.DataKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordsDataKey indicates an expected call of RecordsDataKey.
+func (mr *MockRecordKeysMockRecorder) RecordsDataKey(ctx, tenantID, table, rowID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordsDataKey", reflect.TypeOf((*MockRecordKeys)(nil).RecordsDataKey), ctx, tenantID, table, rowID)
+}
+
+// UnwrapRecordsDataKey mocks base method.
+func (m *MockRecordKeys) UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UnwrapRecordsDataKey", ctx, tenantID, table, rowID, wrapped)
+	ret0, _ := ret[0].(*envelope.DataKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UnwrapRecordsDataKey indicates an expected call of UnwrapRecordsDataKey.
+func (mr *MockRecordKeysMockRecorder) UnwrapRecordsDataKey(ctx, tenantID, table, rowID, wrapped any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapRecordsDataKey", reflect.TypeOf((*MockRecordKeys)(nil).UnwrapRecordsDataKey), ctx, tenantID, table, rowID, wrapped)
+}
+
 // MockSigningKeys is a mock of SigningKeys interface.
 type MockSigningKeys struct {
 	ctrl     *gomock.Controller

@@ -142,7 +142,22 @@ func (k *Keys) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.Pro
 // DataKey issues a new data key for one object under the tenant's document key. The plain key stays inside the
 // library's type; the caller persists Wrapped and Version before it seals the first part (LLD §7.2.19 step 2).
 func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
-	b, err := keys.NewBinding(tenantID, keys.PurposeDocuments, table, rowID)
+	return k.newDataKey(ctx, keys.PurposeDocuments, tenantID, table, rowID)
+}
+
+var _ port.RecordKeys = (*Keys)(nil)
+
+// RecordsDataKey is DataKey under the tenant's erasure key.
+func (k *Keys) RecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
+	return k.newDataKey(ctx, keys.PurposeRecords, tenantID, table, rowID)
+}
+
+func (k *Keys) UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	return k.unwrap(ctx, envelope.Unwrap, keys.PurposeRecords, tenantID, table, rowID, wrapped)
+}
+
+func (k *Keys) newDataKey(ctx context.Context, purpose keys.Purpose, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
+	b, err := keys.NewBinding(tenantID, purpose, table, rowID)
 	if err != nil {
 		return nil, answer(err)
 	}
@@ -161,17 +176,17 @@ func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, ro
 // UnwrapDataKey opens the wrapped data key of the object of the row it was wrapped for. Decryption stays allowed for a
 // departing tenant (LLD §3.10).
 func (k *Keys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	return k.unwrap(ctx, envelope.Unwrap, tenantID, table, rowID, wrapped)
+	return k.unwrap(ctx, envelope.Unwrap, keys.PurposeDocuments, tenantID, table, rowID, wrapped)
 }
 
 func (k *Keys) UnwrapDataKeyForResume(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	return k.unwrap(ctx, envelope.UnwrapForResume, tenantID, table, rowID, wrapped)
+	return k.unwrap(ctx, envelope.UnwrapForResume, keys.PurposeDocuments, tenantID, table, rowID, wrapped)
 }
 
 type unwrapper func(context.Context, keys.Decrypter, keys.Binding, keys.WrappedKey) (*envelope.DataKey, error)
 
-func (k *Keys) unwrap(ctx context.Context, open unwrapper, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	b, err := keys.NewBinding(tenantID, keys.PurposeDocuments, table, rowID)
+func (k *Keys) unwrap(ctx context.Context, open unwrapper, purpose keys.Purpose, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	b, err := keys.NewBinding(tenantID, purpose, table, rowID)
 	if err != nil {
 		return nil, answer(err)
 	}

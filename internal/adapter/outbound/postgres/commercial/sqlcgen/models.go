@@ -2844,6 +2844,8 @@ type PricingHandoff struct {
 	VendorPrices        json.RawMessage    `db:"vendor_prices"`
 	BundleObjectKey     string             `db:"bundle_object_key"`
 	BundleHash          string             `db:"bundle_hash"`
+	BundleSizeBytes     int64              `db:"bundle_size_bytes"`
+	BundleVersionIds    []uuid.UUID        `db:"bundle_version_ids"`
 	ReturnedAt          pgtype.Timestamptz `db:"returned_at"`
 	PricedDeliverableID pgtype.UUID        `db:"priced_deliverable_id"`
 	DirectCost          pgtype.Numeric     `db:"direct_cost"`

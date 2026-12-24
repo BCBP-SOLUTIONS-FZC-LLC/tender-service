@@ -1,14 +1,20 @@
 package commercial
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -18,14 +24,17 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	domaincomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 func TestPricingRequestsRefusedBeforeTheService(t *testing.T) {
@@ -85,6 +94,17 @@ func TestPricingRequestsRefusedBeforeTheService(t *testing.T) {
 	})
 }
 
+// prRecords issues and opens real data keys.
+type prRecords struct{ src *datakey.Source }
+
+func (k *prRecords) RecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+	return k.src.Key(row), nil
+}
+
+func (k *prRecords) UnwrapRecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return k.src.Unwrap(row, keys.WrappedKey(wrapped)), nil
+}
+
 // prHTTP is the pricing routes over a Pricing service whose ports are mocks. Every transaction runs its function in place,
 // no idempotency key is held, and the Tender is active and open to the caller.
 type prHTTP struct {
@@ -93,6 +113,7 @@ type prHTTP struct {
 	docs    *commercialmocks.MockPricingDocuments
 	ktis    *commercialmocks.MockKeyVersions
 	objects *mocks.MockObjectStore
+	keys    *prRecords
 	tender  uuid.UUID
 	tenant  uuid.UUID
 	handoff uuid.UUID
@@ -105,6 +126,7 @@ func newPrHTTP(t *testing.T) *prHTTP {
 	h := &prHTTP{
 		store: commercialmocks.NewMockPricingStore(ctrl), docs: commercialmocks.NewMockPricingDocuments(ctrl), ktis: commercialmocks.NewMockKeyVersions(ctrl),
 		objects: mocks.NewMockObjectStore(ctrl), tender: uuid.New(), tenant: uuid.New(), handoff: uuid.New(), sent: time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC),
+		keys: &prRecords{src: datakey.NewSource(t)},
 	}
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -126,8 +148,8 @@ func newPrHTTP(t *testing.T) *prHTTP {
 	locks := commercialmocks.NewMockVersionLocks(ctrl)
 	locks.EXPECT().LockCitable(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	svc := svccomm.NewPricing(svccomm.PricingDeps{
-		Tx: tx, Store: h.store, Documents: h.docs, Cited: locks, Keys: h.ktis, Objects: h.objects, Tenders: tenders, Evidence: log, Writes: write.NewRunner(tx, keys),
-		Lease: time.Minute,
+		Tx: tx, Store: h.store, Documents: h.docs, Cited: locks, Keys: h.ktis, RecordKeys: h.keys, Objects: h.objects, Tenders: tenders, Evidence: log,
+		Writes: write.NewRunner(tx, keys), Lease: time.Minute,
 	})
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
@@ -199,7 +221,6 @@ func TestPricingGetAnswers200WithTheRecordAndTheDownloadLink(t *testing.T) {
 	h := newPrHTTP(t)
 	rec := h.sentRecord()
 	h.store.EXPECT().GetHandoff(gomock.Any(), gomock.Any(), h.handoff).Return(rec, nil)
-	h.objects.EXPECT().PresignGet(gomock.Any(), rec.BundleObjectKey, "", 5*time.Minute).Return("https://objects.example/bundle", nil)
 
 	w := h.do(http.MethodGet, h.base()+"/"+h.handoff.String(), "")
 
@@ -208,7 +229,8 @@ func TestPricingGetAnswers200WithTheRecordAndTheDownloadLink(t *testing.T) {
 	assert.Equal(t, h.handoff.String(), got["id"])
 	assert.Equal(t, "sent", got["state"])
 	assert.Equal(t, "2026-12-01T09:30:00Z", got["sent_at"])
-	assert.Equal(t, "https://objects.example/bundle", got["bundle_download_url"])
+	assert.Equal(t, "/api/v1/tenders/"+h.tender.String()+"/pricing-handoffs/"+h.handoff.String()+"/content", got["bundle_download_url"],
+		"the content route of the service, never a link to the object store")
 	assert.Equal(t, rec.BundleHash, got["bundle_hash"])
 	assert.EqualValues(t, 1, got["record_version"])
 	prices := got["vendor_prices"].([]any)
@@ -225,7 +247,6 @@ func TestPricingGetOfAReturnedHandoffCarriesTheResult(t *testing.T) {
 	at, deliverable, cost, cur := h.sent.Add(time.Hour), uuid.New(), "10.00", "AED"
 	rec.ReturnedAt, rec.PricedDeliverableID, rec.DirectCost, rec.IndirectCost, rec.RiskCost, rec.Currency = &at, &deliverable, &cost, &cost, &cost, &cur
 	h.store.EXPECT().GetHandoff(gomock.Any(), gomock.Any(), h.handoff).Return(rec, nil)
-	h.objects.EXPECT().PresignGet(gomock.Any(), rec.BundleObjectKey, "", 5*time.Minute).Return("u", nil)
 
 	got := decodeBody(t, h.do(http.MethodGet, h.base()+"/"+h.handoff.String(), ""))
 
@@ -243,6 +264,50 @@ func TestPricingGetRefusalOfTheServiceIsRendered(t *testing.T) {
 	w := h.do(http.MethodGet, h.base()+"/"+h.handoff.String(), "")
 
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	assert.Equal(t, "PRICING_HANDOFF_NOT_FOUND", decodeBody(t, w)["errorCode"])
+}
+
+// packed expects one content read of a record whose package holds plain.
+func (h *prHTTP) packed(t *testing.T, plain []byte) domaincomm.Handoff {
+	t.Helper()
+	key := h.keys.src.Key(h.handoff)
+	sealed, err := envelope.SealAll(key, plain)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	rec := h.sentRecord()
+	rec.BundleSizeBytes, rec.BundleHash = int64(len(plain)), hex.EncodeToString(sum[:])
+	h.store.EXPECT().GetHandoff(gomock.Any(), gomock.Any(), h.handoff).Return(rec, nil)
+	h.objects.EXPECT().Head(gomock.Any(), rec.BundleObjectKey).Return(port.ObjectInfo{Metadata: map[string]string{"wrapped-data-key": string(key.Wrapped())}}, nil)
+	h.objects.EXPECT().Get(gomock.Any(), rec.BundleObjectKey, "").Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+	return rec
+}
+
+func TestPricingContentStreamsTheDecryptedPackage(t *testing.T) {
+	h := newPrHTTP(t)
+	plain := []byte("PK a package with the vendor prices")
+	h.packed(t, plain)
+
+	w := h.do(http.MethodGet, h.base()+"/"+h.handoff.String()+"/content", "")
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, string(plain), w.Body.String())
+	assert.Equal(t, "application/zip", w.Header().Get("Content-Type"))
+	assert.Equal(t, strconv.Itoa(len(plain)), w.Header().Get("Content-Length"))
+	assert.Equal(t, `attachment; filename="pricing-`+h.handoff.String()+`.zip"`, w.Header().Get("Content-Disposition"))
+}
+
+func TestPricingContentRefusalsAreRendered(t *testing.T) {
+	h := newPrHTTP(t)
+	for path, want := range map[string]string{
+		"/tenders/x/pricing-handoffs/" + uuid.NewString() + "/content": "TENDER_NOT_FOUND",
+		h.base() + "/x/content": "PRICING_HANDOFF_NOT_FOUND",
+	} {
+		w := h.do(http.MethodGet, path, "")
+		assert.Equal(t, http.StatusNotFound, w.Code, path)
+		assert.Equal(t, want, decodeBody(t, w)["errorCode"], path)
+	}
+	h.store.EXPECT().GetHandoff(gomock.Any(), gomock.Any(), h.handoff).Return(domaincomm.Handoff{}, domaincomm.ErrNotFound)
+	w := h.do(http.MethodGet, h.base()+"/"+h.handoff.String()+"/content", "")
 	assert.Equal(t, "PRICING_HANDOFF_NOT_FOUND", decodeBody(t, w)["errorCode"])
 }
 

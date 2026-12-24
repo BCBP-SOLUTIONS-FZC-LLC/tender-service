@@ -363,7 +363,7 @@ func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
 		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
 		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s", "RENDER_CONVERSION_TIMEOUT": "0s",
 		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
-		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
+		"PRESIGN_PUT_TTL":             "0s",
 		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
 	}
 	for name, zero := range zeros {

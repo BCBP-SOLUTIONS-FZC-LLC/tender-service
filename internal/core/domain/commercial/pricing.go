@@ -27,15 +27,18 @@ type VendorPrice struct {
 
 // Handoff is one pricing package sent to the estimator and the priced result that returned (§2.18.4).
 type Handoff struct {
-	ID                  uuid.UUID
-	TenantID            uuid.UUID
-	TenderID            uuid.UUID
-	SentAt              time.Time
-	SentByID            uuid.UUID
-	KTIVersionID        uuid.UUID
-	VendorPrices        []VendorPrice
-	BundleObjectKey     string
-	BundleHash          string
+	ID              uuid.UUID
+	TenantID        uuid.UUID
+	TenderID        uuid.UUID
+	SentAt          time.Time
+	SentByID        uuid.UUID
+	KTIVersionID    uuid.UUID
+	VendorPrices    []VendorPrice
+	BundleObjectKey string
+	BundleHash      string
+	// BundleSizeBytes and BundleHash are of the package before encryption; BundleVersionIDs are the versions packed.
+	BundleSizeBytes     int64
+	BundleVersionIDs    []uuid.UUID
 	ReturnedAt          *time.Time
 	PricedDeliverableID *uuid.UUID
 	DirectCost          *string

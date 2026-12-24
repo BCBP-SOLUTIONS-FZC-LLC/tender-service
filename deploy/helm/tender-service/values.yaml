@@ -415,8 +415,6 @@ env:
   REPLICA_ARTIFACT_BUCKET: ""
   OBJECT_STORE_SIGNATURE_HOST: ""
   PRESIGN_PUT_TTL: 15m
-  PRESIGN_GET_TTL: 5m
-  EXPORT_PRESIGN_GET_TTL: 15m
   OPENBAO_ADDR: ""
   OPENBAO_AUTH_ROLE: tender-service
   # The key destroyer of the departure and destruction_reconciler jobs logs in under this role (LLD §17.6)

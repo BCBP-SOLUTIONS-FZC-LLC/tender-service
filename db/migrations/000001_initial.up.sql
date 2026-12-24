@@ -1153,6 +1153,8 @@ CREATE TABLE pricing_handoff (
   vendor_prices jsonb NOT NULL DEFAULT '[]',
   bundle_object_key text NOT NULL,
   bundle_hash text NOT NULL,
+  bundle_size_bytes bigint NOT NULL,
+  bundle_version_ids uuid[] NOT NULL,
   returned_at timestamptz,
   priced_deliverable_id uuid,
   direct_cost numeric(18,2),

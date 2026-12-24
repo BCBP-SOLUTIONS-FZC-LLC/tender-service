@@ -1,7 +1,9 @@
 package commercial
 
 import (
+	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -26,7 +28,27 @@ func (h *pricingHandlers) routes() []web.Route {
 		{Method: http.MethodGet, Path: base + "/status", Phase: 2, Handlers: []gin.HandlerFunc{h.status}},
 		{Method: http.MethodGet, Path: item, Phase: 2, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodPut, Path: item + "/result", Phase: 2, Handlers: []gin.HandlerFunc{h.result}},
+		{Method: http.MethodGet, Path: item + "/content", Phase: 2, Handlers: []gin.HandlerFunc{h.content}},
 	}
+}
+
+func (h *pricingHandlers) content(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "handoff_id")
+	if !ok {
+		return
+	}
+	rec, body, err := h.svc.Content(c.Request.Context(), web.Caller(c), ids[0], ids[1])
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	defer func() { _ = body.Close() }()
+	c.Header("Content-Disposition", `attachment; filename="pricing-`+rec.ID.String()+`.zip"`)
+	c.Header("Content-Length", strconv.FormatInt(rec.BundleSizeBytes, 10))
+	c.Header("Content-Type", "application/zip")
+	c.Status(http.StatusOK)
+	// A failure after the headers cuts the body short of its declared length.
+	_, _ = io.Copy(c.Writer, body)
 }
 
 func (h *pricingHandlers) list(c *gin.Context) {
@@ -71,13 +93,13 @@ func (h *pricingHandlers) get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	rec, url, err := h.svc.Get(c.Request.Context(), web.Caller(c), ids[0], ids[1])
+	rec, err := h.svc.Get(c.Request.Context(), web.Caller(c), ids[0], ids[1])
 	if err != nil {
 		web.AbortWithError(c, err)
 		return
 	}
 	out := handoffJSON(rec)
-	out["bundle_download_url"] = url
+	out["bundle_download_url"] = web.UserPrefix + "/tenders/" + ids[0].String() + "/pricing-handoffs/" + ids[1].String() + "/content"
 	c.JSON(http.StatusOK, out)
 }
 

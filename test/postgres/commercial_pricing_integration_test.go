@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
@@ -32,12 +34,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	sealedfile "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 var prcDay = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -62,6 +66,17 @@ func (k prcKeys) LatestKeyVersion(context.Context, uuid.UUID, uuid.UUID) (docume
 	return k.version, k.err
 }
 
+// prcRecords issues and opens real data keys.
+type prcRecords struct{ src *datakey.Source }
+
+func (k prcRecords) RecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+	return k.src.Key(row), nil
+}
+
+func (k prcRecords) UnwrapRecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return k.src.Unwrap(row, keys.WrappedKey(wrapped)), nil
+}
+
 type prcEnv struct {
 	svc            *svccomm.Pricing
 	store          *pgcomm.Store
@@ -71,6 +86,8 @@ type prcEnv struct {
 	kti            uuid.UUID
 	keys           *prcKeys
 	uploads        map[string][]byte
+	metadata       map[string]map[string]string
+	records        prcRecords
 	uploadErr      error
 	onUpload       func()
 	n              int
@@ -94,7 +111,8 @@ func newPrcEnvLeasing(t *testing.T, lease time.Duration) *prcEnv {
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
-	e := &prcEnv{ctx: asTenant(tenant), tenant: tenant, tender: tender, store: pgcomm.NewStore(pool), uploads: map[string][]byte{}, kti: uuid.New()}
+	e := &prcEnv{ctx: asTenant(tenant), tenant: tenant, tender: tender, store: pgcomm.NewStore(pool), uploads: map[string][]byte{}, kti: uuid.New(),
+		metadata: map[string]map[string]string{}, records: prcRecords{src: datakey.NewSource(t)}}
 	e.keys = &prcKeys{version: documents.KeyVersion{ID: e.kti, TenderID: tender}}
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
 		VALUES ($1, $2, $3, 1, 'v7', 'vault:v1:e30=')`, e.kti, tenant, tender)
@@ -102,7 +120,8 @@ func newPrcEnvLeasing(t *testing.T, lease time.Duration) *prcEnv {
 
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(context.Context, string, map[string]string) (string, error) {
+		func(_ context.Context, key string, meta map[string]string) (string, error) {
+			e.metadata[key] = meta
 			if f := e.onUpload; f != nil {
 				e.onUpload = nil
 				f()
@@ -116,7 +135,7 @@ func newPrcEnvLeasing(t *testing.T, lease time.Duration) *prcEnv {
 		}).AnyTimes()
 	objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), "up").Return("v1", nil).AnyTimes()
 	e.svc = svccomm.NewPricing(svccomm.PricingDeps{
-		Tx: tx, Store: e.store, Documents: prcDocs{store: pgdoc.NewStore(pool)}, Cited: pgdoc.NewStore(pool), Keys: e.keys, Objects: objects,
+		Tx: tx, Store: e.store, Documents: prcDocs{store: pgdoc.NewStore(pool)}, Cited: pgdoc.NewStore(pool), Keys: e.keys, RecordKeys: e.records, Objects: objects,
 		Tenders: svclc.NewGate(tenders), Evidence: log, Writes: writes, Lease: lease,
 	})
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
@@ -285,10 +304,16 @@ func TestPricingCreateStoresThePackageAndRecordsTheHandoff(t *testing.T) {
 	assert.Equal(t, []commercial.VendorPrice{{PackageID: pkg, Amount: prcStr("450.00"), Currency: prcStr("AED")}}, h.VendorPrices)
 	assert.Equal(t, commercial.BundleObjectKey(e.tenant, h.ID), h.BundleObjectKey)
 
-	body, ok := e.uploads[h.BundleObjectKey]
+	sealed, ok := e.uploads[h.BundleObjectKey]
 	require.True(t, ok, "the package is stored before the transaction")
+	key := e.records.src.Unwrap(h.ID, keys.WrappedKey(e.metadata[h.BundleObjectKey]["wrapped-data-key"]))
+	body, err := io.ReadAll(sealedfile.NewDecryptReader(key, sealedfile.PlainSize(int64(len(sealed))), bytes.NewReader(sealed)))
+	require.NoError(t, err)
+	assert.NotContains(t, string(sealed), "vendor_prices.json", "no entry of the archive is readable in the stored object")
 	sum := sha256.Sum256(body)
-	assert.Equal(t, hex.EncodeToString(sum[:]), h.BundleHash, "the hash is the SHA-256 of the stored bytes")
+	assert.Equal(t, hex.EncodeToString(sum[:]), h.BundleHash, "the hash is of the package before encryption")
+	assert.EqualValues(t, len(body), h.BundleSizeBytes, "so is the size")
+	assert.Equal(t, []uuid.UUID{boq, estimate}, h.BundleVersionIDs, "the packed versions are kept with the row")
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	require.NoError(t, err)
 	var names []string
@@ -302,6 +327,23 @@ func TestPricingCreateStoresThePackageAndRecordsTheHandoff(t *testing.T) {
 	var stored int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT jsonb_array_length(vendor_prices) FROM pricing_handoff WHERE id = $1`, h.ID).Scan(&stored))
 	assert.Equal(t, 1, stored)
+}
+
+// §7.6.7 step 6: the packed versions are read again at every read of the hand-off and its package.
+func TestPricingPackageClosesWhenAPackedVersionIsBlockedAndStaysWithItsTenant(t *testing.T) {
+	e, other := newPrcEnv(t), newPrcEnv(t)
+	boq := e.document(t, e.tender)
+	h, _, err := e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewHandoff{BoQVersionID: boq})
+	require.NoError(t, err)
+
+	_, _, err = other.svc.Content(other.ctx, other.bd, other.tender, h.ID)
+	assert.Equal(t, "PRICING_HANDOFF_NOT_FOUND", codeName(t, err), "another tenant's package is not found")
+
+	setScan(t, boq, "infected")
+	_, err = e.svc.Get(e.ctx, e.bd, e.tender, h.ID)
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
+	_, _, err = e.svc.Content(e.ctx, e.bd, e.tender, h.ID)
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
 }
 
 func TestPricingCreateWithTheSameKeyAnswersTheFirstHandoff(t *testing.T) {
@@ -780,7 +822,8 @@ func stxRawHandoff(t *testing.T, e *prcEnv, tender uuid.UUID, prices string) uui
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id,
-		vendor_prices, bundle_object_key, bundle_hash) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'bundle-key', 'bundle-hash')`,
+		vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'bundle-key', 'bundle-hash', 1, '{}')`,
 		id, e.tenant, tender, prcDay, uuid.New(), e.kti, prices)
 	require.NoError(t, err)
 	return id

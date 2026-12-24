@@ -87,6 +87,7 @@ func (s *Store) InsertHandoff(ctx context.Context, h commercial.Handoff) error {
 		_, e := q.InsertPricingHandoff(ctx, sqlcgen.InsertPricingHandoffParams{
 			ID: h.ID, TenantID: h.TenantID, TenderID: h.TenderID, SentAt: h.SentAt, SentBySubjectID: h.SentByID, KtiVersionID: h.KTIVersionID,
 			VendorPrices: prices, BundleObjectKey: h.BundleObjectKey, BundleHash: h.BundleHash,
+			BundleSizeBytes: h.BundleSizeBytes, BundleVersionIds: pg.UUIDs(h.BundleVersionIDs),
 		})
 		return e
 	})
@@ -203,6 +204,7 @@ func handoff(r sqlcgen.PricingHandoff) (commercial.Handoff, error) {
 	return commercial.Handoff{
 		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, SentAt: r.SentAt, SentByID: r.SentBySubjectID, KTIVersionID: r.KtiVersionID,
 		VendorPrices: prices, BundleObjectKey: r.BundleObjectKey, BundleHash: r.BundleHash, ReturnedAt: pg.FromTimestamp(r.ReturnedAt),
+		BundleSizeBytes: r.BundleSizeBytes, BundleVersionIDs: r.BundleVersionIds,
 		PricedDeliverableID: pg.FromUUID(r.PricedDeliverableID), DirectCost: pg.FromNumeric(r.DirectCost),
 		IndirectCost: pg.FromNumeric(r.IndirectCost), RiskCost: pg.FromNumeric(r.RiskCost), Currency: pg.FromText(r.Currency),
 		RecordVersion: r.RecordVersion,

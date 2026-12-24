@@ -128,8 +128,6 @@ type Storage struct {
 	ReplicaArtifactBucket string
 	SignatureHost         string
 	PresignPutTTL         time.Duration
-	PresignGetTTL         time.Duration
-	ExportPresignGetTTL   time.Duration
 	OpenBaoAddr           string
 	OpenBaoAuthRole       string
 	// OpenBaoDepartureAuthRole is the role of the key destroyer, the only client that may delete a tenant key (LLD §17.6).
@@ -418,16 +416,14 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 func loadStorage(r *reader, w Workload) Storage {
 	need := w == API || w == Worker || w == Reconciler
 	st := Storage{
-		AWSRegion:           r.required("AWS_REGION", need),
-		DocumentBucket:      r.required("DOCUMENT_BUCKET", need),
-		ArtifactBucket:      r.required("ARTIFACT_BUCKET", need),
-		SignatureHost:       r.required("OBJECT_STORE_SIGNATURE_HOST", need),
-		PresignPutTTL:       r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
-		PresignGetTTL:       r.limit("PRESIGN_GET_TTL", 5*time.Minute),
-		ExportPresignGetTTL: r.limit("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
-		OpenBaoAddr:         r.required("OPENBAO_ADDR", need),
-		OpenBaoAuthRole:     r.str("OPENBAO_AUTH_ROLE", "tender-service"),
-		OpenBaoTokenFile:    SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
+		AWSRegion:        r.required("AWS_REGION", need),
+		DocumentBucket:   r.required("DOCUMENT_BUCKET", need),
+		ArtifactBucket:   r.required("ARTIFACT_BUCKET", need),
+		SignatureHost:    r.required("OBJECT_STORE_SIGNATURE_HOST", need),
+		PresignPutTTL:    r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
+		OpenBaoAddr:      r.required("OPENBAO_ADDR", need),
+		OpenBaoAuthRole:  r.str("OPENBAO_AUTH_ROLE", "tender-service"),
+		OpenBaoTokenFile: SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
 
 		OpenBaoDepartureAuthRole: r.str("OPENBAO_DEPARTURE_AUTH_ROLE", "tender-departure"),
 		TransitMount:             r.required("TRANSIT_MOUNT", need),

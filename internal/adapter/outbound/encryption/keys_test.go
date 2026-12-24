@@ -368,6 +368,46 @@ func TestARebindOfADamagedWrappedKeyIsCounted(t *testing.T) {
 	assert.Equal(t, []string{"tampered"}, r.metrics.reasons, "a malformed wrapped key is damaged data (§16.16 rule 5)")
 }
 
+func TestARecordsDataKeyIsUnderTheErasureKeyAndOpensForItsRowOnly(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	row := uuid.New()
+	key, err := r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", row)
+	require.NoError(t, err)
+	defer key.Close()
+	sealed, err := envelope.SealPart(key, 1, []byte("vendor prices"))
+	require.NoError(t, err)
+
+	again, err := r.keys.UnwrapRecordsDataKey(ctx, r.tenant, "pricing_handoff", row, string(key.Wrapped()))
+	require.NoError(t, err)
+	defer again.Close()
+	plain, err := envelope.OpenPart(again, 1, sealed)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("vendor prices"), plain)
+
+	_, err = r.keys.UnwrapDataKey(ctx, r.tenant, "pricing_handoff", row, string(key.Wrapped()))
+	requireCode(t, err, errcode.EncryptionUnavailable)
+	_, err = r.keys.UnwrapRecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New(), string(key.Wrapped()))
+	requireCode(t, err, errcode.EncryptionUnavailable)
+}
+
+func TestARecordsDataKeyIsRefusedForADepartingTenantAndOnAnOutage(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	_, err := r.keys.RecordsDataKey(ctx, uuid.Nil, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.InternalError)
+	_, err = r.keys.UnwrapRecordsDataKey(ctx, uuid.Nil, "pricing_handoff", uuid.New(), "vault:v1:x")
+	requireCode(t, err, errcode.InternalError)
+	r.gate.closed[r.tenant] = true
+	_, err = r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.EncryptionUnavailable)
+	assert.Zero(t, r.fake.Count("datakey"))
+	delete(r.gate.closed, r.tenant)
+	r.fake.Inject(enctest.FaultOutage, 5, "datakey")
+	_, err = r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.EncryptionUnavailable)
+}
+
 func requireCode(t *testing.T, err error, code errcode.Code) {
 	t.Helper()
 	require.Error(t, err)

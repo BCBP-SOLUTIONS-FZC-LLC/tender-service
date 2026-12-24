@@ -6470,7 +6470,8 @@ components:
           description: SHA-256 of the pricing package sent to the estimator, lower-case hex.
         bundle_download_url:
           type: string
-          description: Short-lived presigned GET of the pricing package. Only on the single-record read.
+          description: Path of the pricing package's content route (`GET .../pricing-handoffs/{handoff_id}/content`),
+            which streams the decrypted package. Only on the single-record read.
         returned_at:
           type: string
           format: date-time
@@ -21503,8 +21504,9 @@ paths:
         '404':
         - PRICING_HANDOFF_NOT_FOUND
         - TENDER_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
         '503':
-        - OBJECT_STORE_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21526,6 +21528,69 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/tenders/{tender_id}/pricing-handoffs/{handoff_id}/content:
+    get:
+      tags:
+      - Pricing hand-offs
+      summary: Pricing package download
+      description: 'Stream the decrypted pricing package, which is stored under the tenant''s erasure
+        key. Who: any member with standing on the Tender. Restricted Tender: grant at view level or
+        above.'
+      operationId: downloadPricingPackage
+      x-error-codes:
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
+        '404':
+        - PRICING_HANDOFF_NOT_FOUND
+        - TENDER_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
+        '503':
+        - ENCRYPTION_UNAVAILABLE
+        - OBJECT_STORE_UNAVAILABLE
+        - TENDER_ACL_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - $ref: '#/components/parameters/HandoffIdPath'
+      responses:
+        '200':
+          description: OK. The decrypted pricing package.
+          headers:
+            Content-Length:
+              description: The size of the package, in bytes.
+              schema:
+                type: integer
+                format: int64
+            Content-Disposition:
+              description: '`attachment` with the package file name.'
+              schema:
+                type: string
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':

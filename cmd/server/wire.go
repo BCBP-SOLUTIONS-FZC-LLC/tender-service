@@ -223,8 +223,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Outbox: postgres.NewOutbox(), Writes: writes,
 	})
 	pricing := svccomm.NewPricing(svccomm.PricingDeps{
-		Tx: tx, Store: pgcomm.NewStore(pool), Documents: docs.Documents.Source(), Cited: docStore, Keys: docs.Keys, Objects: objects,
-		Tenders: svclc.NewGate(tenders), Evidence: log, Writes: writes, Lease: cfg.Process.RequestDeadline,
+		Tx: tx, Store: pgcomm.NewStore(pool), Documents: docs.Documents.Source(), Cited: docStore, Keys: docs.Keys, RecordKeys: crypto,
+		Objects: objects, Tenders: svclc.NewGate(tenders), Evidence: log, Writes: writes, Lease: cfg.Process.RequestDeadline,
 	})
 	packages := svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,

@@ -1278,10 +1278,10 @@ func TestPricingHandoffMoveTable(t *testing.T) {
 		{name: "insert the KTI version", sql: `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
 			VALUES ($1, $2, $3, 1, 'v1', 'p')`, args: []any{kti, tenant, tender}},
 		{name: "insert as returned", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key,
-			bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency)
-			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', now(), $6, 1, 1, 1, 'USD')`, args: []any{uuid.New(), tenant, tender, author, kti, deliverable}, refusedBy: "pricing_handoff"},
-		{name: "insert as sent", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key, bundle_hash)
-			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h')`, args: []any{id, tenant, tender, author, kti}},
+			bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency)
+			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', 1, '{}', now(), $6, 1, 1, 1, 'USD')`, args: []any{uuid.New(), tenant, tender, author, kti, deliverable}, refusedBy: "pricing_handoff"},
+		{name: "insert as sent", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key, bundle_hash,
+			bundle_size_bytes, bundle_version_ids) VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', 1, '{}')`, args: []any{id, tenant, tender, author, kti}},
 		{name: "sent to returned", sql: `UPDATE pricing_handoff SET returned_at = now(), priced_deliverable_id = $2, direct_cost = 1, indirect_cost = 1,
 			risk_cost = 1, currency = 'USD' WHERE id = $1`, args: []any{id, deliverable}},
 		{name: "returned to sent", sql: `UPDATE pricing_handoff SET returned_at = NULL, priced_deliverable_id = NULL, direct_cost = NULL, indirect_cost = NULL,
