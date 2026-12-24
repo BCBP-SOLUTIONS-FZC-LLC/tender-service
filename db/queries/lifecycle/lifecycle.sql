@@ -493,12 +493,23 @@ UPDATE handover SET state = 'rejected', rejection_reason = 'expired', decided_at
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held' AND hold_expires_at <= now()
 RETURNING *;
 
+-- name: ClaimExpiredHandovers :many
+SELECT tenant_id::uuid AS tenant_id, handover_id::uuid AS handover_id FROM claim_expired_handovers(sqlc.arg(batch)::int);
+
+-- name: GetHandoverHoldDays :one
+SELECT handover_hold_days FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: SetHandoverProtected :exec
+UPDATE handover SET protected = sqlc.arg(protected)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected IS NOT NULL;
+
 -- name: ReopenHandover :one
 -- One statement moves the handover back to held and restores its documents, because the document trigger allows the
--- restore of an expired handover's versions only in the statement that reopens it.
+-- restore of an expired handover's versions only in the statement that reopens it. The hold time runs on the database's
+-- clock, which also expires it.
 WITH h AS (
   UPDATE handover SET state = 'held', rejection_reason = NULL, decided_at = NULL, decided_by_subject_id = NULL,
-                      hold_expires_at = sqlc.arg(new_hold_expires_at)
+                      hold_expires_at = now() + make_interval(days => sqlc.arg(hold_days)::int)
   WHERE handover.tenant_id = sqlc.arg(tenant_id) AND handover.id = sqlc.arg(id) AND handover.state = 'rejected'
     AND handover.rejection_reason = 'expired'
   RETURNING handover.id

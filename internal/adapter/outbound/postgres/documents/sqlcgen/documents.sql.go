@@ -1209,57 +1209,113 @@ func (q *Queries) FailEncryption(ctx context.Context, arg FailEncryptionParams) 
 	return encryption_attempts, err
 }
 
-const fileHandoverVersions = `-- name: FileHandoverVersions :many
+const fileHandoverVersion = `-- name: FileHandoverVersion :one
 UPDATE document_version v SET tender_id = $1,
-  duplicate_of_id = (SELECT o.id FROM document_version o
-                     WHERE o.tenant_id = v.tenant_id AND o.tender_id = $1 AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
-                       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
-                       AND o.id <> v.id
-                     LIMIT 1)
-WHERE v.tenant_id = $2 AND v.handover_id = $3 AND v.tender_id IS NULL
-  AND v.deleted_at IS NULL
-RETURNING v.id, v.document_id, v.version_no, v.duplicate_of_id
+  duplicate_of_id = CASE WHEN v.scan_state IN ('pending', 'clean') AND v.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch' THEN
+    (SELECT o.id FROM document_version o
+     WHERE o.tenant_id = v.tenant_id AND o.tender_id = $1::uuid AND o.content_hash = v.content_hash
+       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
+       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch' AND o.id <> v.id
+     LIMIT 1) END,
+  archive_expansion = CASE WHEN v.archive_expansion = 'pending' AND EXISTS (
+    SELECT 1 FROM document_version o
+    WHERE o.tenant_id = v.tenant_id AND o.tender_id = $1::uuid AND o.content_hash = v.content_hash
+      AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.archive_expansion IS NOT NULL AND o.id <> v.id)
+    THEN 'done'::archive_expansion_state ELSE v.archive_expansion END,
+  announced_at = CASE WHEN v.encrypted_at IS NOT NULL AND v.archive_expansion IS NULL THEN now() ELSE v.announced_at END
+WHERE v.tenant_id = $2 AND v.id = $3 AND v.tender_id IS NULL AND v.deleted_at IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, source, mail_link_no, uploaded_by_subject_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
-type FileHandoverVersionsParams struct {
-	TenderID   pgtype.UUID `db:"tender_id"`
-	TenantID   uuid.UUID   `db:"tenant_id"`
-	HandoverID pgtype.UUID `db:"handover_id"`
+type FileHandoverVersionParams struct {
+	TenderID pgtype.UUID `db:"tender_id"`
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ID       uuid.UUID   `db:"id"`
 }
 
-type FileHandoverVersionsRow struct {
-	ID            uuid.UUID   `db:"id"`
-	DocumentID    uuid.UUID   `db:"document_id"`
-	VersionNo     int32       `db:"version_no"`
-	DuplicateOfID pgtype.UUID `db:"duplicate_of_id"`
-}
-
-// Attach or record as new. Sets the Tender once on every version of the handover. A version whose bytes equal a live
-// original of the target Tender becomes a duplicate of it in the same statement.
-func (q *Queries) FileHandoverVersions(ctx context.Context, arg FileHandoverVersionsParams) ([]FileHandoverVersionsRow, error) {
-	rows, err := q.db.Query(ctx, fileHandoverVersions, arg.TenderID, arg.TenantID, arg.HandoverID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []FileHandoverVersionsRow{}
-	for rows.Next() {
-		var i FileHandoverVersionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DocumentID,
-			&i.VersionNo,
-			&i.DuplicateOfID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+// Attach or record as new files one held version at a time, so that the first of equal files is the original of the
+// others. A version the scan blocked is nobody's duplicate. An encrypted version is announced by the filing, and the
+// duplicate of an expanded archive is not expanded again (LLD §7.1.17 step 4).
+func (q *Queries) FileHandoverVersion(ctx context.Context, arg FileHandoverVersionParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, fileHandoverVersion, arg.TenderID, arg.TenantID, arg.ID)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.Source,
+		&i.MailLinkNo,
+		&i.UploadedBySubjectID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.AddendumAcknowledgedMark,
+		&i.AddendumAcknowledgedBy,
+		&i.AddendumAcknowledgedAt,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.AnnouncedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
+		&i.ContentHash,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.ArchiveAttempts,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const findLiveOriginalByHash = `-- name: FindLiveOriginalByHash :one

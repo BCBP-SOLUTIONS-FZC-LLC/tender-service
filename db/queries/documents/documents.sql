@@ -148,19 +148,25 @@ UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason
 WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id) AND deleted_at IS NULL
 RETURNING id;
 
--- name: FileHandoverVersions :many
--- Attach or record as new. Sets the Tender once on every version of the handover. A version whose bytes equal a live
--- original of the target Tender becomes a duplicate of it in the same statement.
+-- name: FileHandoverVersion :one
+-- Attach or record as new files one held version at a time, so that the first of equal files is the original of the
+-- others. A version the scan blocked is nobody's duplicate. An encrypted version is announced by the filing, and the
+-- duplicate of an expanded archive is not expanded again (LLD §7.1.17 step 4).
 UPDATE document_version v SET tender_id = sqlc.arg(tender_id),
-  duplicate_of_id = (SELECT o.id FROM document_version o
-                     WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id) AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
-                       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
-                       AND o.id <> v.id
-                     LIMIT 1)
-WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id) AND v.tender_id IS NULL
-  AND v.deleted_at IS NULL
-RETURNING v.id, v.document_id, v.version_no, v.duplicate_of_id;
+  duplicate_of_id = CASE WHEN v.scan_state IN ('pending', 'clean') AND v.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch' THEN
+    (SELECT o.id FROM document_version o
+     WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id)::uuid AND o.content_hash = v.content_hash
+       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
+       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch' AND o.id <> v.id
+     LIMIT 1) END,
+  archive_expansion = CASE WHEN v.archive_expansion = 'pending' AND EXISTS (
+    SELECT 1 FROM document_version o
+    WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id)::uuid AND o.content_hash = v.content_hash
+      AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.archive_expansion IS NOT NULL AND o.id <> v.id)
+    THEN 'done'::archive_expansion_state ELSE v.archive_expansion END,
+  announced_at = CASE WHEN v.encrypted_at IS NOT NULL AND v.archive_expansion IS NULL THEN now() ELSE v.announced_at END
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.id = sqlc.arg(id) AND v.tender_id IS NULL AND v.deleted_at IS NULL
+RETURNING *;
 
 -- name: ListHandoverVersions :many
 SELECT * FROM document_version

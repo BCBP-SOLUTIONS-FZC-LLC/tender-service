@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ const (
 	HandoverNewTender HandoverState = "new_tender"
 	HandoverRejected  HandoverState = "rejected"
 )
+
+// ErrReopenRefused is the trigger's refusal to reopen a handover (LLD §7.1.18 step 4).
+var ErrReopenRefused = errors.New("handover reopening refused")
 
 // Filed is true for a handover whose files belong to a Tender.
 func (s HandoverState) Filed() bool { return s == HandoverAttached || s == HandoverNewTender }

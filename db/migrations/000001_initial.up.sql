@@ -1958,7 +1958,7 @@ CREATE FUNCTION handover_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.state = 'held' THEN RETURN NEW; END IF;
   IF OLD.state = 'rejected' AND OLD.rejection_reason = 'expired' AND NEW.state = 'held' THEN
-    IF EXISTS (SELECT 1 FROM document_version d WHERE d.handover_id = OLD.id
+    IF OLD.purged_at IS NOT NULL OR EXISTS (SELECT 1 FROM document_version d WHERE d.handover_id = OLD.id
                AND (d.purged_at IS NOT NULL OR d.purge_due_at < now())) THEN
       RAISE EXCEPTION 'an expired handover cannot be reopened after a document was purged';
     END IF;
@@ -2805,6 +2805,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   WHERE v.id IN (
     SELECT id FROM document_version
     WHERE archive_expansion = 'pending' AND deleted_at IS NULL AND ingest_state = 'received'
+      -- A held handover's archive waits for its filing (LLD §7.2.3 step 1).
+      AND tender_id IS NOT NULL
       AND wrapped_data_key IS NOT NULL
       AND (archive_claimed_until IS NULL OR archive_claimed_until <= now())
     ORDER BY received_at

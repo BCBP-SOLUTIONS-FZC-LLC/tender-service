@@ -181,6 +181,35 @@ func (q *Queries) CancelStageInstance(ctx context.Context, arg CancelStageInstan
 	return err
 }
 
+const claimExpiredHandovers = `-- name: ClaimExpiredHandovers :many
+SELECT tenant_id::uuid AS tenant_id, handover_id::uuid AS handover_id FROM claim_expired_handovers($1::int)
+`
+
+type ClaimExpiredHandoversRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	HandoverID uuid.UUID `db:"handover_id"`
+}
+
+func (q *Queries) ClaimExpiredHandovers(ctx context.Context, batch int32) ([]ClaimExpiredHandoversRow, error) {
+	rows, err := q.db.Query(ctx, claimExpiredHandovers, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimExpiredHandoversRow{}
+	for rows.Next() {
+		var i ClaimExpiredHandoversRow
+		if err := rows.Scan(&i.TenantID, &i.HandoverID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimKtiExtractions = `-- name: ClaimKtiExtractions :many
 SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, claimed_due_at::timestamptz AS claimed_due_at,
        claimed_at::timestamptz AS claimed_at
@@ -896,6 +925,17 @@ func (q *Queries) GetHandoverForUpdate(ctx context.Context, arg GetHandoverForUp
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getHandoverHoldDays = `-- name: GetHandoverHoldDays :one
+SELECT handover_hold_days FROM tenant_settings WHERE tenant_id = $1
+`
+
+func (q *Queries) GetHandoverHoldDays(ctx context.Context, tenantID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, getHandoverHoldDays, tenantID)
+	var handover_hold_days int32
+	err := row.Scan(&handover_hold_days)
+	return handover_hold_days, err
 }
 
 const getHandoverLinkForUpdate = `-- name: GetHandoverLinkForUpdate :one
@@ -3514,7 +3554,7 @@ func (q *Queries) RemoveSharedDepartment(ctx context.Context, arg RemoveSharedDe
 const reopenHandover = `-- name: ReopenHandover :one
 WITH h AS (
   UPDATE handover SET state = 'held', rejection_reason = NULL, decided_at = NULL, decided_by_subject_id = NULL,
-                      hold_expires_at = $1
+                      hold_expires_at = now() + make_interval(days => $1::int)
   WHERE handover.tenant_id = $2 AND handover.id = $3 AND handover.state = 'rejected'
     AND handover.rejection_reason = 'expired'
   RETURNING handover.id
@@ -3529,9 +3569,9 @@ SELECT (SELECT count(*) FROM h) AS handovers_reopened, (SELECT count(*) FROM d) 
 `
 
 type ReopenHandoverParams struct {
-	NewHoldExpiresAt time.Time `db:"new_hold_expires_at"`
-	TenantID         uuid.UUID `db:"tenant_id"`
-	ID               uuid.UUID `db:"id"`
+	HoldDays int32     `db:"hold_days"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
 }
 
 type ReopenHandoverRow struct {
@@ -3540,9 +3580,10 @@ type ReopenHandoverRow struct {
 }
 
 // One statement moves the handover back to held and restores its documents, because the document trigger allows the
-// restore of an expired handover's versions only in the statement that reopens it.
+// restore of an expired handover's versions only in the statement that reopens it. The hold time runs on the database's
+// clock, which also expires it.
 func (q *Queries) ReopenHandover(ctx context.Context, arg ReopenHandoverParams) (ReopenHandoverRow, error) {
-	row := q.db.QueryRow(ctx, reopenHandover, arg.NewHoldExpiresAt, arg.TenantID, arg.ID)
+	row := q.db.QueryRow(ctx, reopenHandover, arg.HoldDays, arg.TenantID, arg.ID)
 	var i ReopenHandoverRow
 	err := row.Scan(&i.HandoversReopened, &i.VersionsRestored)
 	return i, err
@@ -3701,6 +3742,22 @@ func (q *Queries) SetEngineStatus(ctx context.Context, arg SetEngineStatusParams
 		arg.TenantID,
 		arg.ID,
 	)
+	return err
+}
+
+const setHandoverProtected = `-- name: SetHandoverProtected :exec
+UPDATE handover SET protected = $1
+WHERE tenant_id = $2 AND id = $3 AND protected IS NOT NULL
+`
+
+type SetHandoverProtectedParams struct {
+	Protected pgtype.Text `db:"protected"`
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	ID        uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) SetHandoverProtected(ctx context.Context, arg SetHandoverProtectedParams) error {
+	_, err := q.db.Exec(ctx, setHandoverProtected, arg.Protected, arg.TenantID, arg.ID)
 	return err
 }
 
