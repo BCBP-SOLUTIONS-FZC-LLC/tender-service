@@ -867,8 +867,10 @@ func TestExportBuilderRefusesADocumentThatDiffersFromTheHashOfItsRow(t *testing.
 
 func TestExportBuilderClosesEveryDataKey(t *testing.T) {
 	cases := map[string]func(d *ExportBuilderDeps){
-		"a clean build":              func(*ExportBuilderDeps) {},
-		"a document with other hash": func(d *ExportBuilderDeps) { d.Reader = ebpDocHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)} },
+		"a clean build": func(*ExportBuilderDeps) {},
+		"a document with other hash": func(d *ExportBuilderDeps) {
+			d.Reader = ebpDocHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)}
+		},
 		"a sealed object with other hash": func(d *ExportBuilderDeps) {
 			d.Reader = ebpSealedHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)}
 		},

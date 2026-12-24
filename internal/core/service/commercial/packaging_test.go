@@ -928,10 +928,10 @@ func TestPackagingOpenClosesTheDataKeyOnEveryPath(t *testing.T) {
 		setup func(r *pkgRig)
 		fails bool
 	}{
-		"a whole download": {},
-		"a ranged one":     {rng: &ByteRange{Start: 10, Length: 10}},
-		"an open that fails": {setup: func(r *pkgRig) { r.objects.openErr = io.ErrClosedPipe }, fails: true},
-		"a tampered archive": {setup: func(r *pkgRig) { r.objects.objs[*r.held.ObjectKey].data[0] ^= 1 }, fails: true},
+		"a whole download":                    {},
+		"a ranged one":                        {rng: &ByteRange{Start: 10, Length: 10}},
+		"an open that fails":                  {setup: func(r *pkgRig) { r.objects.openErr = io.ErrClosedPipe }, fails: true},
+		"a tampered archive":                  {setup: func(r *pkgRig) { r.objects.objs[*r.held.ObjectKey].data[0] ^= 1 }, fails: true},
 		"a recorded hash that cannot be read": {setup: func(r *pkgRig) { h := "not hex"; r.held.PackageHash = &h }, fails: true},
 	}
 	for name, c := range cases {

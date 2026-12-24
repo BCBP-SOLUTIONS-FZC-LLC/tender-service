@@ -78,7 +78,9 @@ func TestSourceOpen(t *testing.T) {
 	require.NoError(t, err)
 	// Each open unwraps a key of its own, which the stream then closes.
 	fresh := func() *libenv.DataKey { return source.Unwrap(row, sealing.Wrapped()) }
-	unwrap := func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) { return fresh(), nil }
+	unwrap := func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+		return fresh(), nil
+	}
 	wrapped, objectVersion := "wrapped-key", "obj-v1"
 	encrypted := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, ObjectKey: "tenants/x/doc", ObjectVersionID: &objectVersion,
 		WrappedDataKey: &wrapped, SizeBytes: int64(len(plain)), ContentHash: hexSum(plain), ScanState: documents.ScanClean}
