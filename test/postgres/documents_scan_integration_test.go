@@ -77,6 +77,8 @@ func (s *scanTags) MarkRecorded(_ context.Context, key, version string) error {
 	return nil
 }
 
+func (s *scanTags) CheckBucket(context.Context) error { return nil }
+
 func (s *scanTags) has(k string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

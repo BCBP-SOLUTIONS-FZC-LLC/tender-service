@@ -136,6 +136,7 @@ func TestScanJobStartOfAnAttempt(t *testing.T) {
 				r := newScanJobRig(t)
 				v := unopened()
 				r.objects.EXPECT().Head(gomock.Any(), gomock.Any()).Return(port.ObjectInfo{}, port.ErrObjectMissing)
+				r.tags.EXPECT().CheckBucket(gomock.Any()).Return(nil)
 				r.store.EXPECT().Get(gomock.Any(), v.TenantID, v.ID).Return(v, nil)
 				r.store.EXPECT().Get(gomock.Any(), v.TenantID, v.ID).Return(documents.Version{}, c.read)
 				if c.result == port.ItemRetry {
@@ -151,6 +152,14 @@ func TestScanJobStartOfAnAttempt(t *testing.T) {
 				assert.Equal(t, itemResult(c.result), items.Counts())
 			})
 		}
+	})
+	t.Run("a bucket that does not answer blocks nothing and waits", func(t *testing.T) {
+		r := newScanJobRig(t)
+		v := unopened()
+		r.objects.EXPECT().Head(gomock.Any(), gomock.Any()).Return(port.ObjectInfo{}, port.ErrObjectMissing)
+		r.tags.EXPECT().CheckBucket(gomock.Any()).Return(assert.AnError)
+		r.store.EXPECT().ScheduleScan(gomock.Any(), v.TenantID, v.ID, 10*time.Minute).Return(nil)
+		assert.Equal(t, itemResult(port.ItemRetry), r.run(t, v, nil))
 	})
 	t.Run("an attempt another run opened is left to it", func(t *testing.T) {
 		r := newScanJobRig(t)

@@ -258,6 +258,20 @@ func (m *MockStagingTagger) EXPECT() *MockStagingTaggerMockRecorder {
 	return m.recorder
 }
 
+// CheckBucket mocks base method.
+func (m *MockStagingTagger) CheckBucket(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckBucket", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckBucket indicates an expected call of CheckBucket.
+func (mr *MockStagingTaggerMockRecorder) CheckBucket(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckBucket", reflect.TypeOf((*MockStagingTagger)(nil).CheckBucket), ctx)
+}
+
 // MarkRecorded mocks base method.
 func (m *MockStagingTagger) MarkRecorded(ctx context.Context, key, versionID string) error {
 	m.ctrl.T.Helper()

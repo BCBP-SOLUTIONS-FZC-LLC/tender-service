@@ -116,8 +116,10 @@ func (j *ScanJob) open(ctx context.Context, v documents.Version, now time.Time) 
 	}
 	// Only the storage's definite answer blocks: a timeout or a refused call says nothing about the object (§7.2.22 step 3).
 	if errors.Is(err, port.ErrObjectMissing) {
-		if err = j.verdicts.BlockMissing(ctx, v.TenantID, v.ID); err == nil {
-			return port.ItemTerminal, nil
+		if err = j.tags.CheckBucket(ctx); err == nil {
+			if err = j.verdicts.BlockMissing(ctx, v.TenantID, v.ID); err == nil {
+				return port.ItemTerminal, nil
+			}
 		}
 	}
 	if err != nil {

@@ -62,6 +62,16 @@ func (s *Store) MarkRecorded(ctx context.Context, key, versionID string) error {
 	return classify(err)
 }
 
+// CheckBucket never answers ErrObjectMissing: a bucket that is not there says nothing about an object in it.
+func (s *Store) CheckBucket(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &s.cfg.DocumentBucket}); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
 func (s *Store) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
 	req, err := s.presign.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket: &s.cfg.DocumentBucket, Key: &key, ChecksumSHA256: &sha256Base64, ContentLength: &size, Tagging: unrecorded(key),

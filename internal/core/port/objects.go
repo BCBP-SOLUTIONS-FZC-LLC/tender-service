@@ -53,6 +53,9 @@ type ObjectStore interface {
 // uploads nobody recorded (LLD §16.15).
 type StagingTagger interface {
 	MarkRecorded(ctx context.Context, key, versionID string) error
+	// CheckBucket answers nil when the document bucket answers. The storage says "missing" for an object of a bucket
+	// that is not there too, so a caller that acts on a missing object asks first (LLD §7.2.22 step 3).
+	CheckBucket(ctx context.Context) error
 }
 
 // ErrObjectExists is a conditional put that found an object under the key.
