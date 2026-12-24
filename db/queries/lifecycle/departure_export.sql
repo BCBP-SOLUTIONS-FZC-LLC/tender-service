@@ -55,7 +55,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) ORDER BY id LI
 
 -- name: ExportDocumentObjects :many
 -- The versions whose bytes the export carries: encrypted and not purged.
-SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes FROM document_version
+SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes, content_hash FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND purged_at IS NULL AND wrapped_data_key IS NOT NULL
 ORDER BY id LIMIT sqlc.arg(batch)::int;
 

@@ -159,11 +159,18 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
 			return r.src.Key(r.export), nil
 		}).AnyTimes()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DocumentTable, docRow, wrappedDoc).Return(docKey, nil).AnyTimes()
+	// Each unwrap gives a key of its own, which the builder closes.
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DocumentTable, docRow, wrappedDoc).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+			return r.src.Unwrap(docRow, docKey.Wrapped()), nil
+		}).AnyTimes()
 	artifact := uuid.New()
 	sealedKey := r.src.Key(artifact)
 	r.artWrapped = string(sealedKey.Wrapped())
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, r.artWrapped).Return(sealedKey, nil).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, r.artWrapped).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+			return r.src.Unwrap(artifact, sealedKey.Wrapped()), nil
+		}).AnyTimes()
 	artSealed, err := envelope.SealAll(sealedKey, []byte("signed pdf"))
 	require.NoError(t, err)
 	sealed := mocks.NewMockSealedObjects(ctrl)
@@ -205,7 +212,8 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 			return nil, nil
 		}).AnyTimes()
 	reader.EXPECT().DocumentsPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
-		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: wrappedDoc, KeyRowID: docRow, SizeBytes: 14},
+		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: wrappedDoc, KeyRowID: docRow, SizeBytes: 14,
+			ContentHash: hashOfDocumentBytes},
 	}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{{ID: artifact, ObjectKey: "art-object", SealedHash: sealedPDFHash}}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedSubmission, r.tenant, uuid.Nil, gomock.Any()).Return(nil, nil).AnyTimes()
@@ -840,6 +848,83 @@ func TestExportBuilderRefusesASealedObjectThatDiffersFromTheHashOfItsRow(t *test
 	require.ErrorIs(t, err, envelope.ErrTampered, "the plain bytes differ from the hash the row keeps (LLD §7.2.19)")
 	assert.Empty(t, r.store.open(), "a refused build leaves no incomplete upload")
 }
+
+func TestExportBuilderRefusesADocumentThatDiffersFromTheHashOfItsRow(t *testing.T) {
+	r := newEBRig(t, 0)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().DecryptFailure("tampered").Times(1)
+	d := r.b.d
+	d.Metrics = m
+	d.Reader = ebpDocHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)}
+	_, _, err := NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+	require.ErrorIs(t, err, envelope.ErrTampered, "the size matches and the bytes do not (LLD §7.2.19)")
+	assert.Empty(t, r.store.open(), "a refused build leaves no incomplete upload")
+
+	d.Metrics, d.Reader = nil, ebpDocHash{ExportReader: d.Reader, hash: "not hex"}
+	_, _, err = NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+	require.Error(t, err)
+}
+
+func TestExportBuilderClosesEveryDataKey(t *testing.T) {
+	cases := map[string]func(d *ExportBuilderDeps){
+		"a clean build":              func(*ExportBuilderDeps) {},
+		"a document with other hash": func(d *ExportBuilderDeps) { d.Reader = ebpDocHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)} },
+		"a sealed object with other hash": func(d *ExportBuilderDeps) {
+			d.Reader = ebpSealedHash{ExportReader: d.Reader, hash: strings.Repeat("0", 64)}
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newEBRig(t, 0)
+			d := r.b.d
+			change(&d)
+			var handed []*libenv.DataKey
+			d.Keys = ebpHanded{KeyService: d.Keys, handed: &handed}
+			_, _, _ = NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
+			require.NotEmpty(t, handed)
+			for i, key := range handed {
+				assert.True(t, datakey.Closed(key), "key %d", i)
+			}
+		})
+	}
+}
+
+// ebpHanded keeps every data key the key service handed out.
+type ebpHanded struct {
+	port.KeyService
+	handed *[]*libenv.DataKey
+}
+
+func (k ebpHanded) keep(key *libenv.DataKey, err error) (*libenv.DataKey, error) {
+	if key != nil {
+		*k.handed = append(*k.handed, key)
+	}
+	return key, err
+}
+
+func (k ebpHanded) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	return k.keep(k.KeyService.DataKey(ctx, tenant, table, row))
+}
+
+func (k ebpHanded) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return k.keep(k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped))
+}
+
+// ebpDocHash records every document with one plain hash.
+type ebpDocHash struct {
+	portlc.ExportReader
+	hash string
+}
+
+func (r ebpDocHash) DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]portlc.ExportDocument, error) {
+	docs, err := r.ExportReader.DocumentsPage(ctx, tenantID, after, limit)
+	for i := range docs {
+		docs[i].ContentHash = r.hash
+	}
+	return docs, err
+}
+
+var hashOfDocumentBytes = func() string { s := sha256.Sum256([]byte("document bytes")); return hex.EncodeToString(s[:]) }()
 
 // sealedPDFHash is the SHA-256 the rig's artifact row keeps for its plain bytes.
 var sealedPDFHash = func() string { s := sha256.Sum256([]byte("signed pdf")); return hex.EncodeToString(s[:]) }()

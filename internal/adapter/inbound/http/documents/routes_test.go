@@ -1,9 +1,13 @@
 package documents
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,13 +19,22 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // builtPhase is the latest release phase the module's routes belong to.
@@ -51,6 +64,56 @@ func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 		for _, rt := range routes.Internal {
 			assert.Equal(t, rt.Phase <= phase, registered[rt.Method+" "+web.InternalPrefix+rt.Path], "phase %d: %s", phase, rt.Path)
 		}
+	}
+}
+
+// §7.2.19: a download whose bytes fail the check against the row is broken off, so no client takes it as complete.
+func TestADownloadThatFailsTheCheckIsBrokenOff(t *testing.T) {
+	source := datakey.NewSource(t)
+	for name, size := range map[string]int{"one part": 64, "two parts": envelope.PartSize + 64} {
+		ctrl := gomock.NewController(t)
+		tenant, tender, row, document := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		sealingKey := source.Key(row)
+		plain := bytes.Repeat([]byte("a"), size)
+		sealed, err := envelope.SealAll(sealingKey, plain)
+		require.NoError(t, err)
+		other := sha256.Sum256(bytes.Repeat([]byte("b"), size))
+		wrapped, objectVersion, fileName := "w", "v1", "a.bin"
+		version := documents.Version{ID: row, TenantID: tenant, TenderID: &tender, DocumentID: document, ObjectKey: "tenants/x/" + row.String(),
+			ObjectVersionID: &objectVersion, WrappedDataKey: &wrapped, SizeBytes: int64(size), ContentHash: hex.EncodeToString(other[:]),
+			ScanState: documents.ScanClean, Name: &fileName, MediaType: "application/octet-stream"}
+
+		tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), docmocks.NewMockStore(ctrl)
+		objects, keys := mocks.NewMockObjectStore(ctrl), mocks.NewMockKeyService(ctrl)
+		tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+		store.EXPECT().Get(gomock.Any(), tenant, row).Return(version, nil)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, "document_version", row, wrapped).Return(source.Unwrap(row, sealingKey.Wrapped()), nil)
+		objects.EXPECT().Get(gomock.Any(), version.ObjectKey, objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+		docs := svcdoc.New(svcdoc.Config{}, tenders, store, objects, nil, nil, nil, nil).WithKeys(keys)
+
+		router, err := web.NewRouter(web.Config{
+			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+			AppEnv: "test", DeployedPhase: builtPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+			Routes: Routes(Services{Documents: docs}),
+		})
+		require.NoError(t, err)
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/tenders/"+tender.String()+"/documents/"+
+			document.String()+"/versions/"+row.String()+"/content", nil)
+		require.NoError(t, err)
+		req.Header.Set("x-tenant-id", tenant.String())
+		req.Header.Set("x-user-id", uuid.NewString())
+		req.Header.Set("x-tenant-roles", "tender_admin")
+		res, err := server.Client().Do(req)
+		require.NoError(t, err, name)
+		got, err := io.ReadAll(res.Body)
+		require.NoError(t, res.Body.Close())
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF, name)
+		assert.Less(t, len(got), size, name)
 	}
 }
 

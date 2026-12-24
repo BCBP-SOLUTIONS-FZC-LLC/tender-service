@@ -195,7 +195,7 @@ func (q *Queries) ExportDecisionRecordRows(ctx context.Context, arg ExportDecisi
 }
 
 const exportDocumentObjects = `-- name: ExportDocumentObjects :many
-SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes FROM document_version
+SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes, content_hash FROM document_version
 WHERE tenant_id = $1 AND id > $2 AND purged_at IS NULL AND wrapped_data_key IS NOT NULL
 ORDER BY id LIMIT $3::int
 `
@@ -214,6 +214,7 @@ type ExportDocumentObjectsRow struct {
 	WrappedDataKey  pgtype.Text `db:"wrapped_data_key"`
 	DuplicateOfID   pgtype.UUID `db:"duplicate_of_id"`
 	SizeBytes       int64       `db:"size_bytes"`
+	ContentHash     string      `db:"content_hash"`
 }
 
 // The versions whose bytes the export carries: encrypted and not purged.
@@ -234,6 +235,7 @@ func (q *Queries) ExportDocumentObjects(ctx context.Context, arg ExportDocumentO
 			&i.WrappedDataKey,
 			&i.DuplicateOfID,
 			&i.SizeBytes,
+			&i.ContentHash,
 		); err != nil {
 			return nil, err
 		}

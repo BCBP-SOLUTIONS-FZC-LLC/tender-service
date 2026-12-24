@@ -3,15 +3,13 @@ package commercial
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash"
 	"io"
 	"slices"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -416,22 +414,30 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 	if err != nil {
 		return Download{}, err
 	}
+	body := &checkedBody{key: key, pkg: p, s: s}
 	var src io.Reader
-	var closer io.Closer = io.NopCloser(nil)
 	if start == 0 && length == size {
 		obj, _, err := s.d.Objects.Open(ctx, *p.ObjectKey)
 		if err != nil {
+			_ = body.Close()
 			return Download{}, s.objectFailure(p, err)
 		}
-		src, closer = port.TamperCounting(s.d.Metrics, envelope.NewDecryptReader(key, size, obj)), obj
+		body.object = obj
+		// A whole download holds its last part back until it matched the recorded hash (§7.2.19, §7.4.27 step 5).
+		plain, err := envelope.NewVerifiedReader(key, size, *p.PackageHash, obj)
+		if err != nil {
+			_ = body.Close()
+			return Download{}, s.readFailure(p, err)
+		}
+		body.plain = plain
+		src = port.TamperCounting(s.d.Metrics, plain)
 	} else {
 		at := port.TamperCountingAt(s.d.Metrics, envelope.NewReaderAt(key, size, func(off, n int64) ([]byte, error) { return s.d.Objects.ReadRange(ctx, *p.ObjectKey, off, n) }))
 		src = io.NewSectionReader(at, start, length)
 	}
-	body := &checkedBody{src: bufio.NewReader(src), closer: closer, want: *p.PackageHash, hash: sha256.New(), whole: start == 0 && length == size,
-		log: s.d.Log, packageID: p.ID}
+	body.src = bufio.NewReader(src)
 	if _, err := body.src.Peek(1); err != nil && !errors.Is(err, io.EOF) {
-		_ = closer.Close()
+		_ = body.Close()
 		return Download{}, s.readFailure(p, err)
 	}
 	return Download{Name: "submission-package-" + p.ID.String() + ".zip", Size: size, Start: start, Length: length, Body: body}, nil
@@ -469,26 +475,32 @@ func (s *Packaging) logIntegrity(p commercial.SubmissionPackage, err error) {
 	}
 }
 
-// checkedBody hashes the bytes of a whole download as they go out and logs a package hash that differs (§7.4.27 step 5).
+// checkedBody is a download's plain bytes: it logs a check that fails while they go out (§7.4.27 step 5) and closes the
+// data key, the reader and the stored object with the stream.
 type checkedBody struct {
-	src       *bufio.Reader
-	closer    io.Closer
-	hash      hash.Hash
-	want      string
-	whole     bool
-	log       port.Logger
-	packageID uuid.UUID
+	src    *bufio.Reader
+	plain  io.Closer
+	object io.Closer
+	key    *libenv.DataKey
+	pkg    commercial.SubmissionPackage
+	s      *Packaging
 }
 
 func (b *checkedBody) Read(p []byte) (int, error) {
 	n, err := b.src.Read(p)
-	if b.whole {
-		b.hash.Write(p[:n])
-		if errors.Is(err, io.EOF) && hex.EncodeToString(b.hash.Sum(nil)) != b.want && b.log != nil {
-			b.log.Error("package archive differs from its recorded hash", map[string]any{"package_id": b.packageID.String()})
-		}
+	if errors.Is(err, envelope.ErrTampered) {
+		b.s.logIntegrity(b.pkg, err)
 	}
 	return n, err
 }
 
-func (b *checkedBody) Close() error { return b.closer.Close() }
+func (b *checkedBody) Close() error {
+	if b.plain != nil {
+		_ = b.plain.Close()
+	}
+	b.key.Close()
+	if b.object != nil {
+		return b.object.Close()
+	}
+	return nil
+}

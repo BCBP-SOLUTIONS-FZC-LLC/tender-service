@@ -766,7 +766,6 @@ func TestPackagingOpen(t *testing.T) {
 	plain := bytes.Repeat([]byte("0123456789"), 10)
 	const (
 		integrity = "package archive failed its integrity check"
-		differs   = "package archive differs from its recorded hash"
 	)
 	tests := []struct {
 		name     string
@@ -804,12 +803,13 @@ func TestPackagingOpen(t *testing.T) {
 			wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "range read with the object store down", rng: &ByteRange{Start: 10, Length: 10}, setup: func(r *pkgRig) { r.objects.rangeErr = io.ErrClosedPipe },
 			wantCode: errcode.ObjectStoreUnavailable},
-		{name: "recorded hash differs", setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h }, want: plain, wantLog: differs},
+		{name: "recorded hash differs", setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h },
+			wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "recorded hash differs, no logger", setup: func(r *pkgRig) {
 			h := pkgHex([]byte("other"))
 			r.held.PackageHash = &h
 			r.svc.d.Log = nil
-		}, want: plain},
+		}, wantCode: errcode.PackageIntegrityFailed},
 		{name: "missing object, no logger", setup: func(r *pkgRig) { r.objects.headErr, r.svc.d.Log = port.ErrObjectMissing, nil }, wantCode: errcode.PackageIntegrityFailed},
 		{name: "range does not check the whole-archive hash", rng: &ByteRange{Start: 10, Length: 10}, want: plain[10:20],
 			setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h }},
@@ -893,10 +893,83 @@ func TestPackagingOpenRefusesAnArchiveThatLostItsTrailingParts(t *testing.T) {
 	m.EXPECT().DecryptFailure("tampered").Times(1)
 	r.svc.d.Metrics = m
 	*r.held.SizeBytes += envelope.PartSize
+	_, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
+	assertCode(t, err, errcode.PackageIntegrityFailed)
+	assert.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+}
+
+// §7.4.27 step 5, §7.2.19: an archive of more than one part that fails the check ends in an error before its last part,
+// is logged, and its data key is closed with the body.
+func TestPackagingOpenWithholdsTheLastPartOfAWrongArchive(t *testing.T) {
+	r := newPkgRig(t)
+	r.storeArchive(t, bytes.Repeat([]byte("a"), envelope.PartSize+5))
+	other := pkgHex([]byte("other"))
+	r.held.PackageHash = &other
+	var handed []*libenv.DataKey
+	r.svc.d.Crypto = pkgHanded{KeyService: r.svc.d.Crypto, handed: &handed}
+
 	got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
 	require.NoError(t, err)
-	_, err = io.ReadAll(got.Body)
-	assert.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+	sent, err := io.ReadAll(got.Body)
+	require.ErrorIs(t, err, envelope.ErrTampered)
+	assert.Len(t, sent, envelope.PartSize)
+	require.NoError(t, got.Body.Close())
+
+	require.Len(t, r.log.lines, 1)
+	assert.Equal(t, "package archive failed its integrity check", r.log.lines[0].msg)
+	require.Len(t, handed, 1)
+	assert.True(t, datakey.Closed(handed[0]))
+}
+
+func TestPackagingOpenClosesTheDataKeyOnEveryPath(t *testing.T) {
+	plain := bytes.Repeat([]byte("0123456789"), 10)
+	cases := map[string]struct {
+		rng   *ByteRange
+		setup func(r *pkgRig)
+		fails bool
+	}{
+		"a whole download": {},
+		"a ranged one":     {rng: &ByteRange{Start: 10, Length: 10}},
+		"an open that fails": {setup: func(r *pkgRig) { r.objects.openErr = io.ErrClosedPipe }, fails: true},
+		"a tampered archive": {setup: func(r *pkgRig) { r.objects.objs[*r.held.ObjectKey].data[0] ^= 1 }, fails: true},
+		"a recorded hash that cannot be read": {setup: func(r *pkgRig) { h := "not hex"; r.held.PackageHash = &h }, fails: true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newPkgRig(t)
+			r.storeArchive(t, plain)
+			if c.setup != nil {
+				c.setup(r)
+			}
+			var handed []*libenv.DataKey
+			r.svc.d.Crypto = pkgHanded{KeyService: r.svc.d.Crypto, handed: &handed}
+			got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, c.rng)
+			if c.fails {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				_, err = io.ReadAll(got.Body)
+				require.NoError(t, err)
+				require.NoError(t, got.Body.Close())
+			}
+			require.Len(t, handed, 1)
+			assert.True(t, datakey.Closed(handed[0]))
+		})
+	}
+}
+
+// pkgHanded keeps every data key the key service handed out.
+type pkgHanded struct {
+	port.KeyService
+	handed *[]*libenv.DataKey
+}
+
+func (k pkgHanded) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	key, err := k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped)
+	if key != nil {
+		*k.handed = append(*k.handed, key)
+	}
+	return key, err
 }
 
 func TestPackagingOpen_FailedOpenClosesTheObject(t *testing.T) {

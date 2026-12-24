@@ -506,20 +506,46 @@ func (w *exportWriter) document(d portlc.ExportDocument) error {
 	if err != nil {
 		return fmt.Errorf("unwrap document key: %w", err)
 	}
+	defer key.Close()
 	body, err := w.b.d.Objects.Get(w.ctx, d.ObjectKey, d.ObjectVersionID)
 	if err != nil {
 		return fmt.Errorf("read document object: %w", err)
 	}
 	defer func() { _ = body.Close() }()
+	plain, err := envelope.NewVerifiedReader(key, d.SizeBytes, d.ContentHash, body)
+	if err != nil {
+		return fmt.Errorf("open document %s: %w", d.ID, err)
+	}
+	defer func() { _ = plain.Close() }()
 	e, err := w.begin("documents/"+d.ID.String(), d.SizeBytes)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, envelope.NewDecryptReader(key, d.SizeBytes, body))); err != nil {
+	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, plain)); err != nil {
 		return fmt.Errorf("decrypt document %s: %w", d.ID, err)
 	}
 	e.end()
 	return nil
+}
+
+// openSealed opens a sealed object with its wrapped key and checks it against the hash its row keeps (LLD §7.2.19).
+func (w *exportWriter) openSealed(kind string, s portlc.ExportSealed, wrapped string, body []byte) ([]byte, error) {
+	key, err := w.b.d.Keys.UnwrapDataKey(w.ctx, w.tenant, kind, s.ID, wrapped)
+	if err != nil {
+		return nil, fmt.Errorf("unwrap sealed key: %w", err)
+	}
+	defer key.Close()
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
+	if err != nil {
+		_ = port.CountTampered(w.b.d.Metrics, err)
+		return nil, fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
+	}
+	if sum := sha256.Sum256(plain); hex.EncodeToString(sum[:]) != s.SealedHash {
+		err := fmt.Errorf("sealed object %s differs from the hash its row keeps: %w", s.ID, envelope.ErrTampered)
+		_ = port.CountTampered(w.b.d.Metrics, err)
+		return nil, err
+	}
+	return plain, nil
 }
 
 // sealed writes the decrypted signed artifacts or Submission records of the artifact bucket.
@@ -537,17 +563,7 @@ func (w *exportWriter) sealed(kind string) error {
 				return fmt.Errorf("read sealed object: %w", err)
 			}
 			if wrapped := meta["wrapped-data-key"]; wrapped != "" {
-				key, err := w.b.d.Keys.UnwrapDataKey(w.ctx, w.tenant, kind, s.ID, wrapped)
-				if err != nil {
-					return fmt.Errorf("unwrap sealed key: %w", err)
-				}
-				if body, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body))); err != nil {
-					_ = port.CountTampered(w.b.d.Metrics, err)
-					return fmt.Errorf("decrypt sealed object %s: %w", s.ID, err)
-				}
-				if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != s.SealedHash {
-					err := fmt.Errorf("sealed object %s differs from the hash its row keeps: %w", s.ID, envelope.ErrTampered)
-					_ = port.CountTampered(w.b.d.Metrics, err)
+				if body, err = w.openSealed(kind, s, wrapped, body); err != nil {
 					return err
 				}
 			}

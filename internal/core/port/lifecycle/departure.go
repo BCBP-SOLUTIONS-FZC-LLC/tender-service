@@ -181,6 +181,8 @@ type ExportDocument struct {
 	WrappedDataKey  string
 	KeyRowID        uuid.UUID
 	SizeBytes       int64
+	// ContentHash is the hex SHA-256 of the plain bytes, kept by the row (LLD §7.2.19).
+	ContentHash string
 }
 
 // ExportSealed is a sealed artifact or Submission record of the artifact bucket.

@@ -161,7 +161,8 @@ func (s *Store) DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, li
 	out := make([]portlc.ExportDocument, len(rows))
 	for i, r := range rows {
 		tender := pg.FromUUID(r.TenderID)
-		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, r.ObjectKey), SizeBytes: r.SizeBytes}
+		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, r.ObjectKey), SizeBytes: r.SizeBytes,
+			ContentHash: r.ContentHash}
 		if s := pg.FromText(r.ObjectVersionID); s != nil {
 			d.ObjectVersionID = *s
 		}

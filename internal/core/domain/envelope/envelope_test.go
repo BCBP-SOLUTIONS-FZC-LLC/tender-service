@@ -3,6 +3,8 @@ package envelope
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"testing"
 
@@ -209,6 +211,47 @@ func TestReaderSmallReads(t *testing.T) {
 	assert.Equal(t, "ef", string(b[:n]))
 	_, err = r.Read(b)
 	assert.Equal(t, io.EOF, err)
+}
+
+func TestTheVerifiedReaderReleasesTheLastPartOnlyForTheRowsSizeAndHash(t *testing.T) {
+	source := datakey.NewSource(t)
+	plain := make([]byte, PartSize+7)
+	_, _ = rand.Read(plain)
+	key := source.Key(uuid.New())
+	sealed := sealAll(t, key, plain)
+	sum := sha256.Sum256(plain)
+
+	read := func(size int64, hash string, r io.Reader) ([]byte, error) {
+		v, err := NewVerifiedReader(key, size, hash, r)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, v.Close()) }()
+		return io.ReadAll(v)
+	}
+	got, err := read(int64(len(plain)), hex.EncodeToString(sum[:]), bytes.NewReader(sealed))
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(plain, got))
+
+	other := sha256.Sum256([]byte("another file of the same length"))
+	got, err = read(int64(len(plain)), hex.EncodeToString(other[:]), bytes.NewReader(sealed))
+	require.ErrorIs(t, err, ErrTampered)
+	assert.Len(t, got, PartSize, "the last part is withheld")
+
+	_, err = read(int64(len(plain)), hex.EncodeToString(sum[:]), bytes.NewReader(sealed[:PartSize+tagSize]))
+	assert.ErrorIs(t, err, ErrTampered, "a lost trailing part")
+	_, err = read(int64(len(plain)), hex.EncodeToString(sum[:]), cutReader{})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.NotErrorIs(t, err, ErrTampered, "a lost connection is a storage failure")
+}
+
+func TestTheVerifiedReaderRefusesAHashOrKeyItCannotUse(t *testing.T) {
+	key := datakey.New(t)
+	for name, hash := range map[string]string{"not hex": "zz", "too short": "ab"} {
+		_, err := NewVerifiedReader(key, 1, hash, bytes.NewReader(nil))
+		assert.Error(t, err, name)
+	}
+	sum := sha256.Sum256(nil)
+	_, err := NewVerifiedReader(nil, 0, hex.EncodeToString(sum[:]), bytes.NewReader(nil))
+	assert.Error(t, err, "no key")
 }
 
 func TestReaderAt(t *testing.T) {

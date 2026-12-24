@@ -10,6 +10,7 @@ import (
 	"io"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -633,6 +634,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 
 // openVersion opens the bytes of a clean version, decrypting them with the data key its row wraps. Nothing is served
 // from the staging area: a version that is not yet scanned and encrypted answers that its scan is pending (§7.2.22).
+// The last part is released only once the whole file matched the row's size and hash (§7.2.19); Close closes the key.
 func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
 	switch v.Readable() {
 	case documents.ScanGateBlocked:
@@ -650,9 +652,16 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
+		key.Close()
 		return nil, objectGone(s.log, v, err)
 	}
-	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, v.SizeBytes, object)), Closer: object}, nil
+	plain, err := envelope.NewVerifiedReader(key, v.SizeBytes, v.ContentHash, object)
+	if err != nil {
+		key.Close()
+		_ = object.Close()
+		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	return &decrypted{Reader: port.TamperCounting(s.metrics, plain), plain: plain, object: object, key: key}, nil
 }
 
 // stagedKey is the staging object that holds the bytes of a version not yet encrypted: that of the row its object key
@@ -692,7 +701,15 @@ func objectGone(log port.Logger, v documents.Version, err error) error {
 
 type decrypted struct {
 	io.Reader
-	io.Closer
+	plain  io.Closer
+	object io.Closer
+	key    *libenv.DataKey
+}
+
+func (d *decrypted) Close() error {
+	_ = d.plain.Close()
+	d.key.Close()
+	return d.object.Close()
 }
 
 func deref(s *string) string {

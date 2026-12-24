@@ -253,6 +253,7 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 		require.NotNil(t, doc.TenderID)
 		assert.Equal(t, tender, *doc.TenderID)
 		assert.EqualValues(t, 7, doc.SizeBytes)
+		assert.Equal(t, doc.ID.String(), doc.ContentHash, "the export checks each file against the row's hash")
 	}
 	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own, repointed: original}, keyRow)
 }
