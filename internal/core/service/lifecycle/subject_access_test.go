@@ -734,6 +734,35 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 	})
 }
 
+func TestSubjectExportDownloadClosesTheDataKey(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
+	completed := r.req
+	completed.State, completed.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	noHash := completed
+	noHash.ExportPlainHash = nil
+
+	for name, row := range map[string]lifecycle.PrivacyRequest{"a served export": completed, "a row with no hash": noHash} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store := lifecyclemocks.NewMockPrivacyStore(ctrl)
+			store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+			opened := r.src.Unwrap(r.req.ID, libkeys.WrappedKey(wrappedKey))
+			keys := mocks.NewMockKeyService(ctrl)
+			keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(opened, nil)
+
+			_, _ = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
+
+			assert.True(t, datakey.Closed(opened))
+		})
+	}
+}
+
 func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
 	r := newSarRig(t)
 	_, err := r.job.RunOnce(context.Background())

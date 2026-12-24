@@ -12,6 +12,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 var pjNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -409,6 +411,24 @@ func TestPackagingJob_RunOnce_CountsATamperedSourceOnce(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, done)
 	})
+}
+
+func TestPackagingJob_RunOnce_ClosesTheDataKeyOfASealedSource(t *testing.T) {
+	for _, tampered := range []bool{false, true} {
+		r := newPJRig(t)
+		if tampered {
+			raw := bytes.Clone(r.sealedRaw)
+			raw[0] ^= 1
+			r.sealedRaw = raw
+		}
+		var handed []*libenv.DataKey
+		r.job.d.Crypto = pkgHanded{KeyService: r.job.d.Crypto, handed: &handed}
+		_, _ = r.run(context.Background())
+		require.NotEmpty(t, handed, "tampered=%v", tampered)
+		for _, key := range handed {
+			assert.True(t, datakey.Closed(key), "tampered=%v", tampered)
+		}
+	}
 }
 
 func TestPackagingJob_RunOnce_RetriesAnOccupiedKey(t *testing.T) {

@@ -36,14 +36,14 @@ func TestArchivesCountATamperedObjectOnce(t *testing.T) {
 	_, err = w.Write([]byte("hello"))
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
-	key := datakey.New(t)
-	sealed, err := envelope.SealAll(key, zipped.Bytes())
-	require.NoError(t, err)
 	wrapped, objectVersion := "wrapped", "v1"
 	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), ObjectKey: "tenants/x/archive.zip", ObjectVersionID: &objectVersion,
 		WrappedDataKey: &wrapped, SizeBytes: int64(zipped.Len())}
 	for _, tamper := range []bool{true, false} {
 		t.Run(map[bool]string{true: "a tampered archive is counted once", false: "a clean archive counts nothing"}[tamper], func(t *testing.T) {
+			key := datakey.New(t)
+			sealed, err := envelope.SealAll(key, zipped.Bytes())
+			require.NoError(t, err)
 			ctrl := gomock.NewController(t)
 			body := bytes.Clone(sealed)
 			m := mocks.NewMockMetrics(ctrl)
@@ -59,13 +59,15 @@ func TestArchivesCountATamperedObjectOnce(t *testing.T) {
 				}).AnyTimes()
 			a := NewArchives(ArchiveConfig{}, nil, nil, &Documents{keys: keys, objects: objects}, nil, nil).WithMetrics(m)
 
-			zr, err := a.open(context.Background(), v)
+			zr, opened, err := a.open(context.Background(), v)
 
 			if tamper {
 				require.ErrorIs(t, err, envelope.ErrTampered)
+				assert.True(t, datakey.Closed(key), "a refused archive keeps no key")
 				return
 			}
 			require.NoError(t, err)
+			defer opened.Close()
 			rc, err := zr.File[0].Open()
 			require.NoError(t, err)
 			_, err = io.ReadAll(rc)
@@ -106,7 +108,9 @@ func expansionOf(t *testing.T, zipped []byte, readErr error, quarantined string)
 	}
 	docs := &Documents{keys: keys, objects: objects, profiles: profiles, newID: uuid.New}
 	cfg := ArchiveConfig{MaxEntries: 10, MaxExpandedBytes: 4 * envelope.PartSize, MaxRatio: 100}
-	return NewArchives(cfg, tx, store, docs, nil, nil).process(context.Background(), v)
+	err = NewArchives(cfg, tx, store, docs, nil, nil).process(context.Background(), v)
+	assert.True(t, datakey.Closed(key), "the expansion closes the archive's data key on every path")
+	return err
 }
 
 func TestArchivesAStorageFailureWhileAnEntryInflatesIsNotAnUnreadableArchive(t *testing.T) {
@@ -182,9 +186,6 @@ func TestArchivesCountEachExpansionByItsResult(t *testing.T) {
 	_, err := zw.Create("docs/")
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
-	key := datakey.New(t)
-	sealed, err := envelope.SealAll(key, zipped.Bytes())
-	require.NoError(t, err)
 	tender, wrapped, objectVersion := uuid.New(), "wrapped", "v1"
 	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenderID: &tender, ObjectKey: "tenants/x/archive.zip",
 		ObjectVersionID: &objectVersion, WrappedDataKey: &wrapped, SizeBytes: int64(zipped.Len())}
@@ -225,6 +226,9 @@ func TestArchivesCountEachExpansionByItsResult(t *testing.T) {
 			keys, objects, tx := mocks.NewMockKeyService(ctrl), mocks.NewMockObjectStore(ctrl), mocks.NewMockTransactor(ctrl)
 			tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			key := datakey.New(t)
+			sealed, err := envelope.SealAll(key, zipped.Bytes())
+			require.NoError(t, err)
 			keys.EXPECT().UnwrapDataKey(gomock.Any(), v.TenantID, versionTable, gomock.Any(), wrapped).Return(key, nil).AnyTimes()
 			objects.EXPECT().GetRange(gomock.Any(), v.ObjectKey, objectVersion, gomock.Any(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, _, _ string, off, n int64) ([]byte, error) {

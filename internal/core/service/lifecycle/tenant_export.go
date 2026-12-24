@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -90,7 +91,11 @@ type PartContent struct {
 	// TenantID and ExportID name what a download event records.
 	TenantID uuid.UUID
 	ExportID uuid.UUID
+	key      *libenv.DataKey
 }
+
+// Close releases the data key; Content cannot be read afterwards.
+func (c PartContent) Close() { c.key.Close() }
 
 func exportNotFound() error { return errcode.New(errcode.TenantExportNotFound, "") }
 
@@ -313,7 +318,7 @@ func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name st
 		}
 		return b, nil
 	}))
-	return PartContent{Content: at, Size: part.SizeBytes, Name: name, TenantID: d.TenantID, ExportID: *d.ExportID}, nil
+	return PartContent{Content: at, Size: part.SizeBytes, Name: name, TenantID: d.TenantID, ExportID: *d.ExportID, key: plainKey}, nil
 }
 
 func objectError(err error) error {

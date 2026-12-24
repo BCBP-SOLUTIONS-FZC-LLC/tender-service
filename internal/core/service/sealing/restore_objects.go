@@ -278,6 +278,7 @@ func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body 
 	if err != nil {
 		return nil, "", err
 	}
+	defer key.Close()
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 	if err != nil {
 		_ = port.CountTampered(r.d.Metrics, err)

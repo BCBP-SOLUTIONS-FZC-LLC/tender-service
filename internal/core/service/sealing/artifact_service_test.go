@@ -255,6 +255,25 @@ func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t
 	}
 }
 
+func TestArtifactServiceContent_SealedCopyOpened_ClosesTheDataKey(t *testing.T) {
+	for _, tampered := range []bool{false, true} {
+		r := newArtDownloadRig(t)
+		body := r.ciphertext(t, r.plain)
+		if tampered {
+			body[len(body)-1] ^= 1
+			r.metrics.EXPECT().DecryptFailure("tampered")
+			r.metrics.EXPECT().EvidenceIntegrityFailure(gomock.Any(), gomock.Any()).AnyTimes()
+			r.log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+		}
+		r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(body, map[string]string{"wrapped-data-key": "w"}, nil)
+		r.unwrapped()
+
+		_, _ = r.content()
+
+		assert.True(t, datakey.Closed(r.key), "tampered=%v", tampered)
+	}
+}
+
 func TestArtifactServiceContent_IntactSealedCopy_StreamsThePDF(t *testing.T) {
 	r := newArtDownloadRig(t)
 	r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)

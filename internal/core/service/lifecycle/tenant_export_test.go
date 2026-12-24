@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,6 +49,7 @@ type teRig struct {
 	export  uuid.UUID
 	row     lifecycle.Departure
 	plain   []byte
+	key     *libenv.DataKey
 	wrapped string
 	token   string
 	events  []port.Event
@@ -85,6 +87,7 @@ func newTERig(t *testing.T) *teRig {
 	r.store.EXPECT().DepartureByExport(gomock.Any(), r.export).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) { return r.row, nil }).AnyTimes()
 
 	key := datakey.NewSource(t).Key(r.export)
+	r.key = key
 	r.wrapped = string(key.Wrapped())
 	sealed, err := envelope.SealAll(key, r.plain)
 	require.NoError(t, err)
@@ -169,6 +172,17 @@ func TestTenantExportsStreamADecryptedPart(t *testing.T) {
 
 	_, err = r.svc.Part(context.Background(), identity.Identity{TenantID: r.tenant}, "part-0001.zip")
 	assert.Equal(t, errcode.RoleInsufficient, teCode(t, err))
+}
+
+func TestTenantExportsCloseTheDataKeyWithThePart(t *testing.T) {
+	r := newTERig(t)
+	c, err := r.svc.Part(context.Background(), r.admin(), "part-0001.zip")
+	require.NoError(t, err)
+	assert.Equal(t, r.plain, readAll(t, c), "open while it streams")
+	assert.False(t, datakey.Closed(r.key))
+	c.Close()
+	assert.True(t, datakey.Closed(r.key))
+	PartContent{}.Close()
 }
 
 // teFlipBody changes the first byte of every body range, so each sealed part fails its tag.

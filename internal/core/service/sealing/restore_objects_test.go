@@ -432,6 +432,7 @@ func TestRestoreObjectsCountsATamperedObjectOnce(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.NotRecreated)
+	assert.True(t, datakey.Closed(key), "the object's data key is closed once it was read")
 }
 
 func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {

@@ -582,6 +582,7 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 		}
 		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
+	defer key.Close()
 	if req.ExportPlainSize == nil || req.ExportPlainHash == nil {
 		return nil, errors.New("subject access export: the request keeps no size or hash for its export")
 	}

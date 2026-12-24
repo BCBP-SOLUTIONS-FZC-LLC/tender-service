@@ -13,6 +13,7 @@ import (
 	"path"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
@@ -151,13 +152,14 @@ func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) (
 }
 
 func (a *Archives) process(ctx context.Context, v documents.Version) error {
-	zr, err := a.open(ctx, v)
+	zr, key, err := a.open(ctx, v)
 	if unreadable(err) {
 		return a.quarantine(ctx, v, documents.ArchiveUnreadable)
 	}
 	if err != nil {
 		return err
 	}
+	defer key.Close()
 	entries := make([]documents.ArchiveEntry, len(zr.File))
 	for i, f := range zr.File {
 		entries[i] = entryOf(f)
@@ -203,14 +205,15 @@ func unreadable(err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-// open reads the archive's central directory through ranged reads of the encrypted object.
-func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, error) {
+// open reads the archive's central directory through ranged reads of the encrypted object. The caller closes the data
+// key once it has read the entries.
+func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, *libenv.DataKey, error) {
 	key, err := a.docs.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		if errors.Is(err, envelope.ErrTampered) {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, storageRead{err}
+		return nil, nil, storageRead{err}
 	}
 	ra := port.TamperCountingAt(a.metrics, envelope.NewReaderAt(key, v.SizeBytes, func(off, n int64) ([]byte, error) {
 		b, err := a.docs.objects.GetRange(ctx, v.ObjectKey, *v.ObjectVersionID, off, n)
@@ -219,7 +222,12 @@ func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, 
 		}
 		return b, err
 	}))
-	return zip.NewReader(ra, v.SizeBytes)
+	zr, err := zip.NewReader(ra, v.SizeBytes)
+	if err != nil {
+		key.Close()
+		return nil, nil, err
+	}
+	return zr, key, nil
 }
 
 func entryOf(f *zip.File) documents.ArchiveEntry {
