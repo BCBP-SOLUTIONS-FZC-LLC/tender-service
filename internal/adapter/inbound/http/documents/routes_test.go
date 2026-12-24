@@ -67,17 +67,18 @@ func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	}
 }
 
-// §7.2.19: a download whose bytes fail the check against the row is broken off, so no client takes it as complete.
+// §7.2.19: a download whose bytes fail the check against the row is never taken as complete: a failure found before the
+// headers is an error answer, a later one breaks the connection off.
 func TestADownloadThatFailsTheCheckIsBrokenOff(t *testing.T) {
 	source := datakey.NewSource(t)
-	for name, size := range map[string]int{"one part": 64, "two parts": envelope.PartSize + 64} {
+	for name, size := range map[string]int{"an empty file": 0, "one part": 64, "two parts": envelope.PartSize + 64} {
 		ctrl := gomock.NewController(t)
 		tenant, tender, row, document := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		sealingKey := source.Key(row)
 		plain := bytes.Repeat([]byte("a"), size)
 		sealed, err := envelope.SealAll(sealingKey, plain)
 		require.NoError(t, err)
-		other := sha256.Sum256(bytes.Repeat([]byte("b"), size))
+		other := sha256.Sum256(bytes.Repeat([]byte("b"), max(size, 1)))
 		wrapped, objectVersion, fileName := "w", "v1", "a.bin"
 		version := documents.Version{ID: row, TenantID: tenant, TenderID: &tender, DocumentID: document, ObjectKey: "tenants/x/" + row.String(),
 			ObjectVersionID: &objectVersion, WrappedDataKey: &wrapped, SizeBytes: int64(size), ContentHash: hex.EncodeToString(other[:]),
@@ -112,6 +113,12 @@ func TestADownloadThatFailsTheCheckIsBrokenOff(t *testing.T) {
 		require.NoError(t, err, name)
 		got, err := io.ReadAll(res.Body)
 		require.NoError(t, res.Body.Close())
+		if size <= envelope.PartSize {
+			require.NoError(t, err, name)
+			assert.Equal(t, http.StatusInternalServerError, res.StatusCode, name)
+			assert.Contains(t, string(got), "INTERNAL_ERROR", name)
+			continue
+		}
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF, name)
 		assert.Less(t, len(got), size, name)
 	}

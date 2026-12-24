@@ -2289,6 +2289,20 @@ components:
           maxLength: 255
           pattern: ^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$
           description: Media type of the content, `type/subtype`.
+        scan_state:
+          type: string
+          nullable: true
+          enum:
+          - pending
+          - clean
+          - infected
+          - unscannable
+          - failed
+          description: Malware scan state of a file version. Null for a text version.
+        scan_reason:
+          type: string
+          nullable: true
+          description: Why the scan blocked the file. Null otherwise.
         cited_document_version_ids:
           type: array
           items:
@@ -2328,13 +2342,14 @@ components:
           download_url:
             type: string
             nullable: true
-            description: Short-lived presigned link to the content.
+            description: Path of the file version's content route (`GET .../versions/{version_id}/content`),
+              which streams the decrypted file. Null for a text version.
           expires_at:
             type: string
             format: date-time
             nullable: true
             example: '2026-12-01T09:30:00Z'
-            description: When the link or record expires.
+            description: Always null; the content route needs no expiry.
           evidence_grade:
             type: string
             enum:
@@ -15556,6 +15571,8 @@ paths:
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - DELIVERABLE_STATE_CONFLICT
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - MANDATORY_SECTIONS_NOT_SUBMITTED
         - OPTIMISTIC_LOCK_CONFLICT
         - WORKFLOW_STEP_CONFLICT
@@ -16014,6 +16031,8 @@ paths:
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - CONTENT_VERSION_NOT_CURRENT
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - OPTIMISTIC_LOCK_CONFLICT
         - OUTCOME_ALREADY_RECORDED
         - SECTION_STATE_CONFLICT
@@ -16197,6 +16216,9 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         '404':
         - CONTENT_VERSION_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         '503':
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
@@ -16223,6 +16245,74 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/tenders/{tender_id}/sections/{section_id}/versions/{version_id}/content:
+    get:
+      tags:
+      - Sections
+      summary: Download a file version
+      description: 'Stream the decrypted bytes of a file version, which is stored under the tenant''s
+        document key. Who: Any member with standing on the Tender. Restricted Tender: grant at view
+        level or above.'
+      operationId: downloadContentVersion
+      x-error-codes:
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - CONTENT_VERSION_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
+        '503':
+        - ENCRYPTION_UNAVAILABLE
+        - OBJECT_STORE_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - $ref: '#/components/parameters/SectionIdPath'
+      - $ref: '#/components/parameters/VersionIdPath'
+      responses:
+        '200':
+          description: OK. The decrypted bytes of the file version.
+          headers:
+            Content-Type:
+              description: The media type recorded for the version.
+              schema:
+                type: string
+            Content-Length:
+              description: The plaintext size recorded for the version, in bytes.
+              schema:
+                type: integer
+                format: int64
+            Content-Disposition:
+              description: '`attachment` with the stored file name as `filename`.'
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -18562,6 +18652,8 @@ paths:
         '409':
         - ARTIFACT_SEAL_PENDING
         - DELIVERABLE_NOT_AWAITING_APPROVAL
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - TENDER_CLOSED
         '415':

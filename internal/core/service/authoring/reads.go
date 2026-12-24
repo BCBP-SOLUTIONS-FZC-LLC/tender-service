@@ -11,11 +11,13 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 )
 
 // GradeNotComputed is the evidence grade of content with no grade (§2.9.6).
@@ -26,8 +28,6 @@ const (
 	workListLimit    = 200
 	sectionReadLimit = 500
 	tableContent     = "content_version"
-	// fileLinkTTL is how long a file version's download link lives (§7.3.5 step 6).
-	fileLinkTTL = 15 * time.Minute
 )
 
 type ReadsDeps struct {
@@ -38,6 +38,9 @@ type ReadsDeps struct {
 	Profiles port.ProfileSource
 	Objects  port.ObjectStore
 	Crypto   port.Encrypter
+	// Keys unwraps the data keys of file versions, and Metrics counts a file that fails its check.
+	Keys    port.KeyService
+	Metrics port.Metrics
 	// Artifacts reads the rendered artifact the approve items of the work list carry (§7.3.11 step 5).
 	Artifacts portauth.Artifacts
 }
@@ -352,22 +355,81 @@ func (r *Reads) Versions(ctx context.Context, id identity.Identity, tenderID, se
 
 type VersionContent struct {
 	VersionView
-	Content     *string
-	DownloadURL *string
-	ExpiresAt   *time.Time
-	Grade       string
+	Content *string
+	Grade   string
 }
 
-// Version returns a text version inline and a file version as a presigned link that is never logged (§7.3.5 step 6).
+// FileContent is the bytes of a file version for its content route.
+type FileContent struct {
+	MediaType string
+	Name      string
+	Size      int64
+	Body      io.ReadCloser
+}
+
+// Content streams a clean file version, decrypted and checked (§5.2.3.2.11).
+func (r *Reads) Content(ctx context.Context, id identity.Identity, tenderID, sectionID, versionID uuid.UUID) (FileContent, error) {
+	if _, _, _, err := r.versionContext(ctx, id, tenderID, sectionID); err != nil {
+		return FileContent{}, err
+	}
+	v, err := r.version(ctx, id.TenantID, sectionID, versionID)
+	if err != nil {
+		return FileContent{}, err
+	}
+	if !v.IsFile() {
+		return FileContent{}, errcode.New(errcode.ContentVersionNotFound, "")
+	}
+	if err := v.FileRefusal(); err != nil {
+		return FileContent{}, err
+	}
+	file := v.Stored()
+	body, err := filecontent.Open(ctx, r.d.Objects, r.d.Keys, file)
+	if errors.Is(err, port.ErrObjectMissing) {
+		return FileContent{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	if err != nil {
+		return FileContent{}, err
+	}
+	if r.d.Metrics != nil {
+		body = counted{Reader: port.TamperCounting(r.d.Metrics, body), Closer: body}
+	}
+	body, err = envelope.Primed(body)
+	switch {
+	case errors.Is(err, envelope.ErrTampered):
+		return FileContent{}, errcode.Wrap(errcode.InternalError, "", err)
+	case err != nil:
+		return FileContent{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	out := FileContent{MediaType: "application/octet-stream", Name: v.ID.String(), Size: file.Size, Body: body}
+	if v.MediaType != nil {
+		out.MediaType = *v.MediaType
+	}
+	if v.FileName != nil {
+		out.Name = *v.FileName
+	}
+	return out, nil
+}
+
+type counted struct {
+	io.Reader
+	io.Closer
+}
+
+func (r *Reads) version(ctx context.Context, tenantID, sectionID, versionID uuid.UUID) (authoring.ContentVersion, error) {
+	v, err := r.d.Store.ContentVersion(ctx, tenantID, sectionID, versionID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return v, errcode.New(errcode.ContentVersionNotFound, "")
+	}
+	return v, err
+}
+
+// Version returns a text version inline. A file version is read through its content route once clean (§7.3.5 step 6).
 func (r *Reads) Version(ctx context.Context, id identity.Identity, tenderID, sectionID, versionID uuid.UUID) (VersionContent, error) {
 	s, d, kti, err := r.versionContext(ctx, id, tenderID, sectionID)
 	if err != nil {
 		return VersionContent{}, err
 	}
-	v, err := r.d.Store.ContentVersion(ctx, id.TenantID, sectionID, versionID)
-	if errors.Is(err, authoring.ErrNotFound) {
-		return VersionContent{}, errcode.New(errcode.ContentVersionNotFound, "")
-	}
+	v, err := r.version(ctx, id.TenantID, sectionID, versionID)
 	if err != nil {
 		return VersionContent{}, err
 	}
@@ -376,13 +438,7 @@ func (r *Reads) Version(ctx context.Context, id identity.Identity, tenderID, sec
 		Grade:       GradeNotComputed,
 	}
 	if v.IsFile() {
-		url, err := r.d.Objects.PresignGet(ctx, v.ObjectKey, "", fileLinkTTL)
-		if err != nil {
-			return out, err
-		}
-		exp := r.now().Add(fileLinkTTL)
-		out.DownloadURL, out.ExpiresAt = &url, &exp
-		return out, nil
+		return out, v.FileRefusal()
 	}
 	text, err := r.text(ctx, id.TenantID, v)
 	out.Content = &text

@@ -40,6 +40,7 @@ type ContentVersion struct {
 	EncryptedAt     *time.Time
 	// BoundVersionID is the version row the data key is bound to (§3.10).
 	BoundVersionID *uuid.UUID
+	ScanReason     *string
 }
 
 // ScanState is the scan state of a file version. A text version has none.

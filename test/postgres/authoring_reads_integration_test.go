@@ -109,6 +109,14 @@ func (e *readsEnv) version(t *testing.T, section uuid.UUID, fileName *string) uu
 	return id
 }
 
+// cleanFile gives a file version the columns its scan and encryption would.
+func (e *readsEnv) cleanFile(t *testing.T, version uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE content_version SET scan_state = 'clean', scan_completed_at = now(), scan_cleared_at = now(),
+		wrapped_data_key = 'vault:v1:k', data_key_version = 1, object_version_id = 'v1', encrypted_at = now(), bound_version_id = id WHERE id = $1`, version)
+	require.NoError(t, err)
+}
+
 func TestDeliverableAndSectionReads(t *testing.T) {
 	e := newReadsEnv(t)
 	scope := e.section(t, "scope")
@@ -163,22 +171,33 @@ func TestDeliverableAndSectionReads(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, content.Content)
 	assert.Equal(t, "Our method statement.", *content.Content, "a text version is returned inline (§7.3.5 step 6)")
-	assert.Nil(t, content.DownloadURL)
+	assert.False(t, content.IsFile())
 	_, err = e.reads.Version(e.ctx, e.id, e.tender, scope, uuid.New())
 	assert.Equal(t, "CONTENT_VERSION_NOT_FOUND", codeName(t, err))
 }
 
-func TestFileVersionReadIsAPresignedLink(t *testing.T) {
+func TestFileVersionReadWaitsForItsScan(t *testing.T) {
 	e := newReadsEnv(t)
 	method := e.section(t, "method")
 	v := e.version(t, method, new("programme.xlsx"))
+	_, err := e.reads.Version(e.ctx, e.id, e.tender, method, v)
+	assert.Equal(t, "DOCUMENT_SCAN_PENDING", codeName(t, err))
+
+	e.cleanFile(t, v)
 	content, err := e.reads.Version(e.ctx, e.id, e.tender, method, v)
 	require.NoError(t, err)
-	require.NotNil(t, content.DownloadURL, "a file version is a presigned download link (§7.3.5 step 6)")
-	assert.Contains(t, *content.DownloadURL, "/versions/"+v.String()+"?signed", "the link names the version and is signed")
+	assert.True(t, content.IsFile())
 	assert.Nil(t, content.Content)
-	require.NotNil(t, content.ExpiresAt)
-	assert.False(t, content.ExpiresAt.IsZero(), "the link carries an expiry")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE content_version SET scan_state = 'infected', scan_reason = 'a virus was found' WHERE id = $1`, v)
+	require.NoError(t, err)
+	_, err = e.reads.Version(e.ctx, e.id, e.tender, method, v)
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
+	listed, err := e.reads.Versions(e.ctx, e.id, e.tender, method, 1<<30, 50)
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 1)
+	require.NotNil(t, listed.Items[0].ScanReason)
+	assert.Equal(t, "a virus was found", *listed.Items[0].ScanReason)
 }
 
 func TestWorkList(t *testing.T) {
@@ -364,6 +383,7 @@ func TestAuthoringReadsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		VALUES ($1, $2, $3, 2, $4, 'h2', $5, 'programme.xlsx', 'application/pdf', '{}', 'pending', 1)`,
 		file, tenant, scope, fileKey, e.id.UserID)
 	require.NoError(t, err)
+	e.cleanFile(t, file)
 	insertKey(t, tenant, e.tender, 1, keyInfo("15 January"))
 	other := e.cloneDeliverable(t, "second")
 	holder := uuid.New()
@@ -462,12 +482,12 @@ func TestAuthoringReadsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	failed = sweepInSubtest(t, "file", fr, tenant, func(int) error {
 		got, err := reads.Version(e.ctx, e.id, e.tender, scope, file)
 		if err == nil {
-			assert.NotNil(t, got.DownloadURL)
+			assert.True(t, got.IsFile())
 		}
 		return err
 	})
-	assert.Contains(t, failed, "Objects.PresignGet")
-	// The key service and presign adapters name their own code; a failed object read is named by the service.
+	assert.Contains(t, failed, "Store.ContentVersion")
+	// The key service adapter names its own code; a failed object read is named by the service.
 	for _, c := range []struct {
 		target  string
 		version uuid.UUID
@@ -476,7 +496,6 @@ func TestAuthoringReadsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	}{
 		{"Objects.Get", text, errcode.Code{}, "OBJECT_STORE_UNAVAILABLE"},
 		{"Crypto.Decrypt", text, errcode.EncryptionUnavailable, "ENCRYPTION_UNAVAILABLE"},
-		{"Objects.PresignGet", file, errcode.ObjectStoreUnavailable, "OBJECT_STORE_UNAVAILABLE"},
 	} {
 		f := newArmedFaults(t)
 		f.spare("Store.StageInstance", "Engine.OpenSteps", "Profiles.Latest")

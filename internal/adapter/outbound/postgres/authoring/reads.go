@@ -352,6 +352,7 @@ func contentVersion(r sqlcgen.ContentVersion) authoring.ContentVersion {
 		ScanClearedAt: pg.FromTimestamp(r.ScanClearedAt), ScanCompletedAt: pg.FromTimestamp(r.ScanCompletedAt),
 		ObjectVersionID: pg.FromText(r.ObjectVersionID), WrappedDataKey: pg.FromText(r.WrappedDataKey),
 		DataKeyVersion: pg.FromInt4(r.DataKeyVersion), EncryptedAt: pg.FromTimestamp(r.EncryptedAt), BoundVersionID: pg.FromUUID(r.BoundVersionID),
+		ScanReason: pg.FromText(r.ScanReason),
 	}
 }
 

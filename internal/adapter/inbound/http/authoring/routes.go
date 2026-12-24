@@ -17,11 +17,16 @@ import (
 type Services struct {
 	Reads     *svcauth.Reads
 	Authoring *svcauth.Authoring
+	Log       errorLogger
+}
+
+type errorLogger interface {
+	Error(msg string, fields map[string]any)
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	r := &readHandlers{reads: s.Reads}
+	r := &readHandlers{reads: s.Reads, log: s.Log}
 	sec := &sectionHandlers{svc: s.Authoring}
 	files := &fileHandlers{svc: s.Authoring}
 	review := &reviewHandlers{svc: s.Authoring}
@@ -46,6 +51,7 @@ func (h *readHandlers) routes() []web.Route {
 		{Method: http.MethodGet, Path: sec, Phase: 1, Handlers: []gin.HandlerFunc{h.section}},
 		{Method: http.MethodGet, Path: sec + "/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: sec + "/versions/:version_id", Phase: 1, Handlers: []gin.HandlerFunc{h.version}},
+		{Method: http.MethodGet, Path: sec + "/versions/:version_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 		{Method: http.MethodGet, Path: "/deliverable-work-items", Phase: 1, Handlers: []gin.HandlerFunc{h.workItems}},
 	}
 }

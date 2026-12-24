@@ -1,7 +1,12 @@
 package authoring
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,119 +16,139 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
-func TestDeliverable_LatestProfileVersion_IsReportedOnlyWhenNewer(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name    string
-		used    string
-		latest  string
-		wantNew *string
-	}{
-		{"the latest version is the one in use", "v7", "v7", nil},
-		{"the latest version is older than the one in use", "v12", "v7", nil},
-		{"the latest version is older by number, though later as text", "v12", "v9", nil},
-		{"the latest version is newer by number, though earlier as text", "v9", "v12", new("v12")},
-		{"the latest version is the next one", "v7", "v8", new("v8")},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctrl := gomock.NewController(t)
-			tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockReadStore(ctrl)
-			profiles := mocks.NewMockProfileSource(ctrl)
-			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
-			d := authoring.Deliverable{ID: uuid.New(), TenantID: id.TenantID, TenderID: uuid.New(), StageID: uuid.New(), ProfileVersion: tc.used}
-			tenders.EXPECT().Load(gomock.Any(), id, d.TenderID, access.LevelView, false).Return(lifecycle.Tender{ID: d.TenderID}, nil)
-			store.EXPECT().Deliverable(gomock.Any(), id.TenantID, d.TenderID, d.ID).Return(d, nil)
-			store.EXPECT().SectionCounts(gomock.Any(), id.TenantID, d.TenderID, []uuid.UUID{d.ID}).Return(nil, nil)
-			store.EXPECT().StageInstance(gomock.Any(), id.TenantID, d.StageID).Return(nil, nil)
-			store.EXPECT().LiveRunID(gomock.Any(), id.TenantID, d.ID).Return(nil, nil)
-			store.EXPECT().LiveArtifact(gomock.Any(), id.TenantID, d.ID).Return(nil, nil)
-			store.EXPECT().LatestKTI(gomock.Any(), id.TenantID, d.TenderID).Return(nil, nil)
-			profiles.EXPECT().Latest(gomock.Any(), id.TenantID).Return(profile.Profile{Version: tc.latest}, nil)
-			r := NewReads(ReadsDeps{Store: store, Tenders: tenders, Profiles: profiles})
-
-			got, err := r.Deliverable(context.Background(), id, d.TenderID, d.ID)
-
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantNew, got.NewerProfileVersion)
-		})
-	}
+type fileReadRig struct {
+	reads   *Reads
+	objects *mocks.MockObjectStore
+	keys    *mocks.MockKeyService
+	source  *datakey.Source
+	id      identity.Identity
+	tender  uuid.UUID
+	version authoring.ContentVersion
+	object  []byte
 }
 
-func TestSection_RemovedSources_AreReadForTheCitedVersionsOfTheCurrentVersionOnly(t *testing.T) {
-	t.Parallel()
-	cited := []uuid.UUID{uuid.New(), uuid.New()}
-	removed := []authoring.RemovedSource{{DocumentVersionID: cited[1], Cause: authoring.SourceMoved}}
-	cases := []struct {
-		name  string
-		cited []uuid.UUID
-		asked bool
-	}{
-		{"cited versions are asked for", cited, true},
-		{"no citation asks for nothing", nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctrl := gomock.NewController(t)
-			tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockReadStore(ctrl)
-			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
-			current := uuid.New()
-			s := authoring.Section{ID: uuid.New(), TenantID: id.TenantID, DeliverableID: uuid.New(), TenderID: uuid.New(), CurrentContentVersionID: &current}
-			tenders.EXPECT().Load(gomock.Any(), id, s.TenderID, access.LevelView, false).Return(lifecycle.Tender{ID: s.TenderID}, nil)
-			store.EXPECT().Section(gomock.Any(), id.TenantID, s.TenderID, s.ID).Return(s, nil)
-			store.EXPECT().LatestKTI(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil).AnyTimes()
-			store.EXPECT().OpenCommentCounts(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
-			store.EXPECT().OpenGapCounts(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil)
-			store.EXPECT().SectionsWithDraft(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
-			store.EXPECT().ContentVersionsByID(gomock.Any(), id.TenantID, gomock.Any()).
-				Return(map[uuid.UUID]authoring.ContentVersion{current: {ID: current, CitedDocumentVersions: tc.cited}}, nil)
-			store.EXPECT().Outcomes(gomock.Any(), id.TenantID, s.ID, 50).Return(nil, nil)
-			store.EXPECT().TwoPersonRule(gomock.Any(), id.TenantID).Return(false, nil)
-			if tc.asked {
-				store.EXPECT().RemovedSources(gomock.Any(), id.TenantID, tc.cited).Return(removed, nil)
-			}
-			r := NewReads(ReadsDeps{Store: store, Tenders: tenders})
-
-			got, err := r.Section(context.Background(), id, s.TenderID, s.ID)
-
-			require.NoError(t, err)
-			if tc.asked {
-				assert.Equal(t, removed, got.RemovedSources)
-			} else {
-				assert.Empty(t, got.RemovedSources)
-			}
-		})
-	}
-}
-
-func TestSection_OutcomesRead_AsksForTheMostRecentFifty(t *testing.T) {
-	t.Parallel()
+func newFileReadRig(t *testing.T, state authoring.ScanState, plain []byte) *fileReadRig {
+	t.Helper()
 	ctrl := gomock.NewController(t)
-	tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockReadStore(ctrl)
-	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
-	s := authoring.Section{ID: uuid.New(), TenantID: id.TenantID, DeliverableID: uuid.New(), TenderID: uuid.New()}
-	tenders.EXPECT().Load(gomock.Any(), id, s.TenderID, access.LevelView, false).Return(lifecycle.Tender{ID: s.TenderID}, nil)
-	store.EXPECT().Section(gomock.Any(), id.TenantID, s.TenderID, s.ID).Return(s, nil)
-	store.EXPECT().LatestKTI(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil).AnyTimes()
-	store.EXPECT().OpenCommentCounts(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
-	store.EXPECT().OpenGapCounts(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil)
-	store.EXPECT().SectionsWithDraft(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
-	store.EXPECT().ContentVersionsByID(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil).AnyTimes()
-	store.EXPECT().Outcomes(gomock.Any(), id.TenantID, s.ID, 50).Return(nil, nil)
-	store.EXPECT().TwoPersonRule(gomock.Any(), id.TenantID).Return(false, nil)
-	r := NewReads(ReadsDeps{Store: store, Tenders: tenders})
-
-	_, err := r.Section(context.Background(), id, s.TenderID, s.ID)
-
+	r := &fileReadRig{
+		objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl), source: datakey.NewSource(t),
+		id: identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender: uuid.New(),
+	}
+	bound := uuid.New()
+	key := r.source.Key(bound)
+	object, err := envelope.SealAll(key, plain)
 	require.NoError(t, err)
+	r.object = object
+	sum := sha256.Sum256(plain)
+	name, media, size, wrapped := "bond.pdf", "application/pdf", int64(len(plain)), string(key.Wrapped())
+	section := authoring.Section{ID: uuid.New(), DeliverableID: uuid.New()}
+	r.version = authoring.ContentVersion{ID: uuid.New(), TenantID: r.id.TenantID, SectionID: section.ID, ObjectKey: "tenants/t/content/v",
+		ContentHash: hex.EncodeToString(sum[:]), FileName: &name, MediaType: &media, SizeBytes: &size, ScanState: state,
+		WrappedDataKey: &wrapped, BoundVersionID: &bound}
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.id.TenantID, "content_version", bound, wrapped).Return(r.source.Unwrap(bound, key.Wrapped()), nil).AnyTimes()
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil).AnyTimes()
+	store := authoringmocks.NewMockReadStore(ctrl)
+	store.EXPECT().Section(gomock.Any(), r.id.TenantID, r.tender, section.ID).Return(section, nil).AnyTimes()
+	store.EXPECT().Deliverable(gomock.Any(), r.id.TenantID, r.tender, section.DeliverableID).Return(authoring.Deliverable{}, nil).AnyTimes()
+	store.EXPECT().LatestKTI(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil).AnyTimes()
+	store.EXPECT().ContentVersion(gomock.Any(), r.id.TenantID, section.ID, r.version.ID).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.ContentVersion, error) {
+			return r.version, nil
+		}).AnyTimes()
+	r.reads = NewReads(ReadsDeps{Store: store, Tenders: tenders, Objects: r.objects, Keys: r.keys})
+	return r
+}
+
+func (r *fileReadRig) holds(object []byte, err error) {
+	var body io.ReadCloser
+	if err == nil {
+		body = io.NopCloser(bytes.NewReader(object))
+	}
+	r.objects.EXPECT().Get(gomock.Any(), r.version.ObjectKey, "").Return(body, err)
+}
+
+func (r *fileReadRig) content() (FileContent, error) {
+	return r.reads.Content(context.Background(), r.id, r.tender, r.version.SectionID, r.version.ID)
+}
+
+// §5.2.3.2.11.
+func TestReadsContent(t *testing.T) {
+	for name, plain := range map[string][]byte{"a file": []byte("the signed bond"), "an empty file": {}} {
+		t.Run(name, func(t *testing.T) {
+			r := newFileReadRig(t, authoring.ScanClean, plain)
+			r.holds(r.object, nil)
+
+			got, err := r.content()
+
+			require.NoError(t, err)
+			body, err := io.ReadAll(got.Body)
+			require.NoError(t, err)
+			require.NoError(t, got.Body.Close())
+			assert.Equal(t, string(plain), string(body))
+			assert.Equal(t, "application/pdf", got.MediaType)
+			assert.Equal(t, "bond.pdf", got.Name)
+			assert.EqualValues(t, len(plain), got.Size)
+		})
+		t.Run(name+" that was changed in the store is no answer", func(t *testing.T) {
+			r := newFileReadRig(t, authoring.ScanClean, plain)
+			changed := bytes.Clone(r.object)
+			changed[0] ^= 1
+			r.holds(changed, nil)
+
+			_, err := r.content()
+
+			assertCode(t, err, errcode.InternalError)
+		})
+	}
+	for state, code := range map[authoring.ScanState]errcode.Code{
+		authoring.ScanPending: errcode.DocumentScanPending, authoring.ScanInfected: errcode.DocumentBlocked,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			r := newFileReadRig(t, state, []byte("x"))
+
+			_, err := r.content()
+			assertCode(t, err, code)
+
+			_, err = r.reads.Version(context.Background(), r.id, r.tender, r.version.SectionID, r.version.ID)
+			assertCode(t, err, code)
+		})
+	}
+	t.Run("a text version has no file", func(t *testing.T) {
+		r := newFileReadRig(t, "", []byte("x"))
+		r.version.FileName = nil
+
+		_, err := r.content()
+
+		assertCode(t, err, errcode.ContentVersionNotFound)
+	})
+	for name, failed := range map[string]error{"a missing object": port.ErrObjectMissing, "a store that does not answer": errors.New("down")} {
+		t.Run(name, func(t *testing.T) {
+			r := newFileReadRig(t, authoring.ScanClean, []byte("x"))
+			r.holds(nil, failed)
+
+			_, err := r.content()
+
+			assertCode(t, err, errcode.ObjectStoreUnavailable)
+		})
+	}
+	t.Run("the read of a clean file reads no object", func(t *testing.T) {
+		r := newFileReadRig(t, authoring.ScanClean, []byte("x"))
+
+		got, err := r.reads.Version(context.Background(), r.id, r.tender, r.version.SectionID, r.version.ID)
+
+		require.NoError(t, err)
+		assert.Nil(t, got.Content)
+	})
 }

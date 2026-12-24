@@ -629,7 +629,18 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
 	body, err := s.openVersion(ctx, id.TenantID, v)
-	return v, body, err
+	if err != nil {
+		return v, nil, err
+	}
+	// Read ahead of the headers, so a check that fails at once is never a complete answer (§7.2.19).
+	body, err = envelope.Primed(body)
+	switch {
+	case errors.Is(err, envelope.ErrTampered):
+		return v, nil, errcode.Wrap(errcode.InternalError, "", err)
+	case err != nil:
+		return v, nil, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	return v, body, nil
 }
 
 // openVersion opens the bytes of a clean version, decrypting them with the data key its row wraps. Nothing is served

@@ -16,7 +16,7 @@ func TestEmbeddedContractsArePresent(t *testing.T) {
 func TestOperations(t *testing.T) {
 	ops, err := Operations()
 	require.NoError(t, err)
-	assert.Len(t, ops, 207, "the OpenAPI file holds 207 operations")
+	assert.Len(t, ops, 208, "the OpenAPI file holds 208 operations")
 	assert.True(t, ops["GET /api/v1/tenders"])
 }
 
