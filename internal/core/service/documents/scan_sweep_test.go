@@ -29,10 +29,16 @@ func TestByteSweep(t *testing.T) {
 	uploadRow := uuid.New()
 	file := "tenants/t/content/" + uploadRow.String()
 	staged := documents.StagingKey(version.TenantID, uploadRow)
+	missing := documents.ReasonObjectMissing
+	unproved := blocked
+	unproved.ScanState, unproved.QuarantineReason = documents.ScanFailed, &missing
+	unprovedUploading := unproved
+	unprovedUploading.UploadID = &upload
 	for name, c := range map[string]struct {
 		kind    string
 		version documents.Version
 		content documents.ScanState
+		reason  *string
 		readErr error
 		delErr  error
 		deleted []string
@@ -45,6 +51,11 @@ func TestByteSweep(t *testing.T) {
 		"a failed abort deletes nothing":                       {version: uploading, uploadID: upload, key: "k", abortErr: assert.AnError, result: port.ItemRetry},
 		"a blocked Deliverable file's upload is aborted": {kind: documents.TargetContentVersion, content: documents.ScanInfected,
 			deleted: []string{staged, file}, uploadID: upload, key: file},
+		// No verdict was given on the bytes of an object_missing file, so the object at its key may be its only copy.
+		"an unproven file keeps its stored object": {version: unproved, deleted: []string{staging}},
+		"an unproven file's upload is still aborted": {version: unprovedUploading, deleted: []string{staging}, uploadID: upload, key: "k"},
+		"an unproven Deliverable file keeps its stored object": {kind: documents.TargetContentVersion, content: documents.ScanFailed,
+			reason: &missing, deleted: []string{staged}},
 		"a clean file loses its staged copy":             {version: version, deleted: []string{staging}},
 		"a blocked file loses every copy":                {version: blocked, deleted: []string{staging, "k"}},
 		"a blocked Deliverable file loses every copy":    {kind: documents.TargetContentVersion, content: documents.ScanInfected, deleted: []string{staged, file}},
@@ -64,7 +75,7 @@ func TestByteSweep(t *testing.T) {
 			ref := portdoc.SweptRef{TenantID: version.TenantID, Kind: kind, VersionID: version.ID}
 			store.EXPECT().ClaimSwept(gomock.Any(), 7).Return([]portdoc.SweptRef{ref}, nil)
 			if kind == documents.TargetContentVersion {
-				f := portdoc.SweptFile{ObjectKey: file, State: c.content}
+				f := portdoc.SweptFile{ObjectKey: file, State: c.content, Reason: c.reason}
 				if c.uploadID != "" {
 					f.UploadID = &c.uploadID
 				}

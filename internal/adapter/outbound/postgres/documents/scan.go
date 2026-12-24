@@ -204,7 +204,8 @@ func (s *Store) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID)
 	var out portdoc.SweptFile
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		r, err := q.GetSweptContent(ctx, sqlcgen.GetSweptContentParams{TenantID: tenantID, ID: versionID})
-		out = portdoc.SweptFile{ObjectKey: r.ObjectKey, UploadID: pg.FromText(r.EncryptionUploadID), State: documents.ScanState(r.ScanState)}
+		out = portdoc.SweptFile{ObjectKey: r.ObjectKey, UploadID: pg.FromText(r.EncryptionUploadID), State: documents.ScanState(r.ScanState),
+			Reason: pg.FromText(r.ScanReason)}
 		return err
 	})
 	return out, notFound(err)

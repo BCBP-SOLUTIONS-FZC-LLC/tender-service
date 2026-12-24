@@ -584,7 +584,7 @@ UPDATE content_version SET encryption_attempts = 0, encryption_next_attempt_at =
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
 
 -- name: GetSweptContent :one
-SELECT object_key, scan_state::text AS scan_state, encryption_upload_id FROM content_version
+SELECT object_key, scan_state::text AS scan_state, scan_reason, encryption_upload_id FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state IS NOT NULL;
 
 -- name: MarkBytesRemoved :exec

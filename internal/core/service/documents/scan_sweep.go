@@ -45,6 +45,12 @@ func (s *ByteSweep) RunOnce(ctx context.Context) (int, error) {
 	return len(refs), nil
 }
 
+// judged is false for a file blocked with object_missing: nothing gave a verdict on its bytes, and after a restore the
+// object at its key can be the only copy, so it stays until the Tender's purge (§7.2.22 step 16, §20.6).
+func judged(reason *string) bool {
+	return reason == nil || *reason != documents.ReasonObjectMissing
+}
+
 func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 	var keys []string
 	var state documents.ScanState
@@ -60,8 +66,10 @@ func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 			state = f.State
 			keys = []string{documents.StagingKey(ref.TenantID, documents.Version{ObjectKey: f.ObjectKey}.KeyRowID())}
 			if f.State.Blocked() {
-				keys = append(keys, f.ObjectKey)
 				objectKey, upload = f.ObjectKey, f.UploadID
+				if judged(f.Reason) {
+					keys = append(keys, f.ObjectKey)
+				}
 			}
 			return nil
 		}
@@ -72,8 +80,10 @@ func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 		state = v.ScanState
 		keys = []string{documents.StagingKey(v.TenantID, v.KeyRowID())}
 		if state.Blocked() {
-			keys = append(keys, v.ObjectKey)
 			objectKey, upload = v.ObjectKey, v.UploadID
+			if judged(v.QuarantineReason) {
+				keys = append(keys, v.ObjectKey)
+			}
 		}
 		return nil
 	})

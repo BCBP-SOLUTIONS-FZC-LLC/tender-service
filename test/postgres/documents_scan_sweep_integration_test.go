@@ -13,6 +13,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
@@ -57,6 +58,40 @@ func TestByteSweepRemovesTheBytesThatMustNotStay(t *testing.T) {
 	}
 	_, err = e.objects.Head(context.Background(), documents.ObjectKey(e.id.TenantID, tender, clean.ID))
 	assert.NoError(t, err, "the encrypted object of the clean file stays")
+}
+
+// §7.2.22 step 16 and §20.6 row Scan states: after a restore the object a row cannot prove stays, and the Tender's
+// purge still names it.
+func TestByteSweepKeepsTheObjectARestoreCouldNotProve(t *testing.T) {
+	ctx := context.Background()
+	e := newScanEnv(t)
+	tender := e.tender(t)
+	v := e.recordPending(t, tender, "unproven.pdf", []byte("bound to another row"))
+	require.NoError(t, e.objects.DeleteStaged(ctx, documents.StagingKey(v.TenantID, v.ID)))
+	restoredFinal(e.objects.memObjects, v.ObjectKey, uuid.New(), v.ContentHash, v.SizeBytes)
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := pgdoc.NewStore(pool)
+	got, err := svcdoc.NewRestoreScans(e.verdicts, store, store.Files(), store.Files(), e.objects).RecoverScans(ctx, e.id.TenantID)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.Unproven)
+
+	e.run(t, time.Hour, time.Hour, v)
+	require.Equal(t, scanColumns{State: "failed", Ingest: "quarantined", Reason: "object_missing"}, scanOf(t, v.ID))
+	sweep := svcdoc.NewByteSweep(1, postgres.NewTransactor(pool), ownedSweep{SweepStore: store, refs: []portdoc.SweptRef{
+		{TenantID: e.id.TenantID, Kind: documents.TargetDocumentVersion, VersionID: v.ID},
+	}}, e.objects, nopLog{})
+	_, err = sweep.RunOnce(ctx)
+	require.NoError(t, err)
+
+	_, err = e.objects.Head(ctx, v.ObjectKey)
+	assert.NoError(t, err, "the object may be the only copy of the file")
+	assert.Equal(t, "true", schemaScalar(t, `SELECT (bytes_removed_at IS NOT NULL)::text FROM document_version WHERE id = $1`, v.ID))
+	purge := tenantPool(t, postgres.RolePurge)
+	require.NoError(t, postgres.NewTransactor(purge).RunInTenantTx(ctx, e.id.TenantID, func(ctx context.Context) error {
+		named, err := pglc.NewStore(purge).ObjectsOf(ctx, e.id.TenantID, tender)
+		assert.Contains(t, named.Documents, v.ObjectKey, "the purge removes it with the Tender")
+		return err
+	}))
 }
 
 // §7.2.22 step 17: a request goes once no file of its tenant holds its bytes.

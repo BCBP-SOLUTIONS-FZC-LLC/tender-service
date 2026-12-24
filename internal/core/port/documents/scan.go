@@ -145,6 +145,7 @@ type SweptFile struct {
 	ObjectKey string
 	UploadID  *string
 	State     documents.ScanState
+	Reason    *string
 }
 
 // Block is what a blocking verdict writes on a file.

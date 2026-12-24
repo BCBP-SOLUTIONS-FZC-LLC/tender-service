@@ -1919,7 +1919,7 @@ func (q *Queries) GetScanRequest(ctx context.Context, arg GetScanRequestParams) 
 }
 
 const getSweptContent = `-- name: GetSweptContent :one
-SELECT object_key, scan_state::text AS scan_state, encryption_upload_id FROM content_version
+SELECT object_key, scan_state::text AS scan_state, scan_reason, encryption_upload_id FROM content_version
 WHERE tenant_id = $1 AND id = $2 AND scan_state IS NOT NULL
 `
 
@@ -1931,13 +1931,19 @@ type GetSweptContentParams struct {
 type GetSweptContentRow struct {
 	ObjectKey          string      `db:"object_key"`
 	ScanState          string      `db:"scan_state"`
+	ScanReason         pgtype.Text `db:"scan_reason"`
 	EncryptionUploadID pgtype.Text `db:"encryption_upload_id"`
 }
 
 func (q *Queries) GetSweptContent(ctx context.Context, arg GetSweptContentParams) (GetSweptContentRow, error) {
 	row := q.db.QueryRow(ctx, getSweptContent, arg.TenantID, arg.ID)
 	var i GetSweptContentRow
-	err := row.Scan(&i.ObjectKey, &i.ScanState, &i.EncryptionUploadID)
+	err := row.Scan(
+		&i.ObjectKey,
+		&i.ScanState,
+		&i.ScanReason,
+		&i.EncryptionUploadID,
+	)
 	return i, err
 }
 
