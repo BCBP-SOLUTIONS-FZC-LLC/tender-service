@@ -43,6 +43,8 @@ type Handovers struct {
 	intake   portlc.TenderIntake
 	matcher  portdoc.ClientMatcher
 	crypto   port.Encrypter
+	claims   portlc.HandoverClaimer
+	tx       port.Transactor
 }
 
 func NewHandovers(docs *Documents, store portlc.HandoverStore, versions portdoc.HandoverVersions, intake portlc.TenderIntake,

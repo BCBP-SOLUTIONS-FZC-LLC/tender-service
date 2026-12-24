@@ -88,6 +88,21 @@ func (mr *MockHandoverVersionsMockRecorder) HandoverVersions(ctx, tenantID, hand
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandoverVersions", reflect.TypeOf((*MockHandoverVersions)(nil).HandoverVersions), ctx, tenantID, handoverID)
 }
 
+// RetentionDays mocks base method.
+func (m *MockHandoverVersions) RetentionDays(ctx context.Context, tenantID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RetentionDays", ctx, tenantID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RetentionDays indicates an expected call of RetentionDays.
+func (mr *MockHandoverVersionsMockRecorder) RetentionDays(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RetentionDays", reflect.TypeOf((*MockHandoverVersions)(nil).RetentionDays), ctx, tenantID)
+}
+
 // SoftDeleteHandover mocks base method.
 func (m *MockHandoverVersions) SoftDeleteHandover(ctx context.Context, tenantID, handoverID uuid.UUID, reason string, purgeDueAt time.Time) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

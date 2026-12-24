@@ -19,6 +19,8 @@ type HandoverVersions interface {
 	// recorded at the same moment as the original answers ErrOriginalExists.
 	FileVersion(ctx context.Context, tenantID, versionID, tenderID uuid.UUID) (documents.Version, error)
 	SoftDeleteHandover(ctx context.Context, tenantID, handoverID uuid.UUID, reason string, purgeDueAt time.Time) ([]uuid.UUID, error)
+	// RetentionDays is the tenant's deleted_document_retention_days.
+	RetentionDays(ctx context.Context, tenantID uuid.UUID) (int, error)
 }
 
 // ClientMatcher asks Company Records which active clients have a contact with the sender's address, at most two

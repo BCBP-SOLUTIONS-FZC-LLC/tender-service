@@ -37,9 +37,11 @@ type handoverFixture struct {
 	matcher  *documentsmocks.MockClientMatcher
 	tenders  *lifecyclemocks.MockTenderAccess
 	objects  *mocks.MockObjectStore
+	crypto   *mocks.MockEncrypter
 	tenant   uuid.UUID
 	bd       uuid.UUID
 
+	link     lifecycle.FileLink
 	entries  []evidence.Draft
 	events   []port.Event
 	inserted []documents.Version
@@ -70,6 +72,7 @@ func newHandoverFixture(t *testing.T) *handoverFixture {
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	crypto := mocks.NewMockEncrypter(ctrl)
+	f.crypto = crypto
 	crypto.EXPECT().Encrypt(gomock.Any(), f.tenant, "handover", gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, plain []byte) (string, error) {
 			return "sealed:" + string(plain), nil
