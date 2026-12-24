@@ -1733,6 +1733,13 @@ BEGIN
      OR (OLD.encrypted_at IS NOT NULL AND NEW.encrypted_at IS DISTINCT FROM OLD.encrypted_at) THEN
     RAISE EXCEPTION 'a document version never changes its bytes' USING ERRCODE = 'check_violation';
   END IF;
+  -- From null, and only by a restore, a scan retry or the filing of a held version.
+  IF NEW.duplicate_of_id IS DISTINCT FROM OLD.duplicate_of_id AND NOT (OLD.duplicate_of_id IS NULL AND (
+       (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)
+       OR (OLD.scan_state = 'failed' AND NEW.scan_state = 'pending')
+       OR (OLD.tender_id IS NULL AND NEW.tender_id IS NOT NULL))) THEN
+    RAISE EXCEPTION 'a document version''s duplicate_of_id is set only by a restore, a scan retry or a filing' USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER document_version_bytes_fixed BEFORE UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION document_version_guard();

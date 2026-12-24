@@ -48,12 +48,14 @@ func (s *ByteSweep) RunOnce(ctx context.Context) (int, error) {
 func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 	var keys []string
 	var state documents.ScanState
+	var upload *string // an encryption upload a block left under way
+	var objectKey string
 	err := s.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		if ref.Kind == documents.TargetContentVersion {
-			key, st, err := s.store.SweptContent(ctx, ref.TenantID, ref.VersionID)
-			state = st
-			if st.Blocked() {
-				keys = []string{key}
+			f, err := s.store.SweptContent(ctx, ref.TenantID, ref.VersionID)
+			state = f.State
+			if f.State.Blocked() {
+				keys, objectKey, upload = []string{f.ObjectKey}, f.ObjectKey, f.UploadID
 			}
 			return err
 		}
@@ -65,6 +67,7 @@ func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 		keys = []string{documents.StagingKey(v.TenantID, v.KeyRowID())}
 		if state.Blocked() {
 			keys = append(keys, v.ObjectKey)
+			objectKey, upload = v.ObjectKey, v.UploadID
 		}
 		return nil
 	})
@@ -73,6 +76,12 @@ func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 	}
 	if err != nil {
 		return err
+	}
+	// Aborted first: an aborted upload can no longer complete, so no encrypted copy appears after the deletes.
+	if upload != nil {
+		if err := s.objects.AbortUpload(ctx, objectKey, *upload); err != nil {
+			return err
+		}
 	}
 	for _, k := range keys {
 		if err := s.objects.DeleteStaged(ctx, k); err != nil {

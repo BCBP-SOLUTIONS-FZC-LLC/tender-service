@@ -32,6 +32,8 @@ var (
 	errHashMismatch     = errors.New("staging object differs from the recorded hash")
 	errRestart          = errors.New("the upload cannot be completed as it stands")
 	errNoStagingVersion = errors.New("the staging object has no storage version")
+	// errSuperseded is a version blocked while the job wrote it. The sweep removes what was written (§7.2.22 step 16).
+	errSuperseded = errors.New("the version is no longer clean")
 )
 
 type EncryptionConfig struct {
@@ -115,6 +117,8 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	switch {
 	case err == nil:
 		return "", nil
+	case errors.Is(err, errSuperseded):
+		return port.ItemSkipped, nil
 	case errors.Is(err, errHashMismatch):
 		e.metrics.StagingHashMismatch()
 		if err := e.quarantine(ctx, v); err != nil {
@@ -222,7 +226,9 @@ func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUp
 		metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version()),
 	})
 	if err == nil {
-		err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged)
+		if err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged); errors.Is(err, documents.ErrNotFound) {
+			err = e.supersede(ctx, v, id)
+		}
 	}
 	if err != nil {
 		key.Close()
@@ -295,7 +301,19 @@ func (e *Encryption) uploadPart(ctx context.Context, v documents.Version, up *pe
 	if err := e.objects.UploadPart(ctx, v.ObjectKey, up.id, part, sealed); err != nil {
 		return err
 	}
-	return e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, up.id, int(part)+1)
+	err := e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, up.id, int(part)+1)
+	if errors.Is(err, documents.ErrNotFound) {
+		return e.supersede(ctx, v, up.id)
+	}
+	return err
+}
+
+// supersede aborts the upload of a version that is no longer clean.
+func (e *Encryption) supersede(ctx context.Context, v documents.Version, uploadID string) error {
+	if err := e.objects.AbortUpload(ctx, v.ObjectKey, uploadID); err != nil {
+		return err
+	}
+	return errSuperseded
 }
 
 // checkParts completes an upload only when the store lists exactly parts 1 to n with the checksums sealed here.
@@ -364,6 +382,9 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 			}
 		}
 		done, dups, err := e.store.CompleteEncryption(ctx, v.TenantID, v.ID, uploadID, objectVersion, keyVersion)
+		if errors.Is(err, documents.ErrNotFound) {
+			return errSuperseded
+		}
 		if err != nil {
 			return err
 		}
@@ -400,22 +421,21 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 
 func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error {
 	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		var t lifecycle.Tender
 		if v.TenderID != nil {
-			if _, err := e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
+			var err error
+			if t, err = e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
 				return err
 			}
 		}
 		q, err := e.store.QuarantineMismatch(ctx, v.TenantID, v.ID)
-		if err != nil || q.TenderID == nil {
+		if errors.Is(err, documents.ErrNotFound) {
+			return nil // blocked since it was read, so the scan has quarantined it
+		}
+		if err != nil {
 			return err
 		}
-		return e.outbox.Enqueue(ctx, port.Event{
-			Type: documents.EventDocumentQuarantined, TenantID: q.TenantID, OrderingKey: *q.TenderID, Subject: q.TenderID.String(),
-			Payload: map[string]any{
-				"tender_id": *q.TenderID, "document_id": q.DocumentID, "document_version_id": q.ID,
-				"reason": "staging_hash_mismatch", "failure_count": q.IngestFailures,
-			},
-		})
+		return enqueueQuarantined(ctx, e.store, e.outbox, t, q, documents.ReasonStagingMismatch)
 	})
 }
 
@@ -439,6 +459,9 @@ func (e *Encryption) fail(ctx context.Context, v documents.Version, cause error)
 		result = port.ItemTerminal
 		return nil
 	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return port.ItemSkipped, nil // blocked while the job wrote it, which counts no failed attempt
+	}
 	if err != nil {
 		return port.ItemRetry, err
 	}

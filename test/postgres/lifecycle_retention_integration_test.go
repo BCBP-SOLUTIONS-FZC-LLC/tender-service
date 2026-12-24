@@ -106,7 +106,7 @@ func TestRetentionPurgeJob(t *testing.T) {
 	require.NoError(t, err)
 	tenant, old := e.id.TenantID, e.tender
 	docA, docB := insertDocumentVersion(t, tenant, old), insertDocumentVersion(t, tenant, old)
-	_, err = db.Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, docB, docA)
+	_, err = unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, docB, docA)
 	require.NoError(t, err)
 	handover, handed := uuid.New(), uuid.New()
 	_, err = db.Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)

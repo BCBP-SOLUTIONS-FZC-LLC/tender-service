@@ -45,9 +45,9 @@ func (q *Queries) AcknowledgeAddendum(ctx context.Context, arg AcknowledgeAddend
 	return id, err
 }
 
-const advanceEncryptionPart = `-- name: AdvanceEncryptionPart :exec
+const advanceEncryptionPart = `-- name: AdvanceEncryptionPart :execrows
 UPDATE document_version SET encryption_next_part = $1
-WHERE tenant_id = $2 AND id = $3 AND encryption_upload_id = $4
+WHERE tenant_id = $2 AND id = $3 AND encryption_upload_id = $4 AND scan_state = 'clean'
 `
 
 type AdvanceEncryptionPartParams struct {
@@ -57,22 +57,23 @@ type AdvanceEncryptionPartParams struct {
 	UploadID pgtype.Text `db:"upload_id"`
 }
 
-func (q *Queries) AdvanceEncryptionPart(ctx context.Context, arg AdvanceEncryptionPartParams) error {
-	_, err := q.db.Exec(ctx, advanceEncryptionPart,
+func (q *Queries) AdvanceEncryptionPart(ctx context.Context, arg AdvanceEncryptionPartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, advanceEncryptionPart,
 		arg.NextPart,
 		arg.TenantID,
 		arg.ID,
 		arg.UploadID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const blockScannedContent = `-- name: BlockScannedContent :exec
 UPDATE content_version SET scan_state = $1::document_scan_state, scan_completed_at = COALESCE(scan_completed_at, now()),
                            scan_threats = $2::text[], scan_engine = COALESCE($3, scan_engine),
-                           scan_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
-                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
-                           encryption_staging_version = NULL
+                           scan_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL
 WHERE tenant_id = $5 AND id = $6 AND scan_state <> 'infected'
 `
 
@@ -101,9 +102,7 @@ const blockScannedVersion = `-- name: BlockScannedVersion :one
 UPDATE document_version SET scan_state = $1::document_scan_state,
                             scan_completed_at = COALESCE(scan_completed_at, now()), scan_threats = $2::text[],
                             scan_engine = COALESCE($3, scan_engine), ingest_state = 'quarantined',
-                            quarantine_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
-                            encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
-                            encryption_staging_version = NULL
+                            quarantine_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL
 WHERE tenant_id = $5 AND id = $6 AND scan_state <> 'infected'
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
@@ -117,8 +116,8 @@ type BlockScannedVersionParams struct {
 	ID       uuid.UUID         `db:"id"`
 }
 
-// Quarantines a version the scan blocked. The upload columns of an encryption under way are dropped, and the sweep takes
-// the bytes again (§7.2.22 steps 7 and 16).
+// Quarantines a version the scan blocked. The upload columns of an encryption under way stay, so the sweep can abort the
+// upload before it takes the bytes again (§7.2.22 steps 7 and 16).
 func (q *Queries) BlockScannedVersion(ctx context.Context, arg BlockScannedVersionParams) (DocumentVersion, error) {
 	row := q.db.QueryRow(ctx, blockScannedVersion,
 		arg.State,
@@ -353,7 +352,7 @@ func (q *Queries) ClaimSweptBytes(ctx context.Context, batch int32) ([]ClaimSwep
 const clearEncryptionUpload = `-- name: ClearEncryptionUpload :exec
 UPDATE document_version SET encryption_upload_id = NULL, encryption_next_part = NULL,
                             encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
-WHERE tenant_id = $1 AND id = $2 AND encryption_upload_id = $3
+WHERE tenant_id = $1 AND id = $2 AND encryption_upload_id = $3 AND scan_state = 'clean'
 `
 
 type ClearEncryptionUploadParams struct {
@@ -389,7 +388,7 @@ UPDATE document_version SET object_version_id = $1, wrapped_data_key = encryptio
   data_key_version = $2, encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
   encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL, encryption_attempts = 0,
   announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
-WHERE tenant_id = $3 AND id = $4 AND encryption_upload_id = $5
+WHERE tenant_id = $3 AND id = $4 AND encryption_upload_id = $5 AND scan_state = 'clean'
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
@@ -494,7 +493,7 @@ UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_d
   announced_at = CASE WHEN (d.tender_id IS NOT NULL OR d.tenant_purpose = 'library_item') AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
 WHERE o.tenant_id = $1 AND o.id = $2 AND d.tenant_id = o.tenant_id AND d.object_key = o.object_key
-  AND d.id <> o.id AND d.wrapped_data_key IS NULL
+  AND d.id <> o.id AND d.wrapped_data_key IS NULL AND d.scan_state = 'clean'
 RETURNING d.id, d.tenant_id, d.tender_id, d.handover_id, d.tenant_level, d.tenant_purpose, d.addendum_reasons, d.addendum_material, d.addendum_decided_by_subject_id, d.addendum_decided_at, d.addendum_stage_id, d.addendum_acknowledged_mark, d.addendum_acknowledged_by, d.addendum_acknowledged_at, d.document_id, d.version_no, d.archive_version_id, d.package_id, d.partner_id, d.vendor_id, d.object_key, d.object_version_id, d.wrapped_data_key, d.data_key_version, d.encrypted_at, d.announced_at, d.encryption_attempts, d.encryption_next_attempt_at, d.encryption_upload_id, d.encryption_next_part, d.encryption_wrapped_key_pending, d.encryption_staging_version, d.scan_state, d.scan_request_id, d.scan_requested_at, d.scan_accepted_at, d.scan_object_version_id, d.scan_attempts, d.scan_next_attempt_at, d.scan_completed_at, d.scan_threats, d.scan_engine, d.bytes_removed_at, d.sweep_next_attempt_at, d.content_hash, d.size_bytes, d.media_type, d.received_at, d.ingest_state, d.ingest_stage, d.ingest_failure_count, d.quarantine_reason, d.document_role, d.role_source, d.role_confidence, d.role_version, d.role_reindexed_version, d.deleted_at, d.deleted_reason, d.purge_due_at, d.purged_at, d.cited, d.name, d.folder_path, d.archive_expansion, d.archive_claimed_until, d.archive_attempts, d.duplicate_of_id, d.record_version, d.created_at, d.updated_at
 `
 
@@ -1022,7 +1021,7 @@ func (q *Queries) FailArchive(ctx context.Context, arg FailArchiveParams) (int32
 
 const failEncryption = `-- name: FailEncryption :one
 UPDATE document_version SET encryption_attempts = encryption_attempts + 1, encryption_next_attempt_at = $1
-WHERE tenant_id = $2 AND id = $3
+WHERE tenant_id = $2 AND id = $3 AND scan_state = 'clean'
 RETURNING encryption_attempts
 `
 
@@ -1032,6 +1031,7 @@ type FailEncryptionParams struct {
 	ID            uuid.UUID          `db:"id"`
 }
 
+// A version no longer clean counts no failed attempt (§7.2.19 step 5).
 func (q *Queries) FailEncryption(ctx context.Context, arg FailEncryptionParams) (int32, error) {
 	row := q.db.QueryRow(ctx, failEncryption, arg.NextAttemptAt, arg.TenantID, arg.ID)
 	var encryption_attempts int32
@@ -1281,21 +1281,24 @@ func (q *Queries) FindLiveTenantOriginalByHash(ctx context.Context, arg FindLive
 }
 
 const findUploader = `-- name: FindUploader :one
-SELECT actor_subject_id FROM evidence_log
-WHERE tenant_id = $1 AND chain_key = $2 AND entry_type IN ('DocumentReceived', 'DocumentDuplicateRecorded')
-  AND payload ->> 'document_version_id' = $3::text AND actor_kind = 'person'
-ORDER BY seq LIMIT 1
+SELECT e.actor_subject_id FROM document_version v
+JOIN evidence_log e ON e.tenant_id = v.tenant_id AND e.chain_key = $1
+  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded') AND e.actor_kind = 'person'
+  AND e.payload ->> 'document_version_id' IN (v.id::text, v.archive_version_id::text)
+WHERE v.tenant_id = $2 AND v.id = $3
+ORDER BY e.seq LIMIT 1
 `
 
 type FindUploaderParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
 	ChainKey  uuid.UUID `db:"chain_key"`
-	VersionID string    `db:"version_id"`
+	TenantID  uuid.UUID `db:"tenant_id"`
+	VersionID uuid.UUID `db:"version_id"`
 }
 
-// The person who recorded the version, from its evidence entry: the version row holds no uploader.
+// The person who recorded the version, from its evidence entry: the version row holds no uploader. A job records an
+// unpacked file, so its uploader is the person who recorded the archive.
 func (q *Queries) FindUploader(ctx context.Context, arg FindUploaderParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, findUploader, arg.TenantID, arg.ChainKey, arg.VersionID)
+	row := q.db.QueryRow(ctx, findUploader, arg.ChainKey, arg.TenantID, arg.VersionID)
 	var actor_subject_id uuid.UUID
 	err := row.Scan(&actor_subject_id)
 	return actor_subject_id, err
@@ -1747,7 +1750,7 @@ func (q *Queries) GetScanRequest(ctx context.Context, arg GetScanRequestParams) 
 }
 
 const getSweptContent = `-- name: GetSweptContent :one
-SELECT object_key, scan_state::text AS scan_state FROM content_version
+SELECT object_key, scan_state::text AS scan_state, encryption_upload_id FROM content_version
 WHERE tenant_id = $1 AND id = $2 AND scan_state IS NOT NULL
 `
 
@@ -1757,14 +1760,15 @@ type GetSweptContentParams struct {
 }
 
 type GetSweptContentRow struct {
-	ObjectKey string `db:"object_key"`
-	ScanState string `db:"scan_state"`
+	ObjectKey          string      `db:"object_key"`
+	ScanState          string      `db:"scan_state"`
+	EncryptionUploadID pgtype.Text `db:"encryption_upload_id"`
 }
 
 func (q *Queries) GetSweptContent(ctx context.Context, arg GetSweptContentParams) (GetSweptContentRow, error) {
 	row := q.db.QueryRow(ctx, getSweptContent, arg.TenantID, arg.ID)
 	var i GetSweptContentRow
-	err := row.Scan(&i.ObjectKey, &i.ScanState)
+	err := row.Scan(&i.ObjectKey, &i.ScanState, &i.EncryptionUploadID)
 	return i, err
 }
 
@@ -3201,7 +3205,8 @@ func (q *Queries) LockUncleanVersions(ctx context.Context, arg LockUncleanVersio
 }
 
 const markBytesRemoved = `-- name: MarkBytesRemoved :exec
-UPDATE document_version SET bytes_removed_at = now()
+UPDATE document_version SET bytes_removed_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+                            encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
 WHERE tenant_id = $1 AND id = $2 AND scan_state = $3::document_scan_state
 `
 
@@ -3211,13 +3216,15 @@ type MarkBytesRemovedParams struct {
 	State    DocumentScanState `db:"state"`
 }
 
+// The sweep aborted the upload a block left, so its columns go with the bytes (§7.2.22 step 16).
 func (q *Queries) MarkBytesRemoved(ctx context.Context, arg MarkBytesRemovedParams) error {
 	_, err := q.db.Exec(ctx, markBytesRemoved, arg.TenantID, arg.ID, arg.State)
 	return err
 }
 
 const markContentBytesRemoved = `-- name: MarkContentBytesRemoved :exec
-UPDATE content_version SET bytes_removed_at = now()
+UPDATE content_version SET bytes_removed_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+                           encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
 WHERE tenant_id = $1 AND id = $2 AND scan_state = $3::document_scan_state
 `
 
@@ -3623,7 +3630,7 @@ const quarantineStagingMismatch = `-- name: QuarantineStagingMismatch :one
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
   encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
   encryption_staging_version = NULL
-WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL
+WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL AND scan_state = 'clean'
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
@@ -3768,7 +3775,7 @@ func (q *Queries) ResetEncryptionAttempts(ctx context.Context, arg ResetEncrypti
 
 const restoreVersion = `-- name: RestoreVersion :one
 UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
-                            duplicate_of_id = COALESCE($1, duplicate_of_id),
+                            duplicate_of_id = COALESCE(duplicate_of_id, $1),
                             announced_at = CASE WHEN $2::boolean THEN now() ELSE announced_at END
 WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND purge_due_at > now() AND deleted_reason = 'person'
@@ -4870,11 +4877,11 @@ func (q *Queries) SoftDeleteVersionAtOnce(ctx context.Context, arg SoftDeleteVer
 	return i, err
 }
 
-const startEncryption = `-- name: StartEncryption :exec
+const startEncryption = `-- name: StartEncryption :execrows
 UPDATE document_version SET encryption_upload_id = $1, encryption_next_part = 1,
                             encryption_wrapped_key_pending = $2,
                             encryption_staging_version = $3
-WHERE tenant_id = $4 AND id = $5 AND wrapped_data_key IS NULL
+WHERE tenant_id = $4 AND id = $5 AND wrapped_data_key IS NULL AND scan_state = 'clean'
 `
 
 type StartEncryptionParams struct {
@@ -4885,15 +4892,19 @@ type StartEncryptionParams struct {
 	ID             uuid.UUID   `db:"id"`
 }
 
-func (q *Queries) StartEncryption(ctx context.Context, arg StartEncryptionParams) error {
-	_, err := q.db.Exec(ctx, startEncryption,
+// The upload columns are written only while the version is clean: a block keeps them for the sweep (§7.2.19 step 2).
+func (q *Queries) StartEncryption(ctx context.Context, arg StartEncryptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startEncryption,
 		arg.UploadID,
 		arg.WrappedKey,
 		arg.StagingVersion,
 		arg.TenantID,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateKtiProtected = `-- name: UpdateKtiProtected :one

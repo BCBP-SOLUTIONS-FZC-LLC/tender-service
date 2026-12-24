@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -226,6 +227,8 @@ func TestEncryptionJobEncryptsTheFileRecordedAgainAfterAHashMismatch(t *testing.
 	bad := record("r1", []byte("swapped after recording"))
 	run(bad)
 	assert.Equal(t, "quarantined", ingestOf(t, bad.ID).State)
+	assert.Equal(t, []string{"user:" + id.UserID.String()}, toldAbout(t, bad.ID),
+		"§7.2.19 step 8: the recipients of a scan block, which the event schema requires")
 
 	again := record("r2", nil)
 	assert.Nil(t, again.DuplicateOfID, "a quarantined hash mismatch is no live original")
@@ -697,6 +700,148 @@ func TestEncryptionJobStoppedBetweenPartsIsFinishedByARestartedJobUnderTheSameDa
 	plain, err := io.ReadAll(content)
 	require.NoError(t, err)
 	assert.True(t, string(body) == string(plain), "the finished object opens to the uploaded bytes")
+}
+
+// hookedBucket runs a hook once at one point of the job's upload: after "start", after the first "part", just before
+// "complete" or after it ("completed").
+type hookedBucket struct {
+	port.ObjectStore
+	at    string
+	hook  func()
+	fired bool
+}
+
+func (b *hookedBucket) fire(point string) {
+	if b.at == point && !b.fired {
+		b.fired = true
+		b.hook()
+	}
+}
+
+func (b *hookedBucket) StartUpload(ctx context.Context, key string, metadata map[string]string) (string, error) {
+	id, err := b.ObjectStore.StartUpload(ctx, key, metadata)
+	b.fire("start")
+	return id, err
+}
+
+func (b *hookedBucket) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
+	err := b.ObjectStore.UploadPart(ctx, key, uploadID, part, body)
+	b.fire("part")
+	return err
+}
+
+func (b *hookedBucket) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
+	b.fire("complete")
+	version, err := b.ObjectStore.CompleteUpload(ctx, key, uploadID)
+	b.fire("completed")
+	return version, err
+}
+
+// blockInfected applies an infected answer to the fixture's version, as the scan does (§7.2.22 step 9).
+func (x encryptionFixture) blockInfected(t *testing.T) {
+	t.Helper()
+	request := uuid.New()
+	key := documents.StagingKey(x.id.TenantID, x.version.ID)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO scan_request (tenant_id, request_id, target_kind, target_id,
+		object_key, object_version_id, content_hash, attempt, requested_at) VALUES ($1, $2, 'document_version', $3, $4, 'v1', $5, 1, now())`,
+		x.id.TenantID, request, x.version.ID, key, x.version.ContentHash)
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleLoop)
+	verdicts := svcdoc.NewScanVerdicts(postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(pglc.NewStore(pool)),
+		pgevidence.NewLog(), postgres.NewOutbox(), port.NopMetrics{}, nopLog{}, 5)
+	require.NoError(t, verdicts.Resolve(context.Background(), x.id.TenantID, documents.ScanVerdict{
+		RequestID: request, ObjectKey: key, ObjectVersionID: "v1", State: documents.ScanInfected,
+		Reason: documents.ReasonMalwareFound, Threats: []string{"Eicar-Test-Signature"},
+	}))
+}
+
+// sweep runs the byte sweep over the version while the sweep claim would still take it.
+func (x encryptionFixture) sweep(t *testing.T) {
+	t.Helper()
+	if schemaScalar(t, `SELECT (bytes_removed_at IS NULL)::text FROM document_version WHERE id = $1`, x.version.ID) != "true" {
+		return
+	}
+	pool := tenantPool(t, postgres.RoleLoop)
+	_, err := svcdoc.NewByteSweep(1, postgres.NewTransactor(pool), ownedSweep{SweepStore: pgdoc.NewStore(pool), refs: []portdoc.SweptRef{
+		{TenantID: x.id.TenantID, Kind: documents.TargetDocumentVersion, VersionID: x.version.ID},
+	}}, x.objects, nopLog{}).RunOnce(context.Background())
+	require.NoError(t, err)
+}
+
+// §7.2.19 steps 2 and 5, §7.2.22 step 16: a block that lands while the job writes leaves no encrypted copy, whichever
+// of the job's storage calls it falls between and whether or not the sweep runs before the job goes on.
+func TestABlockDuringEncryptionLeavesNoEncryptedCopy(t *testing.T) {
+	big := []byte(strings.Repeat("p", domainenvelope.PartSize) + "end")
+	for name, c := range map[string]struct {
+		at        string
+		body      []byte
+		sweepThen bool
+		keptID    bool // the row keeps the upload id until a sweep
+	}{
+		"before the start is recorded":                  {at: "start"},
+		"before the start is recorded, swept at once":   {at: "start", sweepThen: true},
+		"between parts":                                 {at: "part", body: big, keptID: true},
+		"between parts, swept at once":                  {at: "part", body: big, sweepThen: true},
+		"just before the completion":                    {at: "complete", keptID: true},
+		"just before the completion, swept at once":     {at: "complete", sweepThen: true},
+		"after the completion, before the commit":       {at: "completed", keptID: true},
+		"after the completion, swept before the commit": {at: "completed", sweepThen: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := c.body
+			if body == nil {
+				body = []byte("bill of quantities")
+			}
+			bucket := &hookedBucket{at: c.at}
+			x := newEncryptionFixtureOf(t, newArmedFaults(t), 24, nil, func(o port.ObjectStore) port.ObjectStore {
+				bucket.ObjectStore = o
+				return bucket
+			}, body)
+			bucket.hook = func() {
+				x.blockInfected(t)
+				if c.sweepThen {
+					x.sweep(t)
+				}
+			}
+
+			_, err := x.job.RunOnce(context.Background())
+
+			require.NoError(t, err)
+			require.True(t, bucket.fired, "the interleaving happened")
+			assert.Zero(t, x.log.count(), "a blocked version is no failure of the job")
+			assert.Zero(t, x.announced(t))
+			assert.Equal(t, "infected:0:false", schemaScalar(t, `SELECT scan_state::text || ':' || encryption_attempts || ':' ||
+				(wrapped_data_key IS NOT NULL)::text FROM document_version WHERE id = $1`, x.version.ID))
+			assert.Equal(t, fmt.Sprint(c.keptID), schemaScalar(t,
+				`SELECT (encryption_upload_id IS NOT NULL)::text FROM document_version WHERE id = $1`, x.version.ID))
+			x.sweep(t)
+			_, err = x.objects.Head(context.Background(), x.version.ObjectKey)
+			assert.ErrorIs(t, err, port.ErrObjectMissing, "no encrypted copy stays")
+			assert.Empty(t, x.objects.uploads, "no upload stays open")
+			assert.Equal(t, "true:true", schemaScalar(t, `SELECT (bytes_removed_at IS NOT NULL)::text || ':' ||
+				(num_nonnulls(encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version) = 0)::text
+				FROM document_version WHERE id = $1`, x.version.ID))
+		})
+	}
+}
+
+// §7.2.19 step 5: only a clean row that shares the object takes its key.
+func TestEncryptionGivesItsKeyToNoBlockedSharer(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	content := []byte("shared schedule")
+	original := e.record(t, tid, "schedule.pdf", content)
+	duplicate := e.record(t, tid, "schedule-copy.pdf", content)
+	require.NotNil(t, duplicate.DuplicateOfID)
+	// The state a spread infected answer leaves between two of its transactions.
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'infected', ingest_state = 'quarantined',
+		quarantine_reason = 'malware_found' WHERE id = $1`, duplicate.ID)
+	require.NoError(t, err)
+
+	e.versionsEncryptOnly(t, original.ID)
+
+	assert.Equal(t, "true:false", schemaScalar(t, `SELECT (o.wrapped_data_key IS NOT NULL)::text || ':' || (d.wrapped_data_key IS NOT NULL)::text
+		FROM document_version o, document_version d WHERE o.id = $1 AND d.id = $2`, original.ID, duplicate.ID))
 }
 
 // brokenReadBucket serves a staging object whose read fails.

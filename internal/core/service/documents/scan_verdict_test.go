@@ -245,6 +245,88 @@ func TestScanVerdictOnADeliverableFile(t *testing.T) {
 
 // §7.2.22 step 9: an infected answer reaches every file with the bytes, one transaction per Tender, and withdraws what
 // ingestion was told of.
+// §7.2.22 step 3: what a missing staging object blocks, and when nothing is left to block.
+func TestScanVerdictBlockMissing(t *testing.T) {
+	rec := documents.ScanRequestRecord{RequestID: uuid.New(), TargetID: uuid.New()}
+	open := func(r *verdictRig) documents.Version {
+		v := r.version(rec, nil)
+		v.ScanRequestID, v.ScanRequestedAt = nil, nil
+		return v
+	}
+	for name, c := range map[string]struct {
+		expect func(*verdictRig)
+		err    bool
+	}{
+		"gone before the block": {expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(documents.Version{}, documents.ErrNotFound)
+		}},
+		"unreadable": {err: true, expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(documents.Version{}, assert.AnError)
+		}},
+		"gone under the lock": {expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil).Times(2)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(documents.Version{}, documents.ErrNotFound)
+		}},
+		"an attempt opened meanwhile is left to it": {expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil).Times(2)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(r.version(rec, nil), nil)
+		}},
+		"sharers unreadable": {err: true, expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil).Times(2)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil)
+			r.store.EXPECT().LockPendingSharers(gomock.Any(), r.tenant, "k").Return(nil, assert.AnError)
+		}},
+		"a block that fails": {err: true, expect: func(r *verdictRig) {
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil).Times(2)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(open(r), nil)
+			r.store.EXPECT().LockPendingSharers(gomock.Any(), r.tenant, "k").Return([]documents.Version{open(r)}, nil)
+			r.store.EXPECT().BlockVersion(gomock.Any(), r.tenant, rec.TargetID, gomock.Any()).Return(documents.Version{}, assert.AnError)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newVerdictRig(t)
+			c.expect(r)
+
+			err := r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID)
+
+			assert.Equal(t, c.err, err != nil, "%v", err)
+			assert.Empty(t, r.events)
+		})
+	}
+	t.Run("a Tender file is checked against the required documents", func(t *testing.T) {
+		r := newVerdictRig(t)
+		tender, regime := uuid.New(), "works"
+		v := r.version(rec, &tender)
+		v.ScanRequestID, v.ScanRequestedAt = nil, nil
+		blocked := v
+		blocked.ScanState, blocked.IngestState = documents.ScanFailed, documents.IngestQuarantined
+		r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender, Regime: &regime}, nil).Times(2)
+		r.hooks.EXPECT().PrepareRequiredDocuments(gomock.Any(), r.tenant, &regime).Return(profile.RequiredDocumentsInput{}, nil)
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(v, nil).Times(2)
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(v, nil)
+		r.store.EXPECT().LockPendingSharers(gomock.Any(), r.tenant, "k").Return([]documents.Version{v}, nil)
+		r.store.EXPECT().BlockVersion(gomock.Any(), r.tenant, rec.TargetID,
+			portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonObjectMissing}).Return(blocked, nil)
+		r.store.EXPECT().Uploader(gomock.Any(), r.tenant, tender, rec.TargetID).Return(nil, nil)
+		r.hooks.EXPECT().CheckRequiredDocuments(gomock.Any(), gomock.Any(), tender, gomock.Any()).Return(nil)
+
+		require.NoError(t, r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID))
+
+		assert.Len(t, r.events, 1)
+	})
+	t.Run("a Tender that cannot be locked", func(t *testing.T) {
+		r := newVerdictRig(t)
+		tender := uuid.New()
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(r.version(rec, &tender), nil).Times(2)
+		gomock.InOrder(
+			r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, nil),
+			r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, assert.AnError),
+		)
+
+		assert.ErrorIs(t, r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID), assert.AnError)
+	})
+}
+
 func TestScanVerdictInfectedSpread(t *testing.T) {
 	r := newVerdictRig(t)
 	rec, v := r.request(documents.TargetDocumentVersion, documents.ScanInfected, "")

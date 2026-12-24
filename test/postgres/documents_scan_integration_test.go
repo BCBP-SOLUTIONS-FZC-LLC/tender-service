@@ -87,7 +87,10 @@ type scanMetrics struct {
 	port.NopMetrics
 	refused   []int
 	unmatched int
+	verdicts  []string
 }
+
+func (m *scanMetrics) ScanVerdict(state string) { m.verdicts = append(m.verdicts, state) }
 
 func (m *scanMetrics) ScanRequestRefused(status int) { m.refused = append(m.refused, status) }
 func (m *scanMetrics) InboundUnmatched(string)       { m.unmatched++ }
@@ -141,6 +144,27 @@ func (e *scanEnv) run(t *testing.T, statusAfter, timeout time.Duration, versions
 	}
 	_, err := e.job(t, statusAfter, timeout).RunOnce(context.Background())
 	require.NoError(t, err)
+}
+
+// §7.2.22 step 3: a staging object the storage says is missing blocks the version and everything sharing its bytes.
+func TestScanBlocksAFileWhoseStagingObjectIsMissing(t *testing.T) {
+	e := newScanEnv(t)
+	tender := e.tender(t)
+	content := []byte("lost upload")
+	original := e.recordPending(t, tender, "a.pdf", content)
+	duplicate := e.recordPending(t, tender, "b.pdf", content)
+	require.NoError(t, e.objects.DeleteStaged(context.Background(), documents.StagingKey(e.id.TenantID, original.ID)))
+
+	e.run(t, time.Hour, time.Hour, original)
+
+	for _, v := range []documents.Version{original, duplicate} {
+		got := scanOf(t, v.ID)
+		assert.Equal(t, scanColumns{State: "failed", Ingest: "quarantined", Reason: "object_missing"}, got)
+		assert.Equal(t, []string{"user:" + e.id.UserID.String()}, toldAbout(t, v.ID))
+	}
+	assert.Empty(t, e.client.requests, "no scan is asked for")
+	assert.Equal(t, "0", schemaScalar(t, `SELECT count(*)::text FROM scan_request WHERE target_id = $1`, original.ID))
+	assert.Equal(t, []string{"failed"}, e.metrics.verdicts)
 }
 
 type scanColumns struct {

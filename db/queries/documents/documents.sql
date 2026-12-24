@@ -135,7 +135,7 @@ RETURNING *;
 -- and sets duplicate_of_id when a live original of the same bytes exists. announce records that the restore announces
 -- a version the encryption job finished while it was deleted.
 UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
-                            duplicate_of_id = COALESCE(sqlc.narg(duplicate_of_id), duplicate_of_id),
+                            duplicate_of_id = COALESCE(duplicate_of_id, sqlc.narg(duplicate_of_id)),
                             announced_at = CASE WHEN sqlc.arg(announce)::boolean THEN now() ELSE announced_at END
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND purge_due_at > now() AND deleted_reason = 'person'
@@ -361,21 +361,22 @@ SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
 FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int))
 WHERE target_kind = 'document_version';
 
--- name: StartEncryption :exec
+-- name: StartEncryption :execrows
+-- The upload columns are written only while the version is clean: a block keeps them for the sweep (§7.2.19 step 2).
 UPDATE document_version SET encryption_upload_id = sqlc.arg(upload_id), encryption_next_part = 1,
                             encryption_wrapped_key_pending = sqlc.arg(wrapped_key),
                             encryption_staging_version = sqlc.arg(staging_version)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL AND scan_state = 'clean';
 
 -- name: ClearEncryptionUpload :exec
 -- An upload that cannot be resumed is dropped, so the next attempt starts with a new data key (§7.2.19 step 4).
 UPDATE document_version SET encryption_upload_id = NULL, encryption_next_part = NULL,
                             encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id) AND scan_state = 'clean';
 
--- name: AdvanceEncryptionPart :exec
+-- name: AdvanceEncryptionPart :execrows
 UPDATE document_version SET encryption_next_part = sqlc.arg(next_part)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id) AND scan_state = 'clean';
 
 -- name: CompleteEncryption :one
 -- announced_at marks the versions the job announces: those of a Tender and the library_item versions of the tenant that are live
@@ -384,7 +385,7 @@ UPDATE document_version SET object_version_id = sqlc.arg(object_version_id), wra
   data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
   encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL, encryption_attempts = 0,
   announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id) AND scan_state = 'clean'
 RETURNING *;
 
 -- name: CopyEncryptionToDuplicates :many
@@ -394,12 +395,13 @@ UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_d
   announced_at = CASE WHEN (d.tender_id IS NOT NULL OR d.tenant_purpose = 'library_item') AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
 WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.object_key = o.object_key
-  AND d.id <> o.id AND d.wrapped_data_key IS NULL
+  AND d.id <> o.id AND d.wrapped_data_key IS NULL AND d.scan_state = 'clean'
 RETURNING d.*;
 
 -- name: FailEncryption :one
+-- A version no longer clean counts no failed attempt (§7.2.19 step 5).
 UPDATE document_version SET encryption_attempts = encryption_attempts + 1, encryption_next_attempt_at = sqlc.arg(next_attempt_at)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'clean'
 RETURNING encryption_attempts;
 
 -- name: ResetEncryptionAttempts :exec
@@ -411,7 +413,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
   encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
   encryption_staging_version = NULL
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL AND scan_state = 'clean'
 RETURNING *;
 
 -- ---------- Malware scan (§7.2.22) ----------
@@ -475,14 +477,12 @@ UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), sca
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending';
 
 -- name: BlockScannedVersion :one
--- Quarantines a version the scan blocked. The upload columns of an encryption under way are dropped, and the sweep takes
--- the bytes again (§7.2.22 steps 7 and 16).
+-- Quarantines a version the scan blocked. The upload columns of an encryption under way stay, so the sweep can abort the
+-- upload before it takes the bytes again (§7.2.22 steps 7 and 16).
 UPDATE document_version SET scan_state = sqlc.arg(state)::document_scan_state,
                             scan_completed_at = COALESCE(scan_completed_at, now()), scan_threats = sqlc.narg(threats)::text[],
                             scan_engine = COALESCE(sqlc.narg(engine), scan_engine), ingest_state = 'quarantined',
-                            quarantine_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
-                            encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
-                            encryption_staging_version = NULL
+                            quarantine_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state <> 'infected'
 RETURNING *;
 
@@ -505,9 +505,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pe
 -- name: BlockScannedContent :exec
 UPDATE content_version SET scan_state = sqlc.arg(state)::document_scan_state, scan_completed_at = COALESCE(scan_completed_at, now()),
                            scan_threats = sqlc.narg(threats)::text[], scan_engine = COALESCE(sqlc.narg(engine), scan_engine),
-                           scan_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
-                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
-                           encryption_staging_version = NULL
+                           scan_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state <> 'infected';
 
 -- name: GetContentScanTarget :one
@@ -517,23 +515,29 @@ WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id = sqlc.arg(id) AND c.scan_state
 FOR UPDATE OF c;
 
 -- name: GetSweptContent :one
-SELECT object_key, scan_state::text AS scan_state FROM content_version
+SELECT object_key, scan_state::text AS scan_state, encryption_upload_id FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state IS NOT NULL;
 
 -- name: MarkBytesRemoved :exec
-UPDATE document_version SET bytes_removed_at = now()
+-- The sweep aborted the upload a block left, so its columns go with the bytes (§7.2.22 step 16).
+UPDATE document_version SET bytes_removed_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+                            encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
 
 -- name: MarkContentBytesRemoved :exec
-UPDATE content_version SET bytes_removed_at = now()
+UPDATE content_version SET bytes_removed_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+                           encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
 
 -- name: FindUploader :one
--- The person who recorded the version, from its evidence entry: the version row holds no uploader.
-SELECT actor_subject_id FROM evidence_log
-WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND entry_type IN ('DocumentReceived', 'DocumentDuplicateRecorded')
-  AND payload ->> 'document_version_id' = sqlc.arg(version_id)::text AND actor_kind = 'person'
-ORDER BY seq LIMIT 1;
+-- The person who recorded the version, from its evidence entry: the version row holds no uploader. A job records an
+-- unpacked file, so its uploader is the person who recorded the archive.
+SELECT e.actor_subject_id FROM document_version v
+JOIN evidence_log e ON e.tenant_id = v.tenant_id AND e.chain_key = sqlc.arg(chain_key)
+  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded') AND e.actor_kind = 'person'
+  AND e.payload ->> 'document_version_id' IN (v.id::text, v.archive_version_id::text)
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.id = sqlc.arg(version_id)
+ORDER BY e.seq LIMIT 1;
 
 -- name: OldestPendingScanAge :one
 -- Seconds the oldest received file has waited for its verdict, 0 when none waits, for the gauge of §13.4. It scans every

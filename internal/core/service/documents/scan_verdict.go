@@ -240,6 +240,73 @@ func (s *ScanVerdicts) applyDocument(ctx context.Context, tenantID uuid.UUID, p 
 	return nil
 }
 
+// BlockMissing blocks a pending version whose staging object the storage says is missing, with every version sharing
+// its object. No request was made, so none is recorded (§7.2.22 step 3).
+func (s *ScanVerdicts) BlockMissing(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	var regime *string
+	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		v, err := s.store.Get(ctx, tenantID, versionID)
+		if err != nil || v.TenderID == nil {
+			return err
+		}
+		t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
+		regime = t.Regime
+		return err
+	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var required profile.RequiredDocumentsInput
+	check := false
+	if regime != nil {
+		required, check = s.prepareRequired(ctx, tenantID, regime)
+	}
+	blocked := false
+	err = s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		blocked = false
+		v, err := s.store.Get(ctx, tenantID, versionID)
+		if err != nil {
+			return err
+		}
+		var t lifecycle.Tender
+		if v.TenderID != nil {
+			if t, err = s.tenders.Lock(ctx, tenantID, *v.TenderID); err != nil {
+				return err
+			}
+		}
+		if v, err = s.store.GetForUpdate(ctx, tenantID, versionID); err != nil {
+			return err
+		}
+		if v.ScanState != documents.ScanPending || v.ScanRequestedAt != nil {
+			return nil
+		}
+		sharers, err := s.store.LockPendingSharers(ctx, tenantID, v.ObjectKey)
+		if err != nil {
+			return err
+		}
+		for _, o := range sharers {
+			if err := s.block(ctx, t, o, portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonObjectMissing}); err != nil {
+				return err
+			}
+		}
+		blocked = true
+		if check && v.TenderID != nil {
+			return s.hooks.CheckRequiredDocuments(ctx, scanIdentity(tenantID), *v.TenderID, required)
+		}
+		return nil
+	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err == nil && blocked {
+		s.metrics.ScanVerdict(string(documents.ScanFailed))
+	}
+	return err
+}
+
 // applyContent writes what the tables allow on a Deliverable file. Its evidence, Section moves and events are the file
 // version path of §7.3.7.
 func (s *ScanVerdicts) applyContent(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
@@ -376,11 +443,25 @@ func (s *ScanVerdicts) block(ctx context.Context, t lifecycle.Tender, v document
 	}); err != nil {
 		return err
 	}
-	if out.TenderID == nil && out.HandoverID != nil {
+	return enqueueQuarantined(ctx, s.store, s.outbox, t, out, b.Reason)
+}
+
+type uploaderReader interface {
+	Uploader(ctx context.Context, tenantID, chainKey, versionID uuid.UUID) (*uuid.UUID, error)
+}
+
+// enqueueQuarantined sends TenderDocumentQuarantined for one quarantined version with the recipients of §7.2.22 step 8.
+// A version on a held handover enqueues nothing.
+func enqueueQuarantined(ctx context.Context, uploaders uploaderReader, out port.Outbox, t lifecycle.Tender, v documents.Version, reason string) error {
+	if v.TenderID == nil && v.HandoverID != nil {
 		return nil
 	}
+	chain := v.TenantID
+	if v.TenderID != nil {
+		chain = *v.TenderID
+	}
 	recipients := []map[string]any{}
-	uploader, err := s.store.Uploader(ctx, out.TenantID, chain, out.ID)
+	uploader, err := uploaders.Uploader(ctx, v.TenantID, chain, v.ID)
 	if err != nil {
 		return err
 	}
@@ -389,14 +470,14 @@ func (s *ScanVerdicts) block(ctx context.Context, t lifecycle.Tender, v document
 		recipients = append(recipients, map[string]any{"kind": "user", "id": *uploader})
 	}
 	payload := map[string]any{
-		"document_id": out.DocumentID, "document_version_id": out.ID, "failure_count": out.IngestFailures, "reason": b.Reason,
+		"document_id": v.DocumentID, "document_version_id": v.ID, "failure_count": v.IngestFailures, "reason": reason,
 		"recipients": recipients,
 	}
-	if out.TenderID != nil {
-		payload["tender_id"] = *out.TenderID
+	if v.TenderID != nil {
+		payload["tender_id"] = *v.TenderID
 	}
-	return s.outbox.Enqueue(ctx, port.Event{
-		Type: documents.EventDocumentQuarantined, TenantID: out.TenantID, OrderingKey: chain, Subject: chain.String(), Payload: payload,
+	return out.Enqueue(ctx, port.Event{
+		Type: documents.EventDocumentQuarantined, TenantID: v.TenantID, OrderingKey: chain, Subject: chain.String(), Payload: payload,
 	})
 }
 

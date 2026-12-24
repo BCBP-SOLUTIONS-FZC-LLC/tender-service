@@ -831,6 +831,44 @@ func TestDocumentVersionBytesNeverChange(t *testing.T) {
 	}
 }
 
+// LLD §3.4: duplicate_of_id is set from null only by a restore, a scan retry or the filing of a held version.
+func TestDuplicateOfChangesOnlyInTheThreeMovesThatSetIt(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	original, other := scanDocument(t, tenant, tender, "original"), scanDocument(t, tenant, tender, "other")
+	exec := func(doc uuid.UUID, set string, args ...any) error {
+		_, err := admin(t).Exec(ctx, "UPDATE document_version SET "+set+" WHERE id = $1", append([]any{doc}, args...)...)
+		return err
+	}
+	link := func(doc uuid.UUID, set string) error { return exec(doc, set+"duplicate_of_id = $2", original) }
+	const refused = "duplicate_of_id is set only by"
+
+	plain := scanDocument(t, tenant, tender, "plain")
+	require.ErrorContains(t, link(plain, ""), refused, "no other move sets it")
+
+	deleted := scanDocument(t, tenant, tender, "restored")
+	require.NoError(t, exec(deleted, `deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'`))
+	require.ErrorContains(t, link(deleted, ""), refused, "a deleted version that stays deleted")
+	require.NoError(t, link(deleted, "deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL, "), "a restore")
+	require.ErrorContains(t, exec(deleted, "duplicate_of_id = $2", other), refused, "a set value never changes")
+	require.ErrorContains(t, exec(deleted, "duplicate_of_id = NULL"), refused)
+
+	retried := scanDocument(t, tenant, tender, "retried")
+	require.NoError(t, exec(retried, `scan_state = 'failed', scan_completed_at = now()`))
+	require.NoError(t, link(retried, "scan_state = 'pending', scan_completed_at = NULL, "), "a scan retry")
+
+	handover, held := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p')`, handover, tenant, "m-"+handover.String())
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
+		VALUES ($1, $2, $3, $1, 1, $4, 'held', 1, 'application/pdf', now(), 'unknown', 'claim', 0)`, held, tenant, handover, "h/"+held.String())
+	require.NoError(t, err)
+	require.NoError(t, exec(held, "tender_id = $2, duplicate_of_id = $3", tender, original), "the filing of a held version")
+}
+
 func TestScanClaimSkipsADepartingTenant(t *testing.T) {
 	tenant, tender := uuid.New(), uuid.New()
 	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))

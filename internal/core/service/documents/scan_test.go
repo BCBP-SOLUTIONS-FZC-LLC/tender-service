@@ -117,13 +117,38 @@ func TestScanJobStartOfAnAttempt(t *testing.T) {
 		return documents.Version{ID: uuid.New(), TenantID: uuid.New(), ScanState: documents.ScanPending}
 	}
 	t.Run("a staging object that cannot be read waits for the cap", func(t *testing.T) {
-		for name, head := range map[string]error{"missing": assert.AnError, "unversioned": nil} {
+		for name, head := range map[string]error{"unreadable": assert.AnError, "timed out": context.DeadlineExceeded, "unversioned": nil} {
 			t.Run(name, func(t *testing.T) {
 				r := newScanJobRig(t)
 				v := unopened()
 				r.objects.EXPECT().Head(gomock.Any(), documents.StagingKey(v.TenantID, v.ID)).Return(port.ObjectInfo{}, head)
 				r.store.EXPECT().ScheduleScan(gomock.Any(), v.TenantID, v.ID, 10*time.Minute).Return(nil)
 				assert.Equal(t, itemResult(port.ItemRetry), r.run(t, v, nil))
+			})
+		}
+	})
+	t.Run("a missing staging object blocks the version", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			read   error
+			result string
+		}{"gone by the block": {read: documents.ErrNotFound, result: port.ItemTerminal}, "block fails": {read: assert.AnError, result: port.ItemRetry}} {
+			t.Run(name, func(t *testing.T) {
+				r := newScanJobRig(t)
+				v := unopened()
+				r.objects.EXPECT().Head(gomock.Any(), gomock.Any()).Return(port.ObjectInfo{}, port.ErrObjectMissing)
+				r.store.EXPECT().Get(gomock.Any(), v.TenantID, v.ID).Return(v, nil)
+				r.store.EXPECT().Get(gomock.Any(), v.TenantID, v.ID).Return(documents.Version{}, c.read)
+				if c.result == port.ItemRetry {
+					r.store.EXPECT().ScheduleScan(gomock.Any(), v.TenantID, v.ID, 10*time.Minute).Return(nil)
+				}
+				r.store.EXPECT().ClaimScans(gomock.Any(), 5, time.Minute).Return([]portdoc.VersionRef{{TenantID: v.TenantID, VersionID: v.ID}}, nil)
+				r.store.EXPECT().Now(gomock.Any()).Return(r.now, nil)
+				ctx, items := port.WithItemResults(context.Background())
+
+				_, err := r.job.RunOnce(ctx)
+
+				require.NoError(t, err)
+				assert.Equal(t, itemResult(c.result), items.Counts())
 			})
 		}
 	})

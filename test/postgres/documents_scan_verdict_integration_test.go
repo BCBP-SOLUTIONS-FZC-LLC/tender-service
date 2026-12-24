@@ -132,6 +132,63 @@ func TestScanCompletedInfectedBlocksEveryFileWithTheSameBytes(t *testing.T) {
 	assert.Equal(t, "pending", scanOf(t, again.ID).State, "a blocked file is never an original, so the bytes are scanned again")
 }
 
+// toldAbout is who the quarantine notice of a version names.
+func toldAbout(t *testing.T, version uuid.UUID) []string {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb #> '{data,recipients}' FROM outbox_events
+		WHERE event_type = 'TenderDocumentQuarantined' AND payload::jsonb #>> '{data,document_version_id}' = $1`, version.String()).Scan(&raw))
+	var entries []struct{ Kind, ID string }
+	require.NoError(t, json.Unmarshal(raw, &entries))
+	out := []string{}
+	for _, r := range entries {
+		out = append(out, r.Kind+":"+r.ID)
+	}
+	return out
+}
+
+// §7.2.22 step 8: the person who uploaded a blocked file is told, read from the evidence its recording wrote.
+func TestScanCompletedTellsWhoeverUploadedTheFile(t *testing.T) {
+	e := newScanEnv(t)
+	tender := e.tender(t)
+	content := []byte("told pack")
+	first := e.id.UserID
+	original := e.recordPending(t, tender, "a.pdf", content)
+	second := uuid.New()
+	e.id.UserID = second
+	duplicate := e.recordPending(t, tender, "b.pdf", content)
+	e.id.UserID = first
+	require.NotNil(t, duplicate.DuplicateOfID)
+	e.run(t, time.Hour, time.Hour, original)
+	sent := e.request(t, original)
+
+	e.deliver(t, sent, report(sent, documents.ScanInfected, documents.ReasonMalwareFound, "Eicar-Test-Signature"))
+
+	assert.Equal(t, []string{"user:" + first.String()}, toldAbout(t, original.ID))
+	assert.Equal(t, []string{"user:" + second.String()}, toldAbout(t, duplicate.ID))
+}
+
+// §7.2.22 steps 8 and 13: whoever uploaded an archive is told about a file unpacked from it, which the job recorded.
+func TestScanCompletedTellsTheUploaderOfTheArchive(t *testing.T) {
+	e := newScanEnv(t)
+	tender := e.tender(t)
+	archive := e.recordPending(t, tender, "bundle.zip", []byte("archive bytes"))
+	entry := e.recordPending(t, tender, "inner.pdf", []byte("unpacked bytes"))
+	// As the expansion job records it: the entry names its archive and no person recorded it.
+	db := unguarded(t)
+	_, err := db.Exec(context.Background(), `UPDATE document_version SET archive_version_id = $2 WHERE id = $1`, entry.ID, archive.ID)
+	require.NoError(t, err)
+	_, err = db.Exec(context.Background(), `UPDATE evidence_log SET actor_kind = 'system'
+		WHERE chain_key = $1 AND payload ->> 'document_version_id' = $2`, tender, entry.ID.String())
+	require.NoError(t, err)
+	e.run(t, time.Hour, time.Hour, entry)
+	sent := e.request(t, entry)
+
+	e.deliver(t, sent, report(sent, documents.ScanUnscannable, "password_protected"))
+
+	assert.Equal(t, []string{"user:" + e.id.UserID.String()}, toldAbout(t, entry.ID))
+}
+
 // §7.2.22 step 9: infected also applies after clean.
 func TestScanCompletedInfectedAfterCleanClosesTheFile(t *testing.T) {
 	e := newScanEnv(t)

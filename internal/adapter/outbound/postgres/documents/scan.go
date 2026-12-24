@@ -204,7 +204,7 @@ func (s *Store) Uploader(ctx context.Context, tenantID, chainKey, versionID uuid
 	var id uuid.UUID
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var err error
-		id, err = q.FindUploader(ctx, sqlcgen.FindUploaderParams{TenantID: tenantID, ChainKey: chainKey, VersionID: versionID.String()})
+		id, err = q.FindUploader(ctx, sqlcgen.FindUploaderParams{TenantID: tenantID, ChainKey: chainKey, VersionID: versionID})
 		return err
 	})
 	if errors.Is(err, pgcommon.ErrNoRows) {
@@ -216,14 +216,14 @@ func (s *Store) Uploader(ctx context.Context, tenantID, chainKey, versionID uuid
 	return &id, nil
 }
 
-func (s *Store) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (string, documents.ScanState, error) {
-	var key, state string
+func (s *Store) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (portdoc.SweptFile, error) {
+	var out portdoc.SweptFile
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		r, err := q.GetSweptContent(ctx, sqlcgen.GetSweptContentParams{TenantID: tenantID, ID: versionID})
-		key, state = r.ObjectKey, r.ScanState
+		out = portdoc.SweptFile{ObjectKey: r.ObjectKey, UploadID: pg.FromText(r.EncryptionUploadID), State: documents.ScanState(r.ScanState)}
 		return err
 	})
-	return key, documents.ScanState(state), notFound(err)
+	return out, notFound(err)
 }
 
 func (s *Store) MarkBytesRemoved(ctx context.Context, tenantID uuid.UUID, kind string, versionID uuid.UUID, state documents.ScanState) error {

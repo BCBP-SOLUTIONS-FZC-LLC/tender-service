@@ -22,6 +22,9 @@ func TestByteSweep(t *testing.T) {
 	blocked := version
 	blocked.ScanState = documents.ScanInfected
 	staging := documents.StagingKey(version.TenantID, version.ID)
+	upload := "up-1"
+	uploading := blocked
+	uploading.UploadID = &upload
 	for name, c := range map[string]struct {
 		kind    string
 		version documents.Version
@@ -30,7 +33,14 @@ func TestByteSweep(t *testing.T) {
 		delErr  error
 		deleted []string
 		result  string
+		// uploadID is aborted at key before anything is deleted; abortErr fails that.
+		uploadID, key string
+		abortErr      error
 	}{
+		"an upload a block left is aborted before the deletes": {version: uploading, deleted: []string{staging, "k"}, uploadID: upload, key: "k"},
+		"a failed abort deletes nothing":                       {version: uploading, uploadID: upload, key: "k", abortErr: assert.AnError, result: port.ItemRetry},
+		"a blocked Deliverable file's upload is aborted": {kind: documents.TargetContentVersion, content: documents.ScanInfected,
+			deleted: []string{"c"}, uploadID: upload, key: "c"},
 		"a clean file loses its staged copy":        {version: version, deleted: []string{staging}},
 		"a blocked file loses every copy":           {version: blocked, deleted: []string{staging, "k"}},
 		"a blocked Deliverable file loses its copy": {kind: documents.TargetContentVersion, content: documents.ScanInfected, deleted: []string{"c"}},
@@ -50,12 +60,23 @@ func TestByteSweep(t *testing.T) {
 			ref := portdoc.SweptRef{TenantID: version.TenantID, Kind: kind, VersionID: version.ID}
 			store.EXPECT().ClaimSwept(gomock.Any(), 7).Return([]portdoc.SweptRef{ref}, nil)
 			if kind == documents.TargetContentVersion {
-				store.EXPECT().SweptContent(gomock.Any(), ref.TenantID, ref.VersionID).Return("c", c.content, c.readErr)
+				f := portdoc.SweptFile{ObjectKey: "c", State: c.content}
+				if c.uploadID != "" {
+					f.UploadID = &c.uploadID
+				}
+				store.EXPECT().SweptContent(gomock.Any(), ref.TenantID, ref.VersionID).Return(f, c.readErr)
 			} else {
 				store.EXPECT().Get(gomock.Any(), ref.TenantID, ref.VersionID).Return(c.version, c.readErr)
 			}
+			var before []any
+			if c.uploadID != "" {
+				before = append(before, objects.EXPECT().AbortUpload(gomock.Any(), c.key, c.uploadID).Return(c.abortErr))
+			}
 			for _, k := range c.deleted {
-				objects.EXPECT().DeleteStaged(gomock.Any(), k).Return(c.delErr)
+				d := objects.EXPECT().DeleteStaged(gomock.Any(), k).Return(c.delErr)
+				if len(before) > 0 {
+					d.After(before[0].(*gomock.Call))
+				}
 			}
 			if len(c.deleted) > 0 && c.delErr == nil {
 				store.EXPECT().MarkBytesRemoved(gomock.Any(), ref.TenantID, kind, ref.VersionID, gomock.Any()).Return(nil)

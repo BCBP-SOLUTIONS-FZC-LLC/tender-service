@@ -27,6 +27,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The uploader of a blocked file is told.** `TenderDocumentQuarantined` names the person who recorded the file, or who recorded the archive it was unpacked from, and the notice after a staging hash mismatch carries its required recipients (LLD §7.2.22 step 8, §7.2.19 step 8).
+- **A file blocked while it is encrypted leaves no encrypted copy.** The block keeps the upload id, the job writes and counts nothing on a version that is no longer `clean`, and the sweep aborts the upload before it deletes the objects (LLD §7.2.19, §7.2.22 step 16).
+- **A file missing from the staging area is blocked** with `object_missing` instead of being retried without end (LLD §7.2.22 step 3).
+- **A version's `duplicate_of_id` is fixed.** A trigger lets it be set only by a restore, a scan retry or the filing of a held version, and only from null, so a restored duplicate keeps the link it had (LLD §3.4). The initial migration is edited in place.
 - **A restore no longer brings back an offer the service had refused.** An offer refused after sealing leaves the same sealed object as an issued one, and the restore job recreated both as issued. It now recreates a Submission record only when the Audit Log holds its issue, and lists the others and every correction for the operator (LLD §20.6).
 - **A late `cancelled` message no longer opens a departure for a company that is active again.** The time of the last status was kept only for companies with a departure record, so the first two messages delivered in the wrong order started an export. The time is now kept for every company (LLD §3.9, §19.6 rule 2).
 

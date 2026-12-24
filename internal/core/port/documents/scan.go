@@ -84,6 +84,13 @@ type SweptRef struct {
 	VersionID uuid.UUID
 }
 
+// SweptFile is a Deliverable file as the sweep sees it. UploadID names an encryption upload a block left under way.
+type SweptFile struct {
+	ObjectKey string
+	UploadID  *string
+	State     documents.ScanState
+}
+
 // Block is what a blocking verdict writes on a file.
 type Block struct {
 	State   documents.ScanState
@@ -125,8 +132,9 @@ type ScanStore interface {
 type SweepStore interface {
 	ClaimSwept(ctx context.Context, batch int) ([]SweptRef, error)
 	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
-	SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (objectKey string, state documents.ScanState, err error)
-	// MarkBytesRemoved sets the column while the file is still in the state whose bytes were removed.
+	SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (SweptFile, error)
+	// MarkBytesRemoved sets the column and clears the upload columns while the file is still in the state whose bytes
+	// were removed.
 	MarkBytesRemoved(ctx context.Context, tenantID uuid.UUID, kind string, versionID uuid.UUID, state documents.ScanState) error
 }
 

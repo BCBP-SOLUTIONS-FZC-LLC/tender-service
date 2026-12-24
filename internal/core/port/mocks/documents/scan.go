@@ -377,13 +377,12 @@ func (mr *MockSweepStoreMockRecorder) MarkBytesRemoved(ctx, tenantID, kind, vers
 }
 
 // SweptContent mocks base method.
-func (m *MockSweepStore) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (string, documents.ScanState, error) {
+func (m *MockSweepStore) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (documents0.SweptFile, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SweptContent", ctx, tenantID, versionID)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(documents.ScanState)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
+	ret0, _ := ret[0].(documents0.SweptFile)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // SweptContent indicates an expected call of SweptContent.

@@ -356,6 +356,8 @@ type encStore struct {
 	dups        []documents.Version
 	failed      int
 	quarantined bool
+	// What the writes of a version no longer clean answer.
+	startErr, advanceErr, completeErr, failErr, quarantineErr, uploaderErr error
 }
 
 func (s *encStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
@@ -363,6 +365,9 @@ func (s *encStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version
 }
 
 func (s *encStore) StartEncryption(_ context.Context, _, _ uuid.UUID, uploadID, wrapped, staging string) error {
+	if s.startErr != nil {
+		return s.startErr
+	}
 	next := 1
 	s.v.UploadID, s.v.PendingKey, s.v.StagingVersion, s.v.NextPart = &uploadID, &wrapped, &staging, &next
 	s.started = append(s.started, staging)
@@ -379,10 +384,13 @@ func (s *encStore) ClearEncryption(_ context.Context, _, _ uuid.UUID, uploadID s
 
 func (s *encStore) AdvanceEncryption(_ context.Context, _, _ uuid.UUID, _ string, next int) error {
 	s.v.NextPart = &next
-	return nil
+	return s.advanceErr
 }
 
 func (s *encStore) CompleteEncryption(_ context.Context, _, _ uuid.UUID, uploadID, objectVersion string, keyVersion int) (documents.Version, []documents.Version, error) {
+	if s.completeErr != nil {
+		return documents.Version{}, nil, s.completeErr
+	}
 	if s.v.UploadID == nil || *s.v.UploadID != uploadID {
 		return documents.Version{}, nil, documents.ErrNotFound
 	}
@@ -396,13 +404,20 @@ func (s *encStore) CompleteEncryption(_ context.Context, _, _ uuid.UUID, uploadI
 }
 
 func (s *encStore) FailEncryption(context.Context, uuid.UUID, uuid.UUID, time.Time) (int, error) {
+	if s.failErr != nil {
+		return 0, s.failErr
+	}
 	s.failed++
 	return s.failed, nil
 }
 
 func (s *encStore) QuarantineMismatch(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
 	s.quarantined = true
-	return s.v, nil
+	return s.v, s.quarantineErr
+}
+
+func (s *encStore) Uploader(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*uuid.UUID, error) {
+	return nil, s.uploaderErr
 }
 
 // sourceKeys issues and unwraps the data keys of one tenant's document key on a test transit server.
@@ -445,8 +460,37 @@ func newEncryptionRun(t *testing.T, plain []byte) *encryptionRun {
 	log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
 	r := &encryptionRun{bucket: newBucket(v, plain), store: &encStore{v: v}, keys: &sourceKeys{src: src}, plain: plain}
 	cfg := EncryptionConfig{Batch: 1, Lease: time.Minute, Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}}
-	r.job = NewEncryption(cfg, tx, r.store, nil, r.bucket, r.keys, nil, nil, log)
+	outbox := mocks.NewMockOutbox(ctrl)
+	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).AnyTimes()
+	r.job = NewEncryption(cfg, tx, r.store, nil, r.bucket, r.keys, outbox, nil, log)
 	return r
+}
+
+// §7.2.19 step 5: a version blocked while the job writes it is skipped, its upload aborted and no failure counted.
+func TestEncryptionSkipsAVersionThatStopsBeingClean(t *testing.T) {
+	plain := []byte("bill of quantities")
+	for name, c := range map[string]struct {
+		refuse  func(*encStore)
+		open    int // uploads left for the sweep
+		outcome string
+	}{
+		"at the start":          {refuse: func(s *encStore) { s.startErr = documents.ErrNotFound }},
+		"after a part":          {refuse: func(s *encStore) { s.advanceErr = documents.ErrNotFound }},
+		"at the completion":     {refuse: func(s *encStore) { s.completeErr = documents.ErrNotFound }},
+		"when a failure counts": {refuse: func(s *encStore) { s.advanceErr, s.failErr = assert.AnError, documents.ErrNotFound }, open: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newEncryptionRun(t, plain)
+			c.refuse(r.store)
+
+			result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+
+			require.NoError(t, err)
+			assert.Equal(t, port.ItemSkipped, result)
+			assert.Zero(t, r.store.failed)
+			assert.Len(t, r.bucket.uploads, c.open)
+		})
+	}
 }
 
 // pending leaves an upload of an earlier pass: its data key sealed the given parts of the source.

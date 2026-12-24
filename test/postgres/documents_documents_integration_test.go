@@ -551,6 +551,9 @@ func (m *memObjects) ListParts(_ context.Context, _, uploadID string) ([]port.Up
 func (m *memObjects) UploadPart(_ context.Context, _, uploadID string, part int32, body []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.uploads[uploadID] == nil {
+		return port.ErrObjectMissing // an aborted upload takes no part, as in S3
+	}
 	m.uploads[uploadID][part] = append([]byte(nil), body...)
 	return nil
 }
@@ -565,6 +568,9 @@ func (m *memObjects) AbortUpload(_ context.Context, _, uploadID string) error {
 func (m *memObjects) CompleteUpload(_ context.Context, key, uploadID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.uploads[uploadID] == nil {
+		return "", port.ErrObjectMissing
+	}
 	var all []byte
 	for i := int32(1); i <= int32(len(m.uploads[uploadID])); i++ {
 		all = append(all, m.uploads[uploadID][i]...)

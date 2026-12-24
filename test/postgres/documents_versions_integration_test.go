@@ -310,7 +310,7 @@ func TestVersionRestoredAsDuplicateOfALaterOriginalIsReadWithTheKeyOfItsObject(t
 
 	require.NoError(t, err)
 	require.NotNil(t, restored.DuplicateOfID)
-	require.Equal(t, later.ID, *restored.DuplicateOfID)
+	require.Equal(t, first.ID, *restored.DuplicateOfID, "a link that is set does not move (§3.4)")
 	assert.Equal(t, content, e.versionsContent(t, tid, restored), "the object and its key are still the first original's (§7.2.19 step 10)")
 	other := e.tender(t)
 	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), tid, restored.DocumentID, restored.ID, other, "")
@@ -3004,7 +3004,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 	sharedKey := "original-" + uuid.NewString()
 	original, _ := tenantLevel(sharedKey)
 	twin, twinDoc := tenantLevel(sharedKey)
-	_, err = admin(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
+	_, err = unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, original), []byte("foreign"))
 	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), twinDoc, twin, "")
@@ -3170,7 +3170,8 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		version, e.id.TenantID, document, r.objectKey, version.String())
 	scanClean(t, e.id.TenantID)
 	if r.duplicate != nil {
-		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+		_, err := unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+		require.NoError(t, err)
 	}
 	if r.sealed {
 		exec(`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
