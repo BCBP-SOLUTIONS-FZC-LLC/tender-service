@@ -126,7 +126,7 @@ Source: LLD §13.4.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._stage_engine_calls_total` | counter | `call`, `result` | `call`: `start`, `pause`, `resume`, `cancel`; `result`: `applied`, `retry`, `refused` | A rise of `retry` is an engine outage seen from the Stage retry job | yes |
 | `..._tender_moves_total` | counter | `to_state` | `to_state`: the states of §2.1 | Lapse, withdrawal and rejection rates as a product health signal | yes |
-| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls | phase 3 |
+| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls | yes |
 | `..._failed_operations` | gauge | `operation` | `operation`: the vocabulary of §9.7 rule 3 | Open terminal-failure records (Tender HLD §16.3) | yes |
 | `..._terminal_failure_oldest_age_seconds` | gauge | `operation` | - | Drives `TenderTerminalFailuresOpen` | yes |
 

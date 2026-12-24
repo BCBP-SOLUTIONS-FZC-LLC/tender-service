@@ -66,9 +66,9 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | :--- | :--- |
 | 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction and grants, documents and Key Tender Information, authoring and review, decisions, artifacts and sealing, Submission records, the evidence log and its integrity jobs, the dashboard batch read, the notification-context read |
 | 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
-| 3, waiting on another team | Mail handovers with client matching |
+| 3, mail handover | Deliveries from the email intake service, filed for a known contact or held for a person, client matching, and the files behind a mail's links |
 
-- The initial migration creates all 49 tables, so the schema is the same in every phase.
+- The initial migration creates all 51 tables, so the schema is the same in every phase.
 - `config.DeployedPhase` is the phase a build serves. It decides which routes, reconciler jobs, inbound queues, peers and callers run.
 - A route of a later phase is absent from the router of an earlier phase.
 - The exact route list of each phase is LLD §1.3.
