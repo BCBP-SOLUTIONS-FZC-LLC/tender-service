@@ -333,6 +333,7 @@ deps:
   port_documents:
     mayDependOn:
       - domain_documents
+      - domain_authoring
 
   service_documents:
     mayDependOn:

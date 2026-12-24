@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -35,6 +36,14 @@ type ScanVerdicts struct {
 	metrics     port.Metrics
 	log         port.Logger
 	maxAttempts int
+	files       portdoc.FileStore
+	fileHooks   portdoc.FileHooks
+}
+
+// WithFiles adds the Deliverable file versions of §7.3.7, whose moves, evidence and notices the Authoring module writes.
+func (s *ScanVerdicts) WithFiles(f portdoc.FileStore, h portdoc.FileHooks) *ScanVerdicts {
+	s.files, s.fileHooks = f, h
+	return s
 }
 
 func NewScanVerdicts(tx port.Transactor, store portdoc.ScanStore, tenders portlc.TenderAccess, ev port.EvidenceLog,
@@ -85,6 +94,7 @@ type PreparedVerdict struct {
 	known    bool
 	required profile.RequiredDocumentsInput
 	check    bool
+	notice   authoring.FileNotice
 }
 
 // Resolve applies one answer in a transaction of its own.
@@ -130,6 +140,9 @@ func (s *ScanVerdicts) Prepare(ctx context.Context, tenantID uuid.UUID, v docume
 	}
 	if v.State == documents.ScanInfected {
 		return p, s.spread(ctx, tenantID, p.request.ContentHash, v)
+	}
+	if p.request.TargetKind == documents.TargetContentVersion && v.State != documents.ScanClean {
+		p.notice = s.prepareSharers(ctx, tenantID, p.request.TargetID)
 	}
 	if regime != nil {
 		p.required, p.check = s.prepareRequired(ctx, tenantID, regime)
@@ -242,7 +255,11 @@ func (s *ScanVerdicts) applyDocument(ctx context.Context, tenantID uuid.UUID, p 
 
 // BlockMissing blocks a pending version whose staging object the storage says is missing, with every version sharing
 // its object. No request was made, so none is recorded (§7.2.22 step 3).
-func (s *ScanVerdicts) BlockMissing(ctx context.Context, tenantID, versionID uuid.UUID) error {
+func (s *ScanVerdicts) BlockMissing(ctx context.Context, target documents.Version) error {
+	tenantID, versionID := target.TenantID, target.ID
+	if target.File {
+		return s.blockMissingFile(ctx, tenantID, versionID)
+	}
 	var regime *string
 	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		v, err := s.store.Get(ctx, tenantID, versionID)
@@ -307,20 +324,140 @@ func (s *ScanVerdicts) BlockMissing(ctx context.Context, tenantID, versionID uui
 	return err
 }
 
-// applyContent writes what the tables allow on a Deliverable file. Its evidence, Section moves and events are the file
-// version path of §7.3.7.
+// applyContent applies an answer to every version that shares the staged object of a Deliverable file. A clean one
+// stays pending until the encryption job has stored its object (§7.3.7 steps 11 to 13).
 func (s *ScanVerdicts) applyContent(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
-	c, err := s.store.ContentTarget(ctx, tenantID, p.request.TargetID)
-	if errors.Is(err, documents.ErrNotFound) || (err == nil && c.ScanState != documents.ScanPending) {
-		return errStaleVerdict
-	}
-	if err != nil || p.verdict.Retried() {
+	v, sharers, err := s.lockFile(ctx, tenantID, p.request.TargetID)
+	if err != nil {
+		if errors.Is(err, documents.ErrNotFound) {
+			return errStaleVerdict
+		}
 		return err
 	}
-	if p.verdict.State == documents.ScanClean {
-		return s.store.ClearContent(ctx, tenantID, c.ID, p.verdict.Engine)
+	if v.ScanClearedAt != nil || v.ScanRequestID == nil || *v.ScanRequestID != p.verdict.RequestID {
+		return errStaleVerdict
 	}
-	return s.store.BlockContent(ctx, tenantID, c.ID, portdoc.Block{State: p.verdict.State, Reason: p.verdict.QuarantineReason(), Engine: p.verdict.Engine})
+	if p.verdict.Retried() {
+		if v.ScanRequestedAt == nil {
+			return errStaleVerdict
+		}
+		n, err := s.files.EndScanAttempt(ctx, tenantID, v.ID, p.verdict.RequestID, true)
+		if err != nil || n < s.maxAttempts {
+			return err
+		}
+	}
+	if p.verdict.State == documents.ScanClean {
+		for _, o := range sharers {
+			if err := s.files.MarkScanClean(ctx, tenantID, o.ID, p.verdict.Engine); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return blockFiles(ctx, s.files, s.fileHooks, *v.TenderID, sharers,
+		portdoc.Block{State: p.verdict.State, Reason: p.verdict.QuarantineReason(), Engine: p.verdict.Engine}, p.notice)
+}
+
+// lockFile locks the Tender, the Deliverable and Section and then the pending versions that share the file's object. It
+// answers ErrNotFound when the named version is no longer pending.
+func (s *ScanVerdicts) lockFile(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, []documents.Version, error) {
+	return lockFile(ctx, s.files, s.fileHooks, s.tenders, tenantID, versionID)
+}
+
+func lockFile(ctx context.Context, files portdoc.FileStore, hooks portdoc.FileHooks, tenders portlc.TenderAccess,
+	tenantID, versionID uuid.UUID,
+) (documents.Version, []documents.Version, error) {
+	v, err := files.Get(ctx, tenantID, versionID)
+	if err != nil {
+		return v, nil, err
+	}
+	if _, err := tenders.Lock(ctx, tenantID, *v.TenderID); err != nil {
+		return v, nil, err
+	}
+	if err := hooks.LockFiles(ctx, tenantID, *v.TenderID, []uuid.UUID{v.ID}); err != nil {
+		return v, nil, err
+	}
+	sharers, err := files.LockPendingSharers(ctx, tenantID, v.ObjectKey)
+	if err != nil {
+		return v, nil, err
+	}
+	for _, o := range sharers {
+		if o.ID == versionID {
+			return o, sharers, nil
+		}
+	}
+	return v, nil, documents.ErrNotFound
+}
+
+// blockFiles writes a blocking answer on pending versions of one Tender and lets the Authoring module record it.
+func blockFiles(ctx context.Context, files portdoc.FileStore, hooks portdoc.FileHooks, tenderID uuid.UUID,
+	versions []documents.Version, b portdoc.Block, notice authoring.FileNotice,
+) error {
+	ids := make([]uuid.UUID, len(versions))
+	for i, v := range versions {
+		if err := files.Block(ctx, v.TenantID, v.ID, b); err != nil {
+			return err
+		}
+		ids[i] = v.ID
+	}
+	return hooks.FilesBlocked(ctx, versions[0].TenantID, tenderID, ids, nil, b.Reason, notice)
+}
+
+func (s *ScanVerdicts) blockMissingFile(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	notice := s.prepareSharers(ctx, tenantID, versionID)
+	blocked := false
+	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		blocked = false
+		v, sharers, err := s.lockFile(ctx, tenantID, versionID)
+		if err != nil || v.ScanClearedAt != nil || v.ScanRequestedAt != nil {
+			return err
+		}
+		blocked = true
+		return blockFiles(ctx, s.files, s.fileHooks, *v.TenderID, sharers,
+			portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonObjectMissing}, notice)
+	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err == nil && blocked {
+		s.metrics.ScanVerdict(string(documents.ScanFailed))
+	}
+	return err
+}
+
+// prepareSharers reads the notices of the versions sharing one file's object. When they cannot be read the verdict
+// applies with none, so the file still closes.
+func (s *ScanVerdicts) prepareSharers(ctx context.Context, tenantID, versionID uuid.UUID) authoring.FileNotice {
+	notice, err := prepareSharers(ctx, s.tx, s.files, s.fileHooks, tenantID, versionID)
+	if err != nil {
+		s.log.Warn("the notice of a file's verdict was not read", map[string]any{
+			"tenant_id": tenantID.String(), "content_version_id": versionID.String(), "error": err.Error(),
+		})
+	}
+	return notice
+}
+
+func prepareSharers(ctx context.Context, tx port.Transactor, files portdoc.FileStore, hooks portdoc.FileHooks,
+	tenantID, versionID uuid.UUID,
+) (authoring.FileNotice, error) {
+	var v documents.Version
+	var ids []uuid.UUID
+	err := tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var err error
+		if v, err = files.Get(ctx, tenantID, versionID); err != nil {
+			return err
+		}
+		sharers, err := files.LockPendingSharers(ctx, tenantID, v.ObjectKey)
+		ids = ids[:0]
+		for _, o := range sharers {
+			ids = append(ids, o.ID)
+		}
+		return err
+	})
+	if err != nil || len(ids) == 0 {
+		return authoring.FileNotice{}, err
+	}
+	return hooks.PrepareFiles(ctx, tenantID, *v.TenderID, ids)
 }
 
 // spread makes every file of the tenant with these bytes infected, in Tender id order, until the selection is empty.
@@ -377,6 +514,20 @@ func (s *ScanVerdicts) infect(ctx context.Context, tenantID uuid.UUID, tenderID 
 			required, check = s.prepareRequired(ctx, tenantID, regime)
 		}
 	}
+	var files []uuid.UUID
+	for _, ref := range refs {
+		if ref.Kind == documents.TargetContentVersion {
+			files = append(files, ref.ID)
+		}
+	}
+	var notice authoring.FileNotice
+	if len(files) > 0 {
+		var err error
+		// An unread notice blocks the files all the same, so they close.
+		if notice, err = s.fileHooks.PrepareFiles(ctx, tenantID, *tenderID, files); err != nil {
+			s.log.Warn("the notice of a late verdict was not read", map[string]any{"tenant_id": tenantID.String(), "error": err.Error()})
+		}
+	}
 	changed := 0
 	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		changed = 0
@@ -388,12 +539,15 @@ func (s *ScanVerdicts) infect(ctx context.Context, tenantID uuid.UUID, tenderID 
 			}
 		}
 		documentsChanged := false
+		if len(files) > 0 {
+			n, err := s.infectFiles(ctx, tenantID, *tenderID, files, b, notice)
+			if err != nil {
+				return err
+			}
+			changed += n
+		}
 		for _, ref := range refs {
 			if ref.Kind == documents.TargetContentVersion {
-				if err := s.store.BlockContent(ctx, tenantID, ref.ID, b); err != nil {
-					return err
-				}
-				changed++
 				continue
 			}
 			v, err := s.store.GetForUpdate(ctx, tenantID, ref.ID)
@@ -419,6 +573,37 @@ func (s *ScanVerdicts) infect(ctx context.Context, tenantID uuid.UUID, tenderID 
 		return nil
 	})
 	return changed, err
+}
+
+// infectFiles blocks the Deliverable files of one Tender in the caller's transaction. A file that was clean is late: it
+// voids the artifact of its Deliverable (§7.3.7 step 13).
+func (s *ScanVerdicts) infectFiles(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID, b portdoc.Block,
+	notice authoring.FileNotice,
+) (int, error) {
+	if err := s.fileHooks.LockFiles(ctx, tenantID, tenderID, ids); err != nil {
+		return 0, err
+	}
+	var blocked, late []uuid.UUID
+	for _, id := range ids {
+		v, err := s.files.GetForUpdate(ctx, tenantID, id)
+		if err != nil {
+			return 0, err
+		}
+		if v.ScanState == documents.ScanInfected {
+			continue
+		}
+		if v.ScanState == documents.ScanClean {
+			late = append(late, id)
+		}
+		if err := s.files.Block(ctx, tenantID, id, b); err != nil {
+			return 0, err
+		}
+		blocked = append(blocked, id)
+	}
+	if len(blocked) == 0 {
+		return len(ids), nil
+	}
+	return len(ids), s.fileHooks.FilesBlocked(ctx, tenantID, tenderID, blocked, late, b.Reason, notice)
 }
 
 // block quarantines one locked document version, appends its move and tells the uploader. A version on a held handover

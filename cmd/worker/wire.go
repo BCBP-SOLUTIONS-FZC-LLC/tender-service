@@ -51,8 +51,13 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
 	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, crypto,
 		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "document_encryption"), log).WithMetrics(m)
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	encryption.WithFiles(pgdoc.NewStore(pool).Files(), authoringService(cfg, pool, cache, crypto, sealed, m, svclc.NewLockGate(lcStore)))
 	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
-	scan := scanJob(cfg, pool, cache, crypto, objects, m, log)
+	scan := scanJob(cfg, pool, cache, crypto, objects, sealed, m, log)
 	sweep := svcdoc.NewByteSweep(int(r.EncryptionBatch), postgres.NewTransactor(pool), pgdoc.NewStore(pool), objects, log)
 	held := cfg.Process.RestoreHold
 	return []*job.Loop{
@@ -64,7 +69,9 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 	}, nil
 }
 
-func scanJob(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, objects *objectstore.Store, m port.Metrics, log port.Logger) *svcdoc.ScanJob {
+func scanJob(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, objects *objectstore.Store,
+	sealed port.SealedObjects, m port.Metrics, log port.Logger,
+) *svcdoc.ScanJob {
 	r := cfg.Rules
 	p := cfg.Peers["DOCUMENT_SCAN"]
 	client := documentscan.New(peer.New(documentscan.Dependency, p.BaseURL, nil, peer.WithMetrics(m)), p.Timeout(""))
@@ -73,26 +80,35 @@ func scanJob(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter},
 		Bucket: cfg.Storage.DocumentBucket,
 	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), objects, objects, client,
-		scanVerdicts(cfg, pool, cache, crypto, m, log), log).WithMetrics(m)
+		scanVerdicts(cfg, pool, cache, crypto, sealed, m, log), log).WithMetrics(m).WithFiles(pgdoc.NewStore(pool).Files())
 }
 
-func scanVerdicts(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, log port.Logger) *svcdoc.ScanVerdicts {
+func scanVerdicts(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, sealed port.SealedObjects,
+	m port.Metrics, log port.Logger,
+) *svcdoc.ScanVerdicts {
 	gate := svclc.NewLockGate(pglc.NewStore(pool))
+	authoring := authoringService(cfg, pool, cache, crypto, sealed, m, gate)
 	return svcdoc.NewScanVerdicts(postgres.NewTransactor(pool), pgdoc.NewStore(pool), gate, pgevidence.NewLog().WithMetrics(m),
-		postgres.NewOutbox(), m, log, int(cfg.Rules.ScanMaxAttempts)).WithAuthoring(authoringService(cfg, pool, cache, crypto, m, gate))
+		postgres.NewOutbox(), m, log, int(cfg.Rules.ScanMaxAttempts)).WithAuthoring(authoring).
+		WithFiles(pgdoc.NewStore(pool).Files(), authoring)
 }
 
-func authoringService(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, gate svclc.Gate) *svcauth.Authoring {
+func authoringService(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, sealed port.SealedObjects,
+	m port.Metrics, gate svclc.Gate,
+) *svcauth.Authoring {
 	lcStore := pglc.NewStore(pool)
 	gen := cfg.Peers["LLM_GENERATION"]
 	store := pgauth.NewStore(pool)
+	acl := cfg.Peers["TENDER_ACL"]
+	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)).WithApprovals(sealed, pgidem.NewStore())
 	return svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: gate,
 		Engine: engine.Client(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
 		Cache: cache, Crypto: crypto, Profiles: extraction.Profiles(cfg, cache, m),
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
-		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
+		Artifacts:  artifacts, ArtifactSeals: artifacts,
+		Grants: tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
 	})
 }
 
@@ -101,7 +117,9 @@ func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.S
 }
 
 // moduleEventHandlers builds the modules' inbound handlers; their stores write through the inbox transaction.
-func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, m port.Metrics, log port.Logger) moduleHandlers {
+func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, crypto *outenc.Keys, sealed port.SealedObjects,
+	m port.Metrics, log port.Logger,
+) moduleHandlers {
 	lcStore := pglc.NewStore(pool)
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
 	stageTriggers := svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache, m), postgres.NewOutbox(), log)
@@ -122,7 +140,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		WithDeliverables(stages(pool, lcStore, m))
 	wfChecks, memberChecks := consumer.GrantCheckHandlers(svclc.NewGrantChecks(postgres.NewTransactor(pool), lcStore, grants,
 		engine.Client(cfg, m), postgres.NewOutbox()))
-	authoring := authoringService(cfg, pool, cache, crypto, m, gate)
+	authoring := authoringService(cfg, pool, cache, crypto, sealed, m, gate)
 	connectors := svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{
 		Idem: pgidem.NewStore(), Profiles: extraction.Profiles(cfg, cache, m), Crypto: crypto,
 		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "workflow_events"),
@@ -134,7 +152,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		"membership": consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks,
 			consumer.DepartureHandlers(svclc.NewDepartureEvents(lcStore, pgevidence.NewLog().WithMetrics(m)))),
 		"llm_document": consumer.IngestHandlers(ingest),
-		"documentscan": consumer.ScanHandlers(scanVerdicts(cfg, pool, cache, crypto, m, log)),
+		"documentscan": consumer.ScanHandlers(scanVerdicts(cfg, pool, cache, crypto, sealed, m, log)),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
 			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, crypto, m, gate))),
 		"companyrecords": consumer.CompanyRecordsHandlers(svccomm.NewCopies(pgcomm.NewStore(pool), pgdoc.NewStore(pool))),

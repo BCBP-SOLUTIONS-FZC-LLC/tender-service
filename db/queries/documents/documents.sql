@@ -355,11 +355,9 @@ RETURNING *;
 -- ---------- Document encryption job (§7.2.19) ----------
 
 -- name: ClaimDocumentEncryptions :many
--- The claim also returns Deliverable files. None is cleared before the scan job of LLD §7.2.22 exists, and their
--- encryption is the step of §7.3.7 step 12.
-SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
-FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int))
-WHERE target_kind = 'document_version';
+-- Received documents and Deliverable files (§7.2.19 step 1, §7.3.7 step 12).
+SELECT tenant_id::uuid AS tenant_id, target_kind::text AS target_kind, version_id::uuid AS version_id
+FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
 -- name: StartEncryption :execrows
 -- The upload columns are written only while the version is clean: a block keeps them for the sweep (§7.2.19 step 2).
@@ -419,10 +417,9 @@ RETURNING *;
 -- ---------- Malware scan (§7.2.22) ----------
 
 -- name: ClaimDocumentScans :many
--- The claim also returns Deliverable files, whose scan is the upload path of §7.3.7.
-SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
-FROM claim_document_scans(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int))
-WHERE target_kind = 'document_version';
+-- Received documents and Deliverable files (§7.2.22 step 2).
+SELECT tenant_id::uuid AS tenant_id, target_kind::text AS target_kind, version_id::uuid AS version_id
+FROM claim_document_scans(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
 -- name: ClaimSweptBytes :many
 SELECT tenant_id::uuid AS tenant_id, target_kind::text AS target_kind, version_id::uuid AS version_id
@@ -508,11 +505,83 @@ UPDATE content_version SET scan_state = sqlc.arg(state)::document_scan_state, sc
                            scan_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state <> 'infected';
 
--- name: GetContentScanTarget :one
-SELECT c.id, c.object_key, c.scan_state::text AS scan_state, c.wrapped_data_key, s.tender_id
+-- name: GetContentFile :one
+-- A Deliverable file as the scan and encryption jobs see it (§7.3.7 step 11).
+SELECT sqlc.embed(c), s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id = sqlc.arg(id) AND c.scan_state IS NOT NULL;
+
+-- name: LockContentFile :one
+SELECT sqlc.embed(c), s.tender_id
 FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
 WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id = sqlc.arg(id) AND c.scan_state IS NOT NULL
 FOR UPDATE OF c;
+
+-- name: LockPendingContentSharers :many
+-- The versions of one upload share its staged object, so a verdict applies to them together (§7.3.7 step 11).
+SELECT sqlc.embed(c), s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.object_key = sqlc.arg(object_key) AND c.scan_state = 'pending'
+ORDER BY c.id
+FOR UPDATE OF c;
+
+-- name: OpenContentScanRequest :one
+UPDATE content_version SET scan_request_id = sqlc.arg(request_id), scan_requested_at = now(), scan_accepted_at = NULL,
+                           scan_object_version_id = sqlc.arg(object_version_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_cleared_at IS NULL
+  AND scan_requested_at IS NULL
+RETURNING *;
+
+-- name: MarkContentScanAccepted :exec
+UPDATE content_version SET scan_accepted_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_request_id = sqlc.arg(request_id);
+
+-- name: ScheduleContentScan :exec
+UPDATE content_version SET scan_next_attempt_at = now() + make_interval(secs => sqlc.arg(delay_seconds)::float8)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending';
+
+-- name: EndContentScanAttempt :one
+UPDATE content_version SET scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
+                           scan_attempts = scan_attempts + sqlc.arg(counted)::int
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_request_id = sqlc.arg(request_id)
+RETURNING scan_attempts;
+
+-- name: StartContentEncryption :execrows
+UPDATE content_version SET encryption_upload_id = sqlc.arg(upload_id), encryption_next_part = 1,
+                           encryption_wrapped_key_pending = sqlc.arg(wrapped_key),
+                           encryption_staging_version = sqlc.arg(staging_version)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL AND scan_state = 'pending'
+  AND scan_cleared_at IS NOT NULL;
+
+-- name: ClearContentEncryptionUpload :exec
+UPDATE content_version SET encryption_upload_id = NULL, encryption_next_part = NULL,
+                           encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id) AND scan_state = 'pending';
+
+-- name: AdvanceContentEncryptionPart :execrows
+UPDATE content_version SET encryption_next_part = sqlc.arg(next_part)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id) AND scan_state = 'pending';
+
+-- name: CompleteContentEncryption :many
+-- Every cleared version that shares the object becomes clean under the key bound to the claimed row (§7.3.7 step 12).
+UPDATE content_version v SET object_version_id = sqlc.arg(object_version_id), wrapped_data_key = o.encryption_wrapped_key_pending,
+  data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), bound_version_id = o.id, scan_state = 'clean',
+  scan_completed_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+  encryption_staging_version = NULL, encryption_attempts = 0
+FROM content_version o
+WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND o.encryption_upload_id = sqlc.arg(upload_id)
+  AND o.scan_state = 'pending' AND v.tenant_id = o.tenant_id AND v.object_key = o.object_key AND v.scan_state = 'pending'
+  AND v.scan_cleared_at IS NOT NULL
+RETURNING v.id;
+
+-- name: FailContentEncryption :one
+UPDATE content_version SET encryption_attempts = encryption_attempts + 1, encryption_next_attempt_at = sqlc.arg(next_attempt_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_cleared_at IS NOT NULL
+RETURNING encryption_attempts;
+
+-- name: ResetContentEncryptionAttempts :exec
+UPDATE content_version SET encryption_attempts = 0, encryption_next_attempt_at = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
 
 -- name: GetSweptContent :one
 SELECT object_key, scan_state::text AS scan_state, encryption_upload_id FROM content_version
@@ -543,9 +612,11 @@ ORDER BY e.seq LIMIT 1;
 
 -- name: OldestPendingScanAge :one
 -- Seconds the oldest received file has waited for its verdict, 0 when none waits, for the gauge of §13.4. It scans every
--- tenant, under the system role. Deliverable files join when their upload path asks for a scan (§7.3.7).
-SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::float8 AS age_seconds
-FROM document_version WHERE scan_state = 'pending';
+-- tenant, under the system role.
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(w.created_at)), 0)::float8 AS age_seconds
+FROM (SELECT d.created_at FROM document_version d WHERE d.scan_state = 'pending'
+      UNION ALL
+      SELECT c.created_at FROM content_version c WHERE c.scan_state = 'pending') w;
 
 -- name: DeleteOrphanScanRequests :execrows
 -- A request goes once no unpurged file of its tenant holds its hash (§7.2.22 step 17).

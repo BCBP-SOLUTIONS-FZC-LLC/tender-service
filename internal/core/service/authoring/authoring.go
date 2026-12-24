@@ -53,6 +53,8 @@ type Deps struct {
 	Directory port.DepartmentDirectory
 	// Artifacts is the sealing module's render and void (§7.4.10).
 	Artifacts portauth.Artifacts
+	// ArtifactSeals tells an approval under way to the late verdict of a file.
+	ArtifactSeals portauth.ArtifactSeals
 	// Citations checks the source document of a counterparty item (§7.2.22 step 18).
 	Citations portauth.Citations
 	// Keys records a supplied key information field (§7.3.20 step 6).

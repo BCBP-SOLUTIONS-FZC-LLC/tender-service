@@ -33,6 +33,30 @@ type ScanJob struct {
 	verdicts *ScanVerdicts
 	log      port.Logger
 	metrics  port.Metrics
+	files    portdoc.FileStore
+}
+
+// WithFiles adds the Deliverable file versions of §7.3.7 to the job.
+func (j *ScanJob) WithFiles(f portdoc.FileStore) *ScanJob {
+	j.files = f
+	return j
+}
+
+// scanRows are the writes of one attempt, on the table of the file's kind.
+type scanRows interface {
+	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	OpenScanRequest(ctx context.Context, tenantID, versionID, requestID uuid.UUID, objectVersionID string) (documents.Version, error)
+	MarkScanAccepted(ctx context.Context, tenantID, versionID, requestID uuid.UUID) error
+	ScheduleScan(ctx context.Context, tenantID, versionID uuid.UUID, delay time.Duration) error
+	EndScanAttempt(ctx context.Context, tenantID, versionID, requestID uuid.UUID, counted bool) (int, error)
+}
+
+func (j *ScanJob) rows(file bool) scanRows {
+	if file {
+		return j.files
+	}
+	return j.store
 }
 
 func NewScanJob(cfg ScanJobConfig, tx port.Transactor, store portdoc.ScanStore, objects port.ObjectStore, tags port.StagingTagger,
@@ -71,13 +95,13 @@ func (j *ScanJob) process(ctx context.Context, ref portdoc.VersionRef) (string, 
 	var now time.Time
 	err := j.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
-		if v, err = j.store.Get(ctx, ref.TenantID, ref.VersionID); err != nil {
+		if v, err = j.rows(ref.Kind == documents.TargetContentVersion).Get(ctx, ref.TenantID, ref.VersionID); err != nil {
 			return err
 		}
 		now, err = j.store.Now(ctx)
 		return err
 	})
-	if errors.Is(err, documents.ErrNotFound) || (err == nil && v.ScanState != documents.ScanPending) {
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.ScanState != documents.ScanPending || v.ScanClearedAt != nil)) {
 		return port.ItemSkipped, nil
 	}
 	if err != nil {
@@ -110,14 +134,15 @@ func (j *ScanJob) process(ctx context.Context, ref portdoc.VersionRef) (string, 
 
 // open starts an attempt: the request is stored before it is sent (§7.2.22 step 3).
 func (j *ScanJob) open(ctx context.Context, v documents.Version, now time.Time) (string, error) {
-	staged, err := j.objects.Head(ctx, documents.StagingKey(v.TenantID, v.ID))
+	rows := j.rows(v.File)
+	staged, err := j.objects.Head(ctx, stagedKey(v.TenantID, v))
 	if err == nil && staged.VersionID == "" {
 		err = errNoStagingVersion
 	}
 	// Only the storage's definite answer blocks: a timeout or a refused call says nothing about the object (§7.2.22 step 3).
 	if errors.Is(err, port.ErrObjectMissing) {
 		if err = j.tags.CheckBucket(ctx); err == nil {
-			if err = j.verdicts.BlockMissing(ctx, v.TenantID, v.ID); err == nil {
+			if err = j.verdicts.BlockMissing(ctx, v); err == nil {
 				return port.ItemTerminal, nil
 			}
 		}
@@ -126,14 +151,14 @@ func (j *ScanJob) open(ctx context.Context, v documents.Version, now time.Time) 
 		return port.ItemRetry, errors.Join(err, j.schedule(ctx, v, j.cfg.Policy.Cap))
 	}
 	err = j.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
-		locked, err := j.store.GetForUpdate(ctx, v.TenantID, v.ID)
+		locked, err := rows.GetForUpdate(ctx, v.TenantID, v.ID)
 		if err != nil {
 			return err
 		}
-		if locked.ScanState != documents.ScanPending || locked.ScanRequestedAt != nil {
+		if locked.ScanState != documents.ScanPending || locked.ScanRequestedAt != nil || locked.ScanClearedAt != nil {
 			return documents.ErrNotFound
 		}
-		v, err = j.store.OpenScanRequest(ctx, v.TenantID, v.ID, uuid.Must(uuid.NewV7()), staged.VersionID)
+		v, err = rows.OpenScanRequest(ctx, v.TenantID, v.ID, uuid.Must(uuid.NewV7()), staged.VersionID)
 		return err
 	})
 	if errors.Is(err, documents.ErrNotFound) {
@@ -148,7 +173,7 @@ func (j *ScanJob) open(ctx context.Context, v documents.Version, now time.Time) 
 // send tags the staging version recorded and then asks for the scan, so the lifecycle rule never removes a file that
 // waits for its verdict (§7.2.22 steps 3 and 4).
 func (j *ScanJob) send(ctx context.Context, v documents.Version, now time.Time) (string, error) {
-	key := documents.StagingKey(v.TenantID, v.ID)
+	key := stagedKey(v.TenantID, v)
 	if err := j.tags.MarkRecorded(ctx, key, *v.ScanObjectVersionID); err != nil {
 		return port.ItemRetry, errors.Join(err, j.backoff(ctx, v, now, 0))
 	}
@@ -169,10 +194,10 @@ func (j *ScanJob) send(ctx context.Context, v documents.Version, now time.Time) 
 		return j.answer(ctx, v, report)
 	}
 	err = j.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
-		if err := j.store.MarkScanAccepted(ctx, v.TenantID, v.ID, *v.ScanRequestID); err != nil {
+		if err := j.rows(v.File).MarkScanAccepted(ctx, v.TenantID, v.ID, *v.ScanRequestID); err != nil {
 			return err
 		}
-		return j.store.ScheduleScan(ctx, v.TenantID, v.ID, j.cfg.StatusAfter)
+		return j.rows(v.File).ScheduleScan(ctx, v.TenantID, v.ID, j.cfg.StatusAfter)
 	})
 	if err != nil {
 		return port.ItemRetry, err
@@ -192,7 +217,7 @@ func (j *ScanJob) expire(ctx context.Context, v documents.Version, _ time.Time) 
 	}
 	j.refused(err)
 	ended := j.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
-		_, err := j.store.EndScanAttempt(ctx, v.TenantID, v.ID, *v.ScanRequestID, false)
+		_, err := j.rows(v.File).EndScanAttempt(ctx, v.TenantID, v.ID, *v.ScanRequestID, false)
 		if errors.Is(err, documents.ErrNotFound) {
 			return nil
 		}
@@ -216,7 +241,7 @@ func (j *ScanJob) answer(ctx context.Context, v documents.Version, r portdoc.Sca
 // failedAnswer is a counted failure the service decided on itself: a rejected request or an attempt that ran out.
 func failedAnswer(v documents.Version) documents.ScanVerdict {
 	return documents.ScanVerdict{
-		RequestID: *v.ScanRequestID, ObjectKey: documents.StagingKey(v.TenantID, v.ID), ObjectVersionID: *v.ScanObjectVersionID,
+		RequestID: *v.ScanRequestID, ObjectKey: stagedKey(v.TenantID, v), ObjectVersionID: *v.ScanObjectVersionID,
 		State: documents.ScanFailed, Reason: documents.ReasonEngineError,
 	}
 }
@@ -236,6 +261,6 @@ func (j *ScanJob) backoff(ctx context.Context, v documents.Version, now time.Tim
 
 func (j *ScanJob) schedule(ctx context.Context, v documents.Version, wait time.Duration) error {
 	return j.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
-		return j.store.ScheduleScan(ctx, v.TenantID, v.ID, wait)
+		return j.rows(v.File).ScheduleScan(ctx, v.TenantID, v.ID, wait)
 	})
 }

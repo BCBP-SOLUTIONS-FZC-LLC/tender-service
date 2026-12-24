@@ -31,10 +31,36 @@ type Artifacts struct {
 	now      func() time.Time
 	newID    func() uuid.UUID
 	// templates are the company's Word templates; nil renders every Deliverable with the plain one.
-	templates *TemplateDeps
+	templates   *TemplateDeps
+	sealed      port.SealedObjects
+	idempotency port.IdempotencyStore
 }
 
-var _ portauth.Artifacts = (*Artifacts)(nil)
+var (
+	_ portauth.Artifacts     = (*Artifacts)(nil)
+	_ portauth.ArtifactSeals = (*Artifacts)(nil)
+)
+
+// WithApprovals adds what tells an approval under way.
+func (a *Artifacts) WithApprovals(sealed port.SealedObjects, idem port.IdempotencyStore) *Artifacts {
+	a.sealed, a.idempotency = sealed, idem
+	return a
+}
+
+func (a *Artifacts) SealStored(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error) {
+	_, err := a.sealed.HeadSealed(ctx, sealing.SealedKey(tenantID, artifactID))
+	if errors.Is(err, port.ErrObjectMissing) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (a *Artifacts) ApprovalPending(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error) {
+	if _, err := a.store.ArtifactForUpdate(ctx, tenantID, artifactID); err != nil {
+		return false, err
+	}
+	return a.idempotency.PendingFor(ctx, tenantID, resultApproval, artifactID)
+}
 
 func NewArtifacts(store portseal.ArtifactStore, objects port.ObjectStore, crypto port.Encrypter, log port.EvidenceLog) *Artifacts {
 	return &Artifacts{store: store, objects: objects, crypto: crypto, evidence: log, now: time.Now,

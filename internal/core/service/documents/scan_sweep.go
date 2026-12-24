@@ -53,11 +53,17 @@ func (s *ByteSweep) sweep(ctx context.Context, ref portdoc.SweptRef) error {
 	err := s.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		if ref.Kind == documents.TargetContentVersion {
 			f, err := s.store.SweptContent(ctx, ref.TenantID, ref.VersionID)
-			state = f.State
-			if f.State.Blocked() {
-				keys, objectKey, upload = []string{f.ObjectKey}, f.ObjectKey, f.UploadID
+			if err != nil {
+				return err
 			}
-			return err
+			// The staged copy is named by the upload, the last part of the object key.
+			state = f.State
+			keys = []string{documents.StagingKey(ref.TenantID, documents.Version{ObjectKey: f.ObjectKey}.KeyRowID())}
+			if f.State.Blocked() {
+				keys = append(keys, f.ObjectKey)
+				objectKey, upload = f.ObjectKey, f.UploadID
+			}
+			return nil
 		}
 		v, err := s.store.Get(ctx, ref.TenantID, ref.VersionID)
 		if err != nil {

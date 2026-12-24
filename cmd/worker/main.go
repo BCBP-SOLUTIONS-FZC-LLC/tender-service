@@ -95,7 +95,12 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		closeAll()
 		return nil, err
 	}
-	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, crypto, m, log), m, log)
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, crypto, sealed, m, log), m, log)
 	if err != nil {
 		closeAll()
 		return nil, err

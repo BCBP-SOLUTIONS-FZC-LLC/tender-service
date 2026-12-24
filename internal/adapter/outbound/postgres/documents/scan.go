@@ -26,7 +26,7 @@ func (s *Store) ClaimScans(ctx context.Context, batch int, lease time.Duration) 
 		rows, err := q.ClaimDocumentScans(ctx, sqlcgen.ClaimDocumentScansParams{Batch: int32(batch), LeaseSeconds: int32(lease.Seconds())}) //nolint:gosec // bounded
 		out = make([]portdoc.VersionRef, len(rows))
 		for i, r := range rows {
-			out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.DocumentVersionID}
+			out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.VersionID, Kind: r.TargetKind}
 		}
 		return err
 	})
@@ -175,24 +175,8 @@ func (s *Store) UninfectedContent(ctx context.Context, tenantID uuid.UUID, hash 
 	return out, err
 }
 
-func (s *Store) ContentTarget(ctx context.Context, tenantID, versionID uuid.UUID) (portdoc.ContentTarget, error) {
-	var out portdoc.ContentTarget
-	err := s.q(ctx, func(q *sqlcgen.Queries) error {
-		r, err := q.GetContentScanTarget(ctx, sqlcgen.GetContentScanTargetParams{TenantID: tenantID, ID: versionID})
-		out = portdoc.ContentTarget{ID: r.ID, TenderID: r.TenderID, ScanState: documents.ScanState(r.ScanState)}
-		return err
-	})
-	return out, notFound(err)
-}
-
-func (s *Store) ClearContent(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error {
-	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		return q.ClearScannedContent(ctx, sqlcgen.ClearScannedContentParams{TenantID: tenantID, ID: versionID, Engine: text(engine)})
-	})
-}
-
-func (s *Store) BlockContent(ctx context.Context, tenantID, versionID uuid.UUID, b portdoc.Block) error {
-	return s.q(ctx, func(q *sqlcgen.Queries) error {
+func (f *Files) Block(ctx context.Context, tenantID, versionID uuid.UUID, b portdoc.Block) error {
+	return f.s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		return q.BlockScannedContent(ctx, sqlcgen.BlockScannedContentParams{
 			TenantID: tenantID, ID: versionID, State: sqlcgen.DocumentScanState(b.State), Reason: text(b.Reason),
 			Threats: b.Threats, Engine: text(b.Engine),

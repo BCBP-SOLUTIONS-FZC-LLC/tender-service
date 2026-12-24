@@ -14,11 +14,334 @@ import (
 	reflect "reflect"
 	time "time"
 
+	authoring "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	documents0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
+
+// MockFileStore is a mock of FileStore interface.
+type MockFileStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockFileStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockFileStoreMockRecorder is the mock recorder for MockFileStore.
+type MockFileStoreMockRecorder struct {
+	mock *MockFileStore
+}
+
+// NewMockFileStore creates a new mock instance.
+func NewMockFileStore(ctrl *gomock.Controller) *MockFileStore {
+	mock := &MockFileStore{ctrl: ctrl}
+	mock.recorder = &MockFileStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockFileStore) EXPECT() *MockFileStoreMockRecorder {
+	return m.recorder
+}
+
+// AdvanceEncryption mocks base method.
+func (m *MockFileStore) AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AdvanceEncryption", ctx, tenantID, versionID, uploadID, nextPart)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AdvanceEncryption indicates an expected call of AdvanceEncryption.
+func (mr *MockFileStoreMockRecorder) AdvanceEncryption(ctx, tenantID, versionID, uploadID, nextPart any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AdvanceEncryption", reflect.TypeOf((*MockFileStore)(nil).AdvanceEncryption), ctx, tenantID, versionID, uploadID, nextPart)
+}
+
+// Block mocks base method.
+func (m *MockFileStore) Block(ctx context.Context, tenantID, versionID uuid.UUID, b documents0.Block) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Block", ctx, tenantID, versionID, b)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Block indicates an expected call of Block.
+func (mr *MockFileStoreMockRecorder) Block(ctx, tenantID, versionID, b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Block", reflect.TypeOf((*MockFileStore)(nil).Block), ctx, tenantID, versionID, b)
+}
+
+// ClearEncryption mocks base method.
+func (m *MockFileStore) ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearEncryption", ctx, tenantID, versionID, uploadID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearEncryption indicates an expected call of ClearEncryption.
+func (mr *MockFileStoreMockRecorder) ClearEncryption(ctx, tenantID, versionID, uploadID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearEncryption", reflect.TypeOf((*MockFileStore)(nil).ClearEncryption), ctx, tenantID, versionID, uploadID)
+}
+
+// CompleteFileEncryption mocks base method.
+func (m *MockFileStore) CompleteFileEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CompleteFileEncryption", ctx, tenantID, versionID, uploadID, objectVersionID, keyVersion)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CompleteFileEncryption indicates an expected call of CompleteFileEncryption.
+func (mr *MockFileStoreMockRecorder) CompleteFileEncryption(ctx, tenantID, versionID, uploadID, objectVersionID, keyVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteFileEncryption", reflect.TypeOf((*MockFileStore)(nil).CompleteFileEncryption), ctx, tenantID, versionID, uploadID, objectVersionID, keyVersion)
+}
+
+// EndScanAttempt mocks base method.
+func (m *MockFileStore) EndScanAttempt(ctx context.Context, tenantID, versionID, requestID uuid.UUID, counted bool) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndScanAttempt", ctx, tenantID, versionID, requestID, counted)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EndScanAttempt indicates an expected call of EndScanAttempt.
+func (mr *MockFileStoreMockRecorder) EndScanAttempt(ctx, tenantID, versionID, requestID, counted any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndScanAttempt", reflect.TypeOf((*MockFileStore)(nil).EndScanAttempt), ctx, tenantID, versionID, requestID, counted)
+}
+
+// FailEncryption mocks base method.
+func (m *MockFileStore) FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FailEncryption", ctx, tenantID, versionID, next)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FailEncryption indicates an expected call of FailEncryption.
+func (mr *MockFileStoreMockRecorder) FailEncryption(ctx, tenantID, versionID, next any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailEncryption", reflect.TypeOf((*MockFileStore)(nil).FailEncryption), ctx, tenantID, versionID, next)
+}
+
+// Get mocks base method.
+func (m *MockFileStore) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Get", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Get indicates an expected call of Get.
+func (mr *MockFileStoreMockRecorder) Get(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockFileStore)(nil).Get), ctx, tenantID, versionID)
+}
+
+// GetForUpdate mocks base method.
+func (m *MockFileStore) GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetForUpdate", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetForUpdate indicates an expected call of GetForUpdate.
+func (mr *MockFileStoreMockRecorder) GetForUpdate(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockFileStore)(nil).GetForUpdate), ctx, tenantID, versionID)
+}
+
+// LockPendingSharers mocks base method.
+func (m *MockFileStore) LockPendingSharers(ctx context.Context, tenantID uuid.UUID, objectKey string) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockPendingSharers", ctx, tenantID, objectKey)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockPendingSharers indicates an expected call of LockPendingSharers.
+func (mr *MockFileStoreMockRecorder) LockPendingSharers(ctx, tenantID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockPendingSharers", reflect.TypeOf((*MockFileStore)(nil).LockPendingSharers), ctx, tenantID, objectKey)
+}
+
+// MarkScanAccepted mocks base method.
+func (m *MockFileStore) MarkScanAccepted(ctx context.Context, tenantID, versionID, requestID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkScanAccepted", ctx, tenantID, versionID, requestID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkScanAccepted indicates an expected call of MarkScanAccepted.
+func (mr *MockFileStoreMockRecorder) MarkScanAccepted(ctx, tenantID, versionID, requestID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkScanAccepted", reflect.TypeOf((*MockFileStore)(nil).MarkScanAccepted), ctx, tenantID, versionID, requestID)
+}
+
+// MarkScanClean mocks base method.
+func (m *MockFileStore) MarkScanClean(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkScanClean", ctx, tenantID, versionID, engine)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkScanClean indicates an expected call of MarkScanClean.
+func (mr *MockFileStoreMockRecorder) MarkScanClean(ctx, tenantID, versionID, engine any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkScanClean", reflect.TypeOf((*MockFileStore)(nil).MarkScanClean), ctx, tenantID, versionID, engine)
+}
+
+// OpenScanRequest mocks base method.
+func (m *MockFileStore) OpenScanRequest(ctx context.Context, tenantID, versionID, requestID uuid.UUID, objectVersionID string) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenScanRequest", ctx, tenantID, versionID, requestID, objectVersionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenScanRequest indicates an expected call of OpenScanRequest.
+func (mr *MockFileStoreMockRecorder) OpenScanRequest(ctx, tenantID, versionID, requestID, objectVersionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenScanRequest", reflect.TypeOf((*MockFileStore)(nil).OpenScanRequest), ctx, tenantID, versionID, requestID, objectVersionID)
+}
+
+// ResetEncryption mocks base method.
+func (m *MockFileStore) ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResetEncryption", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ResetEncryption indicates an expected call of ResetEncryption.
+func (mr *MockFileStoreMockRecorder) ResetEncryption(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResetEncryption", reflect.TypeOf((*MockFileStore)(nil).ResetEncryption), ctx, tenantID, versionID)
+}
+
+// ScheduleScan mocks base method.
+func (m *MockFileStore) ScheduleScan(ctx context.Context, tenantID, versionID uuid.UUID, delay time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ScheduleScan", ctx, tenantID, versionID, delay)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ScheduleScan indicates an expected call of ScheduleScan.
+func (mr *MockFileStoreMockRecorder) ScheduleScan(ctx, tenantID, versionID, delay any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScheduleScan", reflect.TypeOf((*MockFileStore)(nil).ScheduleScan), ctx, tenantID, versionID, delay)
+}
+
+// StartEncryption mocks base method.
+func (m *MockFileStore) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartEncryption", ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// StartEncryption indicates an expected call of StartEncryption.
+func (mr *MockFileStoreMockRecorder) StartEncryption(ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartEncryption", reflect.TypeOf((*MockFileStore)(nil).StartEncryption), ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
+}
+
+// MockFileHooks is a mock of FileHooks interface.
+type MockFileHooks struct {
+	ctrl     *gomock.Controller
+	recorder *MockFileHooksMockRecorder
+	isgomock struct{}
+}
+
+// MockFileHooksMockRecorder is the mock recorder for MockFileHooks.
+type MockFileHooksMockRecorder struct {
+	mock *MockFileHooks
+}
+
+// NewMockFileHooks creates a new mock instance.
+func NewMockFileHooks(ctrl *gomock.Controller) *MockFileHooks {
+	mock := &MockFileHooks{ctrl: ctrl}
+	mock.recorder = &MockFileHooksMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockFileHooks) EXPECT() *MockFileHooksMockRecorder {
+	return m.recorder
+}
+
+// FilesBlocked mocks base method.
+func (m *MockFileHooks) FilesBlocked(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs, late []uuid.UUID, reason string, notice authoring.FileNotice) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FilesBlocked", ctx, tenantID, tenderID, versionIDs, late, reason, notice)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FilesBlocked indicates an expected call of FilesBlocked.
+func (mr *MockFileHooksMockRecorder) FilesBlocked(ctx, tenantID, tenderID, versionIDs, late, reason, notice any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FilesBlocked", reflect.TypeOf((*MockFileHooks)(nil).FilesBlocked), ctx, tenantID, tenderID, versionIDs, late, reason, notice)
+}
+
+// FilesCleared mocks base method.
+func (m *MockFileHooks) FilesCleared(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID, notice authoring.FileNotice) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FilesCleared", ctx, tenantID, tenderID, versionIDs, notice)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FilesCleared indicates an expected call of FilesCleared.
+func (mr *MockFileHooksMockRecorder) FilesCleared(ctx, tenantID, tenderID, versionIDs, notice any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FilesCleared", reflect.TypeOf((*MockFileHooks)(nil).FilesCleared), ctx, tenantID, tenderID, versionIDs, notice)
+}
+
+// LockFiles mocks base method.
+func (m *MockFileHooks) LockFiles(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockFiles", ctx, tenantID, tenderID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockFiles indicates an expected call of LockFiles.
+func (mr *MockFileHooksMockRecorder) LockFiles(ctx, tenantID, tenderID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockFiles", reflect.TypeOf((*MockFileHooks)(nil).LockFiles), ctx, tenantID, tenderID, versionIDs)
+}
+
+// PrepareFiles mocks base method.
+func (m *MockFileHooks) PrepareFiles(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) (authoring.FileNotice, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareFiles", ctx, tenantID, tenderID, versionIDs)
+	ret0, _ := ret[0].(authoring.FileNotice)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareFiles indicates an expected call of PrepareFiles.
+func (mr *MockFileHooksMockRecorder) PrepareFiles(ctx, tenantID, tenderID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareFiles", reflect.TypeOf((*MockFileHooks)(nil).PrepareFiles), ctx, tenantID, tenderID, versionIDs)
+}
 
 // MockScanStore is a mock of ScanStore interface.
 type MockScanStore struct {
@@ -42,20 +365,6 @@ func NewMockScanStore(ctrl *gomock.Controller) *MockScanStore {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockScanStore) EXPECT() *MockScanStoreMockRecorder {
 	return m.recorder
-}
-
-// BlockContent mocks base method.
-func (m *MockScanStore) BlockContent(ctx context.Context, tenantID, versionID uuid.UUID, b documents0.Block) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "BlockContent", ctx, tenantID, versionID, b)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// BlockContent indicates an expected call of BlockContent.
-func (mr *MockScanStoreMockRecorder) BlockContent(ctx, tenantID, versionID, b any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockContent", reflect.TypeOf((*MockScanStore)(nil).BlockContent), ctx, tenantID, versionID, b)
 }
 
 // BlockVersion mocks base method.
@@ -86,35 +395,6 @@ func (m *MockScanStore) ClaimScans(ctx context.Context, batch int, lease time.Du
 func (mr *MockScanStoreMockRecorder) ClaimScans(ctx, batch, lease any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimScans", reflect.TypeOf((*MockScanStore)(nil).ClaimScans), ctx, batch, lease)
-}
-
-// ClearContent mocks base method.
-func (m *MockScanStore) ClearContent(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ClearContent", ctx, tenantID, versionID, engine)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// ClearContent indicates an expected call of ClearContent.
-func (mr *MockScanStoreMockRecorder) ClearContent(ctx, tenantID, versionID, engine any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearContent", reflect.TypeOf((*MockScanStore)(nil).ClearContent), ctx, tenantID, versionID, engine)
-}
-
-// ContentTarget mocks base method.
-func (m *MockScanStore) ContentTarget(ctx context.Context, tenantID, versionID uuid.UUID) (documents0.ContentTarget, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ContentTarget", ctx, tenantID, versionID)
-	ret0, _ := ret[0].(documents0.ContentTarget)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ContentTarget indicates an expected call of ContentTarget.
-func (mr *MockScanStoreMockRecorder) ContentTarget(ctx, tenantID, versionID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContentTarget", reflect.TypeOf((*MockScanStore)(nil).ContentTarget), ctx, tenantID, versionID)
 }
 
 // EndScanAttempt mocks base method.

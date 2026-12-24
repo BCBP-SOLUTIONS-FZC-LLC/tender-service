@@ -19,6 +19,60 @@ import (
 	gomock "go.uber.org/mock/gomock"
 )
 
+// MockArtifactSeals is a mock of ArtifactSeals interface.
+type MockArtifactSeals struct {
+	ctrl     *gomock.Controller
+	recorder *MockArtifactSealsMockRecorder
+	isgomock struct{}
+}
+
+// MockArtifactSealsMockRecorder is the mock recorder for MockArtifactSeals.
+type MockArtifactSealsMockRecorder struct {
+	mock *MockArtifactSeals
+}
+
+// NewMockArtifactSeals creates a new mock instance.
+func NewMockArtifactSeals(ctrl *gomock.Controller) *MockArtifactSeals {
+	mock := &MockArtifactSeals{ctrl: ctrl}
+	mock.recorder = &MockArtifactSealsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockArtifactSeals) EXPECT() *MockArtifactSealsMockRecorder {
+	return m.recorder
+}
+
+// ApprovalPending mocks base method.
+func (m *MockArtifactSeals) ApprovalPending(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ApprovalPending", ctx, tenantID, artifactID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ApprovalPending indicates an expected call of ApprovalPending.
+func (mr *MockArtifactSealsMockRecorder) ApprovalPending(ctx, tenantID, artifactID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovalPending", reflect.TypeOf((*MockArtifactSeals)(nil).ApprovalPending), ctx, tenantID, artifactID)
+}
+
+// SealStored mocks base method.
+func (m *MockArtifactSeals) SealStored(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealStored", ctx, tenantID, artifactID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SealStored indicates an expected call of SealStored.
+func (mr *MockArtifactSealsMockRecorder) SealStored(ctx, tenantID, artifactID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealStored", reflect.TypeOf((*MockArtifactSeals)(nil).SealStored), ctx, tenantID, artifactID)
+}
+
 // MockArtifacts is a mock of Artifacts interface.
 type MockArtifacts struct {
 	ctrl     *gomock.Controller

@@ -188,7 +188,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Failures.WithDecisionSteps(decisions).
-		WithReplay(domlc.OpDocumentEncryption, svcdoc.NewEncryptionReplay(docStore)).
+		WithReplay(domlc.OpDocumentEncryption, svcdoc.NewEncryptionReplay(docStore).WithFiles(docStore.Files())).
 		WithReplay(domlc.OpArchiveExpansion, svcdoc.NewArchiveReplay(docStore))
 	lifecycle.Reject = decisions.Reject
 	responses := svcseal.NewResponses(svcseal.ResponseDeps{

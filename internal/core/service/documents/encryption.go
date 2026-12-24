@@ -12,6 +12,7 @@ import (
 	"time"
 
 	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -26,6 +27,9 @@ const (
 	versionTable   = "document_version"
 	encryptionJob  = "document_encryption"
 	metaWrappedKey = "wrapped-data-key"
+	// A file's object also names the row its key is bound to and its hash, which a restore reads (§7.3.7 step 12).
+	metaBoundVersion = "bound-version-id"
+	metaContentHash  = "content-sha256"
 )
 
 var (
@@ -56,6 +60,30 @@ type Encryption struct {
 	log      port.Logger
 	metrics  port.Metrics
 	now      func() time.Time
+	files    portdoc.FileStore
+	hooks    portdoc.FileHooks
+}
+
+// WithFiles adds the Deliverable file versions of §7.3.7 to the job.
+func (e *Encryption) WithFiles(f portdoc.FileStore, h portdoc.FileHooks) *Encryption {
+	e.files, e.hooks = f, h
+	return e
+}
+
+// uploadRows are the columns of an upload under way, on the table of the file's kind.
+type uploadRows interface {
+	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error
+	ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error
+	AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error
+	FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error)
+}
+
+func (e *Encryption) rows(file bool) uploadRows {
+	if file {
+		return e.files
+	}
+	return e.store
 }
 
 func NewEncryption(cfg EncryptionConfig, tx port.Transactor, store portdoc.EncryptionStore, tenders portlc.TenderAccess,
@@ -95,7 +123,7 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	sharers := 0
 	err := e.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
-		if v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID); err != nil || v.PurgedAt == nil {
+		if v, err = e.rows(ref.Kind == documents.TargetContentVersion).Get(ctx, ref.TenantID, ref.VersionID); err != nil || v.PurgedAt == nil {
 			return err
 		}
 		sharers, err = e.store.ObjectSharers(ctx, v.TenantID, v.ID, v.ObjectKey)
@@ -110,7 +138,12 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	// A version on another row's object takes that row's key when it is encrypted (LLD §7.2.19 step 5).
 	// A purged version is still encrypted for the live rows that share its object (§7.2.19 step 1).
 	// Only the bytes a scan answered clean are encrypted and handed on (§7.2.22 step 1).
-	if v.Encrypted() || v.ScanState != documents.ScanClean || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
+	// A file is encrypted while pending, once its scan answered clean; its object key names the upload, not the row.
+	if v.File {
+		if v.Encrypted() || v.ScanState != documents.ScanPending || v.ScanClearedAt == nil {
+			return port.ItemSkipped, nil
+		}
+	} else if v.Encrypted() || v.ScanState != documents.ScanClean || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
 		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)
@@ -185,7 +218,7 @@ func (e *Encryption) resume(ctx context.Context, v documents.Version) (up *pendi
 		return nil, false, err
 	}
 	// The staging version is pinned and write compares every listed part with its reseal (§7.2.19 step 4).
-	key, err := e.keys.UnwrapDataKeyForResume(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
+	key, err := e.keys.UnwrapDataKeyForResume(ctx, v.TenantID, v.Table(), v.ID, *v.PendingKey)
 	if err != nil {
 		return nil, false, err
 	}
@@ -217,16 +250,18 @@ func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUp
 	if staged == "" {
 		return nil, errNoStagingVersion
 	}
-	key, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
+	key, err := e.keys.DataKey(ctx, v.TenantID, v.Table(), v.ID)
 	if err != nil {
 		return nil, err
 	}
 	wrapped := string(key.Wrapped())
-	id, err := e.objects.StartUpload(ctx, v.ObjectKey, map[string]string{
-		metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version()),
-	})
+	meta := map[string]string{metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version())}
+	if v.File {
+		meta[metaBoundVersion], meta[metaContentHash] = v.ID.String(), v.ContentHash
+	}
+	id, err := e.objects.StartUpload(ctx, v.ObjectKey, meta)
 	if err == nil {
-		if err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged); errors.Is(err, documents.ErrNotFound) {
+		if err = e.rows(v.File).StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged); errors.Is(err, documents.ErrNotFound) {
 			err = e.supersede(ctx, v, id)
 		}
 	}
@@ -241,7 +276,7 @@ func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUp
 // sealed again, completes the upload when every part is listed with its checksum, and records the object (§7.2.19
 // steps 3 to 5). errRestart asks for a new data key and upload.
 func (e *Encryption) write(ctx context.Context, v documents.Version, up *pendingUpload) error {
-	staged, err := e.objects.Get(ctx, documents.StagingKey(v.TenantID, v.ID), up.staging)
+	staged, err := e.objects.Get(ctx, stagedKey(v.TenantID, v), up.staging)
 	if errors.Is(err, port.ErrObjectMissing) && !up.fresh {
 		return errRestart
 	}
@@ -301,7 +336,7 @@ func (e *Encryption) uploadPart(ctx context.Context, v documents.Version, up *pe
 	if err := e.objects.UploadPart(ctx, v.ObjectKey, up.id, part, sealed); err != nil {
 		return err
 	}
-	err := e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, up.id, int(part)+1)
+	err := e.rows(v.File).AdvanceEncryption(ctx, v.TenantID, v.ID, up.id, int(part)+1)
 	if errors.Is(err, documents.ErrNotFound) {
 		return e.supersede(ctx, v, up.id)
 	}
@@ -339,11 +374,15 @@ func (e *Encryption) record(ctx context.Context, v documents.Version, uploadID, 
 	if info.Size != envelope.SealedSize(v.SizeBytes) || info.VersionID == "" {
 		return errHashMismatch
 	}
-	unused, err := e.finish(ctx, v, uploadID, info.VersionID, keyVersionOf(wrapped))
+	finish := e.finish
+	if v.File {
+		finish = e.finishFile
+	}
+	unused, err := finish(ctx, v, uploadID, info.VersionID, keyVersionOf(wrapped))
 	if err != nil {
 		return err
 	}
-	_ = e.objects.DeleteStaged(ctx, documents.StagingKey(v.TenantID, v.ID))
+	_ = e.objects.DeleteStaged(ctx, stagedKey(v.TenantID, v))
 	if unused {
 		if err := e.objects.Delete(ctx, v.ObjectKey, info.VersionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 			e.log.Error("the final object of a version purged while it was encrypted was not deleted", map[string]any{
@@ -359,7 +398,51 @@ func (e *Encryption) drop(ctx context.Context, v documents.Version, uploadID str
 	if err := e.objects.AbortUpload(ctx, v.ObjectKey, uploadID); err != nil {
 		return err
 	}
-	return e.store.ClearEncryption(ctx, v.TenantID, v.ID, uploadID)
+	return e.rows(v.File).ClearEncryption(ctx, v.TenantID, v.ID, uploadID)
+}
+
+// finishFile makes the versions sharing the object clean and moves their Section in the same transaction (§7.3.7
+// step 12). The object is stored whether or not a notice could be read.
+func (e *Encryption) finishFile(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) (bool, error) {
+	notice, err := prepareSharers(ctx, e.tx, e.files, e.hooks, v.TenantID, v.ID)
+	if err != nil {
+		return false, err
+	}
+	return false, e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		if _, _, err := lockFile(ctx, e.files, e.hooks, e.tenders, v.TenantID, v.ID); err != nil {
+			if errors.Is(err, documents.ErrNotFound) {
+				return errSuperseded
+			}
+			return err
+		}
+		ids, err := e.files.CompleteFileEncryption(ctx, v.TenantID, v.ID, uploadID, objectVersion, keyVersion)
+		if errors.Is(err, documents.ErrNotFound) {
+			return errSuperseded
+		}
+		if err != nil {
+			return err
+		}
+		return e.hooks.FilesCleared(ctx, v.TenantID, *v.TenderID, ids, notice)
+	})
+}
+
+// quarantineFile blocks a file whose staged bytes are not the recorded ones (§7.3.7 step 12).
+func (e *Encryption) quarantineFile(ctx context.Context, v documents.Version) error {
+	notice, err := prepareSharers(ctx, e.tx, e.files, e.hooks, v.TenantID, v.ID)
+	if err != nil {
+		return err
+	}
+	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		_, sharers, err := lockFile(ctx, e.files, e.hooks, e.tenders, v.TenantID, v.ID)
+		if errors.Is(err, documents.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return blockFiles(ctx, e.files, e.hooks, *v.TenderID, sharers,
+			portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonStagingMismatch}, notice)
+	})
 }
 
 func checksum(b []byte) string {
@@ -420,6 +503,9 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 }
 
 func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error {
+	if v.File {
+		return e.quarantineFile(ctx, v)
+	}
 	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		var t lifecycle.Tender
 		if v.TenderID != nil {
@@ -445,14 +531,14 @@ func (e *Encryption) fail(ctx context.Context, v documents.Version, cause error)
 	result := port.ItemRetry
 	err := e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		result = port.ItemRetry
-		n, err := e.store.FailEncryption(ctx, v.TenantID, v.ID, e.cfg.Policy.NextAttempt(e.now(), v.Attempts))
+		n, err := e.rows(v.File).FailEncryption(ctx, v.TenantID, v.ID, e.cfg.Policy.NextAttempt(e.now(), v.Attempts))
 		if err != nil || n != e.cfg.Policy.MaxTries {
 			return err
 		}
 		id := v.ID
 		if err := e.failures.Record(ctx, portlc.TerminalFailure{
 			TenantID: v.TenantID, TenderID: v.TenderID, Operation: encryptionJob, SubjectID: &id,
-			Inputs: map[string]any{"document_version_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: e.now(),
+			Inputs: map[string]any{v.Table() + "_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: e.now(),
 		}); err != nil {
 			return err
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 )
 
@@ -62,11 +63,40 @@ func (e *ScanRefusedError) Error() string { return ErrScanRefused.Error() }
 
 func (e *ScanRefusedError) Unwrap() error { return ErrScanRefused }
 
-// ContentTarget is a Deliverable file as a verdict sees it.
-type ContentTarget struct {
-	ID        uuid.UUID
-	TenderID  uuid.UUID
-	ScanState documents.ScanState
+// FileStore holds the scan and encryption columns of Deliverable file versions (LLD §7.3.7 steps 11 to 13). It reads a
+// row as a documents.Version marked File, so the jobs treat both kinds alike. Its writes run in the caller's tenant
+// transaction.
+type FileStore interface {
+	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	OpenScanRequest(ctx context.Context, tenantID, versionID, requestID uuid.UUID, objectVersionID string) (documents.Version, error)
+	MarkScanAccepted(ctx context.Context, tenantID, versionID, requestID uuid.UUID) error
+	ScheduleScan(ctx context.Context, tenantID, versionID uuid.UUID, delay time.Duration) error
+	EndScanAttempt(ctx context.Context, tenantID, versionID, requestID uuid.UUID, counted bool) (int, error)
+	LockPendingSharers(ctx context.Context, tenantID uuid.UUID, objectKey string) ([]documents.Version, error)
+	// MarkScanClean clears a pending version, which stays pending until its object is stored.
+	MarkScanClean(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error
+	StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error
+	ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error
+	AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error
+	// CompleteFileEncryption makes every cleared version that shares the object clean under the key bound to the named
+	// row, and answers their ids. ErrNotFound means the named version is no longer pending.
+	CompleteFileEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) ([]uuid.UUID, error)
+	FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error)
+	ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error
+	// Block writes a blocking verdict on a version that is not yet infected.
+	Block(ctx context.Context, tenantID, versionID uuid.UUID, b Block) error
+}
+
+// FileHooks is the Authoring module's part of a verdict on a Deliverable file: the Section moves, the evidence, the
+// events and the artifact (LLD §7.3.7 steps 11 to 16). PrepareFiles makes the peer calls and runs outside a transaction;
+// the rest run in the caller's, LockFiles before any content version row is written.
+type FileHooks interface {
+	PrepareFiles(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) (authoring.FileNotice, error)
+	LockFiles(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error
+	FilesCleared(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID, notice authoring.FileNotice) error
+	// FilesBlocked takes late, the versions that were clean, whose Deliverable's artifact is voided.
+	FilesBlocked(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs, late []uuid.UUID, reason string, notice authoring.FileNotice) error
 }
 
 // ContentRef is one file that holds the bytes of an infected answer, of either kind. TenderID is nil for a
@@ -121,9 +151,6 @@ type ScanStore interface {
 	// BlockVersion quarantines a version that is not yet infected, or answers ErrNotFound.
 	BlockVersion(ctx context.Context, tenantID, versionID uuid.UUID, b Block) (documents.Version, error)
 	UninfectedContent(ctx context.Context, tenantID uuid.UUID, hash string) ([]ContentRef, error)
-	ContentTarget(ctx context.Context, tenantID, versionID uuid.UUID) (ContentTarget, error)
-	ClearContent(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error
-	BlockContent(ctx context.Context, tenantID, versionID uuid.UUID, b Block) error
 	// Uploader is the person who recorded the version, or nil when none is on record.
 	Uploader(ctx context.Context, tenantID, chainKey, versionID uuid.UUID) (*uuid.UUID, error)
 }

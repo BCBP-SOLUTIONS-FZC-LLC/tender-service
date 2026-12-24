@@ -433,7 +433,9 @@ func newConfirmFixture(t *testing.T) *confirmFixture {
 	e.store.EXPECT().UploadRecord(ctx, e.tenant, e.uploadID).Return("protected", nil)
 	e.crypto.EXPECT().Decrypt(ctx, e.tenant, gomock.Any()).Return([][]byte{raw}, nil)
 	e.reads.EXPECT().Deliverable(ctx, e.tenant, e.tender.ID, e.deliverable.ID).DoAndReturn(
-		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.Deliverable, error) { return e.deliverable, nil })
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.Deliverable, error) {
+			return e.deliverable, nil
+		})
 	e.reads.EXPECT().Sections(ctx, e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return(e.sections, nil)
 	return f
 }

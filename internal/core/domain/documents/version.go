@@ -134,6 +134,18 @@ type Version struct {
 	ScanAttempts        int
 	ScanCompletedAt     *time.Time
 	ScanEngine          *string
+	// File marks a Deliverable file version as the scan and encryption jobs see it; ScanClearedAt is when its scan
+	// answered clean, which leaves it pending until its object is stored (§7.3.7 step 12).
+	File          bool
+	ScanClearedAt *time.Time
+}
+
+// Table is the table of the row, which the data key is bound to (§3.10).
+func (v Version) Table() string {
+	if v.File {
+		return TargetContentVersion
+	}
+	return TargetDocumentVersion
 }
 
 // Readable is nil when the version's bytes may be opened: clean and stored encrypted, so nothing is read from the

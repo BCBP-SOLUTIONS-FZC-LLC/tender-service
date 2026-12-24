@@ -48,6 +48,16 @@ type ArtifactSummary struct {
 }
 
 // Artifacts is the sealing module's render and void of a Deliverable's artifact (§7.4.10).
+// ArtifactSeals tells whether an approval of an artifact is under way, when a late verdict must leave the artifact to it
+// (§7.3.7 step 13).
+type ArtifactSeals interface {
+	// SealStored reports whether the sealed object of the artifact exists. It reads object storage, so it runs outside a
+	// transaction.
+	SealStored(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error)
+	// ApprovalPending locks the artifact and reports whether an approval of it has no response yet.
+	ApprovalPending(ctx context.Context, tenantID, artifactID uuid.UUID) (bool, error)
+}
+
 type Artifacts interface {
 	// Render renders and stores the artifact before any transaction. A failure answers RENDER_UNAVAILABLE or
 	// OBJECT_STORE_UNAVAILABLE.

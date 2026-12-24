@@ -28,7 +28,7 @@ func (s *Store) ClaimEncryptions(ctx context.Context, batch int, lease time.Dura
 	})
 	out := make([]portdoc.VersionRef, len(rows))
 	for i, r := range rows {
-		out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.DocumentVersionID}
+		out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.VersionID, Kind: r.TargetKind}
 	}
 	return out, err
 }

@@ -25,6 +25,10 @@ func TestByteSweep(t *testing.T) {
 	upload := "up-1"
 	uploading := blocked
 	uploading.UploadID = &upload
+	// A file's object key ends in its upload, which also names the staged copy.
+	uploadRow := uuid.New()
+	file := "tenants/t/content/" + uploadRow.String()
+	staged := documents.StagingKey(version.TenantID, uploadRow)
 	for name, c := range map[string]struct {
 		kind    string
 		version documents.Version
@@ -40,14 +44,14 @@ func TestByteSweep(t *testing.T) {
 		"an upload a block left is aborted before the deletes": {version: uploading, deleted: []string{staging, "k"}, uploadID: upload, key: "k"},
 		"a failed abort deletes nothing":                       {version: uploading, uploadID: upload, key: "k", abortErr: assert.AnError, result: port.ItemRetry},
 		"a blocked Deliverable file's upload is aborted": {kind: documents.TargetContentVersion, content: documents.ScanInfected,
-			deleted: []string{"c"}, uploadID: upload, key: "c"},
-		"a clean file loses its staged copy":        {version: version, deleted: []string{staging}},
-		"a blocked file loses every copy":           {version: blocked, deleted: []string{staging, "k"}},
-		"a blocked Deliverable file loses its copy": {kind: documents.TargetContentVersion, content: documents.ScanInfected, deleted: []string{"c"}},
-		"a clean Deliverable file keeps its copy":   {kind: documents.TargetContentVersion, content: documents.ScanClean},
-		"a file that is gone":                       {readErr: documents.ErrNotFound},
-		"a failed read is retry":                    {readErr: assert.AnError, result: port.ItemRetry},
-		"a failed delete is retry":                  {version: version, delErr: assert.AnError, deleted: []string{staging}, result: port.ItemRetry},
+			deleted: []string{staged, file}, uploadID: upload, key: file},
+		"a clean file loses its staged copy":             {version: version, deleted: []string{staging}},
+		"a blocked file loses every copy":                {version: blocked, deleted: []string{staging, "k"}},
+		"a blocked Deliverable file loses every copy":    {kind: documents.TargetContentVersion, content: documents.ScanInfected, deleted: []string{staged, file}},
+		"a clean Deliverable file loses its staged copy": {kind: documents.TargetContentVersion, content: documents.ScanClean, deleted: []string{staged}},
+		"a file that is gone":                            {readErr: documents.ErrNotFound},
+		"a failed read is retry":                         {readErr: assert.AnError, result: port.ItemRetry},
+		"a failed delete is retry":                       {version: version, delErr: assert.AnError, deleted: []string{staging}, result: port.ItemRetry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
@@ -60,7 +64,7 @@ func TestByteSweep(t *testing.T) {
 			ref := portdoc.SweptRef{TenantID: version.TenantID, Kind: kind, VersionID: version.ID}
 			store.EXPECT().ClaimSwept(gomock.Any(), 7).Return([]portdoc.SweptRef{ref}, nil)
 			if kind == documents.TargetContentVersion {
-				f := portdoc.SweptFile{ObjectKey: "c", State: c.content}
+				f := portdoc.SweptFile{ObjectKey: file, State: c.content}
 				if c.uploadID != "" {
 					f.UploadID = &c.uploadID
 				}

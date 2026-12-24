@@ -16,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
@@ -215,6 +216,43 @@ func TestLive_StoreFails_ReturnsTheFailure(t *testing.T) {
 
 	_, err := r.svc.Live(context.Background(), r.tenant, []uuid.UUID{uuid.New()})
 
+	assert.ErrorIs(t, err, assert.AnError)
+}
+
+// §7.4.10 step 7: an approval is under way on a stored sealed object or an unanswered idempotency row.
+func TestApprovalUnderWay(t *testing.T) {
+	t.Parallel()
+	tenant, artifact := uuid.New(), uuid.New()
+	for name, c := range map[string]struct {
+		head         error
+		stored, fail bool
+	}{
+		"a stored object":     {stored: true},
+		"no object":           {head: port.ErrObjectMissing},
+		"an unreadable store": {head: assert.AnError, fail: true},
+	} {
+		sealed := mocks.NewMockSealedObjects(gomock.NewController(t))
+		sealed.EXPECT().HeadSealed(gomock.Any(), sealing.SealedKey(tenant, artifact)).Return(port.SealedInfo{}, c.head)
+
+		stored, err := svcseal.NewArtifacts(nil, nil, nil, nil).WithApprovals(sealed, nil).SealStored(context.Background(), tenant, artifact)
+
+		assert.Equal(t, c.stored, stored, name)
+		assert.Equal(t, c.fail, err != nil, name)
+	}
+
+	ctrl := gomock.NewController(t)
+	store, idem := sealingmocks.NewMockArtifactStore(ctrl), mocks.NewMockIdempotencyStore(ctrl)
+	svc := svcseal.NewArtifacts(store, nil, nil, nil).WithApprovals(nil, idem)
+	store.EXPECT().ArtifactForUpdate(gomock.Any(), tenant, artifact).Return(sealing.Artifact{}, nil)
+	idem.EXPECT().PendingFor(gomock.Any(), tenant, "artifact_approval", artifact).Return(true, nil)
+
+	pending, err := svc.ApprovalPending(context.Background(), tenant, artifact)
+
+	require.NoError(t, err)
+	assert.True(t, pending)
+
+	store.EXPECT().ArtifactForUpdate(gomock.Any(), tenant, artifact).Return(sealing.Artifact{}, assert.AnError)
+	_, err = svc.ApprovalPending(context.Background(), tenant, artifact)
 	assert.ErrorIs(t, err, assert.AnError)
 }
 

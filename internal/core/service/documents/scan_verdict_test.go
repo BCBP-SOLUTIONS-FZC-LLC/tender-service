@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -214,33 +215,147 @@ func TestScanVerdictAnswerThatNoLongerApplies(t *testing.T) {
 	}
 }
 
-// Deliverable files take the verdict's columns (§7.2.22 step 7).
-func TestScanVerdictOnADeliverableFile(t *testing.T) {
-	for name, c := range map[string]struct {
-		state documents.ScanState
-		have  documents.ScanState
-		set   func(r *verdictRig, id uuid.UUID)
-		store bool
-	}{
-		"clean": {state: documents.ScanClean, have: documents.ScanPending, store: true, set: func(r *verdictRig, id uuid.UUID) {
-			r.store.EXPECT().ClearContent(gomock.Any(), r.tenant, id, "e").Return(nil)
-		}},
-		"unscannable": {state: documents.ScanUnscannable, have: documents.ScanPending, store: true, set: func(r *verdictRig, id uuid.UUID) {
-			r.store.EXPECT().BlockContent(gomock.Any(), r.tenant, id, gomock.Any()).Return(nil)
-		}},
-		"already decided": {state: documents.ScanClean, have: documents.ScanClean, set: func(*verdictRig, uuid.UUID) {}},
+// fileRig is a verdictRig with the Deliverable files of §7.3.7 and one pending file of a Tender.
+type fileRig struct {
+	*verdictRig
+	files  *docmocks.MockFileStore
+	moves  *docmocks.MockFileHooks
+	tender uuid.UUID
+}
+
+func newFileRig(t *testing.T) *fileRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := &fileRig{verdictRig: newVerdictRig(t), files: docmocks.NewMockFileStore(ctrl), moves: docmocks.NewMockFileHooks(ctrl), tender: uuid.New()}
+	r.s.WithFiles(r.files, r.moves)
+	return r
+}
+
+func (r *fileRig) file(rec documents.ScanRequestRecord, state documents.ScanState) documents.Version {
+	v := r.version(rec, &r.tender)
+	v.File, v.ScanState = true, state
+	return v
+}
+
+// locked expects the reads and locks of one verdict on the claimed file and the version that shares its upload.
+func (r *fileRig) locked(v documents.Version, sharers []documents.Version) {
+	r.files.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil).AnyTimes()
+	r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.tender).Return(lifecycle.Tender{ID: r.tender}, nil)
+	r.moves.EXPECT().LockFiles(gomock.Any(), r.tenant, r.tender, []uuid.UUID{v.ID}).Return(nil)
+	r.files.EXPECT().LockPendingSharers(gomock.Any(), r.tenant, v.ObjectKey).Return(sharers, nil).MinTimes(1)
+}
+
+// §7.3.7 step 11: a clean answer clears every version of the upload and writes nothing else.
+func TestScanVerdictCleanFileStaysPendingUntilStored(t *testing.T) {
+	r := newFileRig(t)
+	rec, v := r.request(documents.TargetContentVersion, documents.ScanClean, "")
+	claimed := r.file(rec, documents.ScanPending)
+	second := claimed
+	second.ID = uuid.New()
+	r.locked(claimed, []documents.Version{claimed, second})
+	r.files.EXPECT().MarkScanClean(gomock.Any(), r.tenant, claimed.ID, "e").Return(nil)
+	r.files.EXPECT().MarkScanClean(gomock.Any(), r.tenant, second.ID, "e").Return(nil)
+	r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, documents.ScanClean, gomock.Any()).Return(nil)
+
+	require.NoError(t, r.s.Apply(context.Background(), r.tenant, PreparedVerdict{verdict: v, request: rec, known: true}))
+
+	assert.Empty(t, r.events)
+}
+
+// §7.3.7 step 13: a blocking answer closes every version of the upload and hands them to the Authoring module.
+func TestScanVerdictBlockingAnswerClosesTheUpload(t *testing.T) {
+	r := newFileRig(t)
+	rec, v := r.request(documents.TargetContentVersion, documents.ScanUnscannable, "too_large")
+	claimed := r.file(rec, documents.ScanPending)
+	notice := authoring.FileNotice{Users: map[uuid.UUID][]uuid.UUID{claimed.ID: {uuid.New()}}}
+	r.store.EXPECT().ScanRequest(gomock.Any(), r.tenant, rec.RequestID).Return(rec, nil)
+	r.locked(claimed, []documents.Version{claimed})
+	r.moves.EXPECT().PrepareFiles(gomock.Any(), r.tenant, r.tender, []uuid.UUID{claimed.ID}).Return(notice, nil)
+	r.files.EXPECT().Block(gomock.Any(), r.tenant, claimed.ID,
+		portdoc.Block{State: documents.ScanUnscannable, Reason: "too_large", Engine: "e"}).Return(nil)
+	r.moves.EXPECT().FilesBlocked(gomock.Any(), r.tenant, r.tender, []uuid.UUID{claimed.ID}, []uuid.UUID(nil), "too_large", notice).Return(nil)
+	r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, documents.ScanUnscannable, gomock.Any()).Return(nil)
+
+	require.NoError(t, r.s.Resolve(context.Background(), r.tenant, v))
+}
+
+// §7.2.22 step 5: a failed scan is tried again before it blocks a file.
+func TestScanVerdictRetriedFailureOfAFileCountsItsAttempt(t *testing.T) {
+	r := newFileRig(t)
+	rec, v := r.request(documents.TargetContentVersion, documents.ScanFailed, documents.ReasonEngineError)
+	claimed := r.file(rec, documents.ScanPending)
+	r.locked(claimed, []documents.Version{claimed})
+	r.files.EXPECT().EndScanAttempt(gomock.Any(), r.tenant, claimed.ID, rec.RequestID, true).Return(1, nil)
+	r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, documents.ScanFailed, gomock.Any()).Return(nil)
+
+	require.NoError(t, r.s.Apply(context.Background(), r.tenant, PreparedVerdict{verdict: v, request: rec, known: true}))
+}
+
+func TestScanVerdictAnswerThatNoLongerAppliesToAFile(t *testing.T) {
+	cleared := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(v *documents.Version){
+		"cleared already":   func(v *documents.Version) { v.ScanClearedAt = &cleared },
+		"a later request":   func(v *documents.Version) { v.ScanRequestID = new(uuid.New()) },
+		"no longer pending": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newVerdictRig(t)
-			rec, v := r.request(documents.TargetContentVersion, c.state, "too_large")
-			r.store.EXPECT().ContentTarget(gomock.Any(), r.tenant, rec.TargetID).Return(portdoc.ContentTarget{ID: rec.TargetID, ScanState: c.have}, nil)
-			c.set(r, rec.TargetID)
-			if c.store {
-				r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, c.state, gomock.Any()).Return(nil)
+			r := newFileRig(t)
+			rec, v := r.request(documents.TargetContentVersion, documents.ScanClean, "")
+			claimed := r.file(rec, documents.ScanPending)
+			sharers := []documents.Version{}
+			if change != nil {
+				change(&claimed)
+				sharers = append(sharers, claimed)
 			}
+			r.locked(claimed, sharers)
+
 			require.NoError(t, r.s.Apply(context.Background(), r.tenant, PreparedVerdict{verdict: v, request: rec, known: true}))
 		})
 	}
+}
+
+// §7.2.22 step 3: a missing staging object closes every version of the upload.
+func TestScanVerdictBlockMissingFile(t *testing.T) {
+	r := newFileRig(t)
+	rec := documents.ScanRequestRecord{RequestID: uuid.New(), TargetID: uuid.New()}
+	claimed := r.file(rec, documents.ScanPending)
+	claimed.ScanRequestID, claimed.ScanRequestedAt = nil, nil
+	r.locked(claimed, []documents.Version{claimed})
+	r.moves.EXPECT().PrepareFiles(gomock.Any(), r.tenant, r.tender, []uuid.UUID{claimed.ID}).Return(authoring.FileNotice{}, assert.AnError)
+	r.files.EXPECT().Block(gomock.Any(), r.tenant, claimed.ID,
+		portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonObjectMissing}).Return(nil)
+	r.moves.EXPECT().FilesBlocked(gomock.Any(), r.tenant, r.tender, []uuid.UUID{claimed.ID}, []uuid.UUID(nil),
+		documents.ReasonObjectMissing, authoring.FileNotice{}).Return(nil)
+
+	require.NoError(t, r.s.BlockMissing(context.Background(), claimed))
+}
+
+// §7.3.7 step 13: an infected answer reaches a file that was already clean, which is late, and passes one already
+// infected.
+func TestScanVerdictInfectedReachesCleanFiles(t *testing.T) {
+	r := newFileRig(t)
+	rec, v := r.request(documents.TargetContentVersion, documents.ScanInfected, "")
+	clean, done := uuid.New(), uuid.New()
+	refs := []portdoc.ContentRef{
+		{Kind: documents.TargetContentVersion, ID: clean, TenderID: &r.tender},
+		{Kind: documents.TargetContentVersion, ID: done, TenderID: &r.tender},
+	}
+	gomock.InOrder(
+		r.store.EXPECT().UninfectedContent(gomock.Any(), r.tenant, "h").Return(refs, nil),
+		r.store.EXPECT().UninfectedContent(gomock.Any(), r.tenant, "h").Return(nil, nil),
+	)
+	r.store.EXPECT().ScanRequest(gomock.Any(), r.tenant, rec.RequestID).Return(rec, nil)
+	r.moves.EXPECT().PrepareFiles(gomock.Any(), r.tenant, r.tender, []uuid.UUID{clean, done}).Return(authoring.FileNotice{}, nil)
+	r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.tender).Return(lifecycle.Tender{ID: r.tender}, nil).AnyTimes()
+	r.moves.EXPECT().LockFiles(gomock.Any(), r.tenant, r.tender, []uuid.UUID{clean, done}).Return(nil)
+	r.files.EXPECT().GetForUpdate(gomock.Any(), r.tenant, clean).Return(documents.Version{ID: clean, ScanState: documents.ScanClean}, nil)
+	r.files.EXPECT().GetForUpdate(gomock.Any(), r.tenant, done).Return(documents.Version{ID: done, ScanState: documents.ScanInfected}, nil)
+	r.files.EXPECT().Block(gomock.Any(), r.tenant, clean, gomock.Any()).Return(nil)
+	r.moves.EXPECT().FilesBlocked(gomock.Any(), r.tenant, r.tender, []uuid.UUID{clean}, []uuid.UUID{clean},
+		documents.ReasonMalwareFound, authoring.FileNotice{}).Return(nil)
+	r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, documents.ScanInfected, gomock.Any()).Return(nil)
+
+	require.NoError(t, r.s.Resolve(context.Background(), r.tenant, v))
 }
 
 // §7.2.22 step 9: an infected answer reaches every file with the bytes, one transaction per Tender, and withdraws what
@@ -287,7 +402,7 @@ func TestScanVerdictBlockMissing(t *testing.T) {
 			r := newVerdictRig(t)
 			c.expect(r)
 
-			err := r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID)
+			err := r.s.BlockMissing(context.Background(), documents.Version{TenantID: r.tenant, ID: rec.TargetID})
 
 			assert.Equal(t, c.err, err != nil, "%v", err)
 			assert.Empty(t, r.events)
@@ -310,7 +425,7 @@ func TestScanVerdictBlockMissing(t *testing.T) {
 		r.store.EXPECT().Uploader(gomock.Any(), r.tenant, tender, rec.TargetID).Return(nil, nil)
 		r.hooks.EXPECT().CheckRequiredDocuments(gomock.Any(), gomock.Any(), tender, gomock.Any()).Return(nil)
 
-		require.NoError(t, r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID))
+		require.NoError(t, r.s.BlockMissing(context.Background(), documents.Version{TenantID: r.tenant, ID: rec.TargetID}))
 
 		assert.Len(t, r.events, 1)
 	})
@@ -323,7 +438,7 @@ func TestScanVerdictBlockMissing(t *testing.T) {
 			r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, assert.AnError),
 		)
 
-		assert.ErrorIs(t, r.s.BlockMissing(context.Background(), r.tenant, rec.TargetID), assert.AnError)
+		assert.ErrorIs(t, r.s.BlockMissing(context.Background(), documents.Version{TenantID: r.tenant, ID: rec.TargetID}), assert.AnError)
 	})
 }
 
@@ -337,6 +452,15 @@ func TestScanVerdictInfectedSpread(t *testing.T) {
 	library := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenantLevel: true, TenantPurpose: &purpose, AnnouncedAt: &announced}
 	moved := documents.Version{ID: uuid.New(), TenantID: r.tenant, ScanState: documents.ScanInfected}
 	content := uuid.New()
+	ctrl := gomock.NewController(t)
+	files, moves := docmocks.NewMockFileStore(ctrl), docmocks.NewMockFileHooks(ctrl)
+	r.s.WithFiles(files, moves)
+	moves.EXPECT().PrepareFiles(gomock.Any(), r.tenant, tender, []uuid.UUID{content}).Return(authoring.FileNotice{}, nil)
+	moves.EXPECT().LockFiles(gomock.Any(), r.tenant, tender, []uuid.UUID{content}).Return(nil)
+	files.EXPECT().GetForUpdate(gomock.Any(), r.tenant, content).Return(documents.Version{ID: content, ScanState: documents.ScanPending}, nil)
+	files.EXPECT().Block(gomock.Any(), r.tenant, content, gomock.Any()).Return(nil)
+	moves.EXPECT().FilesBlocked(gomock.Any(), r.tenant, tender, []uuid.UUID{content}, []uuid.UUID(nil), documents.ReasonMalwareFound,
+		authoring.FileNotice{}).Return(nil)
 
 	r.store.EXPECT().ScanRequest(gomock.Any(), r.tenant, rec.RequestID).Return(rec, nil)
 	gomock.InOrder(
@@ -354,7 +478,6 @@ func TestScanVerdictInfectedSpread(t *testing.T) {
 	for _, doc := range []documents.Version{library, moved, filed} {
 		r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, doc.ID).Return(doc, nil)
 	}
-	r.store.EXPECT().BlockContent(gomock.Any(), r.tenant, content, gomock.Any()).Return(nil)
 	r.store.EXPECT().BlockVersion(gomock.Any(), r.tenant, library.ID, gomock.Any()).Return(library, nil)
 	r.store.EXPECT().BlockVersion(gomock.Any(), r.tenant, filed.ID, gomock.Any()).Return(filed, nil)
 	r.store.EXPECT().Uploader(gomock.Any(), r.tenant, gomock.Any(), gomock.Any()).Return(nil, nil).Times(2)
@@ -391,9 +514,16 @@ func TestScanVerdictInfectedSpreadFailures(t *testing.T) {
 			r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, ref.ID).Return(documents.Version{}, assert.AnError)
 		},
 		"a Deliverable write": func(r *verdictRig) {
-			content := portdoc.ContentRef{Kind: documents.TargetContentVersion, ID: uuid.New()}
+			content := portdoc.ContentRef{Kind: documents.TargetContentVersion, ID: uuid.New(), TenderID: &tender}
+			ctrl := gomock.NewController(t)
+			files, moves := docmocks.NewMockFileStore(ctrl), docmocks.NewMockFileHooks(ctrl)
+			r.s.WithFiles(files, moves)
 			r.store.EXPECT().UninfectedContent(gomock.Any(), r.tenant, "h").Return([]portdoc.ContentRef{content}, nil)
-			r.store.EXPECT().BlockContent(gomock.Any(), r.tenant, content.ID, gomock.Any()).Return(assert.AnError)
+			r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, nil).Times(2)
+			moves.EXPECT().PrepareFiles(gomock.Any(), r.tenant, tender, gomock.Any()).Return(authoring.FileNotice{}, assert.AnError)
+			moves.EXPECT().LockFiles(gomock.Any(), r.tenant, tender, gomock.Any()).Return(nil)
+			files.EXPECT().GetForUpdate(gomock.Any(), r.tenant, content.ID).Return(documents.Version{}, nil)
+			files.EXPECT().Block(gomock.Any(), r.tenant, content.ID, gomock.Any()).Return(assert.AnError)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

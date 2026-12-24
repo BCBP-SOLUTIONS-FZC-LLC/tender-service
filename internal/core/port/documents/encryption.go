@@ -12,6 +12,8 @@ import (
 type VersionRef struct {
 	TenantID  uuid.UUID
 	VersionID uuid.UUID
+	// Kind is content_version for a Deliverable file; empty and document_version are a received document.
+	Kind string
 }
 
 // EncryptionStore holds the columns of the document encryption job (§7.2.19).
