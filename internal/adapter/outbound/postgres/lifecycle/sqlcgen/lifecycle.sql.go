@@ -1546,7 +1546,7 @@ VALUES ($1, $2, $3, $4::handover_state, $5,
         $7, $8::text[], $9::handover_sender_check,
         $10::handover_mail_kind, $11::handover_mail_kind_source,
         $12, $13,
-        $14::handover_hold_reason[], $15, $16,
+        $14::text[]::handover_hold_reason[], $15, $16,
         $17)
 ON CONFLICT (tenant_id, message_ref) DO NOTHING
 RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
@@ -1566,7 +1566,7 @@ type InsertHandoverParams struct {
 	MailKindSource     HandoverMailKindSource `db:"mail_kind_source"`
 	MailKindConfidence pgtype.Numeric         `db:"mail_kind_confidence"`
 	Unreadable         bool                   `db:"unreadable"`
-	HoldReasons        []HandoverHoldReason   `db:"hold_reasons"`
+	HoldReasons        []string               `db:"hold_reasons"`
 	MatchedTenderID    pgtype.UUID            `db:"matched_tender_id"`
 	TenderID           pgtype.UUID            `db:"tender_id"`
 	Protected          pgtype.Text            `db:"protected"`
@@ -1988,13 +1988,13 @@ func (q *Queries) ListGenericBindings(ctx context.Context, tenantID uuid.UUID) (
 
 const listHandoverLinks = `-- name: ListHandoverLinks :many
 SELECT tenant_id, handover_id, link_no, state, reason, state_changed_at, state_changed_by_subject_id FROM handover_file_link
-WHERE tenant_id = $1 AND handover_id = ANY($2::uuid[])
+WHERE tenant_id = $1 AND handover_id = ANY($2::text[]::uuid[])
 ORDER BY handover_id, link_no
 `
 
 type ListHandoverLinksParams struct {
-	TenantID    uuid.UUID   `db:"tenant_id"`
-	HandoverIds []uuid.UUID `db:"handover_ids"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	HandoverIds []string  `db:"handover_ids"`
 }
 
 func (q *Queries) ListHandoverLinks(ctx context.Context, arg ListHandoverLinksParams) ([]HandoverFileLink, error) {

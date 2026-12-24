@@ -2989,7 +2989,7 @@ type Handover struct {
 	MailKindSource     HandoverMailKindSource      `db:"mail_kind_source"`
 	MailKindConfidence pgtype.Numeric              `db:"mail_kind_confidence"`
 	Unreadable         bool                        `db:"unreadable"`
-	HoldReasons        []HandoverHoldReason        `db:"hold_reasons"`
+	HoldReasons        *string                     `db:"hold_reasons"`
 	MatchedTenderID    pgtype.UUID                 `db:"matched_tender_id"`
 	TenderID           pgtype.UUID                 `db:"tender_id"`
 	Protected          pgtype.Text                 `db:"protected"`

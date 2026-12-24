@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -44,10 +45,22 @@ func handover(r sqlcgen.Handover) lifecycle.Handover {
 			h.MailKindConfidence = &f
 		}
 	}
-	for _, reason := range r.HoldReasons {
-		h.HoldReasons = append(h.HoldReasons, lifecycle.HoldReason(reason))
-	}
+	h.HoldReasons = holdReasons(r.HoldReasons)
 	return h
+}
+
+// holdReasons reads the text of the array, such as {unreadable,matches_tender}; no label needs quoting.
+func holdReasons(array *string) []lifecycle.HoldReason {
+	if array == nil {
+		return nil
+	}
+	var out []lifecycle.HoldReason
+	for label := range strings.SplitSeq(strings.Trim(*array, "{}"), ",") {
+		if label != "" {
+			out = append(out, lifecycle.HoldReason(label))
+		}
+	}
+	return out
 }
 
 func fileLink(r sqlcgen.HandoverFileLink) lifecycle.FileLink {
@@ -121,9 +134,10 @@ func (s *Store) InsertHandover(ctx context.Context, h lifecycle.Handover, holdDa
 	if refs == nil {
 		refs = []string{}
 	}
-	var reasons []sqlcgen.HandoverHoldReason
+	// Sent as text: the pool registers no codec for the enum's array.
+	var reasons []string
 	for _, r := range h.HoldReasons {
-		reasons = append(reasons, sqlcgen.HandoverHoldReason(r))
+		reasons = append(reasons, string(r))
 	}
 	out, err := s.one(ctx, func(q *sqlcgen.Queries) (sqlcgen.Handover, error) {
 		return q.InsertHandover(ctx, sqlcgen.InsertHandoverParams{
@@ -171,7 +185,7 @@ func (s *Store) Links(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) 
 	var rows []sqlcgen.HandoverFileLink
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
-		rows, e = q.ListHandoverLinks(ctx, sqlcgen.ListHandoverLinksParams{TenantID: tenantID, HandoverIds: ids})
+		rows, e = q.ListHandoverLinks(ctx, sqlcgen.ListHandoverLinksParams{TenantID: tenantID, HandoverIds: pg.UUIDs(ids)})
 		return e
 	})
 	out := map[uuid.UUID][]lifecycle.FileLink{}

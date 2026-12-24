@@ -410,7 +410,7 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(message_ref), sqlc.arg(state
         sqlc.narg(internet_message_id), sqlc.arg(thread_refs)::text[], sqlc.arg(sender_check)::handover_sender_check,
         sqlc.arg(mail_kind)::handover_mail_kind, sqlc.arg(mail_kind_source)::handover_mail_kind_source,
         sqlc.narg(mail_kind_confidence), sqlc.arg(unreadable),
-        sqlc.narg(hold_reasons)::handover_hold_reason[], sqlc.narg(matched_tender_id), sqlc.narg(tender_id),
+        sqlc.narg(hold_reasons)::text[]::handover_hold_reason[], sqlc.narg(matched_tender_id), sqlc.narg(tender_id),
         sqlc.arg(protected))
 ON CONFLICT (tenant_id, message_ref) DO NOTHING
 RETURNING *;
@@ -422,7 +422,7 @@ VALUES (sqlc.arg(tenant_id), sqlc.arg(handover_id), sqlc.arg(link_no), sqlc.arg(
 
 -- name: ListHandoverLinks :many
 SELECT * FROM handover_file_link
-WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = ANY(sqlc.arg(handover_ids)::uuid[])
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = ANY(sqlc.arg(handover_ids)::text[]::uuid[])
 ORDER BY handover_id, link_no;
 
 -- name: GetHandoverLinkForUpdate :one
