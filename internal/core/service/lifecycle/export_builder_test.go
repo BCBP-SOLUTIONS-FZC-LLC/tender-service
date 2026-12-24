@@ -154,10 +154,24 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 	wrappedDoc := string(docKey.Wrapped())
 	objects.EXPECT().Get(gomock.Any(), "doc-object", "ver1").Return(io.NopCloser(bytes.NewReader(r.docSealed)), nil).AnyTimes()
 
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().DataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export).DoAndReturn(
+	// The export's own objects take keys under the erasure key only: the key service has no DataKey call to answer.
+	records := mocks.NewMockRecordKeys(ctrl)
+	records.EXPECT().RecordsDataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export).DoAndReturn(
 		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
 			return r.src.Key(r.export), nil
+		}).AnyTimes()
+	keys := mocks.NewMockKeyService(ctrl)
+	fileRow := uuid.New()
+	fileKey := r.src.Key(fileRow)
+	fileSealed, err := envelope.SealAll(fileKey, []byte("deliverable bytes"))
+	require.NoError(t, err)
+	wrappedFile := string(fileKey.Wrapped())
+	objects.EXPECT().Get(gomock.Any(), "file-object", "fv1").DoAndReturn(func(context.Context, string, string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(fileSealed)), nil
+	}).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, "content_version", fileRow, wrappedFile).DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+			return r.src.Unwrap(fileRow, fileKey.Wrapped()), nil
 		}).AnyTimes()
 	// Each unwrap gives a key of its own, which the builder closes.
 	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DocumentTable, docRow, wrappedDoc).DoAndReturn(
@@ -211,15 +225,26 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 			}
 			return nil, nil
 		}).AnyTimes()
+	// A file that is not clean has no object the rig answers for, as the sweep removes a blocked one.
 	reader.EXPECT().DocumentsPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
 		{ID: uuid.New(), ObjectKey: "doc-object", ObjectVersionID: "ver1", WrappedDataKey: wrappedDoc, KeyRowID: docRow, SizeBytes: 14,
-			ContentHash: hashOfDocumentBytes},
+			ContentHash: hashOfDocumentBytes, ScanState: "clean"},
+		{ID: ebBlockedDocument, ObjectKey: "swept-object", WrappedDataKey: "w", ScanState: "infected"},
+		{ID: ebPendingDocument, ObjectKey: "not-yet-object", ScanState: "pending"},
 	}, nil).AnyTimes()
-	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{{ID: artifact, ObjectKey: "art-object", SealedHash: sealedPDFHash}}, nil).AnyTimes()
+	reader.EXPECT().FilesPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
+		{ID: uuid.New(), ObjectKey: "file-object", ObjectVersionID: "fv1", WrappedDataKey: wrappedFile, KeyRowID: fileRow, SizeBytes: 17,
+			ContentHash: hashOfDeliverableBytes, ScanState: "clean"},
+		{ID: ebBlockedFile, ObjectKey: "swept-file", WrappedDataKey: "w", ScanState: "unscannable"},
+	}, nil).AnyTimes()
+	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedArtifact, r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportSealed{
+		{ID: artifact, ObjectKey: "art-object", SealedHash: sealedPDFHash},
+		{ID: ebBlockedArtifact, ObjectKey: "art-of-a-blocked-file", SealedHash: sealedPDFHash, FileState: "infected"},
+	}, nil).AnyTimes()
 	reader.EXPECT().SealedPage(gomock.Any(), lifecycle.SealedSubmission, r.tenant, uuid.Nil, gomock.Any()).Return(nil, nil).AnyTimes()
 
 	r.b = NewExportBuilder(ExportBuilderDeps{
-		Reader: reader, Objects: objects, Sealed: sealed, Keys: keys, Crypto: crypto, Signing: signing, Stamps: stamps, PartSize: partSize,
+		Reader: reader, Objects: objects, Sealed: sealed, Keys: keys, RecordKeys: records, Crypto: crypto, Signing: signing, Stamps: stamps, PartSize: partSize,
 		Now: func() time.Time { return time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC) },
 	})
 	return r
@@ -305,6 +330,51 @@ func TestExportBuilderWritesEncryptedPartsAManifestAndItsSeal(t *testing.T) {
 	assert.Equal(t, manifestSHA, seal.ManifestSHA256)
 	assert.Equal(t, 2, seal.KeyVersion)
 	assert.NotEmpty(t, seal.TimestampToken)
+}
+
+var (
+	ebBlockedDocument = uuid.New()
+	ebPendingDocument = uuid.New()
+	ebBlockedFile     = uuid.New()
+	ebBlockedArtifact = uuid.New()
+
+	hashOfDeliverableBytes = func() string { s := sha256.Sum256([]byte("deliverable bytes")); return hex.EncodeToString(s[:]) }()
+)
+
+// §19.6 export step 2.
+func TestExportBuilderCarriesCleanDeliverableFilesAndListsWhatItLeavesOut(t *testing.T) {
+	r := newEBRig(t, 0)
+	_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
+	require.NoError(t, err, "a blocked file whose object is gone does not fail the export")
+
+	files := unzipAll(t, r.object(t, "part-0001.zip"))
+	assert.Equal(t, "deliverable bytes", string(files[findPrefix(t, files, "deliverable_files/")]))
+	var m manifest
+	require.NoError(t, json.Unmarshal(r.object(t, lifecycle.ManifestName), &m))
+	assert.ElementsMatch(t, []manifestLeftOut{
+		{Path: "documents/" + ebBlockedDocument.String(), Reason: "scan_infected"},
+		{Path: "documents/" + ebPendingDocument.String(), Reason: "scan_pending"},
+		{Path: "deliverable_files/" + ebBlockedFile.String(), Reason: "scan_unscannable"},
+		{Path: "artifacts/" + ebBlockedArtifact.String(), Reason: "scan_infected"},
+	}, m.LeftOut)
+	for _, out := range m.LeftOut {
+		assert.NotContains(t, files, out.Path)
+	}
+}
+
+// §19.6 export step 6: the manifest names the tenant's files, so its stored bytes are not readable.
+func TestExportBuilderStoresTheManifestAndItsSealEncrypted(t *testing.T) {
+	r := newEBRig(t, 0)
+	_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
+	require.NoError(t, err)
+
+	for _, name := range []string{lifecycle.ManifestName, lifecycle.ManifestSealName} {
+		stored := r.store.done[lifecycle.ExportObjectKey(r.tenant, name)]
+		require.NotEmpty(t, stored, name)
+		assert.NotContains(t, string(stored), "manifest_sha256", name)
+		assert.NotContains(t, string(stored), r.export.String(), name)
+		assert.NotContains(t, string(stored), "evidence/", name)
+	}
 }
 
 func findPrefix(t *testing.T, files map[string][]byte, prefix string) string {
@@ -483,6 +553,13 @@ func (r ebfReader) DocumentsPage(ctx context.Context, tenant, after uuid.UUID, l
 	return r.ExportReader.DocumentsPage(ctx, tenant, after, limit)
 }
 
+func (r ebfReader) FilesPage(ctx context.Context, tenant, after uuid.UUID, limit int) ([]portlc.ExportDocument, error) {
+	if err := r.f.hit(); err != nil {
+		return nil, err
+	}
+	return r.ExportReader.FilesPage(ctx, tenant, after, limit)
+}
+
 func (r ebfReader) SealedPage(ctx context.Context, kind string, tenant, after uuid.UUID, limit int) ([]portlc.ExportSealed, error) {
 	if err := r.f.hit(); err != nil {
 		return nil, err
@@ -554,6 +631,18 @@ func (k ebfKeys) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table stri
 	return k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped)
 }
 
+type ebfRecordKeys struct {
+	port.RecordKeys
+	f *ebfFault
+}
+
+func (k ebfRecordKeys) RecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	if err := k.f.hit(); err != nil {
+		return nil, err
+	}
+	return k.RecordKeys.RecordsDataKey(ctx, tenant, table, row)
+}
+
 type ebfCrypto struct {
 	port.Encrypter
 	f *ebfFault
@@ -623,6 +712,7 @@ func TestExportBuilderAnswersEveryDependencyFailureAndAbortsItsUploads(t *testin
 			d := r.b.d
 			d.Reader, d.Objects, d.Sealed, d.Keys = ebfReader{d.Reader, f}, ebfObjects{d.Objects, f}, ebfSealed{d.Sealed, f}, ebfKeys{d.Keys, f}
 			d.Crypto, d.Signing, d.Stamps = ebfCrypto{d.Crypto, f}, ebfSigning{d.Signing, f}, ebfStamps{d.Stamps, f}
+			d.RecordKeys = ebfRecordKeys{d.RecordKeys, f}
 			r.b = NewExportBuilder(d)
 			_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
 			if f.calls < target {
@@ -703,6 +793,17 @@ func (r ebpReader) DocumentsPage(ctx context.Context, tenant, after uuid.UUID, l
 	return out, nil
 }
 
+func (r ebpReader) FilesPage(_ context.Context, _, after uuid.UUID, _ int) ([]portlc.ExportDocument, error) {
+	if after != uuid.Nil {
+		return nil, nil
+	}
+	out := make([]portlc.ExportDocument, exportPage)
+	for i := range out {
+		out[i] = portlc.ExportDocument{ID: uuid.New(), ScanState: "infected"}
+	}
+	return out, nil
+}
+
 func (r ebpReader) SealedPage(ctx context.Context, kind string, tenant, after uuid.UUID, limit int) ([]portlc.ExportSealed, error) {
 	if after != uuid.Nil {
 		return nil, nil
@@ -771,7 +872,7 @@ func TestExportBuilderRefusesWhatItCannotOpen(t *testing.T) {
 	foreign, err := envelope.SealAll(datakey.New(t), []byte("sealed under another key"))
 	require.NoError(t, err)
 	cases := map[string]func(r *ebRig, d *ExportBuilderDeps){
-		"a data key the key service refuses":  func(_ *ebRig, d *ExportBuilderDeps) { d.Keys = ebpKeyDown{KeyService: d.Keys} },
+		"a data key the key service refuses":  func(_ *ebRig, d *ExportBuilderDeps) { d.RecordKeys = ebpKeyDown{RecordKeys: d.RecordKeys} },
 		"a public key of an unsupported type": func(_ *ebRig, d *ExportBuilderDeps) { d.Signing = ebpBadPublic{SigningKeys: d.Signing} },
 		"a document body sealed under another key": func(_ *ebRig, d *ExportBuilderDeps) {
 			d.Objects = ebpForeignBody{ObjectStore: d.Objects, body: foreign}
@@ -882,6 +983,7 @@ func TestExportBuilderClosesEveryDataKey(t *testing.T) {
 			change(&d)
 			var handed []*libenv.DataKey
 			d.Keys = ebpHanded{KeyService: d.Keys, handed: &handed}
+			d.RecordKeys = ebpHandedRecords{RecordKeys: d.RecordKeys, handed: &handed}
 			_, _, _ = NewExportBuilder(d).Build(context.Background(), r.tenant, r.export)
 			require.NotEmpty(t, handed)
 			for i, key := range handed {
@@ -904,8 +1006,13 @@ func (k ebpHanded) keep(key *libenv.DataKey, err error) (*libenv.DataKey, error)
 	return key, err
 }
 
-func (k ebpHanded) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
-	return k.keep(k.KeyService.DataKey(ctx, tenant, table, row))
+type ebpHandedRecords struct {
+	port.RecordKeys
+	handed *[]*libenv.DataKey
+}
+
+func (k ebpHandedRecords) RecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	return ebpHanded{handed: k.handed}.keep(k.RecordKeys.RecordsDataKey(ctx, tenant, table, row))
 }
 
 func (k ebpHanded) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
@@ -945,9 +1052,9 @@ func (r ebpSealedHash) SealedPage(ctx context.Context, kind string, tenant, afte
 	return rows, err
 }
 
-type ebpKeyDown struct{ port.KeyService }
+type ebpKeyDown struct{ port.RecordKeys }
 
-func (ebpKeyDown) DataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
+func (ebpKeyDown) RecordsDataKey(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
 	return nil, errors.New("key service down")
 }
 

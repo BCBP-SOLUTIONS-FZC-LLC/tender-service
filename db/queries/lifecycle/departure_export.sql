@@ -54,15 +54,30 @@ SELECT id, to_jsonb(document_version)::jsonb AS body FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportDocumentObjects :many
--- The versions whose bytes the export carries: encrypted and not purged.
-SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes, content_hash FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND purged_at IS NULL AND wrapped_data_key IS NOT NULL
+-- The versions the export carries or lists as left out: every one that is not purged.
+SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes, content_hash,
+       scan_state::text AS scan_state
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND purged_at IS NULL
+ORDER BY id LIMIT sqlc.arg(batch)::int;
+
+-- name: ExportContentFiles :many
+SELECT id, object_key, object_version_id, wrapped_data_key, bound_version_id, size_bytes::bigint AS size_bytes, content_hash,
+       scan_state::text AS scan_state
+FROM content_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND file_name IS NOT NULL
 ORDER BY id LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportSealedArtifacts :many
-SELECT id, sealed_object_key::text AS object_key, COALESCE(sealed_hash, '')::text AS sealed_hash FROM artifact
-WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND sealed_object_key IS NOT NULL
-ORDER BY id LIMIT sqlc.arg(batch)::int;
+-- A native file's artifact carries the file, so it is named with the state that closes it.
+SELECT a.id, a.sealed_object_key::text AS object_key, COALESCE(a.sealed_hash, '')::text AS sealed_hash,
+       COALESCE((SELECT c.scan_state::text FROM content_version c
+                 WHERE c.tenant_id = a.tenant_id AND c.file_name IS NOT NULL AND c.scan_state <> 'clean'
+                   AND jsonb_exists(a.source_versions, c.id::text)
+                 ORDER BY c.scan_state = 'pending', c.id LIMIT 1), '')::text AS file_state
+FROM artifact a
+WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.id > sqlc.arg(after_id) AND a.sealed_object_key IS NOT NULL
+ORDER BY a.id LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportSealedSubmissions :many
 SELECT id, sealed_object_key AS object_key, sealed_hash FROM submission_record

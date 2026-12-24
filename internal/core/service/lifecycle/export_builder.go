@@ -19,11 +19,13 @@ import (
 	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 )
 
 const (
@@ -32,6 +34,8 @@ const (
 	exportPage    = 200
 	// zipSlack is what a part keeps free for the zip's own directory records past the files it was sized for.
 	zipSlack = 4 << 20
+	// contentTable names the row a Deliverable file's data key is bound to.
+	contentTable = "content_version"
 )
 
 type ExportBuilderDeps struct {
@@ -39,9 +43,11 @@ type ExportBuilderDeps struct {
 	Objects port.ObjectStore
 	Sealed  port.SealedObjects
 	Keys    port.KeyService
-	Crypto  port.Encrypter
-	Signing port.SigningKeys
-	Stamps  port.Timestamps
+	// RecordKeys issues the data keys of the export's own objects.
+	RecordKeys port.RecordKeys
+	Crypto     port.Encrypter
+	Signing    port.SigningKeys
+	Stamps     port.Timestamps
 	// PartSize is the most plain bytes of a part; zero is lifecycle.ExportPartSize.
 	PartSize int64
 	Now      func() time.Time
@@ -72,7 +78,13 @@ type manifestFile struct {
 	SHA256    string `json:"sha256"`
 }
 
+type manifestLeftOut struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 type manifest struct {
+	LeftOut  []manifestLeftOut      `json:"left_out"`
 	ExportID uuid.UUID              `json:"export_id"`
 	TenantID uuid.UUID              `json:"tenant_id"`
 	BuiltAt  time.Time              `json:"built_at"`
@@ -91,7 +103,7 @@ type manifestSeal struct {
 // Build writes every part, the manifest and its seal under tenants/{tenant}/export/, replacing the objects of an earlier
 // attempt, and answers the parts with the manifest and its seal listed last, and the manifest's SHA-256.
 func (b *ExportBuilder) Build(ctx context.Context, tenantID, exportID uuid.UUID) (parts []lifecycle.ExportPart, manifestSHA string, err error) {
-	w := &exportWriter{b: b, ctx: ctx, tenant: tenantID, export: exportID}
+	w := &exportWriter{b: b, ctx: ctx, tenant: tenantID, export: exportID, leftOut: []manifestLeftOut{}}
 	defer func() {
 		if err != nil {
 			w.abortOpen()
@@ -103,7 +115,10 @@ func (b *ExportBuilder) Build(ctx context.Context, tenantID, exportID uuid.UUID)
 	if err := w.records(); err != nil {
 		return nil, "", err
 	}
-	if err := w.documents(); err != nil {
+	if err := w.files("documents/", lifecycle.DocumentTable, b.d.Reader.DocumentsPage); err != nil {
+		return nil, "", err
+	}
+	if err := w.files("deliverable_files/", contentTable, b.d.Reader.FilesPage); err != nil {
 		return nil, "", err
 	}
 	for _, kind := range []string{lifecycle.SealedArtifact, lifecycle.SealedSubmission} {
@@ -117,7 +132,7 @@ func (b *ExportBuilder) Build(ctx context.Context, tenantID, exportID uuid.UUID)
 	if err := w.closePart(); err != nil {
 		return nil, "", err
 	}
-	m := manifest{ExportID: exportID, TenantID: tenantID, BuiltAt: b.d.Now().UTC(), Files: w.files, Parts: w.parts}
+	m := manifest{ExportID: exportID, TenantID: tenantID, BuiltAt: b.d.Now().UTC(), Files: w.entries, Parts: w.parts, LeftOut: w.leftOut}
 	body, err := json.Marshal(m)
 	if err != nil {
 		return nil, "", err
@@ -158,10 +173,11 @@ type exportWriter struct {
 	// sinks are the uploads started, so a failed build aborts the ones it did not complete.
 	sinks []*partSink
 
-	parts []lifecycle.ExportPart
-	files []manifestFile
-	sink  *partSink
-	zw    *zip.Writer
+	parts   []lifecycle.ExportPart
+	entries []manifestFile
+	leftOut []manifestLeftOut
+	sink    *partSink
+	zw      *zip.Writer
 	// content is the file bytes handed to the open part; the sink's own count lags behind the zip writer's buffer.
 	content int64
 }
@@ -184,7 +200,7 @@ func (e *entry) Write(p []byte) (int, error) {
 }
 
 func (e *entry) end() {
-	e.w.files = append(e.w.files, manifestFile{Path: e.path, Part: e.part, SizeBytes: e.size, SHA256: hex.EncodeToString(e.sum.Sum(nil))})
+	e.w.entries = append(e.w.entries, manifestFile{Path: e.path, Part: e.part, SizeBytes: e.size, SHA256: hex.EncodeToString(e.sum.Sum(nil))})
 }
 
 // begin opens a file of the zip, starting the next part first when the file would not fit in this one. sizeHint is the
@@ -481,16 +497,23 @@ func (w *exportWriter) rowTexts(t lifecycle.ExportTable, page []portlc.ExportRow
 	return out, nil
 }
 
-// documents writes each live document version's decrypted bytes (§19.6 export step 1).
-func (w *exportWriter) documents() error {
+type filePage func(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]portlc.ExportDocument, error)
+
+// files writes the decrypted bytes of every clean file of one kind and lists the others (§19.6 export steps 1 and 2).
+func (w *exportWriter) files(dir, table string, read filePage) error {
 	after := uuid.Nil
 	for {
-		page, err := w.b.d.Reader.DocumentsPage(w.ctx, w.tenant, after, exportPage)
+		page, err := read(w.ctx, w.tenant, after, exportPage)
 		if err != nil {
 			return err
 		}
 		for _, d := range page {
-			if err := w.document(d); err != nil {
+			path := dir + d.ID.String()
+			if d.ScanState != string(authoring.ScanClean) {
+				w.omit(path, d.ScanState)
+				continue
+			}
+			if err := w.file(path, table, d); err != nil {
 				return err
 			}
 		}
@@ -501,28 +524,25 @@ func (w *exportWriter) documents() error {
 	}
 }
 
-func (w *exportWriter) document(d portlc.ExportDocument) error {
-	key, err := w.b.d.Keys.UnwrapDataKey(w.ctx, w.tenant, lifecycle.DocumentTable, d.KeyRowID, d.WrappedDataKey)
+func (w *exportWriter) omit(path, scanState string) {
+	w.leftOut = append(w.leftOut, manifestLeftOut{Path: path, Reason: "scan_" + scanState})
+}
+
+func (w *exportWriter) file(path, table string, d portlc.ExportDocument) error {
+	plain, err := filecontent.OpenWith(w.ctx, w.b.d.Objects, w.b.d.Keys.UnwrapDataKey, table, envelope.StoredFile{
+		TenantID: w.tenant, ObjectKey: d.ObjectKey, ObjectVersionID: d.ObjectVersionID, WrappedKey: d.WrappedDataKey,
+		BoundRowID: d.KeyRowID, Size: d.SizeBytes, SHA256: d.ContentHash,
+	})
 	if err != nil {
-		return fmt.Errorf("unwrap document key: %w", err)
-	}
-	defer key.Close()
-	body, err := w.b.d.Objects.Get(w.ctx, d.ObjectKey, d.ObjectVersionID)
-	if err != nil {
-		return fmt.Errorf("read document object: %w", err)
-	}
-	defer func() { _ = body.Close() }()
-	plain, err := envelope.NewVerifiedReader(key, d.SizeBytes, d.ContentHash, body)
-	if err != nil {
-		return fmt.Errorf("open document %s: %w", d.ID, err)
+		return fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = plain.Close() }()
-	e, err := w.begin("documents/"+d.ID.String(), d.SizeBytes)
+	e, err := w.begin(path, d.SizeBytes)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(e, port.TamperCounting(w.b.d.Metrics, plain)); err != nil {
-		return fmt.Errorf("decrypt document %s: %w", d.ID, err)
+		return fmt.Errorf("decrypt %s: %w", path, err)
 	}
 	e.end()
 	return nil
@@ -558,6 +578,10 @@ func (w *exportWriter) sealed(kind string) error {
 			return err
 		}
 		for _, s := range page {
+			if s.FileState != "" {
+				w.omit(dir+s.ID.String(), s.FileState)
+				continue
+			}
 			body, meta, err := w.b.d.Sealed.GetSealed(w.ctx, s.ObjectKey)
 			if err != nil {
 				return fmt.Errorf("read sealed object: %w", err)
@@ -632,7 +656,8 @@ type partSink struct {
 }
 
 func (b *ExportBuilder) newSink(ctx context.Context, tenantID, exportID uuid.UUID, name string) (*partSink, error) {
-	plain, err := b.d.Keys.DataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
+	// The erasure key, as for every export object (§19.6 export step 6).
+	plain, err := b.d.RecordKeys.RecordsDataKey(ctx, tenantID, lifecycle.DepartureTable, exportID)
 	if err != nil {
 		return nil, fmt.Errorf("export data key: %w", err)
 	}

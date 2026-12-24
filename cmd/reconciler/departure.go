@@ -73,7 +73,7 @@ func departure(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 		Contacts: orgmembership.NewOwnerContacts(peer.New("org-membership", org.BaseURL, nil, withM), peer.New("user-profile", prof.BaseURL, nil, withM), org.Timeout("")),
 		Crypto:   crypto,
 		Builder: svclc.NewExportBuilder(svclc.ExportBuilderDeps{
-			Reader: store, Objects: objects, Sealed: sealed, Keys: crypto, Crypto: crypto, Signing: sealing.Keys, Stamps: sealing.Stamps, Metrics: m,
+			Reader: store, Objects: objects, Sealed: sealed, Keys: crypto, RecordKeys: crypto, Crypto: crypto, Signing: sealing.Keys, Stamps: sealing.Stamps, Metrics: m,
 		}),
 		Objects: removal,
 		Deleters: []svclc.TenantDeleter{

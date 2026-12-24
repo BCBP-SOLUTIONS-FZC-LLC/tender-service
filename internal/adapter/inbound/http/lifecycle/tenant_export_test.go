@@ -72,8 +72,8 @@ func newTEAPI(t *testing.T) *teAPI {
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().GetRange(gomock.Any(), lifecycle.ExportObjectKey(a.tenant, "part-0001.zip"), "", gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _ string, off, n int64) ([]byte, error) { return object[off : off+n], nil }).AnyTimes()
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, "key").DoAndReturn(
+	keys := mocks.NewMockRecordKeys(ctrl)
+	keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, "key").DoAndReturn(
 		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
 			opened := source.Unwrap(row2, key.Wrapped())
 			a.keys = append(a.keys, opened)
@@ -131,7 +131,7 @@ func newTEAPI(t *testing.T) *teAPI {
 
 	svc := svclc.NewTenantExports(svclc.TenantExportDeps{
 		Writes: write.NewRunner(tx, idem),
-		Tx:     tx, Store: store, Objects: objects, Keys: keys, Crypto: crypto, Outbox: outbox,
+		Tx:     tx, Store: store, Objects: objects, RecordKeys: keys, Crypto: crypto, Outbox: outbox,
 		LinkBaseURL: "https://app.example/export", Window: 24 * time.Hour, Now: func() time.Time { return opened.Add(time.Hour) },
 	})
 	router, err := web.NewRouter(web.Config{

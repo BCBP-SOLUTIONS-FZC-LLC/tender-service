@@ -777,6 +777,21 @@ func (mr *MockExportReaderMockRecorder) EvidencePage(ctx, tenantID, chainKey, af
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidencePage", reflect.TypeOf((*MockExportReader)(nil).EvidencePage), ctx, tenantID, chainKey, afterSeq, limit)
 }
 
+// FilesPage mocks base method.
+func (m *MockExportReader) FilesPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]lifecycle0.ExportDocument, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FilesPage", ctx, tenantID, after, limit)
+	ret0, _ := ret[0].([]lifecycle0.ExportDocument)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FilesPage indicates an expected call of FilesPage.
+func (mr *MockExportReaderMockRecorder) FilesPage(ctx, tenantID, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FilesPage", reflect.TypeOf((*MockExportReader)(nil).FilesPage), ctx, tenantID, after, limit)
+}
+
 // RowsPage mocks base method.
 func (m *MockExportReader) RowsPage(ctx context.Context, table string, tenantID, after uuid.UUID, limit int) ([]lifecycle0.ExportRow, error) {
 	m.ctrl.T.Helper()

@@ -30,9 +30,10 @@ type TenantExportDeps struct {
 	Tx      port.Transactor
 	Store   portlc.DepartureStore
 	Objects port.ObjectStore
-	Keys    port.KeyService
-	Crypto  port.Encrypter
-	Outbox  port.Outbox
+	// RecordKeys unwraps the data keys of the export objects, which lie under the erasure key.
+	RecordKeys port.RecordKeys
+	Crypto     port.Encrypter
+	Outbox     port.Outbox
 	// Limiter counts the downloads by link per export id and per client address; nil admits every call.
 	Limiter *ratelimit.Limiter
 	// PerMinute is the calls per minute of one export id and of one client address.
@@ -306,7 +307,7 @@ func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name st
 	if err != nil {
 		return PartContent{}, objectError(err)
 	}
-	plainKey, err := e.d.Keys.UnwrapDataKey(ctx, d.TenantID, lifecycle.DepartureTable, *d.ExportID, string(wrapped))
+	plainKey, err := e.d.RecordKeys.UnwrapRecordsDataKey(ctx, d.TenantID, lifecycle.DepartureTable, *d.ExportID, string(wrapped))
 	if err != nil {
 		return PartContent{}, errcode.New(errcode.EncryptionUnavailable, "")
 	}

@@ -43,6 +43,7 @@ type teRig struct {
 	store   *lifecyclemocks.MockDepartureStore
 	objects *mocks.MockObjectStore
 	keys    *mocks.MockKeyService
+	records *mocks.MockRecordKeys
 	crypto  *mocks.MockEncrypter
 	outbox  *mocks.MockOutbox
 	tenant  uuid.UUID
@@ -71,8 +72,9 @@ func newTERig(t *testing.T) *teRig {
 	r := &teRig{counter: &teCounter{n: map[string]int64{}},
 		store: lifecyclemocks.NewMockDepartureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), outbox: mocks.NewMockOutbox(ctrl), tenant: uuid.New(), export: uuid.New(),
-		plain: []byte(strings.Repeat("tenant export bytes ", 1000)),
-		now:   time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
+		records: mocks.NewMockRecordKeys(ctrl),
+		plain:   []byte(strings.Repeat("tenant export bytes ", 1000)),
+		now:     time.Date(2027, 1, 10, 0, 0, 0, 0, time.UTC),
 	}
 	token, sum, err := lifecycle.NewLinkToken(make([]byte, 32))
 	require.NoError(t, err)
@@ -95,7 +97,8 @@ func newTERig(t *testing.T) *teRig {
 	object = append(append(object, r.wrapped...), sealed...)
 	r.objects.EXPECT().GetRange(gomock.Any(), lifecycle.ExportObjectKey(r.tenant, "part-0001.zip"), "", gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _ string, off, n int64) ([]byte, error) { return object[off : off+n], nil }).AnyTimes()
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export, r.wrapped).Return(key, nil).AnyTimes()
+	// The part's key is under the erasure key (§19.6 export step 6): the document key service has no call to answer.
+	r.records.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.export, r.wrapped).Return(key, nil).AnyTimes()
 	r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, ev ...port.Event) error {
 		r.events = append(r.events, ev...)
 		return nil
@@ -105,7 +108,7 @@ func newTERig(t *testing.T) *teRig {
 		return fn(ctx)
 	}).AnyTimes()
 	r.svc = NewTenantExports(TenantExportDeps{
-		Tx: tx, Store: r.store, Objects: r.objects, Keys: r.keys, Crypto: r.crypto, Outbox: r.outbox,
+		Tx: tx, Store: r.store, Objects: r.objects, RecordKeys: r.records, Crypto: r.crypto, Outbox: r.outbox,
 		Limiter: ratelimit.New(r.counter), PerMinute: 3,
 		LinkBaseURL: "https://app.example/export/", Window: 30 * 24 * time.Hour, Random: teRandom{}, Now: func() time.Time { return r.now },
 	})
@@ -237,19 +240,19 @@ func TestTenantExportsMapPeerFailures(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().GetRange(gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any()).Return(nil, port.ErrObjectMissing)
-	svc := NewTenantExports(TenantExportDeps{Store: r.store, Objects: objects, Keys: r.keys})
+	svc := NewTenantExports(TenantExportDeps{Store: r.store, Objects: objects, RecordKeys: r.records})
 	_, err := svc.Part(context.Background(), r.admin(), "part-0001.zip")
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a part object that is gone")
 
 	objects = mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().GetRange(gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any()).Return(nil, errors.New("down"))
-	svc = NewTenantExports(TenantExportDeps{Store: r.store, Objects: objects, Keys: r.keys})
+	svc = NewTenantExports(TenantExportDeps{Store: r.store, Objects: objects, RecordKeys: r.records})
 	_, err = svc.Part(context.Background(), r.admin(), "part-0001.zip")
 	assert.Equal(t, errcode.ObjectStoreUnavailable, teCode(t, err))
 
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("down"))
-	svc = NewTenantExports(TenantExportDeps{Store: r.store, Objects: r.objects, Keys: keys})
+	keys := mocks.NewMockRecordKeys(ctrl)
+	keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("down"))
+	svc = NewTenantExports(TenantExportDeps{Store: r.store, Objects: r.objects, RecordKeys: keys})
 	_, err = svc.Part(context.Background(), r.admin(), "part-0001.zip")
 	assert.Equal(t, errcode.EncryptionUnavailable, teCode(t, err))
 }
