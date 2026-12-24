@@ -67,7 +67,14 @@ func TestDecideAttachesAHandover(t *testing.T) {
 	f.store.EXPECT().LockHandover(gomock.Any(), f.tenant, h.ID).Return(h, nil)
 	f.store.EXPECT().Attach(gomock.Any(), f.tenant, h.ID, gomock.Any()).Return(attached, nil)
 	second, first := heldVersion(f.tenant, 2), heldVersion(f.tenant, 1)
-	f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return([]documents.Version{second, first}, nil).AnyTimes()
+	first.ObjectKey = documents.HandoverObjectKey(f.tenant, h.ID, first.ID)
+	second.ObjectKey = documents.HandoverObjectKey(f.tenant, h.ID, second.ID)
+	// A file a person added after the decision takes the Tender's object key and is not one the decision filed.
+	later := heldVersion(f.tenant, 3)
+	later.ObjectKey = documents.ObjectKey(f.tenant, tender.ID, later.ID)
+	held := f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return([]documents.Version{second, first}, nil)
+	f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return([]documents.Version{second, first, later}, nil).
+		AnyTimes().After(held)
 	encrypted := time.Date(2027, 3, 1, 10, 0, 0, 0, time.UTC)
 	var filed []uuid.UUID
 	f.versions.EXPECT().FileVersion(gomock.Any(), f.tenant, gomock.Any(), tender.ID).DoAndReturn(

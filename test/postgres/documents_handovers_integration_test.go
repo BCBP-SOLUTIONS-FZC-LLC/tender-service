@@ -227,6 +227,13 @@ func TestMailLinkIsResolvedByUploadOrMarkedNotNeeded(t *testing.T) {
 	marked := m.api.do(m.id, http.MethodPut, base+"2/state", map[string]any{"state": "not_needed"}).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "not_needed", marked["state"])
 	m.api.do(m.id, http.MethodPut, base+"3/state", map[string]any{"state": "not_needed"}).refused(t, http.StatusNotFound, "HANDOVER_LINK_NOT_FOUND")
+
+	decide := func() map[string]any {
+		return m.api.do(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/match",
+			map[string]any{"decision": "attach", "tender_id": m.tender}, "Idempotency-Key", "attach-"+id).ok(t, http.StatusOK).JSON(t)
+	}
+	assert.EqualValues(t, 1, decide()["versions_filed"], "the file a person uploaded is filed with the mail")
+	assert.EqualValues(t, 1, decide()["versions_filed"], "a repeat answers the same")
 }
 
 func TestTwoDeliveriesOfOneMailAtOnceMakeOneHandover(t *testing.T) {

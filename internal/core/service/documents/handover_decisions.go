@@ -387,7 +387,9 @@ func (h *Handovers) decided(ctx context.Context, id identity.Identity, handoverI
 		switch {
 		case v.DeletedReason != nil && *v.DeletedReason == reasonRejected:
 			out.Deleted++
-		case view.State.Filed() && v.ArchiveVersionID == nil && v.UploadedBy == nil:
+		// The decision filed what was held: a filed version keeps the handover's object key, and one recorded afterwards
+		// takes the Tender's (LLD §3.4, §7.1.17 step 4).
+		case view.State.Filed() && v.ObjectKey == documents.HandoverObjectKey(id.TenantID, handoverID, v.ID):
 			out.Filed++
 		}
 	}
