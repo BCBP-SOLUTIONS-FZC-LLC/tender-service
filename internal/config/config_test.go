@@ -194,7 +194,7 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Len(t, cfg.Events.Queues, 8)
+	assert.Len(t, cfg.Events.Queues, 9)
 
 	_, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev"}))
 	require.Error(t, err)
@@ -239,6 +239,43 @@ func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 		env := apiEnv()
 		delete(env, name)
 		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+}
+
+func TestOnlyTheWorkerNeedsTheDocumentScanService(t *testing.T) {
+	env := apiEnv()
+	delete(env, "DOCUMENT_SCAN_BASE_URL")
+	_, err := Load(API, MapSource(env))
+	require.NoError(t, err, "the API makes no scan call")
+
+	for _, name := range []string{"DOCUMENT_SCAN_BASE_URL", "QUEUE_URL_DOCUMENTSCAN"} {
+		env := workerEnv()
+		delete(env, name)
+		_, err := Load(Worker, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+
+	cfg, err := Load(Worker, MapSource(workerEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "http://DOCUMENT_SCAN", cfg.Peers["DOCUMENT_SCAN"].BaseURL)
+	assert.Equal(t, 2*time.Second, cfg.Peers["DOCUMENT_SCAN"].Timeout(""), "LLD §17.7 default")
+	assert.Equal(t, 5*time.Minute, cfg.Rules.ScanStatusAfter, "LLD §17.7 default")
+	assert.Equal(t, time.Hour, cfg.Rules.ScanAttemptTimeout, "LLD §17.7 default")
+	assert.Equal(t, int64(5), cfg.Rules.ScanMaxAttempts, "LLD §17.7 default")
+
+	env = workerEnv()
+	env["SCAN_STATUS_AFTER"], env["SCAN_ATTEMPT_TIMEOUT"], env["SCAN_MAX_ATTEMPTS"] = "1s", "2s", "3"
+	cfg, err = Load(Worker, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, time.Second, cfg.Rules.ScanStatusAfter)
+	assert.Equal(t, 2*time.Second, cfg.Rules.ScanAttemptTimeout)
+	assert.Equal(t, int64(3), cfg.Rules.ScanMaxAttempts)
+
+	for _, name := range []string{"SCAN_STATUS_AFTER", "SCAN_ATTEMPT_TIMEOUT", "SCAN_MAX_ATTEMPTS", "DOCUMENT_SCAN_TIMEOUT"} {
+		env := workerEnv()
+		env[name] = "0"
+		_, err := Load(Worker, MapSource(env))
 		require.ErrorContains(t, err, name)
 	}
 }

@@ -355,6 +355,7 @@ env:
   QUEUE_URL_SERVICEACCOUNT: ""
   QUEUE_URL_DOMAINPROFILE: ""
   QUEUE_URL_COMPANYRECORDS: ""        # phase 2
+  QUEUE_URL_DOCUMENTSCAN: ""
   INBOX_MAX_RECEIVE_COUNT: "3"
   INBOX_VISIBILITY_TIMEOUT: 60s
   INBOX_RETENTION: 192h
@@ -402,6 +403,8 @@ env:
   COMPANY_RECORDS_DELETE_TIMEOUT: 10s
   TENDER_REPORTING_BASE_URL: ""       # phase 2
   TENDER_REPORTING_TIMEOUT: 10s
+  DOCUMENT_SCAN_BASE_URL: ""          # required on the worker
+  DOCUMENT_SCAN_TIMEOUT: 2s
   # Storage, keys and timestamps
   AWS_REGION: ""
   DOCUMENT_BUCKET: ""
@@ -454,6 +457,9 @@ env:
   LOOP_INTERVAL: 15s
   LOOP_PASS_BUDGET: 30s
   ENCRYPTION_LEASE: 5m
+  SCAN_STATUS_AFTER: 5m
+  SCAN_ATTEMPT_TIMEOUT: 60m
+  SCAN_MAX_ATTEMPTS: "5"
   EXTRACTION_LEASE: 2m
   OBJECT_PART_TIMEOUT: 30s
   STAGE_RETRY_LEASE: 2m
@@ -678,6 +684,12 @@ mesh:
       namespace: tender-app
       podLabel: tender-reporting
       workloads: [departure]
+    - name: document-scan
+      host: document-scan.platform.svc.cluster.local   # confirm: Platform, open item B23
+      port: 8080
+      namespace: platform
+      podLabel: document-scan
+      workloads: [worker]
   # Outlier detection of §16.1.4 rule 2.
   outlier:
     consecutive5xxErrors: 5

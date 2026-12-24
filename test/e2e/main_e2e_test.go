@@ -127,6 +127,7 @@ func e2eMain(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "e2e: migrate:", err)
 		return 1
 	}
+	e2eSuite.env["DOCUMENT_SCAN_BASE_URL"] = "http://127.0.0.1:1"
 	e2eSuite.worker, err = e2eStartService("worker", false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: worker:", err)
@@ -162,6 +163,7 @@ var e2eQueues = map[string]string{
 	"QUEUE_URL_SERVICEACCOUNT": "serviceaccount-tender-q",
 	"QUEUE_URL_DOMAINPROFILE":  "domainprofile-tender-q",
 	"QUEUE_URL_COMPANYRECORDS": "companyrecords-tender-q",
+	"QUEUE_URL_DOCUMENTSCAN":   "documentscan-tender-q",
 }
 
 // e2eInfra is the containers and how to reach them from the host.

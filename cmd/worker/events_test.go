@@ -483,6 +483,26 @@ func TestConsumersNameTheQueueThatCannotBeBuilt(t *testing.T) {
 	assert.Empty(t, runs)
 }
 
+// A message of a queue with no handler would be acknowledged and lost. The empty URL fails the build of any consumer
+// that is made for it.
+func TestTheScanQueueIsNotConsumedWithoutAHandler(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	cfg := &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events: config.Events{
+			Queues: map[string]string{"QUEUE_URL_DOCUMENTSCAN": ""}, VisibilityTimeout: time.Minute, MaxReceiveCount: 3,
+		},
+	}
+
+	runs, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	require.NoError(t, err)
+	assert.Empty(t, runs)
+
+	handled := moduleHandlers{"documentscan": {"DocumentScanCompleted": {{}}}}
+	_, err = consumers(cfg, nil, nil, handlers(handled), port.NopMetrics{}, nopLog{})
+	require.ErrorContains(t, err, "documentscan consumer")
+}
+
 func TestEventDeliveryRunsNothingWhenOnePartCannotBeBuilt(t *testing.T) {
 	newGlueStub(t, nil, nil)
 	cfg := publishConfig("tender-events")

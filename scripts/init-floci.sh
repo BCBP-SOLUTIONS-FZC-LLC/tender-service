@@ -80,6 +80,7 @@ inbound=(
   "serviceaccount-tender-q     iam-serviceaccount-events"
   "domainprofile-tender-q      domainprofile-events"
   "companyrecords-tender-q     companyrecords-events"
+  "documentscan-tender-q       documentscan-events"
 )
 for pair in "${inbound[@]}"; do
   read -r queue topic <<<"$pair"
@@ -111,7 +112,7 @@ fi
 aws sqs create-queue --queue-name floci-init-done >/dev/null
 
 echo "Floci init complete."
-echo "  SNS topics:        $(aws sns list-topics --query 'length(Topics)' --output text) (expected 9)"
-echo "  SQS queues:        $(aws sqs list-queues --query 'length(QueueUrls)' --output text) (expected 25: 12 pairs and the sentinel)"
-echo "  SNS subscriptions: $(aws sns list-subscriptions --query 'length(Subscriptions)' --output text) (expected 12)"
+echo "  SNS topics:        $(aws sns list-topics --query 'length(Topics)' --output text) (expected 10)"
+echo "  SQS queues:        $(aws sqs list-queues --query 'length(QueueUrls)' --output text) (expected 27: 13 pairs and the sentinel)"
+echo "  SNS subscriptions: $(aws sns list-subscriptions --query 'length(Subscriptions)' --output text) (expected 13)"
 echo "  Glue schemas:      ${schema_count} in ${REGISTRY}"
