@@ -3,7 +3,8 @@
   "title": "MembershipRevokedPayload",
   "type": "object",
   "required": [
-    "tenant_id"
+    "tenant_id",
+    "user_id"
   ],
   "additionalProperties": true,
   "properties": {
@@ -15,12 +16,9 @@
       "type": "string",
       "format": "uuid"
     },
-    "status": {
-      "type": "string"
-    },
-    "changed_at": {
+    "actor_id": {
       "type": "string",
-      "format": "date-time"
+      "format": "uuid"
     }
   }
 }

@@ -32,6 +32,150 @@ channels:
     bindings:
       sns:
         name: tender-events
+    x-subscriber-queues:
+      tender-audit-q:
+      - TenderReceived
+      - TenderAccepted
+      - TenderRejected
+      - TenderClassified
+      - TenderHeld
+      - TenderResumed
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderAccessGranted
+      - TenderAccessRevoked
+      - TenderGrantRequired
+      - TenderStageStartFailed
+      - TenderDeadlineApproaching
+      - TenderPurged
+      - TenderErasureApplied
+      - TenderTenantKeyDestroyed
+      - TenderTenantKeyDestructionAuthorized
+      - TenderTenantExchangeRatesChanged
+      - TenderTenantExportDownloaded
+      - TenderActivated
+      - TenderDeclined
+      - TenderSubmitted
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderStageTriggerMet
+      - TenderTenantExportReady
+      - TenderErasureRequested
+      - TenderDetailsChanged
+      - TenderDocumentVersionReceived
+      - TenderDocumentClassified
+      - TenderDocumentRoleCorrected
+      - TenderDocumentDeleted
+      - TenderDocumentRestored
+      - TenderDocumentPurged
+      - TenderDocumentQuarantined
+      - TenderDocumentIndexed
+      - TenderAddendumReceived
+      - TenderKeyInformationExtracted
+      - TenderKeyInformationReExtracted
+      - TenderDeadlineMoved
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderSectionSourceRemoved
+      - TenderDeliverableAbandoned
+      - TenderGapRaised
+      - TenderGapResolved
+      - TenderGapAccepted
+      - TenderClarificationIssued
+      - TenderClarificationAnswered
+      - TenderDeliverableChanged
+      - TenderDecisionRecorded
+      - TenderDeliverableApproved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderRecommendationReady
+      - TenderOutcomeRecorded
+      tender-authz-q:
+      - TenderRestricted
+      - TenderAccessGranted
+      tender-gateway-q:
+      - TenderDocumentQuarantined
+      - TenderDocumentIndexed
+      - TenderKeyInformationExtracted
+      - TenderKeyInformationReExtracted
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderSectionSourceRemoved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      tender-llm-ingestion-q:
+      - TenderRestricted
+      - TenderPurged
+      - TenderDocumentVersionReceived
+      - TenderDocumentClassified
+      - TenderDocumentRoleCorrected
+      - TenderDocumentDeleted
+      - TenderDocumentRestored
+      - TenderDocumentPurged
+      tender-llm-retrieval-q:
+      - TenderRejected
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderPurged
+      - TenderDeclined
+      - TenderLost
+      tender-notification-q:
+      - TenderReceived
+      - TenderAccessGranted
+      - TenderGrantRequired
+      - TenderStageStartFailed
+      - TenderDeadlineApproaching
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderStageTriggerMet
+      - TenderTenantExportReady
+      - TenderAddendumReceived
+      - TenderDeadlineMoved
+      - TenderClarificationIssued
+      - TenderClarificationAnswered
+      - TenderDecisionRecorded
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderRecommendationReady
+      tender-reporting-q:
+      - TenderReceived
+      - TenderAccepted
+      - TenderRejected
+      - TenderHeld
+      - TenderResumed
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderTenantExchangeRatesChanged
+      - TenderActivated
+      - TenderDeclined
+      - TenderSubmitted
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderDetailsChanged
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderDeliverableAbandoned
+      - TenderDeliverableChanged
+      - TenderDecisionRecorded
+      - TenderDeliverableApproved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderOutcomeRecorded
     messages:
       TenderReceived:
         $ref: '#/components/messages/TenderReceived'
@@ -7084,16 +7228,14 @@ components:
         user_id:
           type: string
           format: uuid
-          description: Id of the user.
-        status:
+          description: The user removed from the tenant.
+        actor_id:
           type: string
-          description: The current status.
-        changed_at:
-          type: string
-          format: date-time
-          description: When the record was changed.
+          format: uuid
+          description: Principal that performed the removal; absent for system-driven removals.
       required:
       - tenant_id
+      - user_id
       additionalProperties: true
       description: Payload of `MembershipRevoked`.
     TenantStateChangedPayload:
@@ -7103,21 +7245,55 @@ components:
           type: string
           format: uuid
           description: Id of the tenant.
-        user_id:
-          type: string
-          format: uuid
-          description: Id of the user.
         status:
           type: string
-          description: The current status.
+          enum:
+          - trial
+          - active
+          - past_due
+          - cancelled
+          - suspended
+          - trial_expired
+          - offboarded
+          description: New tenant status after the transition.
+        previous_status:
+          type: string
+          enum:
+          - trial
+          - active
+          - past_due
+          - cancelled
+          - suspended
+          - trial_expired
+          - offboarded
+          description: Prior tenant status.
+        plan:
+          type: string
+          enum:
+          - starter
+          - pro
+          - enterprise
+        previous_plan:
+          type: string
+          enum:
+          - starter
+          - pro
+          - enterprise
         changed_at:
           type: string
           format: date-time
-          description: When the record was changed.
+          description: UTC timestamp of the state mutation.
+        cause:
+          type: string
+          description: Source event type that triggered the transition.
       required:
       - tenant_id
       - status
+      - previous_status
+      - plan
+      - previous_plan
       - changed_at
+      - cause
       additionalProperties: true
       description: Payload of `TenantStateChanged`.
     TenantMembershipsPurgedPayload:

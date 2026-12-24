@@ -5,7 +5,11 @@
   "required": [
     "tenant_id",
     "status",
-    "changed_at"
+    "previous_status",
+    "plan",
+    "previous_plan",
+    "changed_at",
+    "cause"
   ],
   "additionalProperties": true,
   "properties": {
@@ -13,16 +17,52 @@
       "type": "string",
       "format": "uuid"
     },
-    "user_id": {
-      "type": "string",
-      "format": "uuid"
-    },
     "status": {
-      "type": "string"
+      "type": "string",
+      "enum": [
+        "trial",
+        "active",
+        "past_due",
+        "cancelled",
+        "suspended",
+        "trial_expired",
+        "offboarded"
+      ]
+    },
+    "previous_status": {
+      "type": "string",
+      "enum": [
+        "trial",
+        "active",
+        "past_due",
+        "cancelled",
+        "suspended",
+        "trial_expired",
+        "offboarded"
+      ]
+    },
+    "plan": {
+      "type": "string",
+      "enum": [
+        "starter",
+        "pro",
+        "enterprise"
+      ]
+    },
+    "previous_plan": {
+      "type": "string",
+      "enum": [
+        "starter",
+        "pro",
+        "enterprise"
+      ]
     },
     "changed_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "cause": {
+      "type": "string"
     }
   }
 }

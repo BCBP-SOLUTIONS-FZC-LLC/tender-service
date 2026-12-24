@@ -136,6 +136,41 @@ func TestProducedRejectsMalformedYAMLAndAFileWithoutTheChannel(t *testing.T) {
 	assert.ErrorContains(t, err, "tender/events")
 }
 
+func TestConsumedMembershipPayloadsFollowIAM(t *testing.T) {
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required []string `yaml:"required"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(AsyncAPI, &spec))
+
+	assert.ElementsMatch(t, []string{"tenant_id", "user_id"}, spec.Components.Schemas["MembershipRevokedPayload"].Required)
+	assert.ElementsMatch(t,
+		[]string{"tenant_id", "status", "previous_status", "plan", "previous_plan", "changed_at", "cause"},
+		spec.Components.Schemas["TenantStateChangedPayload"].Required)
+}
+
+func TestSubscriberQueuesListOnlyProducedEvents(t *testing.T) {
+	var spec struct {
+		Channels map[string]struct {
+			Queues map[string][]string `yaml:"x-subscriber-queues"`
+		} `yaml:"channels"`
+	}
+	require.NoError(t, yaml.Unmarshal(AsyncAPI, &spec))
+	produced, err := Produced()
+	require.NoError(t, err)
+
+	queues := spec.Channels["tender/events"].Queues
+
+	assert.Contains(t, queues["tender-audit-q"], "TenderReceived")
+	for queue, events := range queues {
+		assert.Subset(t, produced, events, queue)
+		assert.Len(t, events, len(slicesDistinct(events)), "%s lists no event twice", queue)
+	}
+}
+
 func TestMessages(t *testing.T) {
 	got, err := Messages()
 	require.NoError(t, err)
