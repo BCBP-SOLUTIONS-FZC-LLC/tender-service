@@ -2300,6 +2300,42 @@ func (q *Queries) ListAddendumAcks(ctx context.Context, arg ListAddendumAcksPara
 	return items, nil
 }
 
+const listCitationStates = `-- name: ListCitationStates :many
+SELECT scan_state::text AS scan_state, quarantine_reason FROM document_version
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])
+`
+
+type ListCitationStatesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+type ListCitationStatesRow struct {
+	ScanState        string      `db:"scan_state"`
+	QuarantineReason pgtype.Text `db:"quarantine_reason"`
+}
+
+// What the clean-files rule reads of the named versions, before anything is sealed (§7.2.22 step 18).
+func (q *Queries) ListCitationStates(ctx context.Context, arg ListCitationStatesParams) ([]ListCitationStatesRow, error) {
+	rows, err := q.db.Query(ctx, listCitationStates, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCitationStatesRow{}
+	for rows.Next() {
+		var i ListCitationStatesRow
+		if err := rows.Scan(&i.ScanState, &i.QuarantineReason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeletedVersions = `-- name: ListDeletedVersions :many
 SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NOT NULL AND purged_at IS NULL
@@ -3068,6 +3104,44 @@ func (q *Queries) ListVersionsDueForPurge(ctx context.Context, batchLimit int32)
 	return items, nil
 }
 
+const lockCitationStates = `-- name: LockCitationStates :many
+SELECT scan_state::text AS scan_state, quarantine_reason FROM document_version
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])
+ORDER BY id FOR UPDATE
+`
+
+type LockCitationStatesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+type LockCitationStatesRow struct {
+	ScanState        string      `db:"scan_state"`
+	QuarantineReason pgtype.Text `db:"quarantine_reason"`
+}
+
+// The same read in the citing transaction. Every named row is locked, in id order, so no verdict lands before the
+// record commits.
+func (q *Queries) LockCitationStates(ctx context.Context, arg LockCitationStatesParams) ([]LockCitationStatesRow, error) {
+	rows, err := q.db.Query(ctx, lockCitationStates, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockCitationStatesRow{}
+	for rows.Next() {
+		var i LockCitationStatesRow
+		if err := rows.Scan(&i.ScanState, &i.QuarantineReason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPendingSharers = `-- name: LockPendingSharers :many
 SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND object_key = $2 AND purged_at IS NULL AND scan_state = 'pending'
@@ -3165,38 +3239,6 @@ func (q *Queries) LockPendingSharers(ctx context.Context, arg LockPendingSharers
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const lockUncleanVersions = `-- name: LockUncleanVersions :many
-SELECT scan_state FROM document_version
-WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND scan_state <> 'clean'
-ORDER BY id FOR UPDATE
-`
-
-type LockUncleanVersionsParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	Ids      []string  `db:"ids"`
-}
-
-// The named versions that a record cannot cite, locked in id order (§7.2.22 step 18).
-func (q *Queries) LockUncleanVersions(ctx context.Context, arg LockUncleanVersionsParams) ([]DocumentScanState, error) {
-	rows, err := q.db.Query(ctx, lockUncleanVersions, arg.TenantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []DocumentScanState{}
-	for rows.Next() {
-		var scan_state DocumentScanState
-		if err := rows.Scan(&scan_state); err != nil {
-			return nil, err
-		}
-		items = append(items, scan_state)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

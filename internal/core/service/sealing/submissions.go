@@ -391,7 +391,7 @@ func (s *Submissions) checkDocuments(ctx context.Context, t lifecycle.Tender, p 
 	if b.ProofDocumentVersion != nil && p.documents[*b.ProofDocumentVersion].Role != sealing.RoleProofOfDelivery {
 		return errcode.New(errcode.SubmissionReferenceInvalid, "the proof of delivery is not a document with that role")
 	}
-	return nil
+	return s.d.Cited.CheckCitable(ctx, t.TenantID, ids)
 }
 
 // CheckReturnables applies the tenant's returnables hard stop to a main or revised offer (§7.4.15 step 5).

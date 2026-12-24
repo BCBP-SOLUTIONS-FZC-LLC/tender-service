@@ -14,7 +14,6 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
@@ -31,25 +30,52 @@ func (s *Store) q(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
 	return pg.Exec(ctx, s.pool, func(db pg.DBTX) error { return fn(sqlcgen.New(db)) })
 }
 
-// MarkCited sets cited on the versions, in the caller's transaction.
-func (s *Store) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
+// CheckCitable refuses a named version that is not clean, before a record seals anything (§7.2.22 step 18). An id
+// that names no version is left to the caller's own reference check.
+func (s *Store) CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
 	if len(versionIDs) == 0 {
 		return nil
 	}
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		// A record takes only a clean file (§7.2.22 step 18).
-		states, err := q.LockUncleanVersions(ctx, sqlcgen.LockUncleanVersionsParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
+		rows, err := q.ListCitationStates(ctx, sqlcgen.ListCitationStatesParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
 		if err != nil {
 			return err
 		}
-		for _, st := range states {
-			if documents.ScanState(st).Blocked() {
-				return errcode.New(errcode.DocumentBlocked, "")
-			}
+		versions := make([]documents.Version, len(rows))
+		for i, r := range rows {
+			versions[i] = documents.Version{ScanState: documents.ScanState(r.ScanState), QuarantineReason: pg.FromText(r.QuarantineReason)}
 		}
-		if len(states) > 0 {
-			return errcode.New(errcode.DocumentScanPending, "")
+		return documents.Citable(versions...)
+	})
+}
+
+// LockCitable is CheckCitable in the caller's transaction, with the versions locked until it ends.
+func (s *Store) LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	if len(versionIDs) == 0 {
+		return nil
+	}
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.LockCitationStates(ctx, sqlcgen.LockCitationStatesParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
+		if err != nil {
+			return err
 		}
+		versions := make([]documents.Version, len(rows))
+		for i, r := range rows {
+			versions[i] = documents.Version{ScanState: documents.ScanState(r.ScanState), QuarantineReason: pg.FromText(r.QuarantineReason)}
+		}
+		return documents.Citable(versions...)
+	})
+}
+
+// MarkCited locks the versions, refuses one that is not clean and sets cited on them, in the caller's transaction.
+func (s *Store) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
+	if len(versionIDs) == 0 {
+		return nil
+	}
+	if err := s.LockCitable(ctx, tenantID, versionIDs); err != nil {
+		return err
+	}
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
 		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID), Ids: pg.UUIDs(versionIDs)})
 	})
 }

@@ -6,7 +6,42 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
+
+// §7.2.22 step 18: a record takes only clean versions, and blocked wins over pending.
+func TestCitable(t *testing.T) {
+	mismatch, other := ReasonStagingMismatch, "password_protected"
+	clean := Version{ScanState: ScanClean}
+	pending := Version{ScanState: ScanPending}
+	for name, c := range map[string]struct {
+		versions []Version
+		want     errcode.Code
+	}{
+		"none":                    {},
+		"clean":                   {versions: []Version{clean, {ScanState: ScanClean, QuarantineReason: &other}}},
+		"pending":                 {versions: []Version{clean, pending}, want: errcode.DocumentScanPending},
+		"infected":                {versions: []Version{{ScanState: ScanInfected}}, want: errcode.DocumentBlocked},
+		"unscannable":             {versions: []Version{{ScanState: ScanUnscannable}}, want: errcode.DocumentBlocked},
+		"failed":                  {versions: []Version{{ScanState: ScanFailed}}, want: errcode.DocumentBlocked},
+		"mismatched bytes":        {versions: []Version{{ScanState: ScanClean, QuarantineReason: &mismatch}}, want: errcode.DocumentBlocked},
+		"blocked wins over order": {versions: []Version{pending, {ScanState: ScanInfected}}, want: errcode.DocumentBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Citable(c.versions...)
+
+			if c.want == (errcode.Code{}) {
+				assert.NoError(t, err)
+				return
+			}
+			e, ok := errcode.As(err)
+			if assert.True(t, ok, "%v", err) {
+				assert.Equal(t, c.want, e.Code)
+			}
+		})
+	}
+}
 
 func TestKeyRowID(t *testing.T) {
 	tenant, tender, id, original, restored := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()

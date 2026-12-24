@@ -20,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -33,6 +34,8 @@ type sealingDecisionEnv struct {
 	refs    *sealingmocks.MockReferences
 	caller  identity.Identity
 	tender  lifecycle.Tender
+	// unclean is what the clean-files check answers.
+	unclean error
 }
 
 func newSealingDecisionEnv(t *testing.T) *sealingDecisionEnv {
@@ -42,7 +45,10 @@ func newSealingDecisionEnv(t *testing.T) *sealingDecisionEnv {
 		tenders: lifecyclemocks.NewMockTenderAccess(ctrl), store: sealingmocks.NewMockDecisionStore(ctrl), refs: sealingmocks.NewMockReferences(ctrl),
 		caller: identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender: lifecycle.Tender{ID: uuid.New()},
 	}
-	e.svc = NewDecisions(DecisionDeps{Tenders: e.tenders, Store: e.store, Refs: e.refs})
+	cited := documentsmocks.NewMockCitedMarker(ctrl)
+	cited.EXPECT().CheckCitable(gomock.Any(), e.caller.TenantID, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID) error { return e.unclean }).AnyTimes()
+	e.svc = NewDecisions(DecisionDeps{Tenders: e.tenders, Store: e.store, Refs: e.refs, Cited: cited})
 	return e
 }
 
@@ -255,6 +261,11 @@ func TestDecisionsInputRefs_DocumentVersionRef_MustBeALiveVersionOfTheTender(t *
 			func(e *sealingDecisionEnv) {
 				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(false, down)
 			}, down},
+		{"a version the scan blocked", []InputRef{{Kind: "document_version", ID: version}},
+			func(e *sealingDecisionEnv) {
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(true, nil)
+				e.unclean = errcode.New(errcode.DocumentBlocked, "")
+			}, errcode.New(errcode.DocumentBlocked, "")},
 		{"a kind the module does not check", []InputRef{{Kind: "key_information_version", ID: version}}, func(*sealingDecisionEnv) {}, nil},
 		{"no refs", nil, func(*sealingDecisionEnv) {}, nil},
 	}

@@ -77,7 +77,7 @@ func newIvRig(t *testing.T) *ivRig {
 		ID: uuid.New(), TenantID: tenant, PackageID: packageID, VendorID: uuid.New(), Round: 1, Status: commercial.InvitationInvited,
 		IssuedSubmissionID: &issued, RecordVersion: 4,
 	}
-	r.doc = documents.Version{PackageID: &packageID, VendorID: &r.inv.VendorID, ReceivedAt: due.Add(-time.Hour)}
+	r.doc = documents.Version{PackageID: &packageID, VendorID: &r.inv.VendorID, ReceivedAt: due.Add(-time.Hour), ScanState: documents.ScanClean}
 	r.vendor = commercial.Vendor{ID: r.inv.VendorID, Name: "Vendor"}
 	tx := &ivTx{r: r}
 	r.svc = NewInvitations(InvitationDeps{
@@ -172,6 +172,13 @@ func (d *ivDocs) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, 
 		return documents.Version{}, err
 	}
 	return d.r.doc, d.r.step()
+}
+
+func (d *ivDocs) LockCitable(context.Context, uuid.UUID, []uuid.UUID) error {
+	if err := d.r.stored("lock doc"); err != nil {
+		return err
+	}
+	return d.r.step()
 }
 
 type ivTenders struct {
@@ -483,6 +490,10 @@ func TestInvitationsSetStatusRefusals(t *testing.T) {
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
 		{name: "an offer document of another vendor", setup: func(r *ivRig) { r.doc.VendorID = &other },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
+		{name: "an offer document the scan has not cleared", setup: func(r *ivRig) { r.doc.ScanState = documents.ScanPending },
+			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentScanPending},
+		{name: "an offer document blocked before the write", setup: func(r *ivRig) { r.storeErr["lock doc"] = errcode.New(errcode.DocumentBlocked, "") },
+			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentBlocked},
 		{name: "an offer for an invitation that does not exist", setup: func(r *ivRig) { r.storeErr["get"] = commercial.ErrNotFound },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.InvitationNotFound},
 	}

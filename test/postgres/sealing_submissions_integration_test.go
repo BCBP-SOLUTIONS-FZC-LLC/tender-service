@@ -1859,6 +1859,92 @@ func TestCorrectionMarksEveryNamedDocumentVersionCited(t *testing.T) {
 	assert.False(t, sealingCited(t, untouched), "a document no record names is not")
 }
 
+// subPlaces are the places of a Submission record that name a document (§7.2.22 step 18).
+var subPlaces = map[string]func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID{
+	"proof": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, sealing.RoleProofOfDelivery)
+		b.ProofDocumentVersion = &id
+		return id
+	},
+	"attachment": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, "unknown")
+		b.AttachmentVersions = []uuid.UUID{id}
+		return id
+	},
+	"addendum": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, documents.RoleAddendum)
+		b.AboutDocumentVersion = &id
+		return id
+	},
+}
+
+func TestRecordSubmissionTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		for place, name := range subPlaces {
+			t.Run(state+" "+place, func(t *testing.T) {
+				e := newSubEnv(t)
+				e.activate(t)
+				body := e.offer()
+				setScan(t, name(t, e, &body), state)
+
+				_, _, err := e.record("unclean", body)
+
+				assert.Equal(t, code, codeName(t, err))
+				assert.Zero(t, sealingRecords(t, e.tender))
+				assert.Empty(t, e.sealed.objects, "nothing is sealed")
+				assert.Zero(t, e.stamps.signs)
+			})
+		}
+	}
+}
+
+func TestRecordSubmissionRefusesADocumentBlockedAfterItsFirstCheck(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.lock.before = func() { setScan(t, e.proof, "infected") }
+
+	_, _, err := e.record("raced", e.offer())
+
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
+	assert.Nil(t, e.lock.before, "the verdict landed inside the recording")
+	assert.Zero(t, sealingRecords(t, e.tender))
+	assert.False(t, sealingCited(t, e.proof))
+}
+
+func TestCorrectSubmissionTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			fixed, stored := e.offer(), len(e.sealed.objects)
+			setScan(t, subPlaces["attachment"](t, e, &fixed), state)
+
+			_, _, err := e.correct("unclean", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+
+			assert.Equal(t, code, codeName(t, err))
+			assert.Equal(t, 1, sealingRecords(t, e.tender))
+			assert.Len(t, e.sealed.objects, stored, "nothing more is sealed")
+		})
+	}
+}
+
+func TestIssuePackageTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(uuid.New())
+			setScan(t, subPlaces["attachment"](t, e, &body), state)
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+			assert.Equal(t, code, codeName(t, err))
+			assert.Empty(t, e.sealed.objects)
+			assert.Empty(t, e.packages.applied)
+		})
+	}
+}
+
 // sealingNoDepartments fails a test that reads the working departments of a Tender, as a restricted Tender must not.
 type sealingNoDepartments struct {
 	*lockHook

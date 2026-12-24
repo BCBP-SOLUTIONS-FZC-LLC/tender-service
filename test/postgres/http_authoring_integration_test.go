@@ -68,7 +68,7 @@ func newAuthHTTP(t *testing.T) *authHTTP {
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
 		Generation: e.gen, Principals: fixedPrincipal{id: e.principal}, Entitlements: &fixedEntitlements{state: "active"},
 		Limiter: ratelimit.New(nil), GenerationLimit: ratelimit.Limit{PerUser: 10, PerTenant: 120},
-		Keys: keys, Terms: &fixedTerms{},
+		Keys: keys, Terms: &fixedTerms{}, Citations: pgdoc.NewStore(pool),
 	}
 	e.svc = svcauth.New(e.deps)
 	api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: e.svc}))

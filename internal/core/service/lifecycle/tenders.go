@@ -46,6 +46,7 @@ type Tenders struct {
 	evidence    port.EvidenceLog
 	outbox      port.Outbox
 	writes      *write.Runner
+	citations   portlc.Citations
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
 	outcome     OutcomeHook
@@ -76,6 +77,12 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+// WithCitations names the clean-files check of the executed contract copy (§7.2.22 step 18).
+func (s *Tenders) WithCitations(c portlc.Citations) *Tenders {
+	s.citations = c
 	return s
 }
 

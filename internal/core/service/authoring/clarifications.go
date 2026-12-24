@@ -283,6 +283,11 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
 			return idempotency.Result{}, err
 		}
+		if source != nil {
+			if err = a.d.Citations.LockCitable(ctx, id.TenantID, []uuid.UUID{*source}); err != nil {
+				return idempotency.Result{}, err
+			}
+		}
 		if out, err = a.d.Store.InsertClarification(ctx, c); err != nil {
 			return idempotency.Result{}, err
 		}
@@ -377,6 +382,7 @@ func (a *Authoring) links(ctx context.Context, tenantID, tenderID uuid.UUID, sta
 		if !ok {
 			return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "source_document_version_id", Message: "is not a document version of the Tender"})
 		}
+		return a.d.Citations.CheckCitable(ctx, tenantID, []uuid.UUID{*versionID})
 	}
 	return nil
 }

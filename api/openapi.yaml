@@ -11676,6 +11676,8 @@ paths:
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - TENDER_STATE_CONFLICT
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -17158,6 +17160,8 @@ paths:
         '404':
         - VENDOR_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - TENDER_CLOSED
         '422':
         - CLARIFICATION_DIRECTION_INVALID
@@ -17961,6 +17965,8 @@ paths:
         - DECISION_ALREADY_TAKEN
         - DECISION_NOT_ALLOWED_IN_STATE
         - DECISION_SETTINGS_CHANGED
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - ESTIMATE_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RISK_PROFILE_REQUIRED
@@ -19022,6 +19028,8 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - BID_COST_REQUIRED
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RESPONSE_NOT_ALLOWED_IN_STATE
         - TENDER_CLOSED
@@ -19143,6 +19151,8 @@ paths:
         - RESPONSE_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RESPONSE_ALREADY_SUPERSEDED
         '415':
@@ -20025,6 +20035,8 @@ paths:
         - PACKAGE_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - ISSUE_NOT_PROPOSED
         - OPTIMISTIC_LOCK_CONFLICT
@@ -20828,6 +20840,8 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - INVITATION_SELECTED
         - INVITATION_STATE_INVALID
         - OPTIMISTIC_LOCK_CONFLICT
@@ -21287,6 +21301,8 @@ paths:
         - DOCUMENT_VERSION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - TENDER_CLOSED
         '415':

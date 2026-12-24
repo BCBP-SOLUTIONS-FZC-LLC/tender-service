@@ -397,6 +397,7 @@ func newSubPkgRig(t *testing.T, withReader bool) *subPkgRig {
 		}).AnyTimes()
 	cited := documentsmocks.NewMockCitedMarker(ctrl)
 	cited.EXPECT().MarkCited(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	cited.EXPECT().CheckCitable(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	records := sealingmocks.NewMockRecordSealer(ctrl)
 	records.EXPECT().Record(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, v any) (sealing.Seal, error) {

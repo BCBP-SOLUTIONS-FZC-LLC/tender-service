@@ -259,7 +259,7 @@ func (s *Securities) filing(ctx context.Context, tenantID, tenderID uuid.UUID, c
 	case doc.TenderID == nil || *doc.TenderID != tenderID || doc.DeletedAt != nil || doc.PurgedAt != nil:
 		return bad
 	}
-	return nil
+	return documents.Citable(doc)
 }
 
 // announceMoved enqueues TenderDeadlineMoved for an amendment that moved a security's validity end (§7.6.3 rule 9). The

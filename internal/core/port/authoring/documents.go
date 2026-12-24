@@ -16,6 +16,13 @@ type KeySupplier interface {
 	Supply(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey, value string) (func(context.Context) error, error)
 }
 
+// Citations refuses a document version that is not clean: CheckCitable before anything is sealed, LockCitable in the
+// citing transaction (§7.2.22 step 18).
+type Citations interface {
+	CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+	LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+}
+
 // GapTerms names the gaps of source required document or key information field whose term is now present
 // (§7.3.20 step 11).
 type GapTerms interface {

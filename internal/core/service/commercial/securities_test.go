@@ -520,7 +520,7 @@ func (r *secRig) run(m secMove) (commercial.Security, error) {
 }
 
 func (r *secRig) filedDoc() {
-	r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.doc).Return(documents.Version{ID: r.doc, TenderID: &r.tender}, nil)
+	r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.doc).Return(documents.Version{ID: r.doc, TenderID: &r.tender, ScanState: documents.ScanClean}, nil)
 }
 
 func TestSecuritiesSetStatusMoves(t *testing.T) {
@@ -772,6 +772,11 @@ func TestSecuritiesSetStatusRefusals(t *testing.T) {
 			setup: func(r *secRig, m *secMove) {
 				at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 				r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, someDoc).Return(documents.Version{ID: someDoc, TenderID: &r.tender, DeletedAt: &at}, nil)
+			}},
+		{name: "a document still being scanned", want: errcode.DocumentScanPending,
+			m: secMove{kind: commercial.SecurityBidBond, from: commercial.SecurityRequested, to: commercial.SecurityReceived, doc: &someDoc, valid: later},
+			setup: func(r *secRig, m *secMove) {
+				r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, someDoc).Return(documents.Version{ID: someDoc, TenderID: &r.tender, ScanState: documents.ScanPending}, nil)
 			}},
 		{name: "a purged document", want: errcode.DocumentReferenceInvalid,
 			m: secMove{kind: commercial.SecurityBidBond, from: commercial.SecurityRequested, to: commercial.SecurityReceived, doc: &someDoc, valid: later},

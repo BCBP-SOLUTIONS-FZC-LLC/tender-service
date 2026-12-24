@@ -30,6 +30,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -580,7 +581,7 @@ func newRegisterEnv(t *testing.T) *registerEnv {
 		Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
-		Keys:      keys, Terms: terms,
+		Keys:      keys, Terms: terms, Citations: pgdoc.NewStore(pool),
 	}
 	e.svc = svcauth.New(e.deps)
 	shared := uuid.New()
@@ -604,6 +605,43 @@ func (e *registerEnv) insertGap(t *testing.T, source authoring.GapSource, subjec
 	g, err := e.store.Gap(e.ctx, e.id.TenantID, e.tender, id)
 	require.NoError(t, err)
 	return g
+}
+
+// uncleanStates are the scan states a record refuses, with the answer to each (§7.2.22 step 18).
+var uncleanStates = map[string]string{"pending": "DOCUMENT_SCAN_PENDING", "infected": "DOCUMENT_BLOCKED"}
+
+// setScan puts a version in a scan state, whatever it holds now.
+func setScan(t *testing.T, version uuid.UUID, state string) {
+	t.Helper()
+	_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET scan_state = $2::document_scan_state,
+		scan_completed_at = CASE WHEN $2 = 'pending' THEN NULL ELSE now() END WHERE id = $1`, version, state)
+	require.NoError(t, err)
+}
+
+// afterCheck runs after once the first clean-files read of a record has passed, so a verdict lands before the
+// record's transaction.
+type afterCheck struct {
+	*pgdoc.Store
+	after func()
+}
+
+func (a *afterCheck) CheckCitable(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) error {
+	err := a.Store.CheckCitable(ctx, tenantID, ids)
+	a.fire(err)
+	return err
+}
+
+func (a *afterCheck) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	v, err := a.Store.Get(ctx, tenantID, versionID)
+	a.fire(err)
+	return v, err
+}
+
+func (a *afterCheck) fire(err error) {
+	if f := a.after; f != nil && err == nil {
+		a.after = nil
+		f()
+	}
 }
 
 func (e *registerEnv) resolve(id identity.Identity, key string, g authoring.Gap, in svcauth.GapResolution) (svcauth.GapView, error) {

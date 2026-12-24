@@ -24,6 +24,7 @@ import (
 
 	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -39,6 +40,40 @@ import (
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
+
+// §7.2.22 step 18: the source of a counterparty item is a clean document.
+func TestCounterpartyItemSourceIsACleanDocument(t *testing.T) {
+	create := func(e *registerEnv, svc *svcauth.Authoring, doc uuid.UUID) error {
+		_, err := svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "c", Fingerprint: "c"}, e.tender,
+			svcauth.NewClarification{Counterparty: true, Question: "Bulletin 1", SourceVersionID: &doc})
+		return err
+	}
+	items := func(t *testing.T, e *registerEnv) int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM clarification_item WHERE tender_id = $1`, e.tender).Scan(&n))
+		return n
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newRegisterEnv(t)
+			doc := insertDocumentVersion(t, e.id.TenantID, e.tender)
+			setScan(t, doc, state)
+
+			assert.Equal(t, code, codeName(t, create(e, e.svc, doc)))
+			assert.Zero(t, items(t, e))
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e := newRegisterEnv(t)
+		doc := insertDocumentVersion(t, e.id.TenantID, e.tender)
+		raced := &afterCheck{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), after: func() { setScan(t, doc, "infected") }}
+		e.deps.Citations = raced
+
+		assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, create(e, svcauth.New(e.deps), doc)))
+		assert.Nil(t, raced.after)
+		assert.Zero(t, items(t, e))
+	})
+}
 
 func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 	e := newRegisterEnv(t)

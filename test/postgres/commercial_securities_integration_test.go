@@ -120,6 +120,46 @@ func (e *secsEnv) document(t *testing.T, tender uuid.UUID) uuid.UUID {
 	return id
 }
 
+// §7.2.22 step 18: a security instrument is a clean document.
+func TestSecurityInstrumentIsACleanDocument(t *testing.T) {
+	receive := func(t *testing.T, e *secsEnv, doc uuid.UUID) (commercial.Security, error) {
+		s := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+		valid := secsFar
+		_, err := e.svc.SetStatus(e.ctx, e.bd, e.tender, s.ID, s.RecordVersion,
+			svccomm.SecurityMove{To: commercial.SecurityReceived, DocumentID: &doc, ValidUntil: &valid})
+		return s, err
+	}
+	refused := func(t *testing.T, e *secsEnv, s commercial.Security, err error, code string) {
+		assert.Equal(t, code, codeName(t, err))
+		got, err := e.svc.Get(e.ctx, e.bd, e.tender, s.ID)
+		require.NoError(t, err)
+		assert.Equal(t, s.Status, got.Status, "nothing is written")
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newSecsEnv(t)
+			doc := e.document(t, e.tender)
+			setScan(t, doc, state)
+
+			s, err := receive(t, e, doc)
+
+			refused(t, e, s, err, code)
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e := newSecsEnv(t)
+		doc := e.document(t, e.tender)
+		raced := &afterCheck{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), after: func() { setScan(t, doc, "infected") }}
+		e.deps.Documents = raced
+		e.svc = svccomm.NewSecurities(e.deps)
+
+		s, err := receive(t, e, doc)
+
+		refused(t, e, s, err, "DOCUMENT_BLOCKED")
+		assert.Nil(t, raced.after)
+	})
+}
+
 // sibling adds a second Tender of the tenant.
 func (e *secsEnv) sibling(t *testing.T) uuid.UUID {
 	t.Helper()

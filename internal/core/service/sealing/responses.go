@@ -51,6 +51,8 @@ type ResponseDeps struct {
 	Outbox   port.Outbox
 	Writes   *write.Runner
 	Log      port.Logger
+	// Cited checks and marks the document a response names (§7.2.22 step 18, §3.4).
+	Cited portdoc.CitedMarker
 	// Metrics counts the outside answer results that are not stored; nil counts nothing.
 	Metrics port.Metrics
 	// Conditions opens the post-bid item of a favourable conditional award; nil refuses such an award.
@@ -323,6 +325,7 @@ func (s *Responses) checkReferences(ctx context.Context, r sealing.Response) err
 		if !ok {
 			return errcode.New(errcode.DocumentReferenceInvalid, "")
 		}
+		return s.d.Cited.CheckCitable(ctx, r.TenantID, []uuid.UUID{*r.DocumentVersionID})
 	}
 	return nil
 }
@@ -405,6 +408,11 @@ func (s *Responses) commit(ctx context.Context, id identity.Identity, t lifecycl
 	})
 	if err != nil {
 		return idempotency.Result{}, err
+	}
+	if rec.DocumentVersionID != nil {
+		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, []uuid.UUID{*rec.DocumentVersionID}); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	to, err := recipients(ctx, s.d.Tenders, t, id.UserID)
 	if err != nil {

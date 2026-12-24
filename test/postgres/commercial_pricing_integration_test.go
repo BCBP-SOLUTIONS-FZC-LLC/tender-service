@@ -72,6 +72,7 @@ type prcEnv struct {
 	keys           *prcKeys
 	uploads        map[string][]byte
 	uploadErr      error
+	onUpload       func()
 	n              int
 }
 
@@ -101,7 +102,13 @@ func newPrcEnvLeasing(t *testing.T, lease time.Duration) *prcEnv {
 
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(context.Context, string, map[string]string) (string, error) { return "up", e.uploadErr }).AnyTimes()
+		func(context.Context, string, map[string]string) (string, error) {
+			if f := e.onUpload; f != nil {
+				e.onUpload = nil
+				f()
+			}
+			return "up", e.uploadErr
+		}).AnyTimes()
 	objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), "up", int32(1), gomock.Any()).DoAndReturn(
 		func(_ context.Context, key, _ string, _ int32, body []byte) error {
 			e.uploads[key] = bytes.Clone(body)
@@ -109,7 +116,7 @@ func newPrcEnvLeasing(t *testing.T, lease time.Duration) *prcEnv {
 		}).AnyTimes()
 	objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), "up").Return("v1", nil).AnyTimes()
 	e.svc = svccomm.NewPricing(svccomm.PricingDeps{
-		Tx: tx, Store: e.store, Documents: prcDocs{store: pgdoc.NewStore(pool)}, Keys: e.keys, Objects: objects,
+		Tx: tx, Store: e.store, Documents: prcDocs{store: pgdoc.NewStore(pool)}, Cited: pgdoc.NewStore(pool), Keys: e.keys, Objects: objects,
 		Tenders: svclc.NewGate(tenders), Evidence: log, Writes: writes, Lease: lease,
 	})
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
@@ -126,11 +133,69 @@ func (e *prcEnv) document(t *testing.T, tender uuid.UUID) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'other', 'claim', 0, 'boq.xlsx')`,
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state,
+		scan_completed_at, wrapped_data_key, data_key_version, encrypted_at, object_version_id)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'other', 'claim', 0, 'boq.xlsx', 'clean',
+		now(), 'vault:v1:k', 1, now(), 'v1')`,
 		id, e.tenant, tender, uuid.New(), "k-"+id.String(), id.String())
 	require.NoError(t, err)
 	return id
+}
+
+// §7.6.7 step 3 and §7.2.22 step 18: a hand-off packs only a clean, encrypted document.
+func TestPricingHandoffPacksOnlyCleanEncryptedDocuments(t *testing.T) {
+	refused := func(t *testing.T, e *prcEnv, boq uuid.UUID, estimate *uuid.UUID, code string) {
+		_, _, err := e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewHandoff{BoQVersionID: boq, ResourceEstimateVersionID: estimate})
+
+		assert.Equal(t, code, codeName(t, err))
+		assert.Zero(t, e.rows(t))
+		assert.Zero(t, e.entries(t))
+	}
+	for state, code := range uncleanStates {
+		t.Run(state+" bill of quantities", func(t *testing.T) {
+			e := newPrcEnv(t)
+			boq := e.document(t, e.tender)
+			_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = NULL, data_key_version = NULL,
+				encrypted_at = NULL, object_version_id = NULL WHERE id = $1`, boq)
+			require.NoError(t, err)
+			setScan(t, boq, state)
+
+			refused(t, e, boq, nil, code)
+			assert.Empty(t, e.uploads, "no package is stored")
+		})
+		t.Run(state+" resource estimate", func(t *testing.T) {
+			e := newPrcEnv(t)
+			boq, estimate := e.document(t, e.tender), e.document(t, e.tender)
+			_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = NULL, data_key_version = NULL,
+				encrypted_at = NULL, object_version_id = NULL WHERE id = $1`, estimate)
+			require.NoError(t, err)
+			setScan(t, estimate, state)
+
+			refused(t, e, boq, &estimate, code)
+			assert.Empty(t, e.uploads)
+		})
+	}
+	t.Run("clean and not yet encrypted", func(t *testing.T) {
+		e := newPrcEnv(t)
+		boq := e.document(t, e.tender)
+		_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = NULL, data_key_version = NULL,
+			encrypted_at = NULL, object_version_id = NULL WHERE id = $1`, boq)
+		require.NoError(t, err)
+
+		refused(t, e, boq, nil, "DOCUMENT_SCAN_PENDING")
+		assert.Empty(t, e.uploads)
+	})
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e := newPrcEnv(t)
+		boq := e.document(t, e.tender)
+		e.onUpload = func() {
+			_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'infected' WHERE id = $1`, boq)
+			require.NoError(t, err)
+		}
+
+		refused(t, e, boq, nil, "DOCUMENT_BLOCKED")
+		assert.Nil(t, e.onUpload, "the verdict landed while the package was stored")
+	})
 }
 
 func (e *prcEnv) sibling(t *testing.T) uuid.UUID {

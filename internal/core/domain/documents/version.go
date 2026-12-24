@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -144,6 +146,22 @@ func (v Version) Readable() ScanGate {
 		return ScanGatePending
 	}
 	return ScanGateOpen
+}
+
+// Citable refuses a record that names a version the scan has not cleared; blocked wins over pending. Every record that
+// takes a version as evidence or attachment passes through it (§7.2.22 step 18).
+func Citable(versions ...Version) error {
+	pending := false
+	for _, v := range versions {
+		if v.Readable() == ScanGateBlocked {
+			return errcode.New(errcode.DocumentBlocked, "")
+		}
+		pending = pending || v.ScanState != ScanClean
+	}
+	if pending {
+		return errcode.New(errcode.DocumentScanPending, "")
+	}
+	return nil
 }
 
 // ScanGate is whether the scan lets a version be read.

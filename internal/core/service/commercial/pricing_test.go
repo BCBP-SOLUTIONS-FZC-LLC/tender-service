@@ -57,6 +57,7 @@ type prRig struct {
 	entryErr  error
 	uploads   map[string][]byte
 	uploadErr error
+	lockErr   error
 }
 
 func newPrRig(t *testing.T) *prRig {
@@ -81,7 +82,10 @@ func newPrRig(t *testing.T) *prRig {
 		r.entries = append(r.entries, d)
 		return evidence.Entry{}, nil
 	}).AnyTimes()
-	r.svc = NewPricing(PricingDeps{Tx: tx, Store: r.store, Documents: r.docs, Keys: r.ktis, Objects: r.objects, Tenders: r.tenders,
+	locks := commercialmocks.NewMockVersionLocks(ctrl)
+	locks.EXPECT().LockCitable(gomock.Any(), r.id.TenantID, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID) error { return r.lockErr }).AnyTimes()
+	r.svc = NewPricing(PricingDeps{Tx: tx, Store: r.store, Documents: r.docs, Cited: locks, Keys: r.ktis, Objects: r.objects, Tenders: r.tenders,
 		Evidence: log, Writes: write.NewRunner(tx, r.keys), Lease: time.Minute})
 	r.svc.now = func() time.Time { return prNow }
 	r.svc.newID = func() uuid.UUID { return r.handoff }
@@ -116,7 +120,8 @@ func (r *prRig) entryTypes() []string {
 
 // version is a filed document version of the rig's Tender, named after the file it holds.
 func (r *prRig) version(id uuid.UUID, name string) documents.Version {
-	return documents.Version{ID: id, TenantID: r.id.TenantID, TenderID: &r.tender, Name: prStr(name)}
+	return documents.Version{ID: id, TenantID: r.id.TenantID, TenderID: &r.tender, Name: prStr(name), ScanState: documents.ScanClean,
+		WrappedDataKey: prStr("vault:v1:k")}
 }
 
 // opens expects the bytes of a version to be read once.
@@ -586,6 +591,20 @@ func TestPricingCreate(t *testing.T) {
 			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
 			v := r.version(r.boq, "boq.xlsx")
 			v.PurgedAt = &prNow
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
+		}},
+		{name: "a bill of quantities the scan blocked", want: errcode.DocumentBlocked, setup: func(r *prRig) {
+			r.writer(lifecycle.StateActive)
+			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
+			v := r.version(r.boq, "boq.xlsx")
+			v.ScanState = documents.ScanInfected
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
+		}},
+		{name: "a clean bill of quantities not yet encrypted", want: errcode.DocumentScanPending, setup: func(r *prRig) {
+			r.writer(lifecycle.StateActive)
+			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
+			v := r.version(r.boq, "boq.xlsx")
+			v.WrappedDataKey = nil
 			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
 		}},
 		{name: "the document read fails", raw: down, setup: func(r *prRig) {

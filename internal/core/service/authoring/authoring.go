@@ -53,6 +53,8 @@ type Deps struct {
 	Directory port.DepartmentDirectory
 	// Artifacts is the sealing module's render and void (§7.4.10).
 	Artifacts portauth.Artifacts
+	// Citations checks the source document of a counterparty item (§7.2.22 step 18).
+	Citations portauth.Citations
 	// Keys records a supplied key information field (§7.3.20 step 6).
 	Keys portauth.KeySupplier
 	// Terms is the documents module's check of a gap's term; nil leaves every gap to its resolution routes.

@@ -49,6 +49,11 @@ type PricingDocuments interface {
 	Open(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error)
 }
 
+// VersionLocks refuses a version that is not clean, locked for the caller's transaction (§7.2.22 step 18).
+type VersionLocks interface {
+	LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+}
+
 // KeyVersions reads the Tender's latest Key Tender Information version without opening it. A Tender with no version
 // answers documents.ErrNotFound.
 type KeyVersions interface {

@@ -23,6 +23,7 @@ import (
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -260,7 +261,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
 		Lease:  2 * time.Minute, Batch: 50,
 	}, tx, store, engine, log, outbox, logger).WithDeliverables(stages)
-	tenders.WithEngine(retry).WithDeliverables(stages).WithClassification(profiles, noteAddenda{}, noteAddenda{})
+	tenders.WithEngine(retry).WithDeliverables(stages).WithClassification(profiles, noteAddenda{}, noteAddenda{}).WithCitations(pgdoc.NewStore(pool))
 	catalog := httpCatalog{published: uuid.New(), draft: uuid.New(), version: uuid.New()}
 	roads := uuid.New()
 	dir := directory{roads: "Roads"}
@@ -1525,6 +1526,7 @@ func TestContractExecutionRoute_DocumentVersionAndNote_RecordedOnEntryAndEvent(t
 	e := newLCHTTP(t)
 	tender := lifecycleWonTender(t, e, map[string]any{"title": "Plant"})
 	doc := insertClientDocument(t, e.admin.TenantID, tender, "unknown")
+	setScan(t, doc, "clean")
 
 	e.api.keyed(e.admin, http.MethodPost, lifecycleContractPath(tender),
 		map[string]any{"executed_on": "2026-12-01", "document_version_id": doc, "note": "Signed copy filed."}).ok(t, http.StatusOK)
@@ -1800,6 +1802,7 @@ func TestContractExecutionRoute_DocumentVersionLookupFails_AnswersInternalAndKee
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	tender := movedTender(t, svc, id, "assessing", "active", "submitted", "won")
 	doc := insertClientDocument(t, id.TenantID, tender, "unknown")
+	setScan(t, doc, "clean")
 	keys := lifecycleKeyRows(t, id.TenantID)
 	writes := tenderWrites(t, tender)
 	written := writes()
@@ -1985,8 +1988,8 @@ func TestContractExecutionRoute_FailureInsideTransaction_AnswersInternalAndKeeps
 		insertStage(t, id.TenantID, tender, "post_bid_award", true)
 		insertStage(t, id.TenantID, tender, "tender_strategy", true)
 		_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-			VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0)`, doc, id.TenantID, tender, uuid.New())
+			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+			VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'clean', now())`, doc, id.TenantID, tender, uuid.New())
 		require.NoError(t, err)
 		return failureScenario{writes: tenderWrites(t, tender), run: func() error {
 			r := api.keyed(id, http.MethodPost, lifecycleContractPath(tender),

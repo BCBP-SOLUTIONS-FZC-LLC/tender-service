@@ -617,10 +617,16 @@ SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'document_ingest'
 UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_version, sqlc.arg(role_version)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
--- name: LockUncleanVersions :many
--- The named versions that a record cannot cite, locked in id order (§7.2.22 step 18).
-SELECT scan_state FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND scan_state <> 'clean'
+-- name: ListCitationStates :many
+-- What the clean-files rule reads of the named versions, before anything is sealed (§7.2.22 step 18).
+SELECT scan_state::text AS scan_state, quarantine_reason FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]);
+
+-- name: LockCitationStates :many
+-- The same read in the citing transaction. Every named row is locked, in id order, so no verdict lands before the
+-- record commits.
+SELECT scan_state::text AS scan_state, quarantine_reason FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[])
 ORDER BY id FOR UPDATE;
 
 -- name: MarkDocumentVersionsCited :exec

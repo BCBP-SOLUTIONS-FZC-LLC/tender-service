@@ -123,8 +123,10 @@ func newPrHTTP(t *testing.T) *prHTTP {
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ evidence.Draft) (evidence.Entry, error) {
 		return evidence.Entry{}, nil
 	}).AnyTimes()
+	locks := commercialmocks.NewMockVersionLocks(ctrl)
+	locks.EXPECT().LockCitable(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	svc := svccomm.NewPricing(svccomm.PricingDeps{
-		Tx: tx, Store: h.store, Documents: h.docs, Keys: h.ktis, Objects: h.objects, Tenders: tenders, Evidence: log, Writes: write.NewRunner(tx, keys),
+		Tx: tx, Store: h.store, Documents: h.docs, Cited: locks, Keys: h.ktis, Objects: h.objects, Tenders: tenders, Evidence: log, Writes: write.NewRunner(tx, keys),
 		Lease: time.Minute,
 	})
 	router, err := web.NewRouter(web.Config{
@@ -301,7 +303,8 @@ func TestPricingCreateAnswers201(t *testing.T) {
 	h := newPrHTTP(t)
 	boq, kti := uuid.New(), uuid.New()
 	h.ktis.EXPECT().LatestKeyVersion(gomock.Any(), gomock.Any(), h.tender).Return(documents.KeyVersion{ID: kti}, nil)
-	version := documents.Version{ID: boq, TenderID: &h.tender}
+	key := "vault:v1:k"
+	version := documents.Version{ID: boq, TenderID: &h.tender, ScanState: documents.ScanClean, WrappedDataKey: &key}
 	h.docs.EXPECT().Get(gomock.Any(), gomock.Any(), boq).Return(version, nil)
 	h.docs.EXPECT().Open(gomock.Any(), gomock.Any(), version).DoAndReturn(func(context.Context, uuid.UUID, documents.Version) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader("boq")), nil

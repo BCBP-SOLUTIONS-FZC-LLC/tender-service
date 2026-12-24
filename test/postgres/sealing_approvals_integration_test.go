@@ -41,12 +41,23 @@ func twoSlotBid(t *testing.T) (*decisionEnv, svcseal.Decision) {
 
 func twoSlotBidWith(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
 	t.Helper()
+	return twoSlotBidAbout(t, f, nil)
+}
+
+// twoSlotBidAbout names one clean document among the inputs when doc is set.
+func twoSlotBidAbout(t *testing.T, f *faults, doc *uuid.UUID) (*decisionEnv, svcseal.Decision) {
+	t.Helper()
 	e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`, f)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
 		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
 	require.NoError(t, err)
 	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
-	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	in := svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"}
+	if doc != nil {
+		*doc = insertDocumentVersion(t, e.id.TenantID, e.tender)
+		in.InputRefs = []svcseal.InputRef{{Kind: "document_version", ID: *doc}}
+	}
+	d, _, err := e.take("bid", in)
 	require.NoError(t, err)
 	require.Len(t, d.Slots, 2)
 	return e, d
@@ -73,6 +84,42 @@ func (e *decisionEnv) approver(roles []string, level identity.Level) identity.Id
 func (e *decisionEnv) approve(id identity.Identity, key string, d svcseal.Decision, slot *uuid.UUID) (svcseal.Decision, error) {
 	got, _, err := e.svc.Approve(e.ctx, id, &write.Key{Value: key, Fingerprint: key}, e.tender, d.ID, slot, d.RecordVersion)
 	return got, err
+}
+
+// §7.2.22 step 18: a decision's inputs are checked again at the last approval.
+func TestTheLastApprovalTakesOnlyCleanInputs(t *testing.T) {
+	lastApproval := func(t *testing.T) (*decisionEnv, uuid.UUID, svcseal.Decision) {
+		var doc uuid.UUID
+		e, d := twoSlotBidAbout(t, nil, &doc)
+		got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+		require.NoError(t, err)
+		return e, doc, got
+	}
+	refused := func(t *testing.T, e *decisionEnv, d svcseal.Decision, code string) {
+		_, err := e.approve(e.approver([]string{"board"}, identity.LevelNone), "a2", d, nil)
+
+		assert.Equal(t, code, codeName(t, err))
+		got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+		require.NoError(t, err)
+		assert.Equal(t, sealing.DecisionAwaiting, got.State)
+		assert.Equal(t, "assessing", tenderState(t, e.tender))
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e, doc, d := lastApproval(t)
+			setScan(t, doc, state)
+
+			refused(t, e, d, code)
+			assert.Zero(t, e.keys.signs, "nothing is sealed")
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e, doc, d := lastApproval(t)
+		e.hook.before = func() { setScan(t, doc, "infected") }
+
+		refused(t, e, d, "DOCUMENT_BLOCKED")
+		assert.Nil(t, e.hook.before)
+	})
 }
 
 func TestTheLastApprovalSealsTheDecision(t *testing.T) {

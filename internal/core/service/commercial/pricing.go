@@ -38,6 +38,7 @@ type PricingDeps struct {
 	Tx        port.Transactor
 	Store     portcomm.PricingStore
 	Documents portcomm.PricingDocuments
+	Cited     portcomm.VersionLocks
 	Keys      portcomm.KeyVersions
 	Objects   port.ObjectStore
 	Tenders   portlc.TenderAccess
@@ -217,6 +218,13 @@ func (p *Pricing) Create(ctx context.Context, id identity.Identity, key *write.K
 			if err := p.lockOpen(ctx, id.TenantID, tenderID); err != nil {
 				return idempotency.Result{}, err
 			}
+			packed := []uuid.UUID{boq.ID}
+			if estimate != nil {
+				packed = append(packed, estimate.ID)
+			}
+			if err := p.d.Cited.LockCitable(ctx, id.TenantID, packed); err != nil {
+				return idempotency.Result{}, err
+			}
 			if err := p.d.Store.InsertHandoff(ctx, h); err != nil {
 				return idempotency.Result{}, err
 			}
@@ -306,8 +314,9 @@ func (p *Pricing) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) er
 	return nil
 }
 
-// filed reads a document version the request names and refuses one that is not a live version of the Tender. A
-// quarantined version is refused too, because the package leaves the platform by a presigned download (LLD §2.7, §7.6.7).
+// filed reads a document version the request names and refuses one that is not a live, clean and encrypted version of
+// the Tender. A quarantined version is refused too, because the package leaves the platform by a presigned download
+// (LLD §2.7, §7.6.7 steps 2 and 3).
 func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, field string) (documents.Version, error) {
 	bad := errcode.New(errcode.DocumentReferenceInvalid, "").WithFields(errcode.FieldError{
 		Field: field, Message: "is not a filed document version of the Tender",
@@ -318,9 +327,17 @@ func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.
 		return v, bad
 	case err != nil:
 		return v, err
-	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil ||
-		v.IngestState == documents.IngestQuarantined:
+	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil:
 		return v, bad
+	}
+	if err := documents.Citable(v); err != nil {
+		return v, err
+	}
+	switch {
+	case v.IngestState == documents.IngestQuarantined:
+		return v, bad
+	case !v.Encrypted():
+		return v, errcode.New(errcode.DocumentScanPending, "")
 	}
 	return v, nil
 }

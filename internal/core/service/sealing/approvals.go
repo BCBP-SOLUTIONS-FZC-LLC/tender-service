@@ -205,6 +205,9 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 	if err := stateRefusal(t, a.d.Kind); err != nil {
 		return err
 	}
+	if err := s.d.Cited.CheckCitable(ctx, id.TenantID, citedDocuments(a.d.Inputs)); err != nil {
+		return err
+	}
 	// The inputs name the version for every kind that cites one; the column only for bid and no-bid.
 	if cited, ok := a.d.Inputs["risk_profile_id"]; ok {
 		riskID, err := uuid.Parse(fmt.Sprint(cited))
