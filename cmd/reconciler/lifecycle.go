@@ -36,6 +36,7 @@ import (
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
+// deadline publishes the date warnings, expires held mail and runs the Package and security passes (§7.1.33).
 func deadline(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
@@ -46,9 +47,13 @@ func deadline(ctx context.Context, cfg *config.Config, m port.Metrics, log port.
 	if err != nil {
 		return 0, err
 	}
-	n, err := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), log,
-		int(cfg.Database.ReconcilerBatch)).WithMetrics(lag).RunOnce(ctx)
-	log.Info("deadline finished", map[string]any{"cronjob": "deadline", "warnings": n})
+	tx, store := postgres.NewTransactor(pool), pglc.NewStore(pool)
+	docStore, evidenceLog := pgdoc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
+	docs := svcdoc.New(svcdoc.Config{}, nil, docStore, nil, nil, evidenceLog, postgres.NewOutbox(), nil).WithMetrics(m)
+	handovers := svcdoc.NewHandovers(docs, store, docStore, nil, nil, nil).WithExpiry(store, tx)
+	n, err := svclc.NewDeadlines(tx, store, postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch)).
+		WithMetrics(lag).WithHandovers(handovers).RunOnce(ctx)
+	log.Info("deadline finished", map[string]any{"cronjob": "deadline", "warnings_and_expiries": n})
 	if config.DeployedPhase < 2 {
 		return n, err
 	}
