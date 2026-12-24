@@ -273,16 +273,15 @@ func (h *Handovers) file(ctx context.Context, id identity.Identity, d Delivery, 
 ) (lifecycle.Handover, error) {
 	links := d.FileLinks()
 	departments := h.intake.TenderBDDepartments(ctx, id.TenantID)
-	title := []rune(strings.TrimSpace(d.Subject))
-	if len(title) == 0 {
-		title = []rune(untitledEnquiry)
-	}
-	in := lifecycle.NewTender{Title: string(title[:min(len(title), maxTitleRunes)]), ClientID: &client.ID}
+	in := lifecycle.NewTender{Title: enquiryTitle(d.Subject), ClientID: &client.ID}
 	in.TakeClientDetails(client.Sector, client.Region)
 	handover.State = lifecycle.HandoverNewTender
 	var out lifecycle.Handover
+	var recorded []documents.Version
+	var dupObjects []string
 	err := rerunOnOriginal(func() error {
 		_, _, err := h.docs.writes.Local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
+			recorded, dupObjects = nil, nil
 			t, _, err := h.intake.RecordReceived(ctx, portlc.ReceivedTender{
 				TenantID: id.TenantID, Input: in, ReceivedAt: d.ReceivedAt, TraceID: id.RequestID, Departments: departments,
 			})
@@ -301,7 +300,7 @@ func (h *Handovers) file(ctx context.Context, id identity.Identity, d Delivery, 
 			for _, v := range drafts {
 				v.TenderID, v.HandoverID = &t.ID, &filed.ID
 				v.ObjectKey = documents.ObjectKey(id.TenantID, t.ID, v.ID)
-				got, _, err := h.docs.insert(ctx, evidence.JobActor(mailJob), id.RequestID, t, v, nil, nil)
+				got, dup, err := h.docs.insert(ctx, evidence.JobActor(mailJob), id.RequestID, t, v, nil, nil)
 				if e, ok := errcode.As(err); ok && e.Code == errcode.UploadNotFound {
 					err = errcode.New(errcode.HandoverSourceInvalid, "")
 				}
@@ -311,11 +310,18 @@ func (h *Handovers) file(ctx context.Context, id identity.Identity, d Delivery, 
 				if got.HandoverID == nil || *got.HandoverID != filed.ID {
 					return idempotency.Result{}, errcode.New(errcode.HandoverSourceInvalid, "")
 				}
+				recorded = append(recorded, got)
+				if dup {
+					dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
+				}
 			}
 			return idempotency.Result{}, h.linksPending(ctx, out, links, departments, seq)
 		})
 		return err
 	})
+	if err == nil {
+		h.docs.settle(ctx, id.TenantID, *out.TenderID, recorded, dupObjects)
+	}
 	return out, err
 }
 

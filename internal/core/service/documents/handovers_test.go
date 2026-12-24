@@ -255,6 +255,32 @@ func TestDeliverFilesMailOfAKnownContactAsANewTender(t *testing.T) {
 	assert.Equal(t, tender, f.entries[0].ChainKey)
 }
 
+func TestDeliverSettlesTheFilesOfANewTender(t *testing.T) {
+	f := newHandoverFixture(t)
+	triggers := lifecyclemocks.NewMockStageTriggers(gomock.NewController(t))
+	f.svc.docs.WithStageTriggers(triggers)
+	d := f.delivery("scope.pdf", "scope-again.pdf")
+	client, tender := uuid.New(), uuid.New()
+	f.unrecorded(d.MessageRef)
+	f.staged(d)
+	f.matcher.EXPECT().MatchClients(gomock.Any(), f.tenant, *d.Sender).Return([]uuid.UUID{client}, nil)
+	f.intake.EXPECT().CheckClient(gomock.Any(), f.tenant, &client).Return(portlc.Client{ID: client}, nil)
+	f.intake.EXPECT().TenderBDDepartments(gomock.Any(), f.tenant).Return(nil)
+	f.intake.EXPECT().RecordReceived(gomock.Any(), gomock.Any()).
+		Return(lifecycle.Tender{ID: tender, TenantID: f.tenant, State: lifecycle.StateReceived}, int64(1), nil)
+	f.storesHandover(true)
+	first := f.docs.EXPECT().LiveOriginal(gomock.Any(), f.tenant, tender, d.Attachments[0].SHA256).
+		Return(documents.Version{}, documents.ErrNotFound)
+	f.docs.EXPECT().LiveOriginal(gomock.Any(), f.tenant, tender, d.Attachments[0].SHA256).
+		Return(documents.Version{ID: d.Attachments[0].UploadID}, nil).After(first)
+	f.storesVersions()
+	f.objects.EXPECT().DeleteStaged(gomock.Any(), documents.StagingKey(f.tenant, d.Attachments[1].UploadID)).Return(nil)
+	triggers.EXPECT().DocumentRole(gomock.Any(), f.tenant, tender, gomock.Any(), gomock.Any()).Times(2)
+
+	_, err := f.svc.Deliver(context.Background(), f.system(), d)
+	require.NoError(t, err)
+}
+
 func TestDeliverHoldsMailWhoseSenderIsNotOneKnownClient(t *testing.T) {
 	two := []uuid.UUID{uuid.New(), uuid.New()}
 	for name, expect := range map[string]func(f *handoverFixture){
