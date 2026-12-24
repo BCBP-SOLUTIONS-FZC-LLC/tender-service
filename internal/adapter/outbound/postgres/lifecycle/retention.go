@@ -112,6 +112,9 @@ var purgeSteps = []purgeStep{
 	{"package", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgePackageRows(ctx, sqlcgen.PurgePackageRowsParams{TenantID: tenant, TenderID: tender})
 	}},
+	{"handover_file_link", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
+		return q.PurgeHandoverFileLinkRows(ctx, sqlcgen.PurgeHandoverFileLinkRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
+	}},
 	{"handover", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeHandoverRows(ctx, sqlcgen.PurgeHandoverRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
 	}},

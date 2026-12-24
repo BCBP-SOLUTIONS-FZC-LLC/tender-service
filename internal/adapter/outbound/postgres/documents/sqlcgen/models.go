@@ -646,6 +646,49 @@ func (ns NullDocumentScanState) Value() (driver.Value, error) {
 	return string(ns.DocumentScanState), nil
 }
 
+type DocumentSource string
+
+const (
+	DocumentSourceUpload         DocumentSource = "upload"
+	DocumentSourceMailAttachment DocumentSource = "mail_attachment"
+	DocumentSourceMailLink       DocumentSource = "mail_link"
+)
+
+func (e *DocumentSource) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = DocumentSource(s)
+	case string:
+		*e = DocumentSource(s)
+	default:
+		return fmt.Errorf("unsupported scan type for DocumentSource: %T", src)
+	}
+	return nil
+}
+
+type NullDocumentSource struct {
+	DocumentSource DocumentSource
+	Valid          bool // Valid is true if DocumentSource is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullDocumentSource) Scan(value interface{}) error {
+	if value == nil {
+		ns.DocumentSource, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.DocumentSource.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullDocumentSource) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.DocumentSource), nil
+}
+
 type Eligibility string
 
 const (
@@ -948,6 +991,236 @@ func (ns NullGapState) Value() (driver.Value, error) {
 	return string(ns.GapState), nil
 }
 
+type HandoverHoldReason string
+
+const (
+	HandoverHoldReasonUnreadable           HandoverHoldReason = "unreadable"
+	HandoverHoldReasonMatchesTender        HandoverHoldReason = "matches_tender"
+	HandoverHoldReasonSenderCheckNotPassed HandoverHoldReason = "sender_check_not_passed"
+	HandoverHoldReasonKindNotNewEnquiry    HandoverHoldReason = "kind_not_new_enquiry"
+	HandoverHoldReasonSenderNotKnown       HandoverHoldReason = "sender_not_known"
+)
+
+func (e *HandoverHoldReason) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverHoldReason(s)
+	case string:
+		*e = HandoverHoldReason(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverHoldReason: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverHoldReason struct {
+	HandoverHoldReason HandoverHoldReason
+	Valid              bool // Valid is true if HandoverHoldReason is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverHoldReason) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverHoldReason, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverHoldReason.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverHoldReason) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverHoldReason), nil
+}
+
+type HandoverLinkReason string
+
+const (
+	HandoverLinkReasonFolder           HandoverLinkReason = "folder"
+	HandoverLinkReasonNoAccess         HandoverLinkReason = "no_access"
+	HandoverLinkReasonTooLarge         HandoverLinkReason = "too_large"
+	HandoverLinkReasonTypeNotAllowed   HandoverLinkReason = "type_not_allowed"
+	HandoverLinkReasonTooMany          HandoverLinkReason = "too_many"
+	HandoverLinkReasonNotSupported     HandoverLinkReason = "not_supported"
+	HandoverLinkReasonSenderNotTrusted HandoverLinkReason = "sender_not_trusted"
+	HandoverLinkReasonDailyLimit       HandoverLinkReason = "daily_limit"
+	HandoverLinkReasonFetchFailed      HandoverLinkReason = "fetch_failed"
+)
+
+func (e *HandoverLinkReason) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverLinkReason(s)
+	case string:
+		*e = HandoverLinkReason(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverLinkReason: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverLinkReason struct {
+	HandoverLinkReason HandoverLinkReason
+	Valid              bool // Valid is true if HandoverLinkReason is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverLinkReason) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverLinkReason, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverLinkReason.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverLinkReason) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverLinkReason), nil
+}
+
+type HandoverLinkState string
+
+const (
+	HandoverLinkStateFetched       HandoverLinkState = "fetched"
+	HandoverLinkStateNeedsDownload HandoverLinkState = "needs_download"
+	HandoverLinkStateUploaded      HandoverLinkState = "uploaded"
+	HandoverLinkStateNotNeeded     HandoverLinkState = "not_needed"
+)
+
+func (e *HandoverLinkState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverLinkState(s)
+	case string:
+		*e = HandoverLinkState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverLinkState: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverLinkState struct {
+	HandoverLinkState HandoverLinkState
+	Valid             bool // Valid is true if HandoverLinkState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverLinkState) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverLinkState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverLinkState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverLinkState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverLinkState), nil
+}
+
+type HandoverMailKind string
+
+const (
+	HandoverMailKindNewEnquiry           HandoverMailKind = "new_enquiry"
+	HandoverMailKindAddendum             HandoverMailKind = "addendum"
+	HandoverMailKindClarificationReply   HandoverMailKind = "clarification_reply"
+	HandoverMailKindTenderCorrespondence HandoverMailKind = "tender_correspondence"
+	HandoverMailKindUnrelated            HandoverMailKind = "unrelated"
+	HandoverMailKindUnsure               HandoverMailKind = "unsure"
+)
+
+func (e *HandoverMailKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverMailKind(s)
+	case string:
+		*e = HandoverMailKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverMailKind: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverMailKind struct {
+	HandoverMailKind HandoverMailKind
+	Valid            bool // Valid is true if HandoverMailKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverMailKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverMailKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverMailKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverMailKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverMailKind), nil
+}
+
+type HandoverMailKindSource string
+
+const (
+	HandoverMailKindSourcePlatform HandoverMailKindSource = "platform"
+	HandoverMailKindSourceSettings HandoverMailKindSource = "settings"
+	HandoverMailKindSourceRule     HandoverMailKindSource = "rule"
+	HandoverMailKindSourceAi       HandoverMailKindSource = "ai"
+	HandoverMailKindSourceNone     HandoverMailKindSource = "none"
+	HandoverMailKindSourcePerson   HandoverMailKindSource = "person"
+)
+
+func (e *HandoverMailKindSource) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverMailKindSource(s)
+	case string:
+		*e = HandoverMailKindSource(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverMailKindSource: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverMailKindSource struct {
+	HandoverMailKindSource HandoverMailKindSource
+	Valid                  bool // Valid is true if HandoverMailKindSource is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverMailKindSource) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverMailKindSource, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverMailKindSource.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverMailKindSource) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverMailKindSource), nil
+}
+
 type HandoverRejectionReason string
 
 const (
@@ -988,6 +1261,49 @@ func (ns NullHandoverRejectionReason) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.HandoverRejectionReason), nil
+}
+
+type HandoverSenderCheck string
+
+const (
+	HandoverSenderCheckPassed  HandoverSenderCheck = "passed"
+	HandoverSenderCheckFailed  HandoverSenderCheck = "failed"
+	HandoverSenderCheckUnknown HandoverSenderCheck = "unknown"
+)
+
+func (e *HandoverSenderCheck) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = HandoverSenderCheck(s)
+	case string:
+		*e = HandoverSenderCheck(s)
+	default:
+		return fmt.Errorf("unsupported scan type for HandoverSenderCheck: %T", src)
+	}
+	return nil
+}
+
+type NullHandoverSenderCheck struct {
+	HandoverSenderCheck HandoverSenderCheck
+	Valid               bool // Valid is true if HandoverSenderCheck is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullHandoverSenderCheck) Scan(value interface{}) error {
+	if value == nil {
+		ns.HandoverSenderCheck, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.HandoverSenderCheck.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullHandoverSenderCheck) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.HandoverSenderCheck), nil
 }
 
 type HandoverState string
@@ -2492,6 +2808,9 @@ type DocumentVersion struct {
 	TenantID                    uuid.UUID                 `db:"tenant_id"`
 	TenderID                    pgtype.UUID               `db:"tender_id"`
 	HandoverID                  pgtype.UUID               `db:"handover_id"`
+	Source                      DocumentSource            `db:"source"`
+	MailLinkNo                  pgtype.Int2               `db:"mail_link_no"`
+	UploadedBySubjectID         pgtype.UUID               `db:"uploaded_by_subject_id"`
 	TenantLevel                 bool                      `db:"tenant_level"`
 	TenantPurpose               pgtype.Text               `db:"tenant_purpose"`
 	AddendumReasons             []string                  `db:"addendum_reasons"`
@@ -2663,14 +2982,30 @@ type Handover struct {
 	DecidedBySubjectID pgtype.UUID                 `db:"decided_by_subject_id"`
 	RejectionReason    NullHandoverRejectionReason `db:"rejection_reason"`
 	PurgedAt           pgtype.Timestamptz          `db:"purged_at"`
-	MailThreadID       pgtype.Text                 `db:"mail_thread_id"`
-	ClientReference    pgtype.Text                 `db:"client_reference"`
+	InternetMessageID  pgtype.Text                 `db:"internet_message_id"`
+	ThreadRefs         []string                    `db:"thread_refs"`
+	SenderCheck        HandoverSenderCheck         `db:"sender_check"`
+	MailKind           HandoverMailKind            `db:"mail_kind"`
+	MailKindSource     HandoverMailKindSource      `db:"mail_kind_source"`
+	MailKindConfidence pgtype.Numeric              `db:"mail_kind_confidence"`
+	Unreadable         bool                        `db:"unreadable"`
+	HoldReasons        []HandoverHoldReason        `db:"hold_reasons"`
 	MatchedTenderID    pgtype.UUID                 `db:"matched_tender_id"`
 	TenderID           pgtype.UUID                 `db:"tender_id"`
 	Protected          pgtype.Text                 `db:"protected"`
 	RecordVersion      int64                       `db:"record_version"`
 	CreatedAt          time.Time                   `db:"created_at"`
 	UpdatedAt          time.Time                   `db:"updated_at"`
+}
+
+type HandoverFileLink struct {
+	TenantID                uuid.UUID              `db:"tenant_id"`
+	HandoverID              uuid.UUID              `db:"handover_id"`
+	LinkNo                  int16                  `db:"link_no"`
+	State                   HandoverLinkState      `db:"state"`
+	Reason                  NullHandoverLinkReason `db:"reason"`
+	StateChangedAt          time.Time              `db:"state_changed_at"`
+	StateChangedBySubjectID pgtype.UUID            `db:"state_changed_by_subject_id"`
 }
 
 type IdempotencyKey struct {

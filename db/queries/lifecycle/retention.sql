@@ -156,6 +156,9 @@ DELETE FROM stage WHERE stage.tenant_id = sqlc.arg(tenant_id) AND stage.tender_i
 -- name: PurgePackageRows :execrows
 DELETE FROM package WHERE package.tenant_id = sqlc.arg(tenant_id) AND package.tender_id = sqlc.arg(tender_id);
 
+-- name: PurgeHandoverFileLinkRows :execrows
+DELETE FROM handover_file_link WHERE handover_file_link.tenant_id = sqlc.arg(tenant_id) AND handover_file_link.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id)));
+
 -- name: PurgeHandoverRows :execrows
 DELETE FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id));
 

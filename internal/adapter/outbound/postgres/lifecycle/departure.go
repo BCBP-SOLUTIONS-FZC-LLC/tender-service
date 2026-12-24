@@ -413,6 +413,7 @@ var tenantPurges = []struct {
 	{"document_version", (*sqlcgen.Queries).DeleteTenantLevelDocumentVersions},
 	{"scan_request", (*sqlcgen.Queries).DeleteTenantScanRequests},
 	{"terminal_failure", (*sqlcgen.Queries).DeleteTenantTerminalFailures},
+	{"handover_file_link", (*sqlcgen.Queries).DeleteTenantHandoverFileLinks},
 	{"handover", (*sqlcgen.Queries).DeleteTenantHandovers},
 	{"privacy_request", (*sqlcgen.Queries).DeleteTenantPrivacyRequests},
 	{"idempotency_key", (*sqlcgen.Queries).DeleteTenantIdempotencyKeys},

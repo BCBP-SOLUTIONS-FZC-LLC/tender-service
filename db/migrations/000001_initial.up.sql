@@ -23,6 +23,13 @@ CREATE TYPE stage_type AS ENUM ('expression_of_interest', 'prequalification', 'b
 CREATE TYPE stage_state AS ENUM ('in_progress', 'cancelled', 'responded', 'declined', 'lapsed', 'submitted', 'qualified', 'not_qualified', 'bid', 'no_bid', 'approved', 'superseded', 'withdrawn', 'completed', 'abandoned', 'awarded', 'not_awarded', 'contracted', 'offers_received', 'selected', 're_tendered');
 CREATE TYPE engine_posture AS ENUM ('running', 'paused', 'cancelled');
 CREATE TYPE handover_state AS ENUM ('held', 'attached', 'new_tender', 'rejected');
+CREATE TYPE handover_sender_check AS ENUM ('passed', 'failed', 'unknown');
+CREATE TYPE handover_mail_kind AS ENUM ('new_enquiry', 'addendum', 'clarification_reply', 'tender_correspondence', 'unrelated', 'unsure');
+CREATE TYPE handover_mail_kind_source AS ENUM ('platform', 'settings', 'rule', 'ai', 'none', 'person');
+CREATE TYPE handover_hold_reason AS ENUM ('unreadable', 'matches_tender', 'sender_check_not_passed', 'kind_not_new_enquiry', 'sender_not_known');
+CREATE TYPE handover_link_state AS ENUM ('fetched', 'needs_download', 'uploaded', 'not_needed');
+CREATE TYPE handover_link_reason AS ENUM ('folder', 'no_access', 'too_large', 'type_not_allowed', 'too_many', 'not_supported', 'sender_not_trusted', 'daily_limit', 'fetch_failed');
+CREATE TYPE document_source AS ENUM ('upload', 'mail_attachment', 'mail_link');
 CREATE TYPE ingest_state AS ENUM ('received', 'classified', 'indexed', 'quarantined');
 CREATE TYPE classification_source AS ENUM ('claim', 'proposal', 'person');
 CREATE TYPE archive_expansion_state AS ENUM ('pending', 'done', 'failed');
@@ -298,8 +305,14 @@ CREATE TABLE handover (
   decided_by_subject_id uuid,
   rejection_reason handover_rejection_reason,
   purged_at timestamptz,
-  mail_thread_id text,
-  client_reference text,
+  internet_message_id text,
+  thread_refs text[] NOT NULL DEFAULT '{}',
+  sender_check handover_sender_check NOT NULL,
+  mail_kind handover_mail_kind NOT NULL,
+  mail_kind_source handover_mail_kind_source NOT NULL,
+  mail_kind_confidence numeric(4,3),
+  unreadable boolean NOT NULL,
+  hold_reasons handover_hold_reason[],
   matched_tender_id uuid,
   tender_id uuid,
   protected text,
@@ -307,6 +320,7 @@ CREATE TABLE handover (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, message_ref),
+  CHECK (hold_reasons IS NULL OR cardinality(hold_reasons) BETWEEN 1 AND 5),
   CHECK ((state IN ('attached','new_tender')) = (tender_id IS NOT NULL)),
   CHECK ((state = 'held') = (decided_at IS NULL)),
   CHECK ((state = 'rejected') = (rejection_reason IS NOT NULL)),
@@ -314,6 +328,20 @@ CREATE TABLE handover (
   CHECK (rejection_reason IS DISTINCT FROM 'declined' OR decided_by_subject_id IS NOT NULL),
   CHECK (state <> 'attached' OR decided_by_subject_id IS NOT NULL),
   CHECK (protected IS NOT NULL OR purged_at IS NOT NULL)
+);
+CREATE TABLE handover_file_link (
+  tenant_id uuid NOT NULL,
+  handover_id uuid NOT NULL,
+  link_no smallint NOT NULL,
+  state handover_link_state NOT NULL,
+  reason handover_link_reason,
+  state_changed_at timestamptz NOT NULL,
+  state_changed_by_subject_id uuid,
+  PRIMARY KEY (handover_id, link_no),
+  CHECK (link_no BETWEEN 1 AND 100),
+  CHECK ((state = 'fetched') = (reason IS NULL)),
+  CHECK (state <> 'fetched' OR state_changed_by_subject_id IS NULL),
+  CHECK (state NOT IN ('uploaded', 'not_needed') OR state_changed_by_subject_id IS NOT NULL)
 );
 CREATE TABLE stage_workflow_binding (
   id uuid PRIMARY KEY,
@@ -387,6 +415,9 @@ CREATE TABLE document_version (
   tenant_id uuid NOT NULL,
   tender_id uuid,
   handover_id uuid,
+  source document_source NOT NULL DEFAULT 'upload',
+  mail_link_no smallint,
+  uploaded_by_subject_id uuid,
   tenant_level boolean NOT NULL DEFAULT false,
   tenant_purpose text,
   addendum_reasons text[],
@@ -465,6 +496,10 @@ CREATE TABLE document_version (
   CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_by IS NOT NULL),
   CHECK (version_no > 0 AND role_version > 0),
   CHECK (tender_id IS NOT NULL OR handover_id IS NOT NULL OR tenant_level),
+  CHECK (source <> 'upload' OR handover_id IS NULL),
+  CHECK (mail_link_no IS NULL OR (source = 'mail_link' AND handover_id IS NOT NULL)),
+  CHECK (source <> 'mail_link' OR handover_id IS NULL OR mail_link_no IS NOT NULL),
+  CHECK (uploaded_by_subject_id IS NULL OR source = 'mail_link'),
   CHECK (tenant_level = (tenant_purpose IS NOT NULL)),
   CHECK (tenant_purpose IS NULL OR tenant_purpose IN ('library_item', 'vendor_prequalification')),
   CHECK (NOT tenant_level OR (tender_id IS NULL AND handover_id IS NULL AND package_id IS NULL AND archive_version_id IS NULL)),
@@ -1370,7 +1405,7 @@ CREATE INDEX handover_expired_idx ON handover (tenant_id, decided_at DESC, id DE
 CREATE INDEX handover_uncleared_idx ON handover (tenant_id, decided_at) WHERE purged_at IS NULL AND state <> 'held';
 CREATE INDEX handover_hold_expiry_idx ON handover (hold_expires_at) WHERE state = 'held';
 CREATE INDEX handover_held_idx ON handover (tenant_id, received_at) WHERE state = 'held';
-CREATE INDEX handover_thread_idx ON handover (tenant_id, mail_thread_id) WHERE mail_thread_id IS NOT NULL;
+CREATE INDEX handover_message_id_idx ON handover (tenant_id, internet_message_id) WHERE internet_message_id IS NOT NULL;
 CREATE INDEX handover_tender_id_idx ON handover (tenant_id, tender_id) WHERE tender_id IS NOT NULL;
 CREATE INDEX stage_binding_type_idx ON stage_workflow_binding (tenant_id, stage_type);
 CREATE UNIQUE INDEX stage_binding_per_package_uq ON stage_workflow_binding (tenant_id, stage_type) WHERE per_package;
@@ -1403,6 +1438,7 @@ CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) 
 CREATE INDEX document_purge_due_idx ON document_version (purge_due_at) WHERE purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL;
 CREATE INDEX document_tenant_unnamed_idx ON document_version (tenant_id, received_at) WHERE tenant_level AND NOT cited AND deleted_at IS NULL AND purged_at IS NULL;
 CREATE INDEX document_handover_idx ON document_version (tenant_id, handover_id) WHERE handover_id IS NOT NULL;
+CREATE INDEX document_version_link_uploader_idx ON document_version (tenant_id, uploaded_by_subject_id) WHERE uploaded_by_subject_id IS NOT NULL;
 CREATE INDEX document_version_package_id_idx ON document_version (tenant_id, package_id) WHERE package_id IS NOT NULL;
 CREATE INDEX document_version_vendor_id_idx ON document_version (tenant_id, vendor_id) WHERE vendor_id IS NOT NULL;
 CREATE INDEX deliverable_tender_live_idx ON deliverable (tenant_id, tender_id) INCLUDE (owning_department_id, contributing_department_ids) WHERE state <> 'abandoned';
@@ -1509,6 +1545,8 @@ ALTER TABLE stage ADD FOREIGN KEY (package_id) REFERENCES package(id) ON DELETE 
 ALTER TABLE terminal_failure ADD FOREIGN KEY (tender_id) REFERENCES tender(id) ON DELETE RESTRICT;
 ALTER TABLE document_version ADD FOREIGN KEY (tender_id) REFERENCES tender(id) ON DELETE RESTRICT;
 ALTER TABLE document_version ADD FOREIGN KEY (handover_id) REFERENCES handover(id) ON DELETE RESTRICT;
+ALTER TABLE handover_file_link ADD FOREIGN KEY (handover_id) REFERENCES handover(id) ON DELETE RESTRICT;
+ALTER TABLE document_version ADD FOREIGN KEY (handover_id, mail_link_no) REFERENCES handover_file_link(handover_id, link_no) ON DELETE RESTRICT;
 ALTER TABLE document_version ADD FOREIGN KEY (addendum_stage_id) REFERENCES stage(id) ON DELETE RESTRICT;
 ALTER TABLE document_version ADD FOREIGN KEY (archive_version_id) REFERENCES document_version(id) ON DELETE RESTRICT;
 ALTER TABLE document_version ADD FOREIGN KEY (package_id) REFERENCES package(id) ON DELETE RESTRICT;
@@ -1603,6 +1641,8 @@ ALTER TABLE tender ENABLE ROW LEVEL SECURITY; ALTER TABLE tender FORCE ROW LEVEL
 CREATE POLICY tenant_isolation ON tender USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE handover ENABLE ROW LEVEL SECURITY; ALTER TABLE handover FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON handover USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+ALTER TABLE handover_file_link ENABLE ROW LEVEL SECURITY; ALTER TABLE handover_file_link FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON handover_file_link USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE stage_workflow_binding ENABLE ROW LEVEL SECURITY; ALTER TABLE stage_workflow_binding FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON stage_workflow_binding USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE stage ENABLE ROW LEVEL SECURITY; ALTER TABLE stage FORCE ROW LEVEL SECURITY;
@@ -1687,6 +1727,7 @@ CREATE FUNCTION touch_except() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (
 CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(NEW, OLD); END $$;
 CREATE FUNCTION enforce_move() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE col text := TG_ARGV[0]; mach text := TG_ARGV[1]; o text; n text; BEGIN IF TG_OP = 'INSERT' AND to_jsonb(NEW) ->> col IS NULL THEN RETURN NEW; END IF; n := coalesce(to_jsonb(NEW) ->> col, '(none)'); o := CASE WHEN TG_OP = 'INSERT' THEN '(none)' ELSE coalesce(to_jsonb(OLD) ->> col, '(none)') END; IF TG_OP = 'UPDATE' AND n IS NOT DISTINCT FROM o THEN RETURN NEW; END IF; IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = mach AND from_state = o AND to_state = n) THEN RAISE EXCEPTION 'illegal % move % to % in machine %', col, o, n, mach USING ERRCODE = '23514'; END IF; RETURN NEW; END $$;
 CREATE TRIGGER handover_state_move BEFORE INSERT OR UPDATE ON handover FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'handover');
+CREATE TRIGGER handover_link_state_move BEFORE INSERT OR UPDATE ON handover_file_link FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'handover_link');
 CREATE TRIGGER document_version_ingest_state_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('ingest_state', 'document_ingest');
 CREATE TRIGGER deliverable_state_move BEFORE INSERT OR UPDATE ON deliverable FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'deliverable');
 CREATE TRIGGER section_state_move BEFORE INSERT OR UPDATE ON section FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'section');
@@ -2263,6 +2304,12 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('handover', 'held', 'rejected'),
   ('handover', 'rejected', 'held');
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
+  ('handover_link', '(none)', 'fetched'),
+  ('handover_link', '(none)', 'needs_download'),
+  ('handover_link', 'needs_download', 'uploaded'),
+  ('handover_link', 'needs_download', 'not_needed'),
+  ('handover_link', 'not_needed', 'needs_download');
+INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('idempotency_key', '(none)', 'in_flight'),
   ('idempotency_key', 'in_flight', 'completed');
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
@@ -2469,12 +2516,12 @@ END $$;
 -- Grants per table class (LLD §3.2). Every table is named: a grant on ALL TABLES would also reach the
 -- evidence partitions, and a partition read directly skips the parent's row-level security. Partitions
 -- and the migration tracking tables carry no grant to a service role, and no default privileges are set.
--- Source tables (38): DML for the application, loop and purge roles; read for the system role, which
+-- Source tables (39): DML for the application, loop and purge roles; read for the system role, which
 -- updates only the lease and bookkeeping columns granted below.
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
   compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
-  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  evidence_entry_text, gap, generation_citation, handover, handover_file_link, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
   tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy
@@ -2482,7 +2529,7 @@ TO tender_purge;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   artifact, automation_run, clarification_item, client_copy, comment, company_copy_state,
   compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
-  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  evidence_entry_text, gap, generation_citation, handover, handover_file_link, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
   tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy
@@ -2499,7 +2546,7 @@ GRANT UPDATE (record_version) ON chain_head TO tender_app, tender_loop;
 GRANT SELECT ON
   artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
   compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
-  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  evidence_entry_text, gap, generation_citation, handover, handover_file_link, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
   tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy

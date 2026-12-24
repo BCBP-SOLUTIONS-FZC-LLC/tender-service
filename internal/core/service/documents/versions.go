@@ -448,6 +448,8 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		ID: newID, TenantID: tenantID, TenderID: &targetID, DocumentID: newDocID, VersionNo: 1, ObjectKey: documents.ObjectKey(tenantID, targetID, newID),
 		ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType, Role: v.Role, RoleSource: v.RoleSource,
 		RoleConfidence: v.RoleConfidence, Name: v.Name, FolderPath: v.FolderPath,
+		// The handover stays with the first Tender, so a moved version keeps only how it arrived (§2.7).
+		Source: v.Source, UploadedBy: v.UploadedBy,
 	}
 	if v.ArchiveExpansion != nil {
 		pending := "pending"

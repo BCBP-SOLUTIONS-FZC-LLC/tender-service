@@ -109,15 +109,16 @@ func TestRetentionPurgeJob(t *testing.T) {
 	_, err = unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, docB, docA)
 	require.NoError(t, err)
 	handover, handed := uuid.New(), uuid.New()
-	_, err = db.Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p')`, handover, tenant, "m-"+handover.String())
+	_, err = db.Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false)`, handover, tenant, "m-"+handover.String())
 	require.NoError(t, err)
 	_, err = db.Exec(ctx, `UPDATE handover SET state = 'attached', decided_at = now(), decided_by_subject_id = $2, matched_tender_id = $3,
 		tender_id = $3 WHERE id = $1`, handover, uuid.New(), old)
 	require.NoError(t, err)
 	_, err = db.Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash, size_bytes,
-		media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`,
+		media_type, received_at, document_role, role_source, role_confidence, source)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'mail_attachment')`,
 		handed, tenant, handover, uuid.New(), "handover-"+handed.String(), handed.String())
 	require.NoError(t, err)
 	request := uuid.New()

@@ -455,6 +455,23 @@ func (q *Queries) PurgeGenerationCitationRows(ctx context.Context, arg PurgeGene
 	return result.RowsAffected(), nil
 }
 
+const purgeHandoverFileLinkRows = `-- name: PurgeHandoverFileLinkRows :execrows
+DELETE FROM handover_file_link WHERE handover_file_link.tenant_id = $1 AND handover_file_link.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR handover.matched_tender_id = $2))
+`
+
+type PurgeHandoverFileLinkRowsParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+func (q *Queries) PurgeHandoverFileLinkRows(ctx context.Context, arg PurgeHandoverFileLinkRowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeHandoverFileLinkRows, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const purgeHandoverRows = `-- name: PurgeHandoverRows :execrows
 DELETE FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR handover.matched_tender_id = $2)
 `

@@ -789,13 +789,14 @@ func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
 	e.api.keyed(tenantAdmin, http.MethodPost, "/api/v1/documents/"+uuid.NewString()+"/versions/y/purge", nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
 
 	handover := uuid.New()
-	_, err = admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	foreign, foreignDoc := uuid.New(), uuid.New()
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state, scan_completed_at)
-		VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf', 'clean', now())`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state, scan_completed_at, source)
+		VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf', 'clean', now(), 'mail_attachment')`,
 		foreign, e.id.TenantID, handover, foreignDoc, "foreign-"+foreign.String())
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, foreign), []byte("foreign"))

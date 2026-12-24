@@ -100,6 +100,18 @@ func (q *Queries) DeleteTenantEvidenceText(ctx context.Context, tenantID uuid.UU
 	return result.RowsAffected(), nil
 }
 
+const deleteTenantHandoverFileLinks = `-- name: DeleteTenantHandoverFileLinks :execrows
+DELETE FROM handover_file_link WHERE tenant_id = $1
+`
+
+func (q *Queries) DeleteTenantHandoverFileLinks(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTenantHandoverFileLinks, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTenantHandovers = `-- name: DeleteTenantHandovers :execrows
 DELETE FROM handover WHERE tenant_id = $1
 `

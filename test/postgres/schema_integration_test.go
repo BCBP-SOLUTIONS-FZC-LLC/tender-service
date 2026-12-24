@@ -40,7 +40,7 @@ func TestMigrationsCreateTheVerifiedSchema(t *testing.T) {
 		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT c.relispartition
 		  AND c.relname NOT LIKE '%migrations' AND c.relname NOT LIKE 'outbox%'
 		  AND c.relname NOT LIKE 'inbox%' AND c.relname <> 'processed_events'`).Scan(&tables))
-	assert.Equal(t, 50, tables, "the 48 tables of LLD §1.3, the two-person rule waiver table of §3.8 and the bid cost item table")
+	assert.Equal(t, 51, tables, "the 48 tables of LLD §1.3, the two-person rule waiver table of §3.8, the bid cost item table and the handover link table")
 
 	version, dirty, err := postgres.SchemaVersion(ctx, suite.adminDSN, migrations.FS)
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestEveryTenantTableForcesRowLevelSecurity(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	sort.Strings(without)
-	assert.Equal(t, 47, scoped)
+	assert.Equal(t, 48, scoped)
 	assert.Subset(t, unscoped, without, "only the move and departure tables go without row-level security")
 }
 
@@ -859,14 +859,66 @@ func TestDuplicateOfChangesOnlyInTheThreeMovesThatSetIt(t *testing.T) {
 	require.NoError(t, link(retried, "scan_state = 'pending', scan_completed_at = NULL, "), "a scan retry")
 
 	handover, held := uuid.New(), uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p')`, handover, tenant, "m-"+handover.String())
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false)`, handover, tenant, "m-"+handover.String())
 	require.NoError(t, err)
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $1, 1, $4, 'held', 1, 'application/pdf', now(), 'unknown', 'claim', 0)`, held, tenant, handover, "h/"+held.String())
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, source)
+		VALUES ($1, $2, $3, $1, 1, $4, 'held', 1, 'application/pdf', now(), 'unknown', 'claim', 0, 'mail_attachment')`, held, tenant, handover, "h/"+held.String())
 	require.NoError(t, err)
 	require.NoError(t, exec(held, "tender_id = $2, duplicate_of_id = $3", tender, original), "the filing of a held version")
+}
+
+func TestHandoverLinksAndVersionSources(t *testing.T) {
+	ctx := context.Background()
+	tenant, handover, person := uuid.New(), uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false)`, handover, tenant, "m-"+handover.String())
+	require.NoError(t, err)
+	link := func(no int, state string, reason, by any) error {
+		_, err := admin(t).Exec(ctx, `INSERT INTO handover_file_link (tenant_id, handover_id, link_no, state, reason, state_changed_at,
+			state_changed_by_subject_id) VALUES ($1, $2, $3, $4, $5, now(), $6)`, tenant, handover, no, state, reason, by)
+		return err
+	}
+	require.NoError(t, link(1, "fetched", nil, nil))
+	require.NoError(t, link(2, "needs_download", "folder", nil))
+	require.Error(t, link(3, "fetched", "folder", nil), "a fetched link has no reason")
+	require.Error(t, link(3, "needs_download", nil, nil), "a link left out has a reason")
+	require.Error(t, link(3, "uploaded", "folder", nil), "a link never starts uploaded")
+	require.Error(t, link(101, "fetched", nil, nil))
+	require.Error(t, link(1, "fetched", nil, nil), "one row per link number")
+
+	move := func(no int, state string, by any) error {
+		_, err := admin(t).Exec(ctx, `UPDATE handover_file_link SET state = $3, state_changed_by_subject_id = $4
+			WHERE handover_id = $1 AND link_no = $2`, handover, no, state, by)
+		return err
+	}
+	require.Error(t, move(1, "needs_download", person), "a fetched link does not move")
+	require.Error(t, move(2, "not_needed", nil), "a person marks a link")
+	require.NoError(t, move(2, "not_needed", person))
+	require.Error(t, move(2, "uploaded", person))
+	require.NoError(t, move(2, "needs_download", person))
+	require.NoError(t, move(2, "uploaded", person))
+	require.Error(t, move(2, "needs_download", person), "an upload is final")
+
+	version := func(source string, handoverID, linkNo, uploader any) error {
+		id := uuid.New()
+		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
+			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, source, mail_link_no, uploaded_by_subject_id)
+			VALUES ($1, $2, $3, $1, 1, $4, $4, 1, 'application/pdf', now(), 'unknown', 'claim', 0, $5, $6, $7)`,
+			id, tenant, handoverID, "v/"+id.String(), source, linkNo, uploader)
+		return err
+	}
+	require.NoError(t, version("mail_attachment", handover, nil, nil))
+	require.NoError(t, version("mail_link", handover, 1, nil))
+	require.NoError(t, version("mail_link", handover, 2, person))
+	require.Error(t, version("upload", handover, nil, nil), "a handover's file came by mail")
+	require.Error(t, version("mail_link", handover, nil, nil), "a linked file names its link")
+	require.Error(t, version("mail_link", handover, 9, nil), "the link exists")
+	require.Error(t, version("mail_attachment", handover, 1, nil))
+	require.Error(t, version("mail_attachment", handover, nil, person))
 }
 
 func TestScanClaimSkipsADepartingTenant(t *testing.T) {

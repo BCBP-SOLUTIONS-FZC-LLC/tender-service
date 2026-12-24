@@ -7,7 +7,7 @@ INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_leve
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
                               received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
                               wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at,
-                              scan_object_version_id)
+                              scan_object_version_id, source, mail_link_no, uploaded_by_subject_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
         sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
         sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
@@ -16,7 +16,8 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(hando
         sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state,
         sqlc.narg(announced_at), sqlc.arg(scan_state)::document_scan_state,
         CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN COALESCE(sqlc.narg(scan_completed_at)::timestamptz, now()) END,
-        sqlc.narg(scan_object_version_id))
+        sqlc.narg(scan_object_version_id), sqlc.arg(source)::document_source, sqlc.narg(mail_link_no),
+        sqlc.narg(uploaded_by_subject_id))
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -162,10 +163,15 @@ WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id
 RETURNING v.id, v.document_id, v.version_no, v.duplicate_of_id;
 
 -- name: ListHandoverVersions :many
-SELECT id, document_id, version_no, name, media_type, size_bytes, document_role, role_source, role_confidence, deleted_at, purged_at
-FROM document_version
+SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id)
 ORDER BY received_at, id;
+
+-- name: CountLinkUploads :one
+-- The files a person uploaded against the handover's links. The files an archive expansion records do not count (§7.2.23 step 6).
+SELECT count(*) FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id) AND uploaded_by_subject_id IS NOT NULL
+  AND archive_version_id IS NULL;
 
 -- name: MarkVersionPurgedImmediate :one
 -- Tenant Admin purge of a version that belongs to no Tender. The deleted state and the purge happen in one transaction.

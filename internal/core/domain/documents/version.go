@@ -73,11 +73,29 @@ func ObjectKey(tenantID, tenderID, versionID uuid.UUID) string {
 	return "tenants/" + tenantID.String() + "/tenders/" + tenderID.String() + "/documents/" + versionID.String()
 }
 
+// Source is how a version's file arrived (§2.7).
+type Source string
+
+const (
+	SourceUpload         Source = "upload"
+	SourceMailAttachment Source = "mail_attachment"
+	SourceMailLink       Source = "mail_link"
+)
+
+// HandoverObjectKey is the key of a version recorded on a handover that has no Tender (§3.4).
+func HandoverObjectKey(tenantID, handoverID, versionID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/handovers/" + handoverID.String() + "/documents/" + versionID.String()
+}
+
 type Version struct {
-	ID               uuid.UUID
-	TenantID         uuid.UUID
-	TenderID         *uuid.UUID
-	HandoverID       *uuid.UUID
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	TenderID   *uuid.UUID
+	HandoverID *uuid.UUID
+	// Source says how the file arrived; empty records as an upload (§2.7).
+	Source           Source
+	MailLinkNo       *int
+	UploadedBy       *uuid.UUID
 	TenantLevel      bool
 	TenantPurpose    *string
 	DocumentID       uuid.UUID

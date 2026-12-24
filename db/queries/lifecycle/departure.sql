@@ -158,6 +158,9 @@ DELETE FROM scan_request WHERE tenant_id = sqlc.arg(tenant_id);
 -- name: DeleteTenantTerminalFailures :execrows
 DELETE FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id);
 
+-- name: DeleteTenantHandoverFileLinks :execrows
+DELETE FROM handover_file_link WHERE tenant_id = sqlc.arg(tenant_id);
+
 -- name: DeleteTenantHandovers :execrows
 DELETE FROM handover WHERE tenant_id = sqlc.arg(tenant_id);
 

@@ -1412,13 +1412,14 @@ func TestDocumentRoutesContentOutsideTheRequestedScope(t *testing.T) {
 	other := newDocsHTTP(t)
 	ctx := context.Background()
 	handover := uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	staged, stagedDocument := uuid.New(), uuid.New()
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'staged.pdf')`, staged, e.id.TenantID, handover, stagedDocument)
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'staged.pdf', 'mail_attachment')`, staged, e.id.TenantID, handover, stagedDocument)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, staged), []byte("foreign"))
 

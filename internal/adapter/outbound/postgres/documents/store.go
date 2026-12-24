@@ -2,6 +2,7 @@
 package documents
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -108,6 +109,10 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		FolderPath: pg.Text(v.FolderPath), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
 		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
 		ScanState: scanState(v), ScanCompletedAt: pg.Timestamp(v.ScanCompletedAt), ScanObjectVersionID: pg.Text(v.ScanObjectVersionID),
+		Source: sqlcgen.DocumentSource(cmp.Or(v.Source, documents.SourceUpload)), UploadedBySubjectID: pg.UUID(v.UploadedBy),
+	}
+	if v.MailLinkNo != nil {
+		p.MailLinkNo = pgtype.Int2{Int16: int16(*v.MailLinkNo), Valid: true} //nolint:gosec // at most 100
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
@@ -339,6 +344,11 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		PurgeDueAt: pg.FromTimestamp(r.PurgeDueAt), PurgedAt: pg.FromTimestamp(r.PurgedAt), Name: pg.FromText(r.Name),
 		FolderPath: pg.FromText(r.FolderPath), DuplicateOfID: pg.FromUUID(r.DuplicateOfID), RecordVersion: r.RecordVersion,
 		Cited: r.Cited,
+	}
+	v.Source, v.UploadedBy = documents.Source(r.Source), pg.FromUUID(r.UploadedBySubjectID)
+	if r.MailLinkNo.Valid {
+		n := int(r.MailLinkNo.Int16)
+		v.MailLinkNo = &n
 	}
 	v.ScanState, v.ScanAttempts = documents.ScanState(r.ScanState), int(r.ScanAttempts)
 	v.ScanRequestID, v.ScanObjectVersionID, v.ScanEngine = pg.FromUUID(r.ScanRequestID), pg.FromText(r.ScanObjectVersionID), pg.FromText(r.ScanEngine)
