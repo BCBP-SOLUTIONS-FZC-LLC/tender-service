@@ -143,7 +143,7 @@ func restoreJobOf(t *testing.T, e *subEnv, audit portlc.AuditLog, modified time.
 	pool := tenantPool(t, postgres.RoleLoop)
 	store := pgseal.NewStore(pool)
 	return svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, Keys: e.dataKeys, Evidence: pgevidence.NewLog(),
+		Tx: postgres.NewTransactor(pool), Store: store, Submissions: store, Sealed: e.sealed, RecordKeys: e.dataKeys, Evidence: pgevidence.NewLog(),
 		Listing: listedSealed{subSealed: e.sealed, modified: modified}, Audit: audit,
 	})
 }

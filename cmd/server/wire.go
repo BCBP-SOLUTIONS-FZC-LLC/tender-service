@@ -104,7 +104,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
-	lifecycle.Exports = svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: crypto, Objects: objects, Metrics: m})
+	lifecycle.Exports = svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, RecordKeys: crypto, Objects: objects, Metrics: m})
 	ing := cfg.Peers["INGESTION"]
 	docStore := pgdoc.NewStore(pool)
 	tenders.WithCitations(docStore)
@@ -182,7 +182,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	artifactSvc := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
 		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
-		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: sealing.PDFs, Evidence: log, Outbox: postgres.NewOutbox(),
+		Crypto: crypto, Keys: crypto, RecordKeys: crypto, Signatures: storage.Signatures(cfg, m), PDF: sealing.PDFs, Evidence: log, Outbox: postgres.NewOutbox(),
 		Writes: writes, Idempotency: keys, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m, Log: logger,
@@ -258,7 +258,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	docs.DeployedPhase = config.DeployedPhase
 	submissionDeps := svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
-		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: sealing.Records, KeyService: crypto,
+		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: sealing.Records, RecordKeys: crypto,
 		Sealed: sealed, Evidence: log, Packages: packages,
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 		Metrics: m, Log: logger,
@@ -275,7 +275,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		submissionDeps.PackageReader, submissionDeps.PackageObjects = packageStore, packageObjects
 		packageDeps = &svccomm.PackagingDeps{
 			Tx: tx, Store: packageStore, Tenders: svclc.NewGate(tenders), Keys: docs.Keys, Profiles: profiles, Objects: packageObjects,
-			Crypto: crypto, Evidence: log, Writes: writes, Log: logger, MaxFiles: int(cfg.Rules.PackageMaxFiles), MaxBytes: cfg.Rules.PackageMaxBytes, Metrics: m,
+			RecordKeys: crypto, Evidence: log, Writes: writes, Log: logger, MaxFiles: int(cfg.Rules.PackageMaxFiles), MaxBytes: cfg.Rules.PackageMaxBytes, Metrics: m,
 		}
 	}
 	submissions := svcseal.NewSubmissions(submissionDeps)

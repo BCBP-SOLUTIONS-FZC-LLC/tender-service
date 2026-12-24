@@ -84,14 +84,32 @@ type pkgCrypto struct {
 
 func newPkgCrypto(t *testing.T) *pkgCrypto { return &pkgCrypto{src: datakey.NewSource(t)} }
 
-func (c *pkgCrypto) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+// pkgDocumentTable refuses a records object asked for under the document key, which Ingestion can decrypt (LLD §3.10).
+func pkgDocumentTable(table string) error {
+	if table != "document_version" && table != "content_version" {
+		return fmt.Errorf("table %q does not use the document key", table)
+	}
+	return nil
+}
+
+func (c *pkgCrypto) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	if err := pkgDocumentTable(table); err != nil {
+		return nil, err
+	}
+	return c.UnwrapRecordsDataKey(ctx, tenant, table, row, wrapped)
+}
+
+func (c *pkgCrypto) RecordsDataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	if pkgDocumentTable(table) == nil {
+		return nil, fmt.Errorf("table %q does not use the erasure key", table)
+	}
 	if c.dataErr != nil {
 		return nil, c.dataErr
 	}
 	return c.src.Key(row), nil
 }
 
-func (c *pkgCrypto) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (c *pkgCrypto) UnwrapRecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if c.unwrapErr != nil {
 		return nil, c.unwrapErr
 	}
@@ -368,7 +386,7 @@ func newPkgRig(t *testing.T) *pkgRig {
 		return evidence.Entry{Draft: d}, nil
 	}).AnyTimes()
 	r.svc = NewPackaging(PackagingDeps{
-		Tx: tx, Store: r.store, Tenders: r.tenders, Checks: r.checks, Keys: r.kti, Profiles: r.profiles, Objects: r.objects, Crypto: r.crypto,
+		Tx: tx, Store: r.store, Tenders: r.tenders, Checks: r.checks, Keys: r.kti, Profiles: r.profiles, Objects: r.objects, RecordKeys: r.crypto,
 		Evidence: ev, Writes: write.NewRunner(tx, r.idem), Log: r.log, MaxFiles: 3, MaxBytes: 10 << 20,
 	})
 	r.svc.newID = func() uuid.UUID { return r.pkgID }
@@ -926,7 +944,7 @@ func TestPackagingOpenWithholdsTheLastPartOfAWrongArchive(t *testing.T) {
 	other := pkgHex([]byte("other"))
 	r.held.PackageHash = &other
 	var handed []*libenv.DataKey
-	r.svc.d.Crypto = pkgHanded{KeyService: r.svc.d.Crypto, handed: &handed}
+	r.svc.d.RecordKeys = pkgHanded{RecordKeys: r.svc.d.RecordKeys, handed: &handed}
 
 	got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
 	require.NoError(t, err)
@@ -962,7 +980,7 @@ func TestPackagingOpenClosesTheDataKeyOnEveryPath(t *testing.T) {
 				c.setup(r)
 			}
 			var handed []*libenv.DataKey
-			r.svc.d.Crypto = pkgHanded{KeyService: r.svc.d.Crypto, handed: &handed}
+			r.svc.d.RecordKeys = pkgHanded{RecordKeys: r.svc.d.RecordKeys, handed: &handed}
 			got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, c.rng)
 			if c.fails {
 				require.Error(t, err)
@@ -980,12 +998,12 @@ func TestPackagingOpenClosesTheDataKeyOnEveryPath(t *testing.T) {
 
 // pkgHanded keeps every data key the key service handed out.
 type pkgHanded struct {
-	port.KeyService
+	port.RecordKeys
 	handed *[]*libenv.DataKey
 }
 
-func (k pkgHanded) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
-	key, err := k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped)
+func (k pkgHanded) UnwrapRecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	key, err := k.RecordKeys.UnwrapRecordsDataKey(ctx, tenant, table, row, wrapped)
 	if key != nil {
 		*k.handed = append(*k.handed, key)
 	}

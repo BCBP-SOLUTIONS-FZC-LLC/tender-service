@@ -98,7 +98,7 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	tx, store, crypto := postgres.NewTransactor(pool), pglc.NewStore(pool), e.crypto
 	keys := newKeyBook(t)
 	job := svclc.NewSubjectAccess(svclc.SubjectAccessDeps{
-		Tx: tx, Store: store, Grants: saGrants{allowed: map[uuid.UUID]bool{}}, Crypto: crypto, Keys: keys, Objects: objects, Removal: removal,
+		Tx: tx, Store: store, Grants: saGrants{allowed: map[uuid.UUID]bool{}}, Crypto: crypto, RecordKeys: keys, Objects: objects, Removal: removal,
 		Evidence: pgevidence.NewLog(), Log: nopLog{}, Requests: 10, Days: 30,
 		Now: func() time.Time { return dbNowT.AddDate(0, 2, 0) },
 	})
@@ -118,7 +118,7 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 		"each of the tenant's two requests completes in the tenant chain")
 	assert.NotContains(t, string(objects.objects[key]), "my open question", "the export is stored encrypted")
 
-	exports := svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects})
+	exports := svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, RecordKeys: keys, Objects: objects})
 	body, err := exports.Download(ctx, prv.id, filed.ID)
 	require.NoError(t, err)
 	var doc struct {

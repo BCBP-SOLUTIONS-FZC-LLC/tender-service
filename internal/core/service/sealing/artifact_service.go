@@ -46,14 +46,16 @@ type ArtifactDeps struct {
 	Artifacts   portauth.Artifacts
 	Returnables portdoc.ReturnableReader
 	// Pricing is set in release phase 2; without it no pricing check is raised.
-	Pricing     portcomm.PricingReads
-	Cited       portdoc.CitedMarker
-	Engine      portlc.WorkflowEngine
-	Steps       portlc.StepActions
-	Objects     port.ObjectStore
-	Sealed      port.SealedObjects
-	Crypto      port.Encrypter
-	Keys        port.KeyService
+	Pricing portcomm.PricingReads
+	Cited   portdoc.CitedMarker
+	Engine  portlc.WorkflowEngine
+	Steps   portlc.StepActions
+	Objects port.ObjectStore
+	Sealed  port.SealedObjects
+	Crypto  port.Encrypter
+	Keys    port.KeyService
+	// RecordKeys issues the data keys of sealed artifacts; Keys reads the Deliverable files they are made from (§3.10).
+	RecordKeys  port.RecordKeys
 	Signatures  port.Signatures
 	PDF         port.PDFSealer
 	Evidence    port.EvidenceLog
@@ -303,7 +305,7 @@ func (s *ArtifactService) sealedBytes(ctx context.Context, a sealing.Artifact) (
 	if a.SealedHash != nil {
 		c.hash = *a.SealedHash
 	}
-	return openSealedCopy(ctx, s.d.Keys, s.d.Metrics, s.d.Log, c, body)
+	return openSealedCopy(ctx, s.d.RecordKeys, s.d.Metrics, s.d.Log, c, body)
 }
 
 // nativeVersion is the file version a native-file artifact names, refused unless it is clean.

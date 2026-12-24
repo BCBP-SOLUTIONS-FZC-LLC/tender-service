@@ -550,7 +550,7 @@ func (w *exportWriter) file(path, table string, d portlc.ExportDocument) error {
 
 // openSealed opens a sealed object with its wrapped key and checks it against the hash its row keeps (LLD §7.2.19).
 func (w *exportWriter) openSealed(kind string, s portlc.ExportSealed, wrapped string, body []byte) ([]byte, error) {
-	key, err := w.b.d.Keys.UnwrapDataKey(w.ctx, w.tenant, kind, s.ID, wrapped)
+	key, err := w.b.d.RecordKeys.UnwrapRecordsDataKey(w.ctx, w.tenant, kind, s.ID, wrapped)
 	if err != nil {
 		return nil, fmt.Errorf("unwrap sealed key: %w", err)
 	}

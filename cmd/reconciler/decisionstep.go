@@ -93,7 +93,7 @@ func connectorRecords(ctx context.Context, cfg *config.Config, pool *pgcommon.Po
 	tok := cfg.Peers["TOKEN_SERVICE"]
 	authStore := pgauth.NewStore(pool)
 	deps := svcseal.SubmissionDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, KeyService: crypto, Sealed: sealed,
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, RecordKeys: crypto, Sealed: sealed,
 		Authoring: svcauth.New(svcauth.Deps{Tx: tx, Store: authStore, Reads: authStore}),
 		Evidence:  evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
 	}

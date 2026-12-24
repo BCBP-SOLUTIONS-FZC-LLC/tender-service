@@ -851,15 +851,15 @@ func (s *sealingContentSealed) GetSealed(ctx context.Context, key string) ([]byt
 
 // sealingContentKeys fails the data key unwrap with the error a test sets.
 type sealingContentKeys struct {
-	port.KeyService
+	port.RecordKeys
 	unwrapErr error
 }
 
-func (k *sealingContentKeys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (k *sealingContentKeys) UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if k.unwrapErr != nil {
 		return nil, k.unwrapErr
 	}
-	return k.KeyService.UnwrapDataKey(ctx, tenantID, table, row, wrapped)
+	return k.RecordKeys.UnwrapRecordsDataKey(ctx, tenantID, table, row, wrapped)
 }
 
 // sealingContentHTTP is the approval env behind the real router. tune changes the service's dependencies before the
@@ -997,8 +997,8 @@ func TestArtifactContent_SealedArtifactReadFails_AnswersByFailure(t *testing.T) 
 			var keys *sealingContentKeys
 			e := sealingContentHTTP(t, func(e *approvalEnv) {
 				sealed = &sealingContentSealed{SealedObjects: e.deps.Sealed}
-				keys = &sealingContentKeys{KeyService: e.deps.Keys}
-				e.deps.Sealed, e.deps.Keys = sealed, keys
+				keys = &sealingContentKeys{RecordKeys: e.deps.RecordKeys}
+				e.deps.Sealed, e.deps.RecordKeys = sealed, keys
 			})
 			_, _, err := e.approve(e.signer(), uuid.NewString())
 			require.NoError(t, err)

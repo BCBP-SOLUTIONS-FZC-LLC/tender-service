@@ -201,7 +201,7 @@ func newPJRig(t *testing.T) *pjRig {
 		return evidence.Entry{Draft: d}, nil
 	}).AnyTimes()
 	r.job = NewPackagingJob(PackagingJobDeps{
-		Tx: tx, Store: r.store, Sealed: r.sealed, Files: r.files, Objects: r.objects, Crypto: r.crypto, Converter: r.conv, Profiles: profiles,
+		Tx: tx, Store: r.store, Sealed: r.sealed, Files: r.files, Objects: r.objects, Crypto: r.crypto, RecordKeys: r.crypto, Converter: r.conv, Profiles: profiles,
 		Evidence: ev, Log: r.log, MaxBytes: 1 << 20, Policy: lifecycle.RetryPolicy{Base: time.Minute, Cap: 24 * time.Hour}, Lease: 30 * time.Minute,
 		TempDir: t.TempDir(),
 	})
@@ -440,7 +440,7 @@ func TestPackagingJob_RunOnce_ClosesTheDataKeyOfASealedSource(t *testing.T) {
 			r.sealedRaw = raw
 		}
 		var handed []*libenv.DataKey
-		r.job.d.Crypto = pkgHanded{KeyService: r.job.d.Crypto, handed: &handed}
+		r.job.d.RecordKeys = pkgHanded{RecordKeys: r.job.d.RecordKeys, handed: &handed}
 		_, _ = r.run(context.Background())
 		require.NotEmpty(t, handed, "tampered=%v", tampered)
 		for _, key := range handed {

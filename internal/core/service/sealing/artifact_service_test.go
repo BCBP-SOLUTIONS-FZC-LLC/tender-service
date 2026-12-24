@@ -37,7 +37,7 @@ import (
 type artDownloadRig struct {
 	svc      *svcseal.ArtifactService
 	sealed   *mocks.MockSealedObjects
-	keys     *mocks.MockKeyService
+	keys     *mocks.MockRecordKeys
 	metrics  *mocks.MockMetrics
 	log      *mocks.MockLogger
 	id       identity.Identity
@@ -56,7 +56,7 @@ func newArtDownloadRig(t *testing.T) *artDownloadRig {
 	sum := sha256.Sum256(plain)
 	hash := hex.EncodeToString(sum[:])
 	r := &artDownloadRig{
-		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockKeyService(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
+		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockRecordKeys(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New()}, tender: tender, plain: plain, key: datakey.New(t),
 		artifact: sealing.Artifact{ID: uuid.New(), TenantID: tenant, DeliverableID: uuid.New(), State: sealing.ArtifactSealed, SealedObjectKey: &key, SealedHash: &hash},
 	}
@@ -66,7 +66,7 @@ func newArtDownloadRig(t *testing.T) *artDownloadRig {
 	handoff.EXPECT().Deliverable(gomock.Any(), tenant, tender, r.artifact.DeliverableID).Return(authoring.Deliverable{ID: r.artifact.DeliverableID}, nil)
 	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
 	tenders.EXPECT().Load(gomock.Any(), r.id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: tenant}, nil)
-	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Sealed: r.sealed, Keys: r.keys, Metrics: r.metrics, Log: r.log})
+	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Sealed: r.sealed, RecordKeys: r.keys, Metrics: r.metrics, Log: r.log})
 	return r
 }
 
@@ -78,7 +78,7 @@ func (r *artDownloadRig) ciphertext(t *testing.T, plain []byte) []byte {
 }
 
 func (r *artDownloadRig) unwrapped() {
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(r.key, nil)
+	r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(r.key, nil)
 }
 
 func (r *artDownloadRig) content() (svcseal.Content, error) {
@@ -236,11 +236,11 @@ func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t
 		}, errcode.ObjectStoreUnavailable},
 		{"the key service cannot unwrap the data key", func(t *testing.T, r *artDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+			r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
 		}, errcode.EncryptionUnavailable},
 		{"the key service answers no data key", func(t *testing.T, r *artDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, nil)
+			r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, nil)
 		}, errcode.EncryptionUnavailable},
 	}
 	for _, tc := range cases {

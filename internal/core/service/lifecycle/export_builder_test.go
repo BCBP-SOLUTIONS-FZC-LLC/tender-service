@@ -181,7 +181,7 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 	artifact := uuid.New()
 	sealedKey := r.src.Key(artifact)
 	r.artWrapped = string(sealedKey.Wrapped())
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, r.artWrapped).DoAndReturn(
+	records.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, lifecycle.SealedArtifact, artifact, r.artWrapped).DoAndReturn(
 		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
 			return r.src.Unwrap(artifact, sealedKey.Wrapped()), nil
 		}).AnyTimes()
@@ -1017,6 +1017,10 @@ func (k ebpHandedRecords) RecordsDataKey(ctx context.Context, tenant uuid.UUID, 
 
 func (k ebpHanded) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	return k.keep(k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped))
+}
+
+func (k ebpHandedRecords) UnwrapRecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	return ebpHanded{handed: k.handed}.keep(k.RecordKeys.UnwrapRecordsDataKey(ctx, tenant, table, row, wrapped))
 }
 
 // ebpDocHash records every document with one plain hash.

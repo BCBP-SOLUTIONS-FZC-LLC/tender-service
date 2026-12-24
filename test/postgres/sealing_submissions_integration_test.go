@@ -161,7 +161,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		packages: &subPackages{}, dataKeys: newKeyBook(t)}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
-		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys,
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), RecordKeys: e.dataKeys,
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -1435,7 +1435,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}),
-		KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
+		RecordKeys: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
 	mutate(&deps)
@@ -2169,7 +2169,7 @@ func TestRecordReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.T) {
 			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE"},
 		{"the data key is one that cannot seal", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.KeyService = closedKeys{newKeyBook(t)}
+			d.RecordKeys = closedKeys{newKeyBook(t)}
 		}, "ENCRYPTION_UNAVAILABLE"},
 		{"the read-back of an existing object fails", func(_ *svcseal.SubmissionDeps, b *sealingBucket) {
 			b.putErr, b.getErr = port.ErrObjectExists, storeDown
@@ -2433,7 +2433,7 @@ func TestSubmissionsList_TenderInAClosedState_StillListsItsRecords(t *testing.T)
 
 // sealingKeys is a key service that unwraps by what the test sets, and notes the wrapped key it was handed.
 type sealingKeys struct {
-	port.KeyService
+	port.RecordKeys
 	unwrap func(wrapped string) (*libenv.DataKey, error)
 	mu     sync.Mutex
 	asked  []string
@@ -2441,7 +2441,7 @@ type sealingKeys struct {
 	tenant []uuid.UUID
 }
 
-func (k *sealingKeys) UnwrapDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (k *sealingKeys) UnwrapRecordsDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	k.mu.Lock()
 	k.asked = append(k.asked, wrapped)
 	k.rows = append(k.rows, row)
@@ -2527,7 +2527,7 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 		}, "OBJECT_STORE_UNAVAILABLE", false},
 		{"the transit engine cannot unwrap the data key", func(_ *testing.T, _ *subEnv, _ sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys {
 			keys := &sealingKeys{unwrap: func(string) (*libenv.DataKey, error) { return nil, errcode.New(errcode.EncryptionUnavailable, "") }}
-			d.KeyService = keys
+			d.RecordKeys = keys
 			return keys
 		}, "ENCRYPTION_UNAVAILABLE", true},
 	}
@@ -3192,7 +3192,7 @@ func newOffpkgEnv(t *testing.T) *offpkgEnv {
 	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
-		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(e.stamps, decisionStamps{}), RecordKeys: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
 		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
 	})

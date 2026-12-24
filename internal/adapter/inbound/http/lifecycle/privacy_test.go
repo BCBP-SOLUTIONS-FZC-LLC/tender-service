@@ -239,12 +239,12 @@ func TestPrivacyRoutesStreamTheExport(t *testing.T) {
 	body := append(binary.BigEndian.AppendUint32(nil, uint32(len("wrapped"))), append([]byte("wrapped"), sealed...)...)
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(bytes.NewReader(body)), nil)
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, "privacy_request", requestID, "wrapped").Return(keyData, nil)
+	keys := mocks.NewMockRecordKeys(ctrl)
+	keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), tenant, "privacy_request", requestID, "wrapped").Return(keyData, nil)
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 		AppEnv: "test", DeployedPhase: 2, DB: web.PingFunc(func(context.Context) error { return nil }),
-		Routes: Routes(Services{Exports: svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, Keys: keys, Objects: objects})}),
+		Routes: Routes(Services{Exports: svclc.NewSubjectExports(svclc.SubjectExportDeps{Tx: tx, Store: store, RecordKeys: keys, Objects: objects})}),
 	})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/privacy/subject-access-requests/"+requestID.String()+"/export", nil)

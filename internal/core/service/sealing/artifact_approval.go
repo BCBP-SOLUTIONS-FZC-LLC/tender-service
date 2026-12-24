@@ -430,7 +430,7 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = hex.EncodeToString(sum[:]), r.imageHex, sealed.KeyVersion, sealed.SealedAt
 	seal.TSAProfile = sealed.TSAProfile
 	done := s.stage("data_key")
-	dataKey, err := s.d.Keys.DataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
+	dataKey, err := s.d.RecordKeys.RecordsDataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
 	done()
 	if err != nil {
 		return seal, err
@@ -476,7 +476,7 @@ func (s *ArtifactService) put(ctx context.Context, key string, dataKey *libenv.D
 // putEmbedded stores the native file under a data key of its own, which its metadata names: a data key seals one object,
 // as two objects under one key would repeat its nonces (LLD §7.2.19). An object an earlier attempt stored is kept.
 func (s *ArtifactService) putEmbedded(ctx context.Context, key string, a sealing.Artifact, plain []byte, retain time.Time, meta map[string]string) error {
-	dataKey, err := s.d.Keys.DataKey(ctx, a.TenantID, tableArtifact, a.ID)
+	dataKey, err := s.d.RecordKeys.RecordsDataKey(ctx, a.TenantID, tableArtifact, a.ID)
 	if err != nil {
 		return err
 	}

@@ -47,11 +47,11 @@ type sealedCopy struct {
 // openSealedCopy decrypts the object with the data key its metadata wraps and checks the bytes against the recorded hash.
 // An object with no wrapped key is missing it, ciphertext that fails authentication or a hash that differs is a mismatch,
 // and a refusal of the key service is passed on.
-func openSealedCopy(ctx context.Context, keys port.KeyService, m port.Metrics, log port.Logger, c sealedCopy, body []byte) ([]byte, error) {
+func openSealedCopy(ctx context.Context, keys port.RecordKeys, m port.Metrics, log port.Logger, c sealedCopy, body []byte) ([]byte, error) {
 	if c.wrapped == "" {
 		return nil, integrityFailure(m, log, c.kind, integrityMissing, c.rowID, errors.New("the sealed object carries no wrapped data key"))
 	}
-	key, err := keys.UnwrapDataKey(ctx, c.tenantID, c.table, c.rowID, c.wrapped)
+	key, err := keys.UnwrapRecordsDataKey(ctx, c.tenantID, c.table, c.rowID, c.wrapped)
 	if err != nil {
 		return nil, err
 	}

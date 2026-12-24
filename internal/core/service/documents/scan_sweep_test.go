@@ -52,7 +52,7 @@ func TestByteSweep(t *testing.T) {
 		"a blocked Deliverable file's upload is aborted": {kind: documents.TargetContentVersion, content: documents.ScanInfected,
 			deleted: []string{staged, file}, uploadID: upload, key: file},
 		// No verdict was given on the bytes of an object_missing file, so the object at its key may be its only copy.
-		"an unproven file keeps its stored object": {version: unproved, deleted: []string{staging}},
+		"an unproven file keeps its stored object":   {version: unproved, deleted: []string{staging}},
 		"an unproven file's upload is still aborted": {version: unprovedUploading, deleted: []string{staging}, uploadID: upload, key: "k"},
 		"an unproven Deliverable file keeps its stored object": {kind: documents.TargetContentVersion, content: documents.ScanFailed,
 			reason: &missing, deleted: []string{staged}},

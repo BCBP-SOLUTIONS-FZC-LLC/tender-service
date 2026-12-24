@@ -46,10 +46,11 @@ type PackagingDeps struct {
 	Keys     portcomm.KeyInfoReader
 	Profiles port.ProfileSource
 	Objects  port.PackageObjects
-	Crypto   port.KeyService
-	Evidence port.EvidenceLog
-	Writes   *write.Runner
-	Log      port.Logger
+	// RecordKeys opens the stored packages (§3.10).
+	RecordKeys port.RecordKeys
+	Evidence   port.EvidenceLog
+	Writes     *write.Runner
+	Log        port.Logger
 	// MaxFiles and MaxBytes are PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES.
 	MaxFiles int
 	MaxBytes int64
@@ -436,7 +437,7 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 	if err != nil {
 		return Download{}, s.objectFailure(p, err)
 	}
-	key, err := s.d.Crypto.UnwrapDataKey(ctx, id.TenantID, TablePackage, p.ID, info.Metadata[metaWrappedKey])
+	key, err := s.d.RecordKeys.UnwrapRecordsDataKey(ctx, id.TenantID, TablePackage, p.ID, info.Metadata[metaWrappedKey])
 	if err != nil {
 		return Download{}, err
 	}

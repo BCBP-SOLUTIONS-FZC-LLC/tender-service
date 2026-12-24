@@ -72,7 +72,7 @@ func subjectAccess(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		return 0, err
 	}
 	n, err := svclc.NewSubjectAccess(svclc.SubjectAccessDeps{
-		Tx: postgres.NewTransactor(pool), Store: pglc.NewStore(pool), Crypto: crypto, Keys: crypto, Objects: objects, Removal: removal,
+		Tx: postgres.NewTransactor(pool), Store: pglc.NewStore(pool), Crypto: crypto, RecordKeys: crypto, Objects: objects, Removal: removal,
 		Grants:   tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
 		Evidence: pgevidence.NewLog().WithMetrics(m), Log: log, Requests: int(cfg.Database.ReconcilerBatch), Days: int(cfg.Rules.SubjectAccessExportDays),
 	}).RunOnce(ctx)

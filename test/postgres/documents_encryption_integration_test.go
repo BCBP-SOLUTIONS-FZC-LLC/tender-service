@@ -54,6 +54,32 @@ type keyBook struct {
 	// the shared database, so a row left by another test names a wrapped key of that test's source; it is refused, not
 	// a failure of this test (LLD §7.2.19 step 2).
 	issued map[string]bool
+	// records holds the wrapped keys issued under the erasure key, which the document key does not open (LLD §3.10).
+	records map[string]bool
+}
+
+var errNotDocumentKeyTable = errors.New("the table does not use the document key")
+
+func documentKeyTable(table string) bool {
+	return table == "document_version" || table == "content_version"
+}
+
+func (b *keyBook) RecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+	key := b.src.Key(row)
+	b.mu.Lock()
+	b.records[string(key.Wrapped())] = true
+	b.mu.Unlock()
+	return key, nil
+}
+
+func (b *keyBook) UnwrapRecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	b.mu.Lock()
+	issued := b.records[wrapped]
+	b.mu.Unlock()
+	if !issued {
+		return nil, errors.New("the wrapped key was not issued under the erasure key")
+	}
+	return b.src.Unwrap(row, libkeys.WrappedKey(wrapped)), nil
 }
 
 type reboundKey struct {
@@ -63,10 +89,13 @@ type reboundKey struct {
 
 func newKeyBook(tb testing.TB) *keyBook {
 	tb.Helper()
-	return &keyBook{src: datakey.NewSource(tb), rebound: map[string]reboundKey{}, issued: map[string]bool{}}
+	return &keyBook{src: datakey.NewSource(tb), rebound: map[string]reboundKey{}, issued: map[string]bool{}, records: map[string]bool{}}
 }
 
-func (b *keyBook) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+func (b *keyBook) DataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	if !documentKeyTable(table) {
+		return nil, errNotDocumentKeyTable
+	}
 	key := b.src.Key(row)
 	b.mu.Lock()
 	b.lastVersion = key.Version()
@@ -75,7 +104,10 @@ func (b *keyBook) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUI
 	return key, nil
 }
 
-func (b *keyBook) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (b *keyBook) UnwrapDataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	if !documentKeyTable(table) {
+		return nil, errNotDocumentKeyTable
+	}
 	b.mu.Lock()
 	from, ok := b.rebound[wrapped]
 	issued := b.issued[wrapped]
@@ -858,6 +890,14 @@ func (brokenReadBucket) Get(context.Context, string, string) (io.ReadCloser, err
 
 // closedKeys issues a data key that is already closed, so it cannot seal a part.
 type closedKeys struct{ *keyBook }
+
+func (k closedKeys) RecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	key, err := k.keyBook.RecordsDataKey(ctx, tenant, table, row)
+	if err == nil {
+		key.Close()
+	}
+	return key, err
+}
 
 func (k closedKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
 	key, err := k.keyBook.DataKey(ctx, tenant, table, row)

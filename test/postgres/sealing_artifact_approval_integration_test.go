@@ -143,7 +143,7 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	a := newArtifactEnv(t)
 	e := &approvalEnv{artifactEnv: a, sealed: &memSealed{objects: map[string]sealedObject{}}, signed: &marker{}, keys: newKeyBook(t)}
-	e.deps.Sealed, e.deps.Keys, e.deps.Signatures, e.deps.PDF = e.sealed, e.keys, signatureImage{}, e.signed
+	e.deps.Sealed, e.deps.Keys, e.deps.RecordKeys, e.deps.Signatures, e.deps.PDF = e.sealed, e.keys, e.keys, signatureImage{}, e.signed
 	e.deps.Idempotency = pgidem.NewStore()
 	e.deps.Returnables = returnables{}
 	e.svc = svcseal.NewArtifactService(e.deps)
@@ -1141,7 +1141,7 @@ func TestApproval_EnvelopeEncryptionFails_Returns503(t *testing.T) {
 			if tc.native {
 				useNativeFile(t, e)
 			}
-			e.deps.Keys = closedKeys{e.keys}
+			e.deps.RecordKeys = closedKeys{e.keys}
 			e.svc = svcseal.NewArtifactService(e.deps)
 
 			_, _, err := e.approve(e.signer(), "encrypt")
