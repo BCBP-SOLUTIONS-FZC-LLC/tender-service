@@ -12,9 +12,11 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
 
 func TestPurgeReportsItsItemResults(t *testing.T) {
@@ -47,6 +49,32 @@ func TestPurgeReportsItsItemResults(t *testing.T) {
 	assert.Equal(t, 1, n)
 	assert.Equal(t, map[string]int{port.ItemSkipped: 1, port.ItemRetry: 1, port.ItemTerminal: 0}, items.Counts(),
 		"a version already purged is skipped, and the failed one waits for the next run")
+}
+
+// §7.2.9 step 7: after the versions, the text of the handovers that are ready is cleared.
+func TestPurgeClearsTheTextOfDecidedHandovers(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, tx, log := docmocks.NewMockPurgeStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
+	text := lifecyclemocks.NewMockHandoverTextPurger(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store.EXPECT().DeleteUnnamed(gomock.Any(), 10).Return(nil, nil).AnyTimes()
+	store.EXPECT().DuePurges(gomock.Any(), 10).Return(nil, nil).AnyTimes()
+	store.EXPECT().DeleteOrphanScanRequests(gomock.Any(), 10).Return(0, nil).AnyTimes()
+	job := NewPurge(tx, store, mocks.NewMockObjectStore(ctrl), mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), log, 10).
+		WithHandoverText(text)
+	first, second := lifecycle.Handover{ID: uuid.New()}, lifecycle.Handover{ID: uuid.New()}
+
+	text.EXPECT().ReadyToClear(gomock.Any(), 10).Return([]lifecycle.Handover{first, second}, nil)
+	text.EXPECT().ClearText(gomock.Any(), first.ID).Return(nil)
+	text.EXPECT().ClearText(gomock.Any(), second.ID).Return(nil)
+	_, err := job.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	text.EXPECT().ReadyToClear(gomock.Any(), 10).Return(nil, assert.AnError)
+	log.EXPECT().Error("document purge failed", gomock.Any())
+	_, err = job.RunOnce(context.Background())
+	require.NoError(t, err, "the next run clears them")
 }
 
 func TestPurgeAnnouncesWhatIngestionSaw(t *testing.T) {

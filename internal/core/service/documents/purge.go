@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
 const purgeJob = "document_purge"
@@ -25,6 +26,28 @@ type Purge struct {
 	log      port.Logger
 	batch    int
 	now      func() time.Time
+	text     portlc.HandoverTextPurger
+}
+
+// WithHandoverText names the clearing of decided handovers' text (§7.2.9 step 7).
+func (p *Purge) WithHandoverText(t portlc.HandoverTextPurger) *Purge {
+	p.text = t
+	return p
+}
+
+func (p *Purge) clearText(ctx context.Context) error {
+	return p.tx.RunInTx(ctx, func(ctx context.Context) error {
+		ready, err := p.text.ReadyToClear(ctx, p.batch)
+		if err != nil {
+			return err
+		}
+		for _, h := range ready {
+			if err := p.text.ClearText(ctx, h.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func NewPurge(tx port.Transactor, store portdoc.PurgeStore, objects port.ObjectStore, log port.EvidenceLog, out port.Outbox,
@@ -61,6 +84,11 @@ func (p *Purge) RunOnce(ctx context.Context) (int, error) {
 			purged++
 		default:
 			port.ItemResult(ctx, port.ItemSkipped)
+		}
+	}
+	if p.text != nil {
+		if err := p.clearText(ctx); err != nil {
+			p.log.Error("document purge failed", map[string]any{"cronjob": purgeJob, "error": err.Error()})
 		}
 	}
 	// A request left behind is removed by the next run, so the failure does not fail the purges already done.
