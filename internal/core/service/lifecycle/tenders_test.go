@@ -762,6 +762,33 @@ func TestGet_ListsTheCategoriesTheTenderCanHold(t *testing.T) {
 	assert.Equal(t, lifecycle.BidCostCategoryView{Key: "old", Label: ptr("Old")}, d.BidCostCategories[8])
 }
 
+func TestGet_ListsTheHandoversThatHaveFileLinks(t *testing.T) {
+	tid, handover := uuid.New(), uuid.New()
+	for name, tc := range map[string]struct {
+		roles []string
+		want  []lifecycle.MailLinkCount
+	}{
+		"a Tender Admin": {[]string{identity.RoleTenderAdmin}, []lifecycle.MailLinkCount{{HandoverID: handover, Outstanding: 0}}},
+		"a Tenant Owner": {[]string{identity.RoleTenantOwner}, []lifecycle.MailLinkCount{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			links := lifecyclemocks.NewMockMailLinks(gomock.NewController(t))
+			f.svc.WithMailLinks(links)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: tc.roles}
+			if len(tc.want) > 0 {
+				links.EXPECT().TenderMailLinks(gomock.Any(), id.TenantID, tid).Return(tc.want, nil)
+			}
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}, nil)
+
+			d, err := f.svc.Get(context.Background(), id, tid)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, d.MailLinks)
+		})
+	}
+}
+
 func TestAccept(t *testing.T) {
 	ctx := context.Background()
 	id := admin()

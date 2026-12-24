@@ -357,6 +357,13 @@ func detailJSON(d svclc.Detail) map[string]any {
 		}
 		out["bid_cost_categories"] = offered
 	}
+	if d.MailLinks != nil {
+		mail := make([]map[string]any, len(d.MailLinks))
+		for i, m := range d.MailLinks {
+			mail[i] = map[string]any{"handover_id": m.HandoverID, "outstanding_link_count": m.Outstanding}
+		}
+		out["mail_links"] = mail
+	}
 	for k, v := range map[string]any{
 		"reissues_tender_id": t.ReissuesTenderID, "expected_issue_date": t.ExpectedIssueDate,
 		"clarification_deadline": t.ClarificationDeadline, "contract_executed_on": t.ContractExecutedOn,

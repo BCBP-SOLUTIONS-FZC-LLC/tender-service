@@ -312,6 +312,21 @@ func (mr *MockHandoverStoreMockRecorder) Reopenable(ctx, tenantID, after, limit 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reopenable", reflect.TypeOf((*MockHandoverStore)(nil).Reopenable), ctx, tenantID, after, limit)
 }
 
+// TenderMailLinks mocks base method.
+func (m *MockHandoverStore) TenderMailLinks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.MailLinkCount, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenderMailLinks", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]lifecycle.MailLinkCount)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenderMailLinks indicates an expected call of TenderMailLinks.
+func (mr *MockHandoverStoreMockRecorder) TenderMailLinks(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenderMailLinks", reflect.TypeOf((*MockHandoverStore)(nil).TenderMailLinks), ctx, tenantID, tenderID)
+}
+
 // ThreadMatches mocks base method.
 func (m *MockHandoverStore) ThreadMatches(ctx context.Context, tenantID uuid.UUID, refs []string) ([]lifecycle.MatchCandidate, error) {
 	m.ctrl.T.Helper()
@@ -325,6 +340,45 @@ func (m *MockHandoverStore) ThreadMatches(ctx context.Context, tenantID uuid.UUI
 func (mr *MockHandoverStoreMockRecorder) ThreadMatches(ctx, tenantID, refs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ThreadMatches", reflect.TypeOf((*MockHandoverStore)(nil).ThreadMatches), ctx, tenantID, refs)
+}
+
+// MockMailLinks is a mock of MailLinks interface.
+type MockMailLinks struct {
+	ctrl     *gomock.Controller
+	recorder *MockMailLinksMockRecorder
+	isgomock struct{}
+}
+
+// MockMailLinksMockRecorder is the mock recorder for MockMailLinks.
+type MockMailLinksMockRecorder struct {
+	mock *MockMailLinks
+}
+
+// NewMockMailLinks creates a new mock instance.
+func NewMockMailLinks(ctrl *gomock.Controller) *MockMailLinks {
+	mock := &MockMailLinks{ctrl: ctrl}
+	mock.recorder = &MockMailLinksMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockMailLinks) EXPECT() *MockMailLinksMockRecorder {
+	return m.recorder
+}
+
+// TenderMailLinks mocks base method.
+func (m *MockMailLinks) TenderMailLinks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.MailLinkCount, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TenderMailLinks", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]lifecycle.MailLinkCount)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TenderMailLinks indicates an expected call of TenderMailLinks.
+func (mr *MockMailLinksMockRecorder) TenderMailLinks(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TenderMailLinks", reflect.TypeOf((*MockMailLinks)(nil).TenderMailLinks), ctx, tenantID, tenderID)
 }
 
 // MockHandoverTextPurger is a mock of HandoverTextPurger interface.

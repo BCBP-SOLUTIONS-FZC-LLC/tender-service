@@ -114,6 +114,7 @@ func TestCreateTenderRoute(t *testing.T) {
 	assert.Equal(t, "received", body["state"])
 	assert.Equal(t, "Received", body["headline"])
 	assert.Contains(t, body, "live_stages")
+	assert.Equal(t, []any{}, body["mail_links"])
 }
 
 func TestCreateTenderRoute_NegativeEstimatedValue_Answers400AndStoresNothing(t *testing.T) {

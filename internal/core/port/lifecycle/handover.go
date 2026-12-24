@@ -23,6 +23,7 @@ type NewTenderLink struct {
 
 // HandoverStore holds the handovers and their file links (LLD §3.3).
 type HandoverStore interface {
+	MailLinks
 	ByMessageRef(ctx context.Context, tenantID uuid.UUID, messageRef string) (lifecycle.Handover, error)
 	GetHandover(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Handover, error)
 	LockHandover(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Handover, error)
@@ -55,6 +56,11 @@ type HandoverStore interface {
 	Reopen(ctx context.Context, tenantID, id uuid.UUID, holdDays int) (restored int, err error)
 	// Protected replaces the encrypted content.
 	Protected(ctx context.Context, tenantID, id uuid.UUID, ciphertext string) error
+}
+
+// MailLinks reads the handovers of a Tender that have file links, oldest first (LLD §7.2.23 step 10).
+type MailLinks interface {
+	TenderMailLinks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.MailLinkCount, error)
 }
 
 // HandoverTextPurger clears the text of decided handovers in the document purge job (LLD §7.2.9 step 7).

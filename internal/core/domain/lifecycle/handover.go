@@ -114,6 +114,12 @@ type FileLink struct {
 	Reason     *string
 }
 
+// MailLinkCount is one handover of a Tender that has file links.
+type MailLinkCount struct {
+	HandoverID  uuid.UUID
+	Outstanding int
+}
+
 // Outstanding counts the links that still need a download.
 func Outstanding(links []FileLink) int {
 	n := 0

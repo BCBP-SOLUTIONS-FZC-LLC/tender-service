@@ -321,6 +321,20 @@ func (s *Store) Protected(ctx context.Context, tenantID, id uuid.UUID, ciphertex
 	})
 }
 
+func (s *Store) TenderMailLinks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.MailLinkCount, error) {
+	var rows []sqlcgen.CountTenderMailLinksRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.CountTenderMailLinks(ctx, sqlcgen.CountTenderMailLinksParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)})
+		return e
+	})
+	out := make([]lifecycle.MailLinkCount, len(rows))
+	for i, r := range rows {
+		out[i] = lifecycle.MailLinkCount{HandoverID: r.ID, Outstanding: int(r.Outstanding)}
+	}
+	return out, err
+}
+
 func (s *Store) ReadyToClear(ctx context.Context, limit int) ([]lifecycle.Handover, error) {
 	var rows []sqlcgen.ListHandoversReadyToClearRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
