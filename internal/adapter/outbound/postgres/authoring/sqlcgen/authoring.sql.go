@@ -1788,7 +1788,7 @@ func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (Comment
 }
 
 const getContentVersion = `-- name: GetContentVersion :one
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, sweep_next_attempt_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND id = $3
 `
 
@@ -1841,13 +1841,14 @@ func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionPa
 		&i.EncryptionStagingVersion,
 		&i.BoundVersionID,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ScanReason,
 	)
 	return i, err
 }
 
 const getContentVersionRowForReconcile = `-- name: GetContentVersionRowForReconcile :one
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, sweep_next_attempt_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -1899,6 +1900,7 @@ func (q *Queries) GetContentVersionRowForReconcile(ctx context.Context, arg GetC
 		&i.EncryptionStagingVersion,
 		&i.BoundVersionID,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ScanReason,
 	)
 	return i, err
@@ -2768,7 +2770,7 @@ VALUES ($1, $2, $3, $4, $5, $6,
         $11, $12, $13, $14::text[]::uuid[],
         COALESCE($15::timestamptz, now()), $16::bigint,
         CASE WHEN $16::bigint IS NOT NULL THEN 'pending'::document_scan_state END)
-RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason
+RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, sweep_next_attempt_at, scan_reason
 `
 
 type InsertContentVersionParams struct {
@@ -2850,6 +2852,7 @@ func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVer
 		&i.EncryptionStagingVersion,
 		&i.BoundVersionID,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ScanReason,
 	)
 	return i, err
@@ -3785,7 +3788,7 @@ func (q *Queries) ListContentEntriesForReconcile(ctx context.Context, arg ListCo
 
 const listContentVersions = `-- name: ListContentVersions :many
 
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, sweep_next_attempt_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND version_no < $3::int
 ORDER BY version_no DESC
 LIMIT $4
@@ -3855,6 +3858,7 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 			&i.EncryptionStagingVersion,
 			&i.BoundVersionID,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ScanReason,
 		); err != nil {
 			return nil, err
@@ -3868,7 +3872,7 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 }
 
 const listContentVersionsByIDs = `-- name: ListContentVersionsByIDs :many
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, sweep_next_attempt_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND id = ANY ($2::text[]::uuid[])
 `
 
@@ -3927,6 +3931,7 @@ func (q *Queries) ListContentVersionsByIDs(ctx context.Context, arg ListContentV
 			&i.EncryptionStagingVersion,
 			&i.BoundVersionID,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ScanReason,
 		); err != nil {
 			return nil, err

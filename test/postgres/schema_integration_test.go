@@ -483,14 +483,14 @@ func TestIndexesKeepTheirLLDShape(t *testing.T) {
 	for index, shape := range map[string][]string{
 		"document_version_scan_due_idx":       {"(scan_next_attempt_at NULLS FIRST, created_at) WHERE", "'pending'"},
 		"document_version_content_hash_idx":   {"(tenant_id, content_hash)"},
-		"document_version_byte_sweep_idx":     {"(created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
+		"document_version_byte_sweep_idx":     {"(sweep_next_attempt_at NULLS FIRST, created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
 		"document_version_encryption_due_idx": {"'clean'"},
 		"document_tender_hash_uq":             {"'pending'", "'clean'", "staging_hash_mismatch"},
 		"document_tenant_hash_uq":             {"'pending'", "'clean'", "staging_hash_mismatch"},
 		"content_version_scan_due_idx":        {"(scan_next_attempt_at NULLS FIRST, created_at) WHERE", "scan_cleared_at IS NULL"},
 		"content_version_encryption_due_idx":  {"(encryption_next_attempt_at NULLS FIRST, created_at) WHERE", "scan_cleared_at IS NOT NULL"},
 		"content_version_content_hash_idx":    {"(tenant_id, content_hash)"},
-		"content_version_byte_sweep_idx":      {"(created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
+		"content_version_byte_sweep_idx":      {"(sweep_next_attempt_at NULLS FIRST, created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
 		"content_version_object_idx":          {"(tenant_id, object_key)"},
 		"scan_request_hash_idx":               {"(tenant_id, content_hash)"},
 	} {
@@ -780,6 +780,55 @@ func TestScanClaimsReadAcrossTenants(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT has_function_privilege('tender_app', 'claim_document_scans(int, interval)', 'EXECUTE')
 		OR has_function_privilege('tender_app', 'claim_swept_bytes(int)', 'EXECUTE')`).Scan(&appCan))
 	assert.False(t, appCan, "the application role holds no claim function (§3.2)")
+}
+
+func TestSweepClaimIsLeased(t *testing.T) {
+	ctx := context.Background()
+	tenant := uuid.New()
+	section, _ := reviewFixture(t, tenant, uuid.New())
+	tender := uuid.MustParse(schemaScalar(t, `SELECT tender_id::text FROM section WHERE id = $1`, section))
+	loop := tenantPool(t, postgres.RoleLoop)
+	doc := scanDocument(t, tenant, tender, "swept")
+	file := scanFile(t, tenant, section, 2, "swept")
+	for _, table := range []string{"document_version", "content_version"} {
+		_, err := admin(t).Exec(ctx, "UPDATE "+table+" SET scan_state = 'unscannable', scan_completed_at = now() WHERE tenant_id = $1 AND scan_state = 'pending'", tenant)
+		require.NoError(t, err)
+	}
+	both := []string{documentTarget(doc), contentTarget(file)}
+
+	assert.ElementsMatch(t, both, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"))
+	assert.Empty(t, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"), "a claimed row is leased")
+	for table, id := range map[string]uuid.UUID{"document_version": doc, "content_version": file} {
+		assert.Equal(t, "true", schemaScalar(t, `SELECT (sweep_next_attempt_at > clock_timestamp() + interval '14 minutes'
+			AND sweep_next_attempt_at <= clock_timestamp() + interval '15 minutes')::text FROM `+table+` WHERE id = $1`, id), table)
+		_, err := admin(t).Exec(ctx, "UPDATE "+table+" SET sweep_next_attempt_at = now() WHERE id = $1", id)
+		require.NoError(t, err)
+	}
+	assert.ElementsMatch(t, both, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"), "a lease that passed is claimed again")
+}
+
+func TestDocumentVersionBytesNeverChange(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	doc := scanDocument(t, tenant, tender, "fixed")
+	exec := func(set string) error {
+		_, err := admin(t).Exec(ctx, "UPDATE document_version SET "+set+" WHERE id = $1", doc)
+		return err
+	}
+	for _, set := range []string{
+		`object_key = 'other'`, `content_hash = 'other'`, `size_bytes = 5`, `media_type = 'text/plain'`,
+		`document_id = gen_random_uuid()`, `version_no = 2`, `received_at = received_at + interval '1 second'`,
+	} {
+		require.ErrorContains(t, exec(set), "a document version never changes its bytes", set)
+	}
+	require.NoError(t, exec(`scan_state = 'clean', scan_completed_at = now()`))
+	require.NoError(t, exec(`wrapped_data_key = 'k', data_key_version = 1, encrypted_at = now(), object_version_id = 'ov'`))
+	for _, set := range []string{
+		`object_version_id = 'other'`, `wrapped_data_key = 'other'`, `data_key_version = 2`, `encrypted_at = encrypted_at + interval '1 second'`,
+	} {
+		require.ErrorContains(t, exec(set), "a document version never changes its bytes", set)
+	}
 }
 
 func TestScanClaimSkipsADepartingTenant(t *testing.T) {

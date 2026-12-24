@@ -2380,6 +2380,7 @@ type ContentVersion struct {
 	EncryptionStagingVersion    pgtype.Text           `db:"encryption_staging_version"`
 	BoundVersionID              pgtype.UUID           `db:"bound_version_id"`
 	BytesRemovedAt              pgtype.Timestamptz    `db:"bytes_removed_at"`
+	SweepNextAttemptAt          pgtype.Timestamptz    `db:"sweep_next_attempt_at"`
 	ScanReason                  pgtype.Text           `db:"scan_reason"`
 }
 
@@ -2530,6 +2531,7 @@ type DocumentVersion struct {
 	ScanThreats                 []string                  `db:"scan_threats"`
 	ScanEngine                  pgtype.Text               `db:"scan_engine"`
 	BytesRemovedAt              pgtype.Timestamptz        `db:"bytes_removed_at"`
+	SweepNextAttemptAt          pgtype.Timestamptz        `db:"sweep_next_attempt_at"`
 	ContentHash                 string                    `db:"content_hash"`
 	SizeBytes                   int64                     `db:"size_bytes"`
 	MediaType                   string                    `db:"media_type"`

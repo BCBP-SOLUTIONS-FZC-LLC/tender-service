@@ -147,6 +147,7 @@ DROP TABLE IF EXISTS review_outcome CASCADE;
 DROP TABLE IF EXISTS generation_citation CASCADE;
 DROP TABLE IF EXISTS content_version CASCADE;
 DROP FUNCTION IF EXISTS content_version_guard();
+DROP FUNCTION IF EXISTS document_version_guard() CASCADE;
 DROP TABLE IF EXISTS scan_request CASCADE;
 DROP TABLE IF EXISTS section_draft CASCADE;
 DROP TABLE IF EXISTS section CASCADE;

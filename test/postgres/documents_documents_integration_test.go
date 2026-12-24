@@ -1542,7 +1542,7 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 			key := documents.ObjectKey(e.id.TenantID, e.tender, dup.ID)
 			sealed, wrapped, keyVersion := e.dataKey.issue(t, dup.ID, content)
 			e.objects.put(key, sealed)
-			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+			_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
 				scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, dup.ID, key, wrapped, keyVersion)
 			require.NoError(t, err)
 			return dup

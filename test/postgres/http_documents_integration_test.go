@@ -635,7 +635,8 @@ func TestDocumentRoutesViews_LiveVersionsDeletedOrderPagesAndTenancy(t *testing.
 	assert.ElementsMatch(t, []any{second["version_id"], bills["version_id"]}, ids(""), "only the newest live version of a document")
 	assert.Equal(t, []any{first["version_id"]}, ids("?name=TERM"), "a name search covers every live version")
 
-	exec(`UPDATE document_version SET received_at = '2026-01-01T00:00:00Z' WHERE tender_id = $1`, e.tender)
+	_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET received_at = '2026-01-01T00:00:00Z' WHERE tender_id = $1`, e.tender)
+	require.NoError(t, err)
 	current := []any{second["version_id"], bills["version_id"]}
 	slices.SortFunc(current, func(a, b any) int { return strings.Compare(b.(string), a.(string)) })
 	assert.Equal(t, current, walk(e.path("documents")+"?limit=1"), "equal received times page by id, newest id first")
