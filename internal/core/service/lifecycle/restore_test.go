@@ -399,10 +399,12 @@ func TestRestoreFailsATenantWhoseSealedOrChainStepFails(t *testing.T) {
 		r.repaired()
 		sealed := lifecyclemocks.NewMockSealedRecoverer(gomock.NewController(t))
 		sealed.EXPECT().RecoverSealed(gomock.Any(), r.tenant, r.point).Return(portlc.SealedRecovery{}, down)
-		r.job.WithSealed(sealed)
+		var calls []string
+		r.job.WithSealed(sealed).WithChains(chainsOf{calls: &calls})
 		reports, err := r.job.RunOnce(context.Background(), r.point)
 		require.Error(t, err, "the tenant is left for another run")
 		require.Len(t, reports, 1)
+		assert.Empty(t, calls, "the chains are not recomputed over rows that were not recreated")
 	})
 	t.Run("the chains cannot be recomputed", func(t *testing.T) {
 		r := newRestoreRig(t, 5)
@@ -422,4 +424,40 @@ func TestRestoreWithoutTheOptionalStepsReportsTheRest(t *testing.T) {
 	reports, err := r.job.RunOnce(context.Background(), r.point)
 	require.NoError(t, err)
 	assert.Zero(t, reports[0].ChainsVerified+reports[0].SealedRecreated)
+}
+
+func TestRestoreRunKeepsTheReportsOfEarlierPagesWhenAClaimFails(t *testing.T) {
+	r := newRestoreRig(t, 1)
+	down := errors.New("database down")
+	r.claims(r.tenant)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 1).Return(nil, down)
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+	r.noEngineGaps()
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+
+	require.ErrorIs(t, err, down)
+	require.Len(t, reports, 1)
+	assert.Equal(t, r.tenant, reports[0].TenantID)
+}
+
+func TestRestoreNamesAtMostSoManyUnreadableStages(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.claims(r.tenant)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 5).Return(nil, nil).AnyTimes()
+	live := make([]portlc.LiveInstance, unreadableListed+3)
+	for i := range live {
+		live[i] = portlc.LiveInstance{StageID: uuid.New(), InstanceID: uuid.New()}
+	}
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(live, nil)
+	r.engine.EXPECT().Instance(gomock.Any(), r.tenant, gomock.Any()).Return(portlc.Instance{}, errors.New("engine down")).Times(len(live))
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+	r.noEngineGaps()
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+
+	require.NoError(t, err)
+	assert.Equal(t, len(live), reports[0].InstancesUnreadable, "every instance is still read")
+	assert.Len(t, reports[0].UnreadableStages, unreadableListed)
 }

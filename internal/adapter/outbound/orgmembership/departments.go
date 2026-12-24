@@ -107,7 +107,7 @@ func (d *Departments) fetch(ctx context.Context, tenantID uuid.UUID) (map[uuid.U
 		} `json:"items"`
 	}
 	err := d.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/departments", Tenant: tenantID,
+		Operation: "departments", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/departments", Tenant: tenantID,
 		Caller: peer.System, Timeout: d.timeout, Retries: 1, Response: &resp,
 	})
 	if err != nil {

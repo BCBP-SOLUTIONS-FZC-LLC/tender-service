@@ -154,6 +154,9 @@ func (p *Pricing) Create(ctx context.Context, id identity.Identity, key *write.K
 		if err != nil {
 			return commercial.Handoff{}, false, err
 		}
+		if _, err := p.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return commercial.Handoff{}, false, err
+		}
 		got, err := p.read(ctx, id.TenantID, tenderID, res.ID)
 		return got, true, err
 	}

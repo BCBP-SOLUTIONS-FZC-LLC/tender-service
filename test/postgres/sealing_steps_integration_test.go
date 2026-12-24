@@ -101,6 +101,34 @@ func TestLastApprovalCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{step.ID}, e.engine.systemCompleted, "the step is completed through the internal route, as the system caller (§16.2.1)")
 }
 
+func TestLastApprovalWhoseStepCannotBeCompleted_StaysSealed(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      *portlc.EngineError
+		failures []string
+	}{
+		{"an unavailable engine is left for the next attempt", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, nil},
+		{"a refused completion is a terminal failure", &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"},
+			[]string{"INVALID_TASK_STATE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			stage, _ := openDecisionStep(t, e)
+			d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			require.NoError(t, err)
+			e.engine.completeErr = tc.err
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, sealing.DecisionSealed, got.State)
+			assert.Nil(t, got.StepCompletedAt)
+			assert.Equal(t, tc.failures, stepFailures(t, e.tender))
+		})
+	}
+}
+
 func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
 	for _, code := range []string{"INVALID_TASK_STATE", "TASK_NOT_FOUND"} {
 		t.Run(code, func(t *testing.T) {
@@ -114,6 +142,29 @@ func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
 			assert.Empty(t, stepFailures(t, e.tender))
 		})
 	}
+}
+
+func TestStepRetryOfADecisionWithAStoredTaskKeepsThatTaskID(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	stage, step := openDecisionStep(t, e)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+	require.NoError(t, err)
+	stored := func() (id uuid.UUID) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT step_task_id FROM decision_record WHERE id = $1`, got.ID).Scan(&id))
+		return id
+	}
+	require.Equal(t, step.ID, stored())
+
+	reissued := uuid.New()
+	e.engine.steps[0].ID = reissued
+	e.engine.completeErr = nil
+	done, err := e.svc.RetryStep(e.ctx, e.id.TenantID, got.ID)
+
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.Contains(t, e.engine.completed, reissued, "the retry completes the task that is open now")
+	assert.Equal(t, step.ID, stored(), "the task id stored by the first attempt is not rewritten")
 }
 
 func TestStepGoneFromTheOpenListIsReadFromItsStoredTask(t *testing.T) {
@@ -312,6 +363,20 @@ func TestDecisionStepJobLeavesAFreshOrLeasedDecision(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "the claim holds the decision until its lease passes")
 	assert.NotContains(t, e.engine.completed, step.ID)
+}
+
+func TestDecisionStepJobLeavesADecisionOfAStageWithNoStep(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	d, _ := unconfirmedDecision(t, e, 25*time.Hour)
+	asReplica(t, `UPDATE decision_record SET step_key = NULL WHERE id = '`+d.ID.String()+`'`)
+
+	_, err := decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Minute)
+
+	require.NoError(t, err)
+	var leased *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT step_lease_until FROM decision_record WHERE id = $1`, d.ID).Scan(&leased))
+	assert.Nil(t, leased, "a decision that names no step is not claimed (§7.4.9)")
+	assert.Empty(t, stepFailures(t, e.tender), "no failure is recorded for a step that never existed")
 }
 
 func TestDecisionStepJobEndsTheRetriesAfterTwentyFourHours(t *testing.T) {

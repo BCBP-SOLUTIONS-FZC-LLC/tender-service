@@ -142,6 +142,13 @@ func (s *Store) Delete(ctx context.Context, key, versionID string) error {
 	return nil
 }
 
+// DeleteStaged removes every version and delete marker of the key, as a purge does: the bucket keeps versions, so a plain
+// delete would leave the plain bytes readable (§7.2.19 step 7).
+func (s *Store) DeleteStaged(ctx context.Context, key string) error {
+	r := &Retention{client: s.client, documents: s.cfg.DocumentBucket, timeout: s.cfg.CallTimeout}
+	return r.DeleteDocumentObject(ctx, key)
+}
+
 func (s *Store) StartUpload(ctx context.Context, key string, metadata map[string]string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()

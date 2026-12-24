@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -259,11 +260,12 @@ func TestPricingCreateRefusalsWriteNothing(t *testing.T) {
 	other := e.sibling(t)
 	outsider := identity.Identity{TenantID: e.tenant, UserID: uuid.New()}
 	for _, tc := range []struct {
-		name string
-		who  identity.Identity
-		boq  func() uuid.UUID
-		kti  error
-		want string
+		name     string
+		who      identity.Identity
+		boq      func() uuid.UUID
+		estimate func() *uuid.UUID
+		kti      error
+		want     string
 	}{
 		{name: "a bill of quantities of another Tender", who: e.bd, boq: func() uuid.UUID { return e.document(t, other) }, want: "DOCUMENT_REFERENCE_INVALID"},
 		{name: "a bill of quantities that does not exist", who: e.bd, boq: uuid.New, want: "DOCUMENT_REFERENCE_INVALID"},
@@ -277,11 +279,23 @@ func TestPricingCreateRefusalsWriteNothing(t *testing.T) {
 		{name: "a Tender with no Key Tender Information", who: e.bd, boq: func() uuid.UUID { return e.document(t, e.tender) }, kti: documents.ErrNotFound,
 			want: "PRICING_INPUT_MISSING"},
 		{name: "a caller with no standing on the Tender", who: outsider, boq: func() uuid.UUID { return e.document(t, e.tender) }, want: "TENDER_NOT_FOUND"},
+		{name: "a quarantined resource estimate", who: e.bd, boq: func() uuid.UUID { return e.document(t, e.tender) },
+			estimate: func() *uuid.UUID {
+				id := e.document(t, e.tender)
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined',
+					quarantine_reason = 'malware' WHERE id = $1`, id)
+				require.NoError(t, err)
+				return &id
+			}, want: "DOCUMENT_REFERENCE_INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e.keys.err = tc.kti
 			defer func() { e.keys.err = nil }()
-			_, _, err := e.svc.Create(e.ctx, tc.who, e.key(), e.tender, svccomm.NewHandoff{BoQVersionID: tc.boq()})
+			in := svccomm.NewHandoff{BoQVersionID: tc.boq()}
+			if tc.estimate != nil {
+				in.ResourceEstimateVersionID = tc.estimate()
+			}
+			_, _, err := e.svc.Create(e.ctx, tc.who, e.key(), e.tender, in)
 			assert.Equal(t, tc.want, codeName(t, err))
 			assert.Zero(t, e.rows(t))
 			assert.Zero(t, e.entries(t))
@@ -496,6 +510,64 @@ func TestPricingHandoffOfAnotherTenantIsNotFound(t *testing.T) {
 	_, err := e.store.GetHandoff(asTenant(uuid.New()), e.tenant, h.ID)
 
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "row-level security hides it")
+}
+
+func TestPricingStatusReadsOnlyItsOwnTenderAndOrdersPackagesByID(t *testing.T) {
+	e, other := newPrcEnv(t), newPrcEnv(t)
+	other.pkg(t, "")
+	_, foreign := other.pkg(t, "")
+	other.create(t)
+	other.selectOffer(t, foreign, "999.00")
+	first, one := e.pkg(t, "")
+	second, two := e.pkg(t, "")
+	e.create(t)
+	sibling := e.sibling(t)
+	e.selectOffer(t, one, "10.00")
+	e.selectOffer(t, two, "20.00")
+
+	st, err := e.svc.Status(e.ctx, e.bd, e.tender)
+
+	require.NoError(t, err)
+	want := []string{first.String(), second.String()}
+	slices.Sort(want)
+	require.Len(t, st.Items, 2, "another tenant's selection is not listed")
+	assert.Equal(t, want, []string{st.Items[0].PackageID.String(), st.Items[1].PackageID.String()})
+	st, err = e.svc.Status(e.ctx, e.bd, sibling)
+	require.NoError(t, err)
+	assert.False(t, st.HasHandoff, "another Tender's hand-off is not read")
+	assert.Empty(t, st.Items)
+}
+
+func TestPricingResultOfAnotherTenantsHandoffIsNotFound(t *testing.T) {
+	e, other := newPrcEnv(t), newPrcEnv(t)
+	h := e.create(t)
+
+	_, err := other.svc.Return(other.ctx, other.bd, other.tender, h.ID, h.RecordVersion, commercial.PricedResult{
+		DeliverableID: other.deliverable(t, true), DirectCost: "1.00", IndirectCost: "1.00", RiskCost: "1.00", Currency: "AED"})
+
+	assert.Equal(t, "PRICING_HANDOFF_NOT_FOUND", codeName(t, err))
+	got, err := e.store.GetHandoff(e.ctx, e.tenant, h.ID)
+	require.NoError(t, err)
+	assert.Equal(t, h.RecordVersion, got.RecordVersion)
+}
+
+func TestPricingTwoResultsAtOnceWriteOnce(t *testing.T) {
+	e := newPrcEnv(t)
+	h := e.create(t)
+	res := commercial.PricedResult{DeliverableID: e.deliverable(t, true), DirectCost: "1.00", IndirectCost: "1.00", RiskCost: "1.00", Currency: "AED"}
+	send := func() error {
+		_, err := e.svc.Return(e.ctx, e.bd, e.tender, h.ID, h.RecordVersion, res)
+		return err
+	}
+
+	errs := holdRow(t, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, e.tender, "", send, send)
+
+	if errs[0] == nil {
+		errs[0], errs[1] = errs[1], errs[0]
+	}
+	assert.Equal(t, "PRICING_HANDOFF_ALREADY_RETURNED", codeName(t, errs[0]))
+	require.NoError(t, errs[1])
+	assert.Equal(t, 2, e.entries(t), "the hand-off and one result")
 }
 
 func TestPricingStatusComparesTheLatestHandoffWithTheSelectedPrices(t *testing.T) {

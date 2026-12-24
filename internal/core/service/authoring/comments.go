@@ -128,6 +128,9 @@ func (a *Authoring) AddComment(ctx context.Context, id identity.Identity, key *w
 	var out authoring.Comment
 	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
+		if err = a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return idempotency.Result{}, err
+		}
 		out, err = a.d.Store.InsertComment(ctx, authoring.Comment{
 			ID: sealed[0].id, TenantID: id.TenantID, SectionID: sectionID, ContentVersionID: version, ParentID: in.ParentID,
 			AuthorID: id.UserID, Protected: sealed[0].protected,
@@ -187,6 +190,9 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 	cur.RecordVersion = recordVersion
 	var out authoring.Comment
 	err = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
+		if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+			return err
+		}
 		var err error
 		if resolved {
 			if out, err = a.d.Store.ResolveComment(ctx, cur.Comment, id.UserID); err == nil {
@@ -201,7 +207,11 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 			})
 		}
 		if errors.Is(err, authoring.ErrNotFound) {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			now, err := a.d.Store.Comment(ctx, id.TenantID, sectionID, commentID)
+			if err != nil {
+				return err
+			}
+			return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", now.RecordVersion)
 		}
 		return err
 	})

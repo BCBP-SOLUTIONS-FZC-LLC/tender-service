@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
@@ -22,6 +23,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	portproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/procurement"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -465,6 +469,18 @@ func TestInvitationsSetStatusRefusals(t *testing.T) {
 			code: errcode.DocumentReferenceInvalid},
 		{name: "an offer document that does not exist", setup: func(r *ivRig) { r.storeErr["doc"] = documents.ErrNotFound },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
+		{name: "an invitation of an earlier round", setup: func(r *ivRig) { r.pkg.Round = 2 },
+			in: StatusChange{To: commercial.InvitationAcknowledged}, code: errcode.InvitationStateInvalid},
+		{name: "a withdrawal in an earlier round", setup: func(r *ivRig) { r.pkg.Round = 2 },
+			in: StatusChange{To: commercial.InvitationWithdrawn, WithdrawnReason: new("r")}, code: errcode.InvitationStateInvalid},
+		{name: "an offer in an earlier round", setup: func(r *ivRig) { r.pkg.Round = 2 },
+			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.InvitationStateInvalid},
+		{name: "a selected invitation of an earlier round", setup: func(r *ivRig) { r.pkg.Round, r.inv.SelectedAt = 2, &selected },
+			in: StatusChange{To: commercial.InvitationAcknowledged}, code: errcode.InvitationStateInvalid},
+		{name: "a deleted offer document", setup: func(r *ivRig) { r.doc.DeletedAt = &selected },
+			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
+		{name: "a purged offer document", setup: func(r *ivRig) { r.doc.PurgedAt = &selected },
+			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
 		{name: "an offer document of another vendor", setup: func(r *ivRig) { r.doc.VendorID = &other },
 			in: StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc}, code: errcode.DocumentReferenceInvalid},
 		{name: "an offer for an invitation that does not exist", setup: func(r *ivRig) { r.storeErr["get"] = commercial.ErrNotFound },
@@ -520,4 +536,79 @@ func TestInvitationsHistoryRefuses(t *testing.T) {
 	_, _, err := r.svc.History(context.Background(), r.id, r.vendor.ID, nil, 5)
 
 	assert.Equal(t, errcode.VendorNotFound, ivCode(t, err), "§5.2.6.1.6")
+}
+
+// finishedKeys answers the key "k" as completed with the resource.
+func finishedKeys(t *testing.T, tenant, resource uuid.UUID) *write.Runner {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "f",
+		Result: &idempotency.Result{Status: 201, Type: "stored", ID: resource}}, nil)
+	return write.NewRunner(tx, keys)
+}
+
+func TestReplayOfACompletedKeyChecksAccess(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender, pkg, stored := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	key := &write.Key{Value: "k", Fingerprint: "f"}
+	routes := map[string]func(tenders portlc.TenderAccess, writes *write.Runner) error{
+		"invite a vendor": func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := NewInvitations(InvitationDeps{Tenders: tenders, Writes: writes}).Create(ctx, id, key, tender, pkg, uuid.New())
+			return err
+		},
+		"request a security": func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := NewSecurities(SecurityDeps{Tenders: tenders, Writes: writes}).Create(ctx, id, key, tender, NewSecurity{})
+			return err
+		},
+		"hand off to pricing": func(tenders portlc.TenderAccess, writes *write.Runner) error {
+			_, _, err := NewPricing(PricingDeps{Tenders: tenders, Writes: writes}).Create(ctx, id, key, tender, NewHandoff{})
+			return err
+		},
+	}
+	for name, call := range routes {
+		t.Run(name, func(t *testing.T) {
+			tenders := lifecyclemocks.NewMockTenderAccess(gomock.NewController(t))
+			tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+			// No store is wired: reading the stored result would fail the test.
+			err := call(tenders, finishedKeys(t, tenant, stored))
+
+			assert.Equal(t, errcode.TenderNotFound, ivCode(t, err))
+		})
+	}
+	t.Run("view access is enough for the stored answer", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+		tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+		store := commercialmocks.NewMockSecurityStore(ctrl)
+		want := commercial.Security{ID: stored, TenantID: tenant, TenderID: tender}
+		store.EXPECT().GetSecurity(gomock.Any(), tenant, stored).Return(want, nil)
+
+		got, replayed, err := NewSecurities(SecurityDeps{Tenders: tenders, Store: store, Writes: finishedKeys(t, tenant, stored)}).
+			Create(ctx, id, key, tender, NewSecurity{})
+
+		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, want, got)
+	})
+}
+
+func TestInvitationCreateReplayOfADeletedInvitationIsNotFound(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tenant, tender, pkg, stored := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+	store := commercialmocks.NewMockInvitationStore(ctrl)
+	store.EXPECT().GetInvitation(gomock.Any(), tenant, tender, pkg, stored).Return(commercial.Invitation{}, commercial.ErrNotFound)
+
+	_, _, err := NewInvitations(InvitationDeps{Tenders: tenders, Store: store, Writes: finishedKeys(t, tenant, stored)}).
+		Create(context.Background(), id, &write.Key{Value: "k", Fingerprint: "f"}, tender, pkg, uuid.New())
+
+	assert.Equal(t, errcode.InvitationNotFound, ivCode(t, err))
 }

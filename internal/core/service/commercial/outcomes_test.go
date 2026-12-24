@@ -282,10 +282,11 @@ func TestOutcomesOnTenderOutcomeAnswersEveryFailure(t *testing.T) {
 	})
 }
 
-func TestOutcomesCorrectAward(t *testing.T) {
+func TestOutcomesReadAwards(t *testing.T) {
 	actor := evidence.Actor{Kind: evidence.ActorPerson, SubjectID: uuid.New()}
 	award := lifecycle.AwardFacts{AwardedOn: "2026-12-05", Value: new("2400000.00"), Currency: new("USD"),
-		Competitors: []lifecycle.Competitor{{Name: "Gamma", Rank: new(2)}}}
+		ReasonCategory: new("technical_score"), Competitors: []lifecycle.Competitor{{Name: "Gamma", Rank: new(2)}}}
+	awards := []lifecycle.AwardFacts{award}
 	tests := []struct {
 		name          string
 		final         string
@@ -309,7 +310,7 @@ func TestOutcomesCorrectAward(t *testing.T) {
 					return nil
 				})
 
-			require.NoError(t, r.svc.CorrectAward(context.Background(), actor, "trace-1", r.id.TenantID, r.tender.ID, award, new("technical_score")))
+			require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "trace-1", r.id.TenantID, r.tender.ID, awards))
 
 			assert.Equal(t, tc.wantClosedOn, got.ClosedOn)
 			assert.Equal(t, new("2400000.00"), got.AwardedValue)
@@ -328,9 +329,57 @@ func TestOutcomesCorrectAward(t *testing.T) {
 	t.Run("a Tender with no record is left alone", func(t *testing.T) {
 		r := newOcRig(t)
 		r.store.EXPECT().Outcome(gomock.Any(), r.id.TenantID, r.tender.ID).Return(commercial.Outcome{}, commercial.ErrNotFound)
-		require.NoError(t, r.svc.CorrectAward(context.Background(), actor, "", r.id.TenantID, r.tender.ID, award, nil))
+		require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, awards))
 		assert.Empty(t, r.entries)
 		assert.Empty(t, r.events)
+	})
+	t.Run("no standing award leaves the record as it is", func(t *testing.T) {
+		r := newOcRig(t)
+		require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, nil))
+		assert.Empty(t, r.entries)
+		assert.Empty(t, r.events)
+	})
+	t.Run("each fact comes from the first award that states it", func(t *testing.T) {
+		r := newOcRig(t)
+		var got commercial.OutcomeAward
+		r.store.EXPECT().Outcome(gomock.Any(), gomock.Any(), gomock.Any()).Return(commercial.Outcome{FinalState: "won"}, nil).Times(2)
+		r.store.EXPECT().TenderEstimate(gomock.Any(), gomock.Any(), gomock.Any()).Return(new("100000.00"), new("AED"), nil)
+		r.store.EXPECT().UpdateOutcomeAward(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _, _ uuid.UUID, a commercial.OutcomeAward, _ int64) error {
+				got = a
+				return nil
+			})
+
+		require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, []lifecycle.AwardFacts{
+			{AwardedOn: "2026-12-20"},
+			{AwardedOn: "2026-12-03", Value: new("2000000.00"), Currency: new("AED"), ReasonCategory: new("best_value")},
+			{AwardedOn: "2026-12-01", Value: new("1.00"), Currency: new("USD"), ReasonCategory: new("price"),
+				Competitors: []lifecycle.Competitor{{Name: "Acme"}}},
+		}))
+
+		assert.Equal(t, new("2000000.00"), got.AwardedValue)
+		assert.Equal(t, new("AED"), got.Currency)
+		assert.Equal(t, new("best_value"), got.ReasonCategory)
+		assert.JSONEq(t, `[{"name":"Acme"}]`, string(got.Competitors))
+		assert.Equal(t, new("2026-12-20"), got.ClosedOn, "the date is the first award's")
+	})
+	t.Run("an award that changes no fact writes nothing", func(t *testing.T) {
+		r := newOcRig(t)
+		r.store.EXPECT().Outcome(gomock.Any(), gomock.Any(), gomock.Any()).Return(commercial.Outcome{FinalState: "won", ClosedOn: "2026-12-05",
+			AwardedValue: new("2400000.00"), Currency: new("USD"), ReasonCategory: new("technical_score"),
+			Competitors: []byte(`[{"rank": 2, "name": "Gamma"}]`)}, nil)
+		r.store.EXPECT().TenderEstimate(gomock.Any(), gomock.Any(), gomock.Any()).Return(new("100000.00"), new("AED"), nil)
+
+		require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, awards))
+
+		assert.Empty(t, r.entries)
+		assert.Empty(t, r.events)
+	})
+	t.Run("a stored competitors list that does not parse is answered", func(t *testing.T) {
+		r := newOcRig(t)
+		r.store.EXPECT().Outcome(gomock.Any(), gomock.Any(), gomock.Any()).Return(commercial.Outcome{Competitors: []byte(`{`)}, nil)
+		r.store.EXPECT().TenderEstimate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil, nil)
+		require.Error(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, awards))
 	})
 	t.Run("an award with no competitors stores an empty list", func(t *testing.T) {
 		r := newOcRig(t)
@@ -342,8 +391,8 @@ func TestOutcomesCorrectAward(t *testing.T) {
 				assert.Equal(t, new("100000.00"), a.EstimatedValue, "the same currency keeps the estimate")
 				return nil
 			})
-		require.NoError(t, r.svc.CorrectAward(context.Background(), actor, "", r.id.TenantID, r.tender.ID,
-			lifecycle.AwardFacts{AwardedOn: "2026-12-05", Value: new("1.00"), Currency: new("AED")}, nil))
+		require.NoError(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID,
+			[]lifecycle.AwardFacts{{AwardedOn: "2026-12-05", Value: new("1.00"), Currency: new("AED")}}))
 	})
 	failures := []struct {
 		name  string
@@ -371,7 +420,7 @@ func TestOutcomesCorrectAward(t *testing.T) {
 		t.Run("a failure of "+tc.name+" is answered", func(t *testing.T) {
 			r := newOcRig(t)
 			tc.setup(r)
-			require.ErrorIs(t, r.svc.CorrectAward(context.Background(), actor, "", r.id.TenantID, r.tender.ID, award, nil), errOutcomeDown)
+			require.ErrorIs(t, r.svc.ReadAwards(context.Background(), actor, "", r.id.TenantID, r.tender.ID, awards), errOutcomeDown)
 		})
 	}
 }

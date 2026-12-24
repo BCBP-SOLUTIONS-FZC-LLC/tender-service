@@ -118,6 +118,25 @@ func (e *riskEnv) recompute(key string) (svcseal.RiskResult, bool, error) {
 	return e.svc.RecomputeByUser(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender)
 }
 
+func TestRecomputeRiskProfileByAUser_RunsInEveryOpenState(t *testing.T) {
+	for _, state := range []string{"received", "active", "submitted", "won", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			e := newRiskEnv(t)
+			e.key(t, 75.0, "30")
+			held := "NULL"
+			if state == "on_hold" {
+				held = "'assessing'"
+			}
+			asReplica(t, "UPDATE tender SET state = '"+state+"', held_from_state = "+held+" WHERE id = '"+e.tender.String()+"'")
+
+			got, _, err := e.recompute("r")
+
+			require.NoError(t, err)
+			assert.True(t, got.Recomputed)
+		})
+	}
+}
+
 func riskEntries(t *testing.T, tender uuid.UUID) int {
 	t.Helper()
 	n := 0
@@ -195,6 +214,11 @@ func TestRecomputeRiskProfile(t *testing.T) {
 	assert.Equal(t, "100.00", worse.Profile.Score)
 	assert.False(t, worse.Profile.RecommendBid)
 
+	old, replayed, err := e.recompute("first")
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, p.ID, old.Profile.ID, "a repeated key answers the version the first call answered, not the latest")
+
 	closeTender(t, e.tender)
 	_, _, err = e.recompute("closed")
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "§7.4.21 step 2")
@@ -252,6 +276,27 @@ func TestRiskRecomputeAfterAFieldEditedInPlaceStoresANewVersion(t *testing.T) {
 	assert.Equal(t, "75.00", second.Profile.Score, "payment is beyond both bounds now: 3*100 / 4")
 	assert.NotEqual(t, first.Profile.Inputs.Signature, second.Profile.Inputs.Signature)
 	assert.Equal(t, 2, riskEntries(t, e.tender))
+}
+
+func TestRiskRecompute_FieldThatTurnsOutNotToApply_StoresANewVersionWithoutItsRisk(t *testing.T) {
+	e := newRiskEnv(t)
+	payment := documents.KeyField{Key: "payment_days", Group: "commercial", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+		Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": 45.0}}
+	warranty := documents.KeyField{Key: "warranty_months", Group: "commercial", Outcome: documents.OutcomeNoSupport,
+		Verification: documents.Unverified, Extracts: []documents.Extract{}}
+	insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{Fields: []documents.KeyField{payment, warranty}})
+	missing, _, err := e.recompute("missing")
+	require.NoError(t, err)
+	require.Equal(t, "12.50", missing.Profile.Score, "a missing term is an unknown risk: 1*50 / 4")
+
+	warranty.Outcome = documents.OutcomeNotApplicable
+	insertKey(t, e.id.TenantID, e.tender, 2, documents.KeyInformation{Fields: []documents.KeyField{payment, warranty}})
+	got, _, err := e.recompute("not applicable")
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, got.Profile.VersionNo)
+	assert.Equal(t, "0.00", got.Profile.Score, "a term that does not arise is no risk (§7.4.20 step 7)")
+	assert.Equal(t, []string{"warranty_months does not apply"}, got.Profile.Factors[1].Notes)
 }
 
 func TestRiskProfileNotesAnUnreadableValue(t *testing.T) {
@@ -428,6 +473,49 @@ func TestRiskComputationRepeatsItsReadsWhenItsInputsMovedBeforeTheLock(t *testin
 				require.NoError(t, err)
 				assert.Equal(t, 1, got.VersionNo, "the pass that found its inputs moved stored nothing")
 				m.check(t, e, got, kti)
+			})
+		}
+	}
+}
+
+// An edit in place keeps the Key Tender Information version id, so a computation that read before the edit can only tell
+// by the Risk Profile the edit's own computation inserted (§7.4.20 steps 2 and 12).
+func TestRiskComputationThatReadBeforeAFieldEditDoesNotStoreOverTheEditsOwn(t *testing.T) {
+	callers := []struct {
+		name string
+		run  func(e *riskEnv) error
+	}{
+		{"the automatic computation", func(e *riskEnv) error { _, err := e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender); return err }},
+		{"the recompute of a user", func(e *riskEnv) error { _, _, err := e.recompute("older"); return err }},
+	}
+	for _, c := range callers {
+		for _, earlier := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, earlier profile %t", c.name, earlier), func(t *testing.T) {
+				e := newRiskEnv(t)
+				kti := e.key(t, 75.0, "30")
+				versions := 1
+				if earlier {
+					_, _, err := e.recompute("earlier")
+					require.NoError(t, err)
+					// The older computation reads its own values, unlike the earlier profile's.
+					sealingRiskRewriteKey(t, e, kti, 75.0, "6")
+					versions = 2
+				}
+				edited := false
+				e.lock.before = func() {
+					edited = true
+					sealingRiskRewriteKey(t, e, kti, 120.0, "30")
+					_, _, err := e.recompute("edit")
+					require.NoError(t, err)
+				}
+
+				require.NoError(t, c.run(e))
+
+				require.True(t, edited, "the edit and its computation ran between the reads and the lock")
+				got, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+				require.NoError(t, err)
+				assert.Equal(t, "75.00", got.Score, "the latest Risk Profile is that of the edited values")
+				assert.Equal(t, versions, riskVersions(t, e.tender), "the older computation stored nothing")
 			})
 		}
 	}

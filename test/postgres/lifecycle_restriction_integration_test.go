@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -182,6 +184,10 @@ func TestRestriction(t *testing.T) {
 	for _, e := range []string{"TenderRestricted", "TenderDepartmentsChanged", "TenderAccessGranted", "TenderGrantRequired"} {
 		assert.Equal(t, 1, events[e], e)
 	}
+
+	changed := lifecycleEvents(t, tender.String(), "TenderDepartmentsChanged")
+	require.Len(t, changed, 1)
+	assert.Empty(t, changed[0]["departments"], "no department works on the Tender, and the event of a restriction carries no shared one")
 
 	var completed bool
 	require.NoError(t, admin(t).QueryRow(context.Background(),
@@ -801,6 +807,52 @@ func TestRestrictionRouteRefusesARepeatedRetainedUser(t *testing.T) {
 	assert.Zero(t, f.acl.size(), "and nothing is minted")
 }
 
+func TestRestrictionRouteListsEachHolderLeftWithoutAGrantOnce(t *testing.T) {
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{stages: 2})
+	f.acl.refuse(f.kept, "GRANTEE_NOT_ACTIVE_MEMBER")
+
+	got := f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"))).ok(t, http.StatusOK)
+
+	assert.ElementsMatch(t, []any{f.kept.String(), f.left.String()}, got.JSON(t)["holders_without_grant"].([]any),
+		"a retained holder whose grant failed is listed, and a holder of two steps is listed once")
+}
+
+func TestRestrictionRouteRefusesMalformedRetainedGrants(t *testing.T) {
+	over := make([]map[string]any, 101)
+	for i := range over {
+		over[i] = lifecycleRetain(uuid.New(), "view")
+	}
+	one := func(extra map[string]any) map[string]any {
+		g := map[string]any{"user_id": uuid.New(), "access_level": "view"}
+		maps.Copy(g, extra)
+		return lifecycleRetained(g)
+	}
+	cases := []struct {
+		name, field string
+		body        any
+	}{
+		{"101 grants", "retained_grants", map[string]any{"retained_grants": over}},
+		{"no level", "retained_grants", lifecycleRetained(map[string]any{"user_id": uuid.New()})},
+		{"a null level", "retained_grants", one(map[string]any{"access_level": nil})},
+		{"an unknown level", "retained_grants", one(map[string]any{"access_level": "owner"})},
+		{"an empty reason", "reason", one(map[string]any{"reason": ""})},
+		{"a reason with a control character", "reason", one(map[string]any{"reason": "a\u0007b"})},
+		{"a reason of 501 characters", "reason", one(map[string]any{"reason": strings.Repeat("é", 501)})},
+	}
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := f.put(tc.body)
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(got.Body), tc.field)
+		})
+	}
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, f.tender))
+	assert.Zero(t, f.acl.size())
+
+	f.put(one(map[string]any{"reason": strings.Repeat("é", 500)})).ok(t, http.StatusOK)
+}
+
 func TestRestrictionRouteReportsEachGrantThatCannotBeMinted(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1073,6 +1125,9 @@ type lifecycleBatchACL struct {
 	held    map[uuid.UUID]string
 	sizes   []int
 	tenders map[uuid.UUID]bool
+	// expires is the expiry answered with a user's grant, and down fails every check.
+	expires map[uuid.UUID]time.Time
+	down    bool
 }
 
 func newLifecycleBatchACL(t *testing.T) *lifecycleBatchACL {
@@ -1094,11 +1149,18 @@ func (s *lifecycleBatchACL) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sizes = append(s.sizes, len(req.Items))
+	if s.down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	results := make([]map[string]any, len(req.Items))
 	for i, it := range req.Items {
 		s.tenders[it.TenderID] = true
 		level, ok := s.held[it.UserID]
 		results[i] = map[string]any{"has_access": ok, "access_level": level}
+		if at, expiring := s.expires[it.UserID]; expiring {
+			results[i]["expires_at"] = at.Format(time.RFC3339)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
@@ -1342,6 +1404,43 @@ func TestRestrictionStateRouteChecksGrantsInBatchesOfFifty(t *testing.T) {
 	for _, h := range list {
 		assert.Equal(t, want[h["user_id"].(string)], h["has_grant"], "holder %s", h["user_id"])
 	}
+}
+
+func TestRestrictionStateRoute_LiveGrantsSharedDepartmentsAndAccessServiceDown(t *testing.T) {
+	f := newLifecycleStateFixture(t, false)
+	stage, instance := f.stage(t, "bid_preparation")
+	working, shared := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2, $3]::uuid[] WHERE id = $1`, f.tender, working, shared)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version,
+		eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'method_statement', 'Method statement', 'v1', 'not_generatable', $5)`,
+		uuid.New(), f.tenant, f.tender, stage, working)
+	require.NoError(t, err)
+	live, expired := uuid.New(), uuid.New()
+	f.acl.grant(live, "view")
+	f.acl.grant(expired, "edit")
+	f.acl.expires = map[uuid.UUID]time.Time{expired: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	f.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "prep", Holders: []uuid.UUID{live, expired}}}
+
+	departments, err := json.Marshal(f.get(f.admin).ok(t, http.StatusOK).JSON(t)["shared_departments"])
+	require.NoError(t, err)
+	assert.Contains(t, string(departments), shared.String())
+	assert.NotContains(t, string(departments), working.String(), "a working department is not listed as shared")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = '{}', restricted = true WHERE id = $1`, f.tender)
+	require.NoError(t, err)
+	// The caller of a restricted Tender needs a grant too.
+	f.acl.grant(f.admin.UserID, "view")
+
+	got := f.get(f.admin).ok(t, http.StatusOK)
+
+	has := map[string]any{}
+	for _, h := range lifecycleHolders(t, got) {
+		has[h["user_id"].(string)] = h["has_grant"]
+	}
+	assert.Equal(t, map[string]any{live.String(): true, expired.String(): false}, has)
+	f.acl.down = true
+	f.get(f.admin).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
 }
 
 func TestRestrictionStateRouteAsksNoGrantCheckWithoutHolders(t *testing.T) {

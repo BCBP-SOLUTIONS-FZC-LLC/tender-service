@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -65,6 +66,9 @@ func TestCommentsThreadResolveAndReopen(t *testing.T) {
 	assert.Equal(t, "COMMENT_STATE_CONFLICT", codeName(t, err))
 	_, err = e.svc.SetResolved(e.ctx, e.reviewer, e.tender, scope, first.ID, false, first.RecordVersion)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	stale, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.EqualValues(t, resolved.RecordVersion, stale.Extensions["current_record_version"], "the refusal names the version to retry with (§7.3.1 rule 15)")
 	reopened, err := e.svc.SetResolved(e.ctx, e.reviewer, e.tender, scope, first.ID, false, resolved.RecordVersion)
 	require.NoError(t, err)
 	assert.Nil(t, reopened.ResolvedAt)
@@ -76,6 +80,18 @@ func TestCommentsThreadResolveAndReopen(t *testing.T) {
 	open, err := e.svc.Comments(e.ctx, e.id, e.tender, scope, portauth.CommentFilter{Limit: 50, Resolved: &unresolved})
 	require.NoError(t, err)
 	assert.Len(t, open.Items, 2)
+
+	var keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'c1'`,
+		e.id.TenantID).Scan(&keys))
+	assert.Equal(t, 1, keys)
+	assert.Equal(t, 2, count(types, "CommentAdded"), "one entry for each comment taken, none for a refused one")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET state = 'abandoned' WHERE id = $1`, scope)
+	require.NoError(t, err)
+	_, err = e.svc.AddComment(e.ctx, e.reviewer, &write.Key{Value: "c5", Fingerprint: "c5"}, e.tender, scope,
+		svcauth.NewComment{CommentInput: svcauth.CommentInput{Body: "Too late."}})
+	assert.Equal(t, "SECTION_STATE_CONFLICT", codeName(t, err), "an abandoned Section takes no comment (§7.3.15 step 2)")
 }
 
 func TestCommentWritesFailWholeOnAnyDependencyFailure(t *testing.T) {

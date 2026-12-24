@@ -190,6 +190,30 @@ func TestConvertCountsAnAnswerNoMappingCoversUnderTheConverterDependency(t *test
 	assert.Equal(t, [][2]string{{"converter", "503"}}, m.seen)
 }
 
+// cvCalls records the dependency metric's labels beside the unmapped answers.
+type cvCalls struct {
+	cvMetrics
+	calls []string
+}
+
+func (m *cvCalls) DependencyRequest(dependency, operation, outcome string, _ time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, dependency+" "+operation+" "+outcome)
+}
+
+func TestConvertRecordsItsRequestsOnTheDependencyMetric(t *testing.T) {
+	f := &fake{handlers: map[string]http.HandlerFunc{convertRoute: status(http.StatusBadRequest)}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	m := &cvCalls{}
+
+	_, err := New(srv.URL, nil, 1<<20, time.Minute).WithMetrics(m).Convert(context.Background(), "a.docx", []byte("docx"), commercial.FormatPDF)
+
+	require.ErrorIs(t, err, portcomm.ErrConversionFailed)
+	assert.Equal(t, []string{"converter convert failure"}, m.calls)
+}
+
 func TestConvertOversizeIsNotSent(t *testing.T) {
 	f := &fake{}
 	srv := httptest.NewServer(f)

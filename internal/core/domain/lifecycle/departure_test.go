@@ -113,7 +113,13 @@ func TestServedRangeNamesTheBytesACallCarries(t *testing.T) {
 		"bytes=-10":        {90, 99, true},
 		"bytes=-1000":      {0, 99, true},
 		"bytes=50-1000":    {50, 99, true},
-		"items=5-9":        {0, 99, true},
+		"items=5-9":        {},
+		"bytes=0-9,abc":    {},
+		"bytes=0-9,9-5":    {},
+		"bytes=":           {0, 99, true},
+		"bytes= 10 - 19":   {10, 19, true},
+		"bytes=100-,0-9":   {0, 9, true},
+		"bytes=-0,0-9":     {0, 9, true},
 		"bytes=x-y":        {},
 		"bytes=-x":         {},
 		"bytes=nodash":     {},
@@ -127,7 +133,9 @@ func TestServedRangeNamesTheBytesACallCarries(t *testing.T) {
 		start, end, ok := ServedRange(header, 100)
 		assert.Equal(t, want, span{start, end, ok}, header)
 	}
-	_, _, ok := ServedRange("", 0)
+	start, end, ok := ServedRange("bytes="+string(bytes.Repeat([]byte("0-0,"), maxServedRanges))+"0-0", 100)
+	assert.Equal(t, span{0, 99, true}, span{start, end, ok}, "more ranges than net/http honours")
+	_, _, ok = ServedRange("", 0)
 	assert.False(t, ok, "an empty body has no byte to serve")
 }
 

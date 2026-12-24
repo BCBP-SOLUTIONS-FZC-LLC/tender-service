@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -292,6 +294,24 @@ func TestFxLetterOfAwardAfterALetterOfIntentMakesTheRecords(t *testing.T) {
 
 	_, _, err = e.record("fx-loa", respAward(true))
 	require.NoError(t, err)
+	assert.Len(t, fxPostAward(t, e.tender), 3)
+	assert.True(t, fxRead(t, bond).ReleaseDue)
+}
+
+func TestFxCorrectionIntoTheFirstLetterOfAwardMakesTheRecordsAndMarksTheBonds(t *testing.T) {
+	e := fxAwardEnv(t, fxRequirements())
+	api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Responses: e.svc}))
+	bond := fxSecurity(t, e.id.TenantID, e.tender, "bid_bond", "received", "2027-03-10")
+	intent := respAward(true)
+	intent.AwardKind = new("letter_of_intent")
+	first, _, err := e.record("fx-loi", intent)
+	require.NoError(t, err)
+	require.False(t, fxRead(t, bond).ReleaseDue)
+
+	api.keyed(e.id, http.MethodPost, "/api/v1/tenders/"+e.tender.String()+"/counterparty-responses/"+first.ID.String()+"/correction",
+		map[string]any{"received_at": sentAt(t, 10), "award_kind": "letter_of_award", "awarded_on": "2026-12-03", "contract_value": "2500000.50",
+			"currency": "AED"}).ok(t, http.StatusCreated)
+
 	assert.Len(t, fxPostAward(t, e.tender), 3)
 	assert.True(t, fxRead(t, bond).ReleaseDue)
 }

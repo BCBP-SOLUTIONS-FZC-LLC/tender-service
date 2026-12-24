@@ -5,6 +5,7 @@ package write
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -133,8 +134,24 @@ func (r *Runner) Replay(ctx context.Context, tenantID uuid.UUID, key *Key) (idem
 // LapsedActsOn answers the id a call-then-commit request of kind named at its claim, when the key's row holds that
 // request with the same body and its lease has passed with no result, so a retry can take it over (§10.3 rule 7).
 func (r *Runner) LapsedActsOn(ctx context.Context, tenantID uuid.UUID, key *Key, kind string) (uuid.UUID, bool, error) {
+	rec, err := r.lapsed(ctx, tenantID, key)
+	if err != nil || rec == nil || rec.ActsOnType != kind || rec.ActsOnID == uuid.Nil {
+		return uuid.Nil, false, err
+	}
+	return rec.ActsOnID, true, nil
+}
+
+// Lapsed reports whether a retry of the key would take its row over, so an earlier attempt of the same request may
+// have reached the peer (§10.3 rule 7).
+func (r *Runner) Lapsed(ctx context.Context, tenantID uuid.UUID, key *Key) (bool, error) {
+	rec, err := r.lapsed(ctx, tenantID, key)
+	return rec != nil, err
+}
+
+// lapsed reads the key's row when a retry would take it over, else nil.
+func (r *Runner) lapsed(ctx context.Context, tenantID uuid.UUID, key *Key) (*idempotency.Record, error) {
 	if key == nil {
-		return uuid.Nil, false, nil
+		return nil, nil
 	}
 	var rec *idempotency.Record
 	err := r.tx.RunInTx(ctx, func(ctx context.Context) error {
@@ -142,11 +159,10 @@ func (r *Runner) LapsedActsOn(ctx context.Context, tenantID uuid.UUID, key *Key,
 		rec, err = r.keys.Lookup(ctx, tenantID, key.Value)
 		return err
 	})
-	if err != nil || rec == nil || rec.ActsOnType != kind || rec.ActsOnID == uuid.Nil ||
-		idempotency.Decide(*rec, key.Fingerprint, r.now()) != idempotency.TakeOver {
-		return uuid.Nil, false, err
+	if err != nil || rec == nil || idempotency.Decide(*rec, key.Fingerprint, r.now()) != idempotency.TakeOver {
+		return nil, err
 	}
-	return rec.ActsOnID, true, nil
+	return rec, nil
 }
 
 // Remote is the call-then-commit write (§10.3 rules 5 to 7). The key row is
@@ -166,6 +182,21 @@ type Remote struct {
 	Serializable bool
 	// Release, when it holds for the effect's error, deletes the key so a retry with it runs again.
 	Release func(error) bool
+	// ReleaseCall is Release for the call's error. It applies to a first attempt only, because after a takeover the
+	// earlier attempt's call may have taken effect.
+	ReleaseCall func(error) bool
+}
+
+// Refused reports a refusal the effect transaction answered. The transaction rolled back, so the answer is final and the
+// key is released for a retry (LLD §10.3). A code of 500 and above, an unclear commit and a joined error keep the key,
+// because the effect may have committed.
+func Refused(err error) bool {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		return false
+	}
+	e, ok := errcode.As(err)
+	return ok && e.Code.Status() < http.StatusInternalServerError
 }
 
 // Pending is the result type and the row id a call-then-commit request records at its claim.
@@ -297,6 +328,9 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return res, replayed, err
 	}
 	if err := op.Call(ctx, repeat); err != nil {
+		if !repeat && op.ReleaseCall != nil && op.ReleaseCall(err) {
+			return res, false, r.releaseRefused(ctx, tenantID, key.Value, err)
+		}
 		return res, false, err
 	}
 	run := r.tx.RunInTx
@@ -323,12 +357,18 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return r.keys.Complete(ctx, tenantID, key.Value, out)
 	})
 	if err != nil && op.Release != nil && op.Release(err) {
-		// The caller may have gone, and a repeat should not wait out the lease.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-		defer cancel()
-		if relErr := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key.Value) }); relErr != nil {
-			return res, false, errors.Join(err, relErr)
-		}
+		return res, false, r.releaseRefused(ctx, tenantID, key.Value, err)
 	}
 	return res, replayed, err
+}
+
+// releaseRefused deletes the key of a refused request and answers the refusal. The caller may have gone, and a repeat
+// should not wait out the lease.
+func (r *Runner) releaseRefused(ctx context.Context, tenantID uuid.UUID, key string, refusal error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	if err := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key) }); err != nil {
+		return errors.Join(refusal, err)
+	}
+	return refusal
 }

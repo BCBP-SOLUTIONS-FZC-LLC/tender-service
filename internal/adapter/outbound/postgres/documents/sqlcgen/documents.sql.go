@@ -254,8 +254,8 @@ UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_d
   data_key_version = o.data_key_version, encrypted_at = o.encrypted_at,
   announced_at = CASE WHEN (d.tender_id IS NOT NULL OR d.tenant_purpose = 'library_item') AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
-WHERE o.tenant_id = $1 AND o.id = $2 AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
-  AND d.wrapped_data_key IS NULL
+WHERE o.tenant_id = $1 AND o.id = $2 AND d.tenant_id = o.tenant_id AND d.object_key = o.object_key
+  AND d.id <> o.id AND d.wrapped_data_key IS NULL
 RETURNING d.id, d.tenant_id, d.tender_id, d.handover_id, d.tenant_level, d.tenant_purpose, d.addendum_reasons, d.addendum_material, d.addendum_decided_by_subject_id, d.addendum_decided_at, d.addendum_stage_id, d.addendum_acknowledged_mark, d.addendum_acknowledged_by, d.addendum_acknowledged_at, d.document_id, d.version_no, d.archive_version_id, d.package_id, d.partner_id, d.vendor_id, d.object_key, d.object_version_id, d.wrapped_data_key, d.data_key_version, d.encrypted_at, d.announced_at, d.encryption_attempts, d.encryption_next_attempt_at, d.encryption_upload_id, d.encryption_next_part, d.encryption_wrapped_key_pending, d.encryption_staging_version, d.content_hash, d.size_bytes, d.media_type, d.received_at, d.ingest_state, d.ingest_stage, d.ingest_failure_count, d.quarantine_reason, d.document_role, d.role_source, d.role_confidence, d.role_version, d.role_reindexed_version, d.deleted_at, d.deleted_reason, d.purge_due_at, d.purged_at, d.cited, d.name, d.folder_path, d.archive_expansion, d.archive_claimed_until, d.archive_attempts, d.duplicate_of_id, d.record_version, d.created_at, d.updated_at
 `
 
@@ -264,7 +264,7 @@ type CopyEncryptionToDuplicatesParams struct {
 	ID       uuid.UUID `db:"id"`
 }
 
-// Each duplicate that names the version takes its object and key (§7.2.19 step 5).
+// Each row that shares the version's object key takes its object and key (§7.2.19 step 5).
 func (q *Queries) CopyEncryptionToDuplicates(ctx context.Context, arg CopyEncryptionToDuplicatesParams) ([]DocumentVersion, error) {
 	rows, err := q.db.Query(ctx, copyEncryptionToDuplicates, arg.TenantID, arg.ID)
 	if err != nil {

@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	sealenv "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -418,6 +421,28 @@ func TestApprovalOfAStepThatMovedLeavesTheArtifactUnattached(t *testing.T) {
 	assert.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err), "a replay of the key answers the same conflict")
 }
 
+func TestUnattachedArtifactKeepsTheTwoPersonWaiverItWasSignedUnder(t *testing.T) {
+	e := newApprovalEnv(t)
+	ctx := context.Background()
+	waiver := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected) VALUES ($1, $2, now(), $3, $4)`,
+		waiver, e.id.TenantID, e.id.UserID, "vault:v1:"+base64.StdEncoding.EncodeToString([]byte(`{"reason":"one estimator on site"}`)))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id) VALUES ($1, false, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = false, two_person_rule_waiver_id = $2`, e.id.TenantID, waiver)
+	require.NoError(t, err)
+	step := *e.approveStep()
+	e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: uuid.New()}
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+
+	_, _, err = e.approve(e.signer(), "unattached-waived")
+	require.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err))
+
+	read, err := e.svc.Get(e.ctx, e.id, e.tender, e.artifact)
+	require.NoError(t, err)
+	assert.Equal(t, new("one estimator on site"), read.TwoPersonRuleOffReason, "§7.4.13 steps 22 and 28")
+}
+
 // sealingSignalOnlySteps accepts a completion and applies it later, as the engine's signal-only answer does.
 type sealingSignalOnlySteps struct{ *fakeEngine }
 
@@ -534,6 +559,90 @@ func TestApprovalOfAStepThatIsNotOpenIsRefused(t *testing.T) {
 	}
 }
 
+// sealingOutboxDownOnce fails the first event it is given, which rolls the approval's write back.
+type sealingOutboxDownOnce struct {
+	port.Outbox
+	failed *bool
+}
+
+func (o sealingOutboxDownOnce) Enqueue(ctx context.Context, events ...port.Event) error {
+	if !*o.failed {
+		*o.failed = true
+		return errors.New("outbox down")
+	}
+	return o.Outbox.Enqueue(ctx, events...)
+}
+
+func TestApprovalRetriedAfterTheEngineAcceptedItAndTheWriteFailedIsFinished(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Outbox = sealingOutboxDownOnce{Outbox: e.deps.Outbox, failed: new(bool)}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	step := *e.approveStep()
+
+	_, _, err := e.approve(e.signer(), "first")
+	require.ErrorContains(t, err, "outbox down")
+	require.Contains(t, e.engine.completed, step.ID, "the engine accepted the approval")
+	require.Equal(t, "rendered", artifactState(t, e.artifact))
+
+	other := e.signer()
+	other.UserID = uuid.New()
+	_, _, err = e.approve(other, "other")
+	assert.Equal(t, "STEP_NOT_OPEN", codeName(t, err), "only the approver who completed the step finishes it")
+
+	got, _, err := e.approve(e.signer(), "second")
+
+	require.NoError(t, err, "a retry finishes the approval (§7.4.13 step 34)")
+	assert.Equal(t, e.artifact, got.Artifact.ID)
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+	assert.Equal(t, 1, e.sealed.puts, "the sealed object of the first attempt is used")
+}
+
+// replaceContent makes a new content version current on one Section without voiding the artifact, as a write that
+// raced the render would.
+func replaceContent(t *testing.T, e *approvalEnv) {
+	t.Helper()
+	id := uuid.New()
+	for _, q := range []string{
+		`INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id)
+			SELECT $1, tenant_id, section_id, 901, object_key, content_hash, author_subject_id FROM content_version
+			WHERE id = (SELECT current_content_version_id FROM section WHERE deliverable_id = $2 AND skeleton_entry_key = 'scope')`,
+		`UPDATE section SET current_content_version_id = $1 WHERE deliverable_id = $2 AND skeleton_entry_key = 'scope'`,
+	} {
+		tag, err := admin(t).Exec(context.Background(), q, id, e.deliverable)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, tag.RowsAffected())
+	}
+}
+
+func TestApprovalOfAnArtifactWhoseContentChangedSinceItsRenderSealsNothing(t *testing.T) {
+	e := newApprovalEnv(t)
+	step := *e.approveStep()
+	replaceContent(t, e)
+
+	_, _, err := e.approve(e.signer(), "stale")
+
+	assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 6")
+	assert.Zero(t, e.sealed.puts)
+	assert.Equal(t, "rendered", artifactState(t, e.artifact))
+	assert.NotContains(t, e.engine.completed, step.ID)
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "stale"))
+}
+
+func TestApprovalWithAStoredSealFinishesAfterTheContentChanged(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Outbox = sealingOutboxDownOnce{Outbox: e.deps.Outbox, failed: new(bool)}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	_, _, err := e.approve(e.signer(), "first")
+	require.ErrorContains(t, err, "outbox down")
+	require.Equal(t, 1, e.sealed.puts)
+	replaceContent(t, e)
+
+	_, _, err = e.approve(e.signer(), "second")
+
+	require.NoError(t, err, "an artifact with a sealed object skips the comparison (§7.4.13 step 6)")
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+}
+
 // useNativeFile turns the Deliverable's artifact into a native file and returns the file's hash.
 func useNativeFile(t *testing.T, e *approvalEnv) string {
 	t.Helper()
@@ -548,8 +657,13 @@ func useNativeFile(t *testing.T, e *approvalEnv) string {
 		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
 		file, hash, uuid.New(), e.deliverable)
 	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET current_content_version_id = $2 WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`,
+		e.deliverable, file)
+	require.NoError(t, err)
+	// The artifact's sources are what a render would use now.
 	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2, rendered_hash = $3,
-		source_versions = jsonb_build_array($4::text) WHERE id = $1`, e.artifact, key, hash, file)
+		source_versions = (SELECT jsonb_agg(current_content_version_id::text ORDER BY position) FROM section
+			WHERE deliverable_id = $4 AND current_content_version_id IS NOT NULL AND state <> 'abandoned') WHERE id = $1`, e.artifact, key, hash, e.deliverable)
 	require.NoError(t, err)
 	return hash
 }
@@ -620,6 +734,38 @@ func TestReplayedDeliverableApprovalReturnsEveryStoreFailure(t *testing.T) {
 			return err
 		}}
 	}, nil, nil)
+}
+
+// sealingSignatureHook runs a test's action at the approval's last read, between its checks and its claim.
+type sealingSignatureHook struct {
+	signatureImage
+	before func()
+}
+
+func (h sealingSignatureHook) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]byte, string, error) {
+	h.before()
+	return h.signatureImage.Signature(ctx, tenantID, userID)
+}
+
+func TestApprovalOfAnArtifactARenderReplacedBeforeItsClaimSealsNothing(t *testing.T) {
+	e := newApprovalEnv(t)
+	step := *e.approveStep()
+	var renderErr error
+	renders := 0
+	e.deps.Signatures = sealingSignatureHook{before: func() {
+		renders++
+		_, _, renderErr = e.render(e.approver, "replacing")
+	}}
+	e.svc = svcseal.NewArtifactService(e.deps)
+
+	_, _, err := e.approve(e.signer(), "late")
+
+	require.Equal(t, 1, renders)
+	require.NoError(t, renderErr, "no approval was under way when the render committed")
+	assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 12")
+	assert.Zero(t, e.sealed.puts, "nothing is sealed for a voided artifact")
+	assert.NotContains(t, e.engine.completed, step.ID)
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, "late"), "the refused claim stores no key")
 }
 
 // sealingStepsHook runs a test's action just before the engine completes the task, the point between the approval's
@@ -792,8 +938,135 @@ func TestApproval_ArtifactNoLongerRenderedWhenLocked_Returns409AndRollsBack(t *t
 			assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 21")
 			sealingAssertNothingSealed(t, e, tc.state)
 			assert.NotContains(t, entryTypes(t, e.tender), "ApprovalAttemptUnattached")
+			var kept bool
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT result_type = 'artifact_approval' AND lease_until IS NOT NULL
+				AND response_status IS NULL FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'lock'`, e.id.TenantID).Scan(&kept))
+			assert.True(t, kept, "the reconciler finishes the attempt from the leased key row (§7.4.13 step 12, §7.4.14 step 8)")
 		})
 	}
+}
+
+// sealingEncryptFails is a key service that seals nothing for the database.
+type sealingEncryptFails struct{ openCrypto }
+
+func (sealingEncryptFails) Encrypt(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, error) {
+	return "", errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+// sealingPutFails refuses the put of one object.
+type sealingPutFails struct {
+	*memSealed
+	key string
+}
+
+func (s sealingPutFails) PutSealed(ctx context.Context, key string, body []byte, retain time.Time, meta map[string]string) error {
+	if key == s.key {
+		return errcode.New(errcode.ObjectStoreUnavailable, "")
+	}
+	return s.memSealed.PutSealed(ctx, key, body, retain, meta)
+}
+
+func TestApproval_StoreOrKeyServiceFailsBeforeTheCompletion_Answers503AndSealsNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		code  string
+		setup func(t *testing.T, e *approvalEnv)
+	}{
+		{"the frozen source data cannot be encrypted", "ENCRYPTION_UNAVAILABLE", func(_ *testing.T, e *approvalEnv) { e.deps.Crypto = sealingEncryptFails{} }},
+		{"the embedded native file cannot be put", "OBJECT_STORE_UNAVAILABLE", func(t *testing.T, e *approvalEnv) {
+			useNativeFile(t, e)
+			e.deps.Sealed = sealingPutFails{memSealed: e.sealed, key: sealing.EmbeddedKey(e.id.TenantID, e.artifact)}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			tc.setup(t, e)
+			e.svc = svcseal.NewArtifactService(e.deps)
+
+			_, _, err := e.approve(e.signer(), "fails")
+
+			assert.Equal(t, tc.code, codeName(t, err))
+			sealingAssertNothingSealed(t, e, "rendered")
+			assert.NotContains(t, e.engine.completed, e.approveStep().ID, "the step is not completed")
+		})
+	}
+}
+
+func TestApproval_SealedRecordCitesItsSourcesAndNamesTheirHashes(t *testing.T) {
+	cases := []struct {
+		name   string
+		native bool
+	}{
+		{"a rendered PDF", false},
+		{"a native file", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			var fileHash string
+			if tc.native {
+				fileHash = useNativeFile(t, e)
+			}
+			cited := insertDocumentVersion(t, e.id.TenantID, e.tender)
+			asReplica(t, fmt.Sprintf(`UPDATE content_version SET cited_document_version_ids = ARRAY['%s']::uuid[]
+				WHERE section_id IN (SELECT id FROM section WHERE deliverable_id = '%s')`, cited, e.deliverable))
+
+			got, _, err := e.approve(e.signer(), "record")
+			require.NoError(t, err)
+
+			assert.True(t, documentCited(t, cited), "a document the approved content cites is kept (§7.4.13 step 27)")
+			var entry map[string]any
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload FROM evidence_log
+				WHERE chain_key = $1 AND entry_type = 'ArtifactSealed'`, e.tender).Scan(&entry))
+			assert.Equal(t, *got.Artifact.SealedHash, entry["sealed_hash"])
+			if tc.native {
+				assert.Equal(t, fileHash, entry["embedded_file_hash"])
+			} else {
+				assert.NotContains(t, entry, "embedded_file_hash")
+			}
+			var raw string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data')::text FROM outbox_events
+				WHERE ordering_key = $1 AND event_type = 'TenderDeliverableApproved'`, e.tender.String()).Scan(&raw))
+			var event map[string]any
+			require.NoError(t, json.Unmarshal([]byte(raw), &event))
+			assert.Equal(t, e.tender.String(), event["tender_id"])
+			assert.Equal(t, e.deliverable.String(), event["deliverable_id"])
+			assert.Equal(t, e.artifact.String(), event["artifact_id"])
+			assert.Equal(t, e.signer().UserID.String(), event["approver_id"])
+			assert.Equal(t, *got.Artifact.SealedHash, event["artifact_hash"])
+			assert.NotEmpty(t, event["signature_hash"])
+			assert.NotEmpty(t, event["section_ids"])
+			assert.NotEmpty(t, event["mfa_verified_at"])
+			assert.NotZero(t, event["chain_seq"])
+			assert.NotContains(t, event, "package_id", "the Deliverable is in no Package")
+		})
+	}
+}
+
+func TestApproval_OutstandingReturnablesAreListedAndDoNotBlock(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Roles = offerRole{}
+	e.deps.Returnables = returnables{fields: []documents.KeyField{{Key: "bid_bond", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound}}}
+	e.svc = svcseal.NewArtifactService(e.deps)
+	noApprovalLimits(t, e.id.TenantID)
+
+	got, _, err := e.approve(e.signer(), "returnables")
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.ArtifactSealed, got.Artifact.State)
+	require.Len(t, got.Checks.OutstandingReturnables, 1)
+	assert.Equal(t, "bid_bond", got.Checks.OutstandingReturnables[0].Key)
+}
+
+func TestApproval_RenderedHashThatDiffersFromTheLiveArtifact_Answers409(t *testing.T) {
+	e := newApprovalEnv(t)
+
+	_, _, err := e.svc.Approve(e.ctx, e.signer(), &write.Key{Value: "hash", Fingerprint: "hash"}, e.tender, e.deliverable,
+		svcseal.ApproveInput{ArtifactID: e.artifact, RenderedHash: "another-hash"})
+
+	assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err))
+	sealingAssertNothingSealed(t, e, "rendered")
 }
 
 func TestApproval_RenderedObjectMissing_Returns404(t *testing.T) {
@@ -927,6 +1200,7 @@ func TestApproval_EngineAnswer_MapsByTheTableOfTheEngineCalls(t *testing.T) {
 		{"an open-step read the table does not map", "steps", unmapped, "INTERNAL_ERROR"},
 		{"an open-step read answered as a key replay", "steps", replay, "IDEMPOTENCY_KEY_IN_FLIGHT"},
 		{"an open-step read of a missing instance", "steps", moved("INSTANCE_NOT_FOUND"), "STEP_NOT_FOUND"},
+		{"an open-step read of a missing task", "steps", moved("TASK_NOT_FOUND"), "STEP_NOT_FOUND"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

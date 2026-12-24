@@ -399,6 +399,7 @@ func TestPackagingRules_SourceInForce(t *testing.T) {
 		wantCode   errcode.Code
 		wantIs     error
 		wantMech   []Mechanic
+		wantPath   string
 	}{
 		{name: "no rules", wantSource: commercial.RulesFromNone},
 		{name: "client rules", stored: portcomm.RulesInForce{Client: []byte(clientRules)}, wantSource: commercial.RulesFromClient, wantRules: clientRules},
@@ -406,8 +407,8 @@ func TestPackagingRules_SourceInForce(t *testing.T) {
 			wantSource: commercial.RulesFromTender, wantRules: tenderRules},
 		{name: "a null tender rule set falls to the client's", stored: portcomm.RulesInForce{Tender: []byte("null"), Client: []byte(clientRules)},
 			wantSource: commercial.RulesFromClient, wantRules: clientRules},
-		{name: "client rule set that does not parse", stored: portcomm.RulesInForce{Client: []byte(`{"bogus":1}`)}, wantCode: errcode.PackagingRulesInvalid},
-		{name: "tender rule set that does not parse", stored: portcomm.RulesInForce{Tender: []byte(`{"bogus":1}`)}, wantCode: errcode.PackagingRulesInvalid},
+		{name: "client rule set that does not parse", stored: portcomm.RulesInForce{Client: []byte(`{"bogus":1}`)}, wantCode: errcode.PackagingRulesInvalid, wantPath: "client.packaging_rules"},
+		{name: "tender rule set that does not parse", stored: portcomm.RulesInForce{Tender: []byte(`{"bogus":1}`)}, wantCode: errcode.PackagingRulesInvalid, wantPath: "rules"},
 		{name: "tender not found", setup: func(r *pkgRig) { r.rulesErr = commercial.ErrNotFound }, wantCode: errcode.TenderNotFound},
 		{name: "store failure", setup: func(r *pkgRig) { r.rulesErr = io.ErrClosedPipe }, wantIs: io.ErrClosedPipe},
 		{name: "tender read refused", setup: func(r *pkgRig) { r.loadErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},
@@ -432,6 +433,10 @@ func TestPackagingRules_SourceInForce(t *testing.T) {
 			switch {
 			case tt.wantCode != errcode.Code{}:
 				assertCode(t, err, tt.wantCode)
+				if tt.wantPath != "" {
+					e, _ := errcode.As(err)
+					assert.Equal(t, tt.wantPath, e.Extensions["path"])
+				}
 				return
 			case tt.wantIs != nil:
 				require.ErrorIs(t, err, tt.wantIs)
@@ -480,6 +485,9 @@ func TestPackagingSetRules(t *testing.T) {
 		check       func(t *testing.T, err error)
 	}{
 		{name: "set", raw: valid, wantStored: true, wantEntry: true, setup: func(r *pkgRig) { r.rules.Tender = valid }},
+		{name: "an empty rule set replaces the client's", raw: json.RawMessage(`{}`), wantStored: true, wantEntry: true, setup: func(r *pkgRig) {
+			r.rules = portcomm.RulesInForce{Tender: []byte(`{}`), Client: []byte(`{"max_file_bytes":2097152}`)}
+		}},
 		{name: "clear with nil", raw: nil, wantCleared: true, wantEntry: true},
 		{name: "clear with null", raw: json.RawMessage("null"), wantCleared: true, wantEntry: true},
 		{name: "tender not found at read", setup: func(r *pkgRig) { r.loadErr = errcode.New(errcode.TenderNotFound, "") }, wantCode: errcode.TenderNotFound},
@@ -536,6 +544,13 @@ func TestPackagingSetRules(t *testing.T) {
 			assert.Equal(t, commercial.EntryPackagingRulesChanged, r.entries[0].EntryType)
 			assert.Equal(t, r.tender, r.entries[0].ChainKey)
 			assert.Equal(t, got.Hash, r.entries[0].Payload["rules_hash"])
+			assert.Equal(t, r.tender, r.entries[0].Payload["tender_id"])
+			if string(tt.raw) == "{}" {
+				_, empty := commercial.PackagingRules{}.Canonical()
+				assert.Equal(t, commercial.RulesFromTender, got.Source)
+				assert.JSONEq(t, "{}", string(got.Rules))
+				assert.Equal(t, empty, got.Hash, "the hash a clear records")
+			}
 			assert.Equal(t, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), r.entries[0].OccurredAt)
 		})
 	}
@@ -584,6 +599,11 @@ func TestPackagingRequest(t *testing.T) {
 		{name: "neither admin nor business developer", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.RoleInsufficient, setup: func(r *pkgRig) {
 			r.id.Roles, r.bdErr = nil, errcode.New(errcode.RoleInsufficient, "")
 		}},
+		{name: "departments unavailable for a caller who is no tender admin", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.DepartmentsUnavailable,
+			setup: func(r *pkgRig) { r.id.Roles, r.bdErr = nil, errcode.New(errcode.DepartmentsUnavailable, "") }},
+		{name: "a rule set of the tender is copied", in: NewPackage{Kind: "main_offer"}, key: pkgKey(), wantInserted: true, setup: func(r *pkgRig) {
+			r.rules = portcomm.RulesInForce{Tender: []byte(`{"max_file_bytes":3145728}`), Client: []byte(`{"max_file_bytes":2097152}`)}
+		}},
 		{name: "tender not active", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.SubmissionNotAllowedInState, setup: func(r *pkgRig) { r.state = lifecycle.StateAssessing }},
 		{name: "tender closed", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.TenderClosed, setup: func(r *pkgRig) { r.state = lifecycle.StateLapsed }},
 		{name: "state moved under the lock", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.SubmissionNotAllowedInState,
@@ -613,6 +633,13 @@ func TestPackagingRequest(t *testing.T) {
 			case tt.wantCode != errcode.Code{}:
 				assertCode(t, err, tt.wantCode)
 				assert.Empty(t, r.supersedes)
+				e, _ := errcode.As(err)
+				switch tt.wantCode {
+				case errcode.PackageLimitExceeded:
+					assert.EqualValues(t, r.svc.d.MaxFiles, e.Extensions["limit"])
+				case errcode.PackagingRulesInvalid:
+					assert.Equal(t, "client.packaging_rules", e.Extensions["path"])
+				}
 				return
 			case tt.wantIs != nil:
 				require.ErrorIs(t, err, tt.wantIs)
@@ -636,12 +663,22 @@ func TestPackagingRequest(t *testing.T) {
 				wantEnv = *tt.in.Envelope
 			}
 			assert.Equal(t, []string{tt.in.Kind + "/" + wantEnv}, r.supersedes)
-			if r.rules.Client != nil {
-				assert.Equal(t, commercial.RulesFromClient, got.RulesSource)
-				assert.NotEmpty(t, got.Rules)
-			} else {
-				assert.Equal(t, commercial.RulesFromNone, got.RulesSource)
+			source, raw := commercial.RulesFromNone, r.rules.Tender
+			switch {
+			case r.rules.Tender != nil:
+				source = commercial.RulesFromTender
+			case r.rules.Client != nil:
+				source, raw = commercial.RulesFromClient, r.rules.Client
 			}
+			assert.Equal(t, source, got.RulesSource)
+			if raw == nil {
+				return
+			}
+			set, err := commercial.ParseRules(raw)
+			require.NoError(t, err)
+			whole, hash := set.Canonical()
+			assert.JSONEq(t, string(whole), string(got.Rules), "the whole rule set is copied into the package")
+			assert.Equal(t, hash, got.RulesHash)
 		})
 	}
 }
@@ -698,6 +735,7 @@ func TestPackagingGet(t *testing.T) {
 		wantIs   error
 	}{
 		{name: "found"},
+		{name: "a superseded package is still read", setup: func(r *pkgRig) { r.held.State = commercial.PackageSuperseded }},
 		{name: "no such package", setup: func(r *pkgRig) { r.getErr = commercial.ErrPackageNotFound }, wantCode: errcode.SubmissionPackageNotFound},
 		{name: "store failure", setup: func(r *pkgRig) { r.getErr = io.ErrClosedPipe }, wantIs: io.ErrClosedPipe},
 		{name: "tender read refused", setup: func(r *pkgRig) { r.loadErr = io.ErrNoProgress }, wantIs: io.ErrNoProgress},
@@ -718,6 +756,7 @@ func TestPackagingGet(t *testing.T) {
 			default:
 				require.NoError(t, err)
 				assert.Equal(t, r.pkgID, got.ID)
+				assert.Equal(t, r.held.State, got.State)
 			}
 		})
 	}
@@ -746,6 +785,8 @@ func TestPackagingOpen(t *testing.T) {
 		{name: "range starts before the archive", rng: &ByteRange{Start: -1, Length: 1}, wantIs: ErrRangeNotSatisfiable},
 		{name: "range runs past the end", rng: &ByteRange{Start: 50, Length: 60}, wantIs: ErrRangeNotSatisfiable},
 		{name: "not assembled", setup: func(r *pkgRig) { r.held.State = commercial.PackageAssembling }, wantCode: errcode.SubmissionPackageNotReady},
+		{name: "failed", setup: func(r *pkgRig) { r.held.State = commercial.PackageFailed }, wantCode: errcode.SubmissionPackageNotReady},
+		{name: "superseded", setup: func(r *pkgRig) { r.held.State = commercial.PackageSuperseded }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no object key", setup: func(r *pkgRig) { r.held.ObjectKey = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no size", setup: func(r *pkgRig) { r.held.SizeBytes = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no hash", setup: func(r *pkgRig) { r.held.PackageHash = nil }, wantCode: errcode.SubmissionPackageNotReady},

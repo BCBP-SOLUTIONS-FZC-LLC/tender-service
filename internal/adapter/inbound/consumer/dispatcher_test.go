@@ -158,3 +158,49 @@ func TestARerunTransactionDeletesTheKeysOfItsLastRunOnly(t *testing.T) {
 
 	assert.Equal(t, 2, run, "the transaction did run twice")
 }
+
+func TestEnvelopeChecksBeforeAnyHandlerRuns(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		mutate func(*events.Envelope[json.RawMessage])
+		reason string // empty when the event is processed
+	}{
+		{name: "an event about every tenant", mutate: func(e *events.Envelope[json.RawMessage]) { e.TenantID = "" }},
+		{name: "exactly 300 seconds ahead", mutate: func(e *events.Envelope[json.RawMessage]) { e.Timestamp = now.Add(300 * time.Second) }},
+		{name: "a nanosecond more", reason: ReasonFutureTime,
+			mutate: func(e *events.Envelope[json.RawMessage]) { e.Timestamp = now.Add(300*time.Second + time.Nanosecond) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			claimer, dlq := &countingClaimer{}, &mock.DLQPublisher{}
+			var seen []uuid.UUID
+			d := NewDispatcher(Queue{Name: "q", Consumer: "wf_workflow", Handlers: map[string][]Handler{"T": {{
+				Apply: func(_ context.Context, ev Event, _ any) ([]string, error) {
+					seen = append(seen, ev.TenantID)
+					return nil, nil
+				},
+			}}}}, claimer, nil, dlq, port.NopMetrics{}, nopLogger{})
+			d.now = func() time.Time { return now }
+			c := &mock.Consumer{QueueURL: "https://sqs.test/q"}
+			c.SetHandler(d.Handle)
+			env := envelopeOf(uuid.New(), "T")
+			tc.mutate(&env)
+
+			require.NoError(t, c.Inject(env))
+
+			if tc.reason == "" {
+				assert.Len(t, seen, 1)
+				assert.Empty(t, dlq.Sent())
+				if env.TenantID == "" {
+					assert.Equal(t, uuid.Nil, seen[0])
+				}
+				return
+			}
+			assert.Empty(t, seen)
+			assert.Zero(t, claimer.calls, "no claim is made")
+			require.Len(t, dlq.Sent(), 1)
+			assert.Equal(t, tc.reason, dlq.Sent()[0].Reason)
+		})
+	}
+}

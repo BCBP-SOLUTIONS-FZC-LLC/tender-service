@@ -80,6 +80,9 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 		if err != nil {
 			return RunView{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return RunView{}, false, err
+		}
 		return a.runAnswer(ctx, id, res)
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
@@ -110,6 +113,9 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 		return RunView{}, false, err
 	}
 	recipients := in.Recipients
+	if t.Restricted {
+		recipients = a.granted(ctx, id, t.ID, recipients)
+	}
 	if len(recipients) == 0 {
 		recipients = []authoring.Recipient{{Kind: "user", ID: id.UserID}}
 	}
@@ -150,6 +156,22 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	}
 	a.cancelOrphan(ctx, id.TenantID, portauth.CallerOf(id), r.ID, orphan)
 	return a.runAnswer(ctx, id, res)
+}
+
+// granted keeps the named users who hold a view grant on a restricted Tender and no department (§6.2.3.1, §7.3.16
+// step 5).
+func (a *Authoring) granted(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in []authoring.Recipient) []authoring.Recipient {
+	var users []uuid.UUID
+	for _, r := range in {
+		if r.Kind == "user" {
+			users = append(users, r.ID)
+		}
+	}
+	var out []authoring.Recipient
+	for _, u := range a.confirmed(ctx, id, tenderID, users) {
+		out = append(out, authoring.Recipient{Kind: "user", ID: u})
+	}
+	return out
 }
 
 // startable refuses a start in the order of §7.3.17 step 2. The run the same key created is no live run, so a retry
@@ -407,6 +429,9 @@ func (a *Authoring) ReleaseOutline(ctx context.Context, id identity.Identity, ke
 		if err != nil {
 			return RunView{}, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return RunView{}, err
+		}
 		v, _, err := a.runAnswer(ctx, id, res)
 		return v, err
 	}
@@ -501,6 +526,9 @@ func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *wr
 		if err != nil {
 			return RunView{}, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return RunView{}, err
+		}
 		v, _, err := a.runAnswer(ctx, id, res)
 		return v, err
 	}
@@ -538,7 +566,11 @@ func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *wr
 		res, _, err = a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease: a.d.Lease,
 			Call: func(ctx context.Context, _ bool) error {
-				return a.d.Generation.CancelRun(ctx, id.TenantID, portauth.CallerOf(id), *r.GenerationID, key.Value)
+				err := a.d.Generation.CancelRun(ctx, id.TenantID, portauth.CallerOf(id), *r.GenerationID, key.Value)
+				if errors.Is(err, portauth.ErrRunUnknown) {
+					return nil // nothing is left to cancel (§7.3.19 step 9)
+				}
+				return err
 			},
 			Effect: func(ctx context.Context) (idempotency.Result, error) {
 				return idempotency.Result{Status: http.StatusOK, Type: resultRun, ID: r.ID},
@@ -579,5 +611,8 @@ func (a *Authoring) cancelStartingRuns(ctx context.Context, id identity.Identity
 	if err != nil {
 		return err
 	}
-	return a.endRun(ctx, person(id), id.RequestID, d.TenderID, r, a.now(), authoring.EndCancelled, sourcePerson)
+	if err := a.endStartingRun(ctx, id, d.TenderID, r); !errors.Is(err, errRunStarted) {
+		return err
+	}
+	return nil
 }

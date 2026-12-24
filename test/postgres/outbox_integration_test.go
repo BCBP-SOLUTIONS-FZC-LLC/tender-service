@@ -89,6 +89,14 @@ func TestOutboxEnqueuesWithoutAnOrderingKeyAndRefusesWhatItCannotEncode(t *testi
 	assert.Equal(t, 1, rows)
 	assert.Zero(t, ordered, "an event with no ordering key is queued unordered")
 
+	assert.ErrorIs(t, out.Enqueue(ctx, port.Event{Type: "TenderReceived", TenantID: tenant, Subject: subject}), postgres.ErrNoTx)
+	keyed := uuid.NewString()
+	require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		return out.Enqueue(ctx, port.Event{Type: "TenderReceived", TenantID: tenant, Subject: keyed, OrderingKey: tenant, Payload: map[string]any{}})
+	}))
+	rows, ordered = rowsOf(keyed)
+	assert.Equal(t, []int{1, 1}, []int{rows, ordered}, "an event with an ordering key is queued ordered")
+
 	unencodable := port.Event{Type: "TenderReceived", TenantID: tenant, Subject: "unencodable-" + subject, Payload: func() {}}
 	err := tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error { return out.Enqueue(ctx, unencodable) })
 	assert.ErrorContains(t, err, "encode TenderReceived")

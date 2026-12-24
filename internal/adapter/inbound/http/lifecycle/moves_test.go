@@ -73,6 +73,19 @@ func TestHoldRoute_RepeatOfACompletedKeyWhileEncryptionIsDown_Answers503Encrypti
 	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", errorCode(w))
 }
 
+func TestAcceptRoute_ANoteWhileEncryptionIsDown_Answers503BeforeTheKeyIsRead(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant, tid := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New()
+	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateAssessing}, nil)
+	a.crypto.EXPECT().Encrypt(gomock.Any(), tenant, "evidence_entry_text", gomock.Any(), gomock.Any()).
+		Return("", errcode.New(errcode.EncryptionUnavailable, ""))
+
+	w := a.do(http.MethodPost, "/api/v1/tenders/"+tid.String()+"/acceptance", `{"note":"reviewed"}`, map[string]string{"Idempotency-Key": "answered"})
+
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", errorCode(w))
+}
+
 func TestMoveRouteRefusals(t *testing.T) {
 	tid := uuid.NewString()
 	key := map[string]string{"Idempotency-Key": "k"}

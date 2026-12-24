@@ -272,13 +272,9 @@ func (s *Packaging) Request(ctx context.Context, id identity.Identity, key *writ
 	if err := s.checkNatives(ctx, t, in.NativeFileVersionIDs); err != nil {
 		return commercial.SubmissionPackage{}, false, err
 	}
-	rules, err := s.inForce(ctx, id.TenantID, tenderID)
-	if err != nil {
-		return commercial.SubmissionPackage{}, false, err
-	}
 	p := commercial.SubmissionPackage{
 		ID: s.newID(), TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, Envelope: in.Envelope, RequestedBy: id.UserID,
-		ArtifactIDs: in.ArtifactIDs, NativeFileVersionIDs: in.NativeFileVersionIDs, Rules: rules.raw, RulesSource: rules.source, RulesHash: rules.hash,
+		ArtifactIDs: in.ArtifactIDs, NativeFileVersionIDs: in.NativeFileVersionIDs,
 	}
 	res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		locked, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
@@ -288,6 +284,11 @@ func (s *Packaging) Request(ctx context.Context, id identity.Identity, key *writ
 		if err := packageState(locked); err != nil {
 			return idempotency.Result{}, err
 		}
+		rules, err := s.inForce(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		p.Rules, p.RulesSource, p.RulesHash = rules.raw, rules.source, rules.hash
 		if err := s.d.Store.Supersede(ctx, id.TenantID, tenderID, p.Kind, p.Envelope); err != nil {
 			return idempotency.Result{}, err
 		}

@@ -171,16 +171,16 @@ func (m *MockOutcomeEffects) EXPECT() *MockOutcomeEffectsMockRecorder {
 	return m.recorder
 }
 
-// CorrectAward mocks base method.
-func (m *MockOutcomeEffects) CorrectAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts, reasonCategory *string) error {
+// ReadAwards mocks base method.
+func (m *MockOutcomeEffects) ReadAwards(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, awards []lifecycle.AwardFacts) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CorrectAward", ctx, actor, traceID, tenantID, tenderID, a, reasonCategory)
+	ret := m.ctrl.Call(m, "ReadAwards", ctx, actor, traceID, tenantID, tenderID, awards)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// CorrectAward indicates an expected call of CorrectAward.
-func (mr *MockOutcomeEffectsMockRecorder) CorrectAward(ctx, actor, traceID, tenantID, tenderID, a, reasonCategory any) *gomock.Call {
+// ReadAwards indicates an expected call of ReadAwards.
+func (mr *MockOutcomeEffectsMockRecorder) ReadAwards(ctx, actor, traceID, tenantID, tenderID, awards any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CorrectAward", reflect.TypeOf((*MockOutcomeEffects)(nil).CorrectAward), ctx, actor, traceID, tenantID, tenderID, a, reasonCategory)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadAwards", reflect.TypeOf((*MockOutcomeEffects)(nil).ReadAwards), ctx, actor, traceID, tenantID, tenderID, awards)
 }

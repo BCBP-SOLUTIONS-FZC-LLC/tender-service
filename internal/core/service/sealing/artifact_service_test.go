@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/iotest"
 
 	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -28,6 +30,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
@@ -133,6 +136,32 @@ func TestArtifactServiceGet_ApprovedWhileTheTwoPersonRuleWasOff_CarriesTheReason
 	}
 }
 
+func TestArtifactServiceRender_ReplayOfACompletedKey_CarriesTheTwoPersonRuleReason(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, handoff := sealingmocks.NewMockArtifactStore(ctrl), authoringmocks.NewMockApprovalHandoff(ctrl)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tx, keys := mocks.NewMockTransactor(ctrl), mocks.NewMockIdempotencyStore(ctrl)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	tender, deliverable, waiver := uuid.New(), uuid.New(), uuid.New()
+	a := sealing.Artifact{ID: uuid.New(), DeliverableID: deliverable, State: sealing.ArtifactSealed, TwoPersonRuleWaiverID: &waiver}
+	done := idempotency.Result{Status: 201, Type: "artifact", ID: a.ID}
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+	tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: id.TenantID}, nil)
+	store.EXPECT().Artifact(gomock.Any(), id.TenantID, a.ID).Return(a, nil)
+	handoff.EXPECT().Deliverable(gomock.Any(), id.TenantID, tender, deliverable).Return(authoring.Deliverable{ID: deliverable}, nil)
+	handoff.EXPECT().WaiverReasons(gomock.Any(), id.TenantID, []uuid.UUID{waiver}).
+		Return(map[uuid.UUID]*string{waiver: new("one estimator on site")}, nil)
+	svc := svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Writes: write.NewRunner(tx, keys)})
+
+	got, replayed, err := svc.Render(context.Background(), id, &write.Key{Value: "k", Fingerprint: "fp"}, tender, deliverable)
+
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, new("one estimator on site"), got.TwoPersonRuleOffReason)
+}
+
 func TestArtifactServiceList_ReadsTheReasonsOfAPageInOneCall(t *testing.T) {
 	r := newArtReadRig(t)
 	first, second := uuid.New(), uuid.New()
@@ -209,6 +238,10 @@ func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t
 			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
 			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
 		}, errcode.EncryptionUnavailable},
+		{"the key service answers no data key", func(t *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, nil)
+		}, errcode.EncryptionUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,4 +265,39 @@ func TestArtifactServiceContent_IntactSealedCopy_StreamsThePDF(t *testing.T) {
 	body, err := io.ReadAll(got.Body)
 	require.NoError(t, err)
 	assert.Equal(t, r.plain, body)
+}
+
+func TestArtifactServiceContent_RenderedObjectThatCannotBeRead_AnswersByTheCause(t *testing.T) {
+	cases := []struct {
+		name string
+		body io.ReadCloser
+		err  error
+		want errcode.Code
+	}{
+		{name: "the object is missing", err: port.ErrObjectMissing, want: errcode.ArtifactNotFound},
+		{name: "the store does not answer", err: errors.New("store down"), want: errcode.ObjectStoreUnavailable},
+		{name: "the body breaks off", body: io.NopCloser(iotest.ErrReader(errors.New("connection reset"))), want: errcode.ObjectStoreUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+			tender := uuid.New()
+			a := sealing.Artifact{ID: uuid.New(), TenantID: id.TenantID, DeliverableID: uuid.New(), State: sealing.ArtifactRendered,
+				RenderingTemplate: sealing.TemplatePlain, RenderedObjectKey: "tenants/t/artifacts/a/rendered"}
+			store := sealingmocks.NewMockArtifactStore(ctrl)
+			store.EXPECT().Artifact(gomock.Any(), id.TenantID, a.ID).Return(a, nil)
+			handoff := authoringmocks.NewMockApprovalHandoff(ctrl)
+			handoff.EXPECT().Deliverable(gomock.Any(), id.TenantID, tender, a.DeliverableID).Return(authoring.Deliverable{ID: a.DeliverableID}, nil)
+			tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+			tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: id.TenantID}, nil)
+			objects := mocks.NewMockObjectStore(ctrl)
+			objects.EXPECT().Get(gomock.Any(), a.RenderedObjectKey, "").Return(tc.body, tc.err)
+			svc := svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Objects: objects})
+
+			_, err := svc.Content(context.Background(), id, tender, a.ID)
+
+			requireCode(t, err, tc.want)
+		})
+	}
 }

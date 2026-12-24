@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +96,11 @@ type httpACL struct {
 	more        bool
 	refuse      map[uuid.UUID]error
 	unavailable map[uuid.UUID]bool
+	// departmentsErr is what the department catalogue answers, and batches the size of each batch grant check.
+	departmentsErr error
+	batches        []int
+	// noGrantOn are Tenders the batch check finds no grant on, whatever the user holds elsewhere.
+	noGrantOn map[uuid.UUID]bool
 }
 
 func (a *httpACL) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
@@ -106,6 +113,33 @@ func (a *httpACL) Grant(ctx context.Context, caller identity.Identity, tenderID 
 		return lifecycle.AccessGrant{}, err
 	}
 	return a.fakeACL.Grant(ctx, caller, tenderID, g)
+}
+
+// lifecycleHashCache is a memCache that also keeps hashes, which the dashboard caches its items in.
+type lifecycleHashCache struct {
+	*memCache
+	hashes map[string]map[string][]byte
+}
+
+func (c *lifecycleHashCache) HashGet(_ context.Context, key string, fields []string) map[string][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string][]byte{}
+	for _, f := range fields {
+		if v, ok := c.hashes[key][f]; ok {
+			out[f] = v
+		}
+	}
+	return out
+}
+
+func (c *lifecycleHashCache) HashSet(_ context.Context, key string, values map[string][]byte, _ time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hashes[key] == nil {
+		c.hashes[key] = map[string][]byte{}
+	}
+	maps.Copy(c.hashes[key], values)
 }
 
 // stepActions is the engine's task actions with a switch that leaves a completed task open, as an engine does while
@@ -153,6 +187,8 @@ type lcHTTP struct {
 	workflow  uuid.UUID
 	directory directory
 	roads     uuid.UUID
+	bd        uuid.UUID
+	cache     *memCache
 
 	mu        sync.Mutex
 	rejected  []string
@@ -172,11 +208,14 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	engine.every = &ok
 
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
-	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	bd := uuid.New()
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		return access.SystemDepartments{TenderBD: bd}, acl.departmentsErr
+	}).AnyTimes()
 	grants := mocks.NewMockGrants(ctrl)
 	level := func(u uuid.UUID) access.Grant {
 		if g, found := acl.grants[u]; found {
-			return access.Grant{Level: g.Level}
+			return access.Grant{Level: g.Level, ExpiresAt: g.ExpiresAt}
 		}
 		return access.Grant{}
 	}
@@ -189,13 +228,19 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		}).AnyTimes()
 	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			acl.batches = append(acl.batches, len(pairs))
 			out := make([]access.Grant, len(pairs))
 			for i, p := range pairs {
-				out[i] = level(p.UserID)
+				if acl.unavailable[p.UserID] {
+					return nil, errcode.New(errcode.TenderACLUnavailable, "")
+				}
+				if !acl.noGrantOn[p.TenderID] {
+					out[i] = level(p.UserID)
+				}
 			}
 			return out, nil
 		}).AnyTimes()
-	standing := svclc.NewAccess(sysDepts, grants, store)
+	standing := svclc.NewAccess(sysDepts, grants, store).WithSteps(engine)
 	keys := pgidem.NewStore()
 	writes := write.NewRunner(tx, keys)
 	cache := &memCache{m: map[string][]byte{}}
@@ -228,6 +273,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	env := &lcHTTP{
 		admin:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin, identity.RoleTenantAdmin}},
 		engine: engine, acl: acl, actions: actions, store: store, tx: tx, catalog: catalog, workflow: catalog.published, directory: dir, roads: roads,
+		bd: bd, cache: cache,
 	}
 	routes := lifecyclehttp.Routes(lifecyclehttp.Services{
 		Tenders:     tenders,
@@ -238,7 +284,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys),
 		Internal:    svclc.NewInternal(tx, store, outbox, grants),
-		Dashboard:   svclc.NewDashboard(standing, store, engine, cache),
+		Dashboard:   svclc.NewDashboard(standing, store, engine, &lifecycleHashCache{memCache: cache, hashes: map[string]map[string][]byte{}}),
 		Steps:       svclc.NewSteps(tenders, engine, actions, nil, profiles, cache, 0),
 		Reject: func(ctx context.Context, id identity.Identity, _ *write.Key, tenderID uuid.UUID, rationale string, category *string) error {
 			env.mu.Lock()
@@ -744,6 +790,26 @@ func TestStageBindingRoutes(t *testing.T) {
 	e.api.do(e.person(identity.RoleTenderAdmin), http.MethodPut, bind(published), map[string]any{"stage_type": "bid_preparation"}).
 		refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 
+	other := newLCHTTP(t)
+	assert.Empty(t, other.api.do(other.admin, http.MethodGet, "/api/v1/stage-bindings", nil).ok(t, http.StatusOK).Items(t),
+		"another tenant sees none of the bindings")
+
+	entries := func() int {
+		return lifecycleCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'StageBindingChanged'`, e.admin.TenantID)
+	}
+	assert.Equal(t, 1, entries(), "a refused binding records nothing")
+	again := e.api.do(e.admin, http.MethodPut, bind(published), map[string]any{"stage_type": "bid_preparation"}).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, again["record_version"], "a binding put again is written again")
+	for i, stageType := range []string{"vendor_bid_evaluation", "subcontractor_procurement"} {
+		moved := e.api.do(e.admin, http.MethodPut, bind(published), map[string]any{"stage_type": stageType, "per_package": true}).
+			ok(t, http.StatusOK).JSON(t)
+		assert.Equal(t, published, moved["workflow_id"])
+		assert.Equal(t, stageType, moved["stage_type"])
+		assert.Equal(t, true, moved["per_package"])
+		assert.EqualValues(t, 3+i, moved["record_version"])
+	}
+	assert.Equal(t, 4, entries())
+
 	e.api.do(e.person(identity.RoleTenderAdmin), http.MethodDelete, bind(published), nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	assert.Equal(t, http.StatusNoContent, e.api.do(e.admin, http.MethodDelete, bind(published), nil).Status)
 	assert.Empty(t, e.api.do(e.admin, http.MethodGet, "/api/v1/stage-bindings", nil).ok(t, http.StatusOK).Items(t))
@@ -803,6 +869,217 @@ func TestTerminalFailureRoutes(t *testing.T) {
 	e.api.keyed(e.admin, http.MethodPost, "/api/v1/terminal-failures/not-a-uuid/dismiss", map[string]any{}).refused(t, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
 	assert.Empty(t, e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures", nil).ok(t, http.StatusOK).Items(t), "open is the default view")
 	assert.Len(t, e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?state=all", nil).ok(t, http.StatusOK).Items(t), 2)
+}
+
+func TestTerminalFailureRoutes_AnswerByTheGrantOnARestrictedTender(t *testing.T) {
+	e, other := newLCHTTP(t), newLCHTTP(t)
+	id := e.accepted(t, "Depot")
+	tender := uuid.MustParse(id)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	require.NoError(t, err)
+	hidden := insertFailure(t, e.tx, e.store, e.admin.TenantID, &tender, nil, "archive_expansion")
+	plain := insertFailure(t, e.tx, e.store, e.admin.TenantID, nil, nil, "archive_expansion")
+	none, viewer, down := e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin), e.person(identity.RoleTenderAdmin)
+	e.acl.grants[viewer.UserID] = lifecycle.AccessGrant{UserID: viewer.UserID, Level: access.LevelView}
+	e.acl.unavailable[down.UserID] = true
+	path := "/api/v1/terminal-failures/" + hidden.String()
+	routes := func(caller identity.Identity, status int, code string) {
+		e.api.do(caller, http.MethodGet, path, nil).refused(t, status, code)
+		for _, verb := range []string{"/replay", "/dismiss"} {
+			e.api.keyed(caller, http.MethodPost, path+verb, map[string]any{}).refused(t, status, code)
+		}
+	}
+	listed := func(caller identity.Identity, query string) []any {
+		var ids []any
+		for _, item := range e.api.do(caller, http.MethodGet, "/api/v1/terminal-failures"+query, nil).ok(t, http.StatusOK).Items(t) {
+			ids = append(ids, item["id"])
+		}
+		return ids
+	}
+
+	routes(none, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	routes(other.admin, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	routes(down, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	routes(e.person(identity.RoleTenantAdmin), http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.Equal(t, []any{plain.String()}, listed(none, ""), "a failure of no Tender is never hidden")
+	assert.Empty(t, listed(other.admin, "?state=all"))
+	e.api.do(down, http.MethodGet, "/api/v1/terminal-failures", nil).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	for _, q := range []string{"limit=101", "limit=abc"} {
+		r := e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?"+q, nil)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"limit"`)
+	}
+	e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?limit=0&cursor=e30", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+
+	assert.ElementsMatch(t, []any{hidden.String(), plain.String()}, listed(viewer, "?limit=100"))
+	assert.Equal(t, []any{hidden.String()}, listed(viewer, "?tender_id="+id))
+	e.api.do(viewer, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	e.api.keyed(viewer, http.MethodPost, path+"/replay", map[string]any{}).refused(t, http.StatusUnprocessableEntity, "REPLAY_NOT_SUPPORTED")
+	e.api.keyed(viewer, http.MethodPost, path+"/dismiss", map[string]any{}).ok(t, http.StatusOK)
+	e.api.keyed(viewer, http.MethodPost, path+"/dismiss", map[string]any{}).refused(t, http.StatusConflict, "TERMINAL_FAILURE_RESOLVED")
+
+	for _, item := range e.api.do(viewer, http.MethodGet, "/api/v1/terminal-failures?state=all", nil).ok(t, http.StatusOK).Items(t) {
+		if item["id"] == hidden.String() {
+			assert.Equal(t, lifecycle.ResolutionDismissed, item["resolution"])
+		} else {
+			assert.Contains(t, item, "resolution")
+			assert.Nil(t, item["resolution"], "an open record has no resolution")
+		}
+	}
+}
+
+func TestTenderCreateRoute_ValuesAtTheirBounds(t *testing.T) {
+	e := newLCHTTP(t)
+	long := func(n int) string { return strings.Repeat("é", n) }
+	created := func(extra map[string]any) *apiResponse {
+		body := map[string]any{"title": "Bridge works"}
+		maps.Copy(body, extra)
+		return e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", body)
+	}
+	for name, c := range map[string]struct {
+		body  map[string]any
+		field string
+	}{
+		"a title of 301 characters":            {map[string]any{"title": long(301)}, "title"},
+		"a control character in the title":     {map[string]any{"title": "a\u0000b"}, "title"},
+		"a control character in the reference": {map[string]any{"client_reference": "a\u0007b"}, "client_reference"},
+		"a control character in the sector":    {map[string]any{"sector": "a\u0007b"}, "sector"},
+		"a control character in the region":    {map[string]any{"region": "a\u0007b"}, "region"},
+		"a sector of 65 characters":            {map[string]any{"sector": long(65)}, "sector"},
+		"a region of 65 characters":            {map[string]any{"region": long(65)}, "region"},
+		"an empty client reference":            {map[string]any{"client_reference": ""}, "client_reference"},
+		"a client reference of 201 characters": {map[string]any{"client_reference": long(201)}, "client_reference"},
+		"a day that does not exist":            {map[string]any{"expected_issue_date": "2027-02-30"}, "expected_issue_date"},
+		"a date with slashes":                  {map[string]any{"expected_issue_date": "01/02/2027"}, "expected_issue_date"},
+		"a timestamp for a date":               {map[string]any{"expected_issue_date": "2027-02-01T00:00:00Z"}, "expected_issue_date"},
+		"a currency without a value":           {map[string]any{"estimated_value_currency": "AED"}, "estimated_value"},
+		"a probability below 0":                {map[string]any{"win_probability_pct": -1}, "win_probability_pct"},
+		"a probability above 100":              {map[string]any{"win_probability_pct": 101}, "win_probability_pct"},
+	} {
+		r := created(c.body)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"`+c.field+`"`, name)
+	}
+	for _, key := range []string{strings.Repeat("k", 256), "a\u0001b"} {
+		e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "T"}, "Idempotency-Key", key).
+			refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE tenant_id = $1`, e.admin.TenantID), "a refused request files nothing")
+
+	for _, body := range []map[string]any{
+		{"title": "  " + long(300) + "  ", "client_reference": long(200), "win_probability_pct": 100},
+		{"client_reference": "r", "win_probability_pct": 0, "expected_issue_date": "2000-01-01"},
+		{"client_reference": nil, "expected_issue_date": nil, "win_probability_pct": nil},
+	} {
+		created(body).ok(t, http.StatusCreated)
+	}
+	e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "T"}, "Idempotency-Key", strings.Repeat("k", 255)).
+		ok(t, http.StatusCreated)
+	created(map[string]any{"sector": long(64), "region": long(64)}).ok(t, http.StatusCreated)
+
+	client := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Ministry of Works', 'owner', 1, 1)`, client, e.admin.TenantID)
+	require.NoError(t, err)
+	body, key := map[string]any{"title": "Depot", "client_id": client}, uuid.NewString()
+	first := e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	_, err = admin(t).Exec(context.Background(), `UPDATE client_copy SET archived_at = now() WHERE id = $1`, client)
+	require.NoError(t, err)
+	replay := e.api.do(e.admin, http.MethodPost, "/api/v1/tenders", body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, first["id"], replay["id"], "a completed key replays before the client is checked")
+	e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", body).refused(t, http.StatusUnprocessableEntity, "CLIENT_ARCHIVED")
+}
+
+func TestTenderListRoute_OrderFiltersAndPageBounds(t *testing.T) {
+	e := newLCHTTP(t)
+	client, owner := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Client', 'owner', 1, 0)`, client, e.admin.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at, client_id, bd_owner_user_id)
+		SELECT gen_random_uuid(), $1, 'Seed ' || n, '2026-01-01T00:00:00Z',
+			CASE WHEN n <= 3 THEN $2::uuid END, CASE WHEN n <= 2 THEN $3::uuid END
+		FROM generate_series(1, 51) n`, e.admin.TenantID, client, owner)
+	require.NoError(t, err)
+	list := func(query string) []map[string]any {
+		return e.api.do(e.admin, http.MethodGet, "/api/v1/tenders"+query, nil).ok(t, http.StatusOK).Items(t)
+	}
+	ids := func(items []map[string]any) []string {
+		var out []string
+		for _, i := range items {
+			out = append(out, i["id"].(string))
+		}
+		return out
+	}
+
+	all := ids(list("?limit=100"))
+	require.Len(t, all, 51)
+	assert.True(t, slices.IsSortedFunc(all, func(a, b string) int { return strings.Compare(b, a) }), "equal received_at is broken by id, descending")
+	for _, q := range []string{"", "?limit=", "?cursor="} {
+		assert.Equal(t, all[:50], ids(list(q)), "the default page of %q", q)
+	}
+	assert.Len(t, list("?limit=1"), 1)
+	assert.Len(t, list("?client_id="+client.String()), 3)
+	assert.Len(t, list("?client_id="+client.String()+"&bd_owner_user_id="+owner.String()), 2)
+	assert.Len(t, list("?state=received&state=assessing&client_id="+client.String()), 3)
+	assert.Empty(t, list("?state=assessing&client_id="+client.String()))
+	list("?q=" + url.QueryEscape(strings.Repeat("é", 2)))
+	list("?q=" + url.QueryEscape(strings.Repeat("é", 100)))
+
+	cursor := func(raw string) string { return "?cursor=" + base64.RawURLEncoding.EncodeToString([]byte(raw)) }
+	for query, code := range map[string]string{
+		"?limit=0": "VALIDATION_FAILED", "?limit=101": "VALIDATION_FAILED", "?q=a": "VALIDATION_FAILED",
+		"?q=" + url.QueryEscape(strings.Repeat("é", 101)): "VALIDATION_FAILED",
+		cursor("abc"): "INVALID_CURSOR", cursor("{}"): "INVALID_CURSOR",
+		cursor(`{"r":"2026-01-01T00:00:00Z","i":"` + uuid.Nil.String() + `"}`): "INVALID_CURSOR",
+		cursor(`{"r":"0001-01-01T00:00:00Z","i":"` + uuid.NewString() + `"}`):  "INVALID_CURSOR",
+	} {
+		e.api.do(e.admin, http.MethodGet, "/api/v1/tenders"+query, nil).refused(t, http.StatusBadRequest, code)
+	}
+}
+
+func TestLifecycleRoutes_RefuseMalformedValues(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.create(t, "Bridge works")
+	tender := "/api/v1/tenders/" + id
+	cursor := func(raw string) string { return "?cursor=" + base64.RawURLEncoding.EncodeToString([]byte(raw)) }
+
+	for _, query := range []string{cursor("abc"), cursor(`{"r":"2026-01-01T00:00:00Z","i":"` + uuid.Nil.String() + `"}`), cursor("{}")} {
+		e.api.do(e.admin, http.MethodGet, tender+"/workflows"+query, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	}
+	for _, query := range []string{"?cursor=!!!", cursor("abc"), cursor("-1"), cursor("99999999999999999999")} {
+		e.api.do(e.admin, http.MethodGet, tender+"/access-grants"+query, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	}
+	for _, query := range []string{"?limit=0", "?limit=101", "?limit=-1", "?limit=abc"} {
+		r := e.api.do(e.admin, http.MethodGet, tender+"/access-grants"+query, nil)
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"limit"`, query)
+	}
+	for field, body := range map[string]string{
+		"user_id":    `{"user_id":"abc","access_level":"view"}`,
+		"expires_at": `{"user_id":"` + uuid.NewString() + `","access_level":"view","expires_at":"tomorrow"}`,
+	} {
+		r := e.api.keyed(e.admin, http.MethodPost, tender+"/access-grants", json.RawMessage(body))
+		r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(r.Body), `"field":"`+field+`"`)
+	}
+	override := tender + "/workflows/" + uuid.NewString() + "/steps/" + uuid.NewString() + "/assignee-override"
+	r := e.api.keyed(e.admin, http.MethodPost, override, map[string]any{"new_user_id": "not-a-uuid", "record_version": 1})
+	r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(r.Body), `"field":"new_user_id"`)
+
+	accept := func(tender, body string) *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/acceptance", body, "Idempotency-Key", uuid.NewString())
+	}
+	for _, body := range []string{"", "x", `{} {}`, `{"note":1}`} {
+		accept(id, body).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+	assert.Equal(t, "received", lifecycleTenderState(t, uuid.MustParse(id)))
+	for _, body := range []string{`null`, `{"note":null}`} {
+		accepted := e.create(t, "Accepted")
+		accept(accepted, body).ok(t, http.StatusOK)
+		assert.NotContains(t, lifecycleEntries(t, accepted, "TenderMoved")[0], "text_sha256", body)
+	}
 }
 
 func TestDepartmentSharingRoutes(t *testing.T) {
@@ -933,6 +1210,41 @@ func TestDashboardBatchRoute(t *testing.T) {
 		many[i] = uuid.NewString()
 	}
 	e.api.do(e.admin, http.MethodGet, "/api/v1/tenders:batch?ids="+strings.Join(many, ","), nil).refused(t, http.StatusBadRequest, "BATCH_TOO_LARGE")
+}
+
+func TestDashboardBatchRoute_ShowsByStepOrStandingAndRechecksAfterASecurityChange(t *testing.T) {
+	e, other := newLCHTTP(t), newLCHTTP(t)
+	id, stage := e.staged(t, "Bridge works")
+	noStep := e.create(t, "Tunnel inspection")
+	foreign := other.create(t, "Elsewhere")
+	holder := e.person()
+	due := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC)
+	e.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: uuid.MustParse(stage["workflow_instance_id"].(string)), NodeKey: "Ops/Check",
+		Status: "READY", DueAt: &due, Holders: []uuid.UUID{holder.UserID}}}
+	items := func(t *testing.T, caller identity.Identity, ids ...string) []map[string]any {
+		t.Helper()
+		return e.api.do(caller, http.MethodGet, "/api/v1/tenders:batch?ids="+strings.Join(ids, ","), nil).ok(t, http.StatusOK).Items(t)
+	}
+
+	got := items(t, holder, id, noStep, foreign)
+	require.Len(t, got, 1, "a Tender of another tenant and one with no standing and no step are left out")
+	assert.Equal(t, id, got[0]["tender_id"])
+	open := got[0]["my_open_steps"].([]any)[0].(map[string]any)
+	assert.Equal(t, "2027-03-01T09:00:00Z", open["due_at"])
+	assert.Equal(t, "Ops/Check", open["node_key"])
+	assert.Equal(t, stage["id"], open["stage_id"])
+	require.Len(t, items(t, e.admin, id, foreign), 1)
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, id)
+	require.NoError(t, err)
+	assert.Len(t, items(t, holder, id), 1, "a fresh cached item is served")
+	e.cache.Set(context.Background(), "tnd:dashx:"+e.admin.TenantID.String()+":"+id, []byte("9999999999999"), time.Minute)
+	assert.Empty(t, items(t, holder, id), "an item older than the security epoch is rebuilt, and the holder has no grant now")
+
+	stranger := e.person(identity.RoleTenderAdmin)
+	e.acl.unavailable[stranger.UserID] = true
+	e.api.do(stranger, http.MethodGet, "/api/v1/tenders:batch?ids="+id, nil).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	assert.Len(t, items(t, stranger, noStep), 1, "a page with no restricted Tender asks for no grant")
 }
 
 func TestInternalLifecycleRoutes(t *testing.T) {
@@ -1086,6 +1398,9 @@ func TestTerminalFailureReadShowsThePeerMessage(t *testing.T) {
 	listed := e.api.do(e.admin, http.MethodGet, "/api/v1/terminal-failures?tender_id="+id, nil).ok(t, http.StatusOK).Items(t)
 	require.Len(t, listed, 1)
 	assert.NotContains(t, listed[0], "peer_message", "the list never carries the peer's message")
+	dismissed := e.api.keyed(e.admin, http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/dismiss", map[string]any{}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "the peer said no", dismissed["peer_message"], "the answer of a dismiss carries it")
 }
 
 func mustJSON(t *testing.T, v any) string {

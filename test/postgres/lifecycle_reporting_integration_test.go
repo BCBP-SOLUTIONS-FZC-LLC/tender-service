@@ -411,3 +411,21 @@ func TestRxSnapshotIgnoresACommitAfterItsFirstRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, after, rxTenderCount+1, "outside the snapshot the new Tender is read")
 }
+
+func TestRxExportStartsAfterACursorThatNamesNoRow(t *testing.T) {
+	a := rxAPI(t)
+	x := rxSeed(t)
+	// The next id above the first Tender's, which names no row.
+	between := x.tenders[0]
+	for i := len(between) - 1; i >= 0; i-- {
+		between[i]++
+		if between[i] != 0 {
+			break
+		}
+	}
+	require.NotContains(t, x.tenders, between)
+
+	page := rxGet(a, x.id, "kind=tender&cursor="+web.EncodeID(between)).ok(t, http.StatusOK)
+
+	assert.Equal(t, rxIDs(x.tenders[1:]), rxStrings(page.Items(t), "tender_id"), "§7.6.13 the ids that sort after the cursor")
+}

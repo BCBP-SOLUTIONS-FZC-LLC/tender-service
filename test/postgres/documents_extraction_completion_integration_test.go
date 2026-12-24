@@ -171,8 +171,19 @@ func (d *reportedDependents) SectionsDependOn(context.Context, uuid.UUID, uuid.U
 	return d.depends, nil
 }
 
-func (d *reportedDependents) KeyFieldsExtracted(_ context.Context, _, _ uuid.UUID, missing, present []string) error {
-	d.missing, d.present = missing, present
+func (d *reportedDependents) SealKeyGaps(_ context.Context, _ uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
+	var out []profile.SealedKeyGap
+	for _, key := range missing {
+		out = append(out, profile.SealedKeyGap{Key: key, ID: uuid.New(), Protected: "sealed"})
+	}
+	return out, nil
+}
+
+func (d *reportedDependents) KeyFieldsExtracted(_ context.Context, _, _ uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
+	d.missing, d.present = nil, present
+	for _, g := range missing {
+		d.missing = append(d.missing, g.Key)
+	}
 	return nil
 }
 
@@ -258,7 +269,7 @@ func TestExtractionCompletionFailsWholeOnAnyDependencyFailure(t *testing.T) {
 
 	failed := failEveryDependency(t, f, x.id.TenantID, func(int) error { return x.complete("v1") })
 	for _, call := range []string{"Reader.ReadExtraction", "Profiles.Pinned", "Tx.RunInTenantTx", "Keys.LatestKey", "Crypto.Encrypt", "Tenders.Lock",
-		"Keys.InsertKey", "Evidence.Append", "Dates.Extracted", "Dependents.KeyFieldsExtracted", "Outbox.Enqueue"} {
+		"Keys.InsertKey", "Evidence.Append", "Dates.Extracted", "Dependents.SealKeyGaps", "Dependents.KeyFieldsExtracted", "Outbox.Enqueue"} {
 		assert.Contains(t, failed, call)
 	}
 	assert.Equal(t, 1, x.versions(t))

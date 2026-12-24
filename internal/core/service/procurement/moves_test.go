@@ -71,6 +71,19 @@ func TestPackagesRetenderStartsTheNextRoundsStageAfterThePackageListApproval(t *
 	assert.Contains(t, r.appended, procurement.EntryPackageRetendered, "§7.5.4 PackageRetendered is appended")
 }
 
+func TestPackagesRetenderGivesUpWhenThePackageListKeepsMoving(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageUnderEvaluation
+	r.listMoves = true
+
+	_, _, err := r.svc.Retender(context.Background(), r.id, pkKey(), r.tender.ID, r.pkg.ID, procurement.Retender{RecordVersion: r.pkg.RecordVersion})
+
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.OptimisticLockConflict, e.Code, "the plans made again are bounded (§7.5.1 step 12)")
+	assert.NotContains(t, r.appended, procurement.EntryPackageRetendered, "no new round")
+}
+
 func TestPackagesMovesRecheckThePackageUnderTheRowLock(t *testing.T) {
 	stale := func(r *pkRig, state procurement.PackageState) {
 		changed := r.pkg

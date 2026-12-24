@@ -30,7 +30,7 @@ func NewDestroyer(cfg Config) (*Destroyer, error) {
 	d, err := erasure.New(erasure.Config{
 		Addr: cfg.Addr, CAFile: cfg.CAFile, Mount: cfg.Mount, AuthRole: cfg.AuthRole, TokenFile: cfg.TokenFile,
 		KeyTemplates: map[keys.Purpose]string{keys.PurposeRecords: cfg.ErasureKeyTemplate, keys.PurposeDocuments: cfg.DocumentKeyTemplate},
-		Timeout:      cfg.Timeout, Retries: cfg.Retries, Environment: cfg.Environment,
+		Timeout:      cfg.Timeout, Retries: cfg.Retries, Environment: cfg.Environment, ProbeTenant: cfg.ProbeTenant,
 	})
 	if err != nil {
 		return nil, err

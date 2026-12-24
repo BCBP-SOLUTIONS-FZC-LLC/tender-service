@@ -222,6 +222,7 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 		wrapped, kv, at, purpose := "vault:v1:k", 1, time.Now(), documents.PurposeLibraryItem
 		orig := documents.Version{ID: uuid.New(), ObjectKey: "tenants/t/documents/o", WrappedDataKey: &wrapped, DataKeyVersion: &kv, EncryptedAt: &at, TenantPurpose: &purpose}
 		f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), f.id.TenantID, tenantHash).Return(orig, nil)
+		f.tenant.EXPECT().GetForUpdate(gomock.Any(), f.id.TenantID, orig.ID).Return(orig, nil)
 		f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
 			assert.Equal(t, &orig.ID, v.DuplicateOfID)
 			assert.Equal(t, orig.ObjectKey, v.ObjectKey)
@@ -241,10 +242,36 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 			assert.NotContains(t, evs[0].Payload, "tender_id")
 			return nil
 		})
-		f.objects.EXPECT().Delete(gomock.Any(), documents.StagingKey(f.id.TenantID, lib.UploadID), "").Return(nil)
+		f.objects.EXPECT().DeleteStaged(gomock.Any(), documents.StagingKey(f.id.TenantID, lib.UploadID)).Return(nil)
 		_, _, err := f.docs.TenantRecord(context.Background(), f.id, nil, []documents.Recording{lib})
 		require.NoError(t, err)
 	})
+
+	for name, gone := range map[string]func(*documents.Version){
+		"deleted": func(v *documents.Version) { at := time.Now(); v.DeletedAt = &at },
+		"purged":  func(v *documents.Version) { at := time.Now(); v.PurgedAt = &at },
+	} {
+		t.Run("an original "+name+" by the time its row lock is held is no original", func(t *testing.T) {
+			f := newTenantFixture(t)
+			stagedAs(f, r)
+			orig := documents.Version{ID: uuid.New(), ObjectKey: "tenants/t/documents/o", TenantLevel: true}
+			locked := orig
+			gone(&locked)
+			f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), f.id.TenantID, tenantHash).Return(orig, nil)
+			f.tenant.EXPECT().GetForUpdate(gomock.Any(), f.id.TenantID, orig.ID).Return(locked, nil)
+			f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
+				assert.Nil(t, v.DuplicateOfID)
+				assert.Equal(t, documents.TenantObjectKey(f.id.TenantID, r.UploadID), v.ObjectKey)
+				return v, true, nil
+			})
+			f.evidence.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+				assert.Equal(t, documents.EntryReceived, d.EntryType)
+				return evidence.Entry{}, nil
+			})
+			_, _, err := f.docs.TenantRecord(context.Background(), f.id, nil, []documents.Recording{r})
+			require.NoError(t, err)
+		})
+	}
 
 	t.Run("a repeated upload id inserts nothing and returns the version it made", func(t *testing.T) {
 		f := newTenantFixture(t)
@@ -294,6 +321,10 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, down)
 			},
 			func(f *tenantFixture) {
+				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{ID: uuid.New()}, nil)
+				f.tenant.EXPECT().GetForUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, down)
+			},
+			func(f *tenantFixture) {
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, documents.ErrNotFound)
 				f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).Return(documents.Version{}, false, down)
 			},
@@ -306,6 +337,7 @@ func TestTenantRecordInsertsInTheTenantChain(t *testing.T) {
 				wrapped := "w"
 				orig := documents.Version{ID: uuid.New(), WrappedDataKey: &wrapped}
 				f.tenant.EXPECT().LiveTenantOriginal(gomock.Any(), gomock.Any(), gomock.Any()).Return(orig, nil)
+				f.tenant.EXPECT().GetForUpdate(gomock.Any(), gomock.Any(), orig.ID).Return(orig, nil)
 				f.tenant.EXPECT().InsertTenant(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
 					v.AnnouncedAt = &time.Time{}
 					return v, true, nil
@@ -343,4 +375,15 @@ func TestTenantRecordReplayReturnsTheStoredVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, replayed)
 	assert.Equal(t, []documents.Version{stored}, got)
+
+	// A caller who holds no writer standing now is refused, and nothing stored is read.
+	f.id.Roles = nil
+	f.depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil)
+	keys.EXPECT().Lookup(gomock.Any(), f.id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "f", Result: &idempotency.Result{Status: 201, Type: resultVersion, ID: r.UploadID}}, nil)
+
+	_, _, err = f.docs.TenantRecord(context.Background(), f.id, key, []documents.Recording{r})
+
+	got2, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.RoleInsufficient, got2.Code)
 }

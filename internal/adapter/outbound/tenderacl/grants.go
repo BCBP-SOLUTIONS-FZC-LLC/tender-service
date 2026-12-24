@@ -58,7 +58,7 @@ func (c *Client) grantPage(ctx context.Context, tenantID uuid.UUID, path string,
 		HasMore bool        `json:"has_more"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path + "?" + q.Encode(), Tenant: tenantID, Caller: caller,
+		Operation: "list_grants", Method: http.MethodGet, Path: path + "?" + q.Encode(), Tenant: tenantID, Caller: caller,
 		Timeout: c.list, Retries: 1, Response: &resp,
 	})
 	if err != nil {
@@ -77,7 +77,7 @@ func (c *Client) Grant(ctx context.Context, caller identity.Identity, tenderID u
 	body := map[string]any{"user_id": g.UserID, "access_level": g.Level.String(), "reason": g.Reason, "expires_at": g.ExpiresAt}
 	var out entryJSON
 	err := c.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodPost, Path: aclPath(caller.TenantID, tenderID), Tenant: caller.TenantID, Caller: peer.Person,
+		Operation: "put_grant", Method: http.MethodPost, Path: aclPath(caller.TenantID, tenderID), Tenant: caller.TenantID, Caller: peer.Person,
 		Body: body, Timeout: c.writes, Response: &out,
 	})
 	if err != nil {
@@ -88,7 +88,7 @@ func (c *Client) Grant(ctx context.Context, caller identity.Identity, tenderID u
 
 func (c *Client) Revoke(ctx context.Context, caller identity.Identity, tenderID, userID uuid.UUID, version int64) error {
 	err := c.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodDelete, Path: aclPath(caller.TenantID, tenderID) + "/" + userID.String(), Tenant: caller.TenantID,
+		Operation: "delete_grant", Method: http.MethodDelete, Path: aclPath(caller.TenantID, tenderID) + "/" + userID.String(), Tenant: caller.TenantID,
 		Caller: peer.Person, Body: map[string]any{"record_version": version}, Timeout: c.writes,
 	})
 	return c.mapGrantError(err)

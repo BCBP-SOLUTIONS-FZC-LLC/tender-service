@@ -164,6 +164,21 @@ func (mr *MockRiskStoreMockRecorder) RiskByVersion(ctx, tenantID, tenderID, vers
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RiskByVersion", reflect.TypeOf((*MockRiskStore)(nil).RiskByVersion), ctx, tenantID, tenderID, versionNo)
 }
 
+// RiskProfile mocks base method.
+func (m *MockRiskStore) RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RiskProfile", ctx, tenantID, tenderID, id)
+	ret0, _ := ret[0].(sealing.RiskRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RiskProfile indicates an expected call of RiskProfile.
+func (mr *MockRiskStoreMockRecorder) RiskProfile(ctx, tenantID, tenderID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RiskProfile", reflect.TypeOf((*MockRiskStore)(nil).RiskProfile), ctx, tenantID, tenderID, id)
+}
+
 // RiskTender mocks base method.
 func (m *MockRiskStore) RiskTender(ctx context.Context, tenantID, tenderID uuid.UUID) (sealing0.RiskTender, error) {
 	m.ctrl.T.Helper()

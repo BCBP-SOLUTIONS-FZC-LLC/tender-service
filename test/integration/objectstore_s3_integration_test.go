@@ -202,6 +202,22 @@ func TestMultipartUploadCopyGetAndDelete(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 }
 
+func TestDeleteStagedRemovesEveryVersionAndMarkerOfTheKey(t *testing.T) {
+	s, ctx := store(), context.Background()
+	key := "staging/tenants/" + uuid.NewString() + "/" + uuid.NewString()
+	put(t, documentBucket, key, nil)
+	put(t, documentBucket, key, nil)
+	_, err := s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(documentBucket), Key: aws.String(key)})
+	require.NoError(t, err)
+	put(t, documentBucket, key+"-other", nil)
+	require.Equal(t, 3, versionsOf(t, documentBucket, key), "two versions and a delete marker")
+
+	require.NoError(t, s.DeleteStaged(ctx, key))
+	assert.Zero(t, versionsOf(t, documentBucket, key), "no plain bytes stay readable (§7.2.19 step 7)")
+	assert.Equal(t, 1, versionsOf(t, documentBucket, key+"-other"), "a longer key stays")
+	require.NoError(t, s.DeleteStaged(ctx, key), "a key already gone counts as deleted")
+}
+
 func TestUploadedPartsCarryTheirChecksumsAndTheObjectItsMetadata(t *testing.T) {
 	s, ctx := store(), context.Background()
 	key := "tenants/" + uuid.NewString() + "/tenders/" + uuid.NewString() + "/documents/" + uuid.NewString()
@@ -269,6 +285,7 @@ func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 		{"range read", failEverything, func(s *objectstore.Store) error { _, err := s.GetRange(ctx, "k", "v1", 0, 4); return err }},
 		{"copy", failEverything, func(s *objectstore.Store) error { _, err := s.Copy(ctx, "k", "v1", "k2"); return err }},
 		{"delete", failEverything, func(s *objectstore.Store) error { return s.Delete(ctx, "k", "v1") }},
+		{"listing the staged versions", failEverything, func(s *objectstore.Store) error { return s.DeleteStaged(ctx, "k") }},
 		{"start upload", failEverything, func(s *objectstore.Store) error { _, err := s.StartUpload(ctx, "k", nil); return err }},
 		{"abort upload", failEverything, func(s *objectstore.Store) error { return s.AbortUpload(ctx, "k", "u") }},
 		{"upload part", failEverything, func(s *objectstore.Store) error { return s.UploadPart(ctx, "k", "u", 1, []byte("x")) }},

@@ -25,6 +25,8 @@ type ResponseStore interface {
 	// LetterOfAwardRecorded reports whether the Tender holds a favourable letter of award other than the named response,
 	// superseded or not.
 	LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error)
+	// StandingAwards reads the awards the outcome record is read from, in rank order (§7.6.12 rule 6).
+	StandingAwards(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.Response, error)
 }
 
 // ConditionRecorder is the post-bid register's side of a favourable conditional award, which opens a post-bid item

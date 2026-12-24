@@ -24,7 +24,9 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
@@ -66,6 +68,8 @@ type commEnv struct {
 	// admin is a Tender Admin, bd a Tender/BD member and contracts a Contracts member with a working department.
 	admin, bd, contracts identity.Identity
 	keys                 int
+	// grant is what the Tender ACL answers for a restricted Tender.
+	grant access.Grant
 }
 
 func newCommEnv(t *testing.T) *commEnv {
@@ -79,8 +83,13 @@ func newCommEnv(t *testing.T) *commEnv {
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store), store, log, postgres.NewOutbox(), writes, openCrypto{})
+	grants := mocks.NewMockGrants(ctrl)
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
 	e := &commEnv{risk: &commRisk{}, log: &commLog{}, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+			return e.grant, nil
+		}).AnyTimes()
 	e.deps = svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: openCrypto{}, Evidence: log, Writes: writes,
 		Risk: e.risk, Log: e.log,
@@ -237,6 +246,15 @@ func TestComplianceItemCreation(t *testing.T) {
 	closeTender(t, e.tender)
 	_, _, err = e.svc.Create(e.ctx, e.admin, e.key(), e.tender, e.matrix())
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender takes no new item (§2.18.12 step 6)")
+}
+
+func TestComplianceDeviationOutsideAssessingComputesNoRiskProfile(t *testing.T) {
+	e := newCommEnv(t)
+	setTenderState(t, e.tender, "active")
+
+	e.create(t, e.admin, e.deviation())
+
+	assert.Empty(t, e.risk.calls, "§7.6.10 step 10")
 }
 
 func TestComplianceRiskRecomputeFailureDoesNotFailTheWrite(t *testing.T) {
@@ -409,9 +427,11 @@ func TestComplianceItemWithdrawal(t *testing.T) {
 	matrix := e.create(t, e.bd, e.matrix())
 	dev := e.create(t, e.contracts, e.deviation())
 	e.risk.calls = nil
+	e.bd.RequestID = "req-withdraw"
 
 	got, err := e.svc.Withdraw(e.ctx, e.bd, e.tender, matrix.ID, matrix.RecordVersion)
 	require.NoError(t, err)
+	assert.Equal(t, "person|"+e.bd.UserID.String()+"|req-withdraw", entryActor(t, e.tender, "ComplianceItemWithdrawn"))
 	require.NotNil(t, got.WithdrawnAt)
 	assert.Equal(t, e.bd.UserID, *got.WithdrawnBy, "a withdrawal records the time and the person (§2.18.8 step 15)")
 	assert.Greater(t, got.RecordVersion, matrix.RecordVersion)
@@ -467,8 +487,17 @@ func TestComplianceItemRestore(t *testing.T) {
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
 	_, err = e.svc.Restore(e.ctx, e.contracts, e.tender, dev.ID, gone.RecordVersion+3)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	e.contracts.RequestID = "req-restore"
 	back, err := e.svc.Restore(e.ctx, e.contracts, e.tender, dev.ID, gone.RecordVersion)
 	require.NoError(t, err)
+	assert.Equal(t, "person|"+e.contracts.UserID.String()+"|req-restore", entryActor(t, e.tender, "ComplianceItemRestored"))
+	var restored string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::text FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'ComplianceItemRestored'`, e.tender).Scan(&restored))
+	for _, want := range []string{dev.ID.String(), e.contracts.UserID.String(), `"statement": "deviates"`, `"from_contract_review": true`} {
+		assert.Contains(t, restored, want)
+	}
+	assert.NotContains(t, restored, "Liability", "an entry carries no wording")
 	assert.Nil(t, back.WithdrawnAt, "undoing a withdrawal clears the time and the person (§2.18.8 step 15)")
 	assert.Nil(t, back.WithdrawnBy)
 	assert.Equal(t, "Liability is unlimited", back.Text.Requirement)
@@ -483,6 +512,15 @@ func TestComplianceItemRestore(t *testing.T) {
 	closeTender(t, e.tender)
 	_, err = e.svc.Restore(e.ctx, e.admin, e.tender, dev.ID, again.RecordVersion)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+}
+
+// entryActor is the actor kind, subject and trace id of the chain's one entry of a type.
+func entryActor(t *testing.T, chain uuid.UUID, entry string) string {
+	t.Helper()
+	var s string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text || '|' || actor_subject_id::text || '|' || coalesce(trace_id, '')
+		FROM evidence_log WHERE chain_key = $1 AND entry_type = $2`, chain, entry).Scan(&s))
+	return s
 }
 
 func countEntries(t *testing.T, chain uuid.UUID, entry string) int {
@@ -710,4 +748,34 @@ func TestComplianceItemsList_ItemsOfAnotherTenderOrTenant_AreNotListed(t *testin
 	rows, err = e.deps.Store.List(e.ctx, foreign.tenant, foreign.tender, portcomm.ComplianceFilter{Limit: 10, IncludeWithdrawn: true})
 	require.NoError(t, err)
 	assert.Empty(t, rows, "row-level security hides another tenant's items even when its ids are named")
+}
+
+type commLostKey struct{ openCrypto }
+
+func (commLostKey) Decrypt(context.Context, uuid.UUID, []port.Protected) ([][]byte, error) {
+	return nil, errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+func TestComplianceMovesWhileTheKeyServiceIsDownWriteNothing(t *testing.T) {
+	e := newCommEnv(t)
+	live := e.create(t, e.contracts, e.deviation())
+	gone := e.create(t, e.contracts, e.deviation())
+	gone, err := e.svc.Withdraw(e.ctx, e.contracts, e.tender, gone.ID, gone.RecordVersion)
+	require.NoError(t, err)
+	deps := e.deps
+	deps.Crypto = commLostKey{}
+	down := svccomm.NewCompliance(deps)
+	entries := len(entryTypes(t, e.tender))
+
+	_, err = down.Withdraw(e.ctx, e.contracts, e.tender, live.ID, live.RecordVersion)
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err), "§5.2.0 a route that decrypts")
+	_, err = down.Restore(e.ctx, e.contracts, e.tender, gone.ID, gone.RecordVersion)
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err), "§5.2.0 a route that decrypts")
+
+	assert.Len(t, entryTypes(t, e.tender), entries)
+	for id, version := range map[uuid.UUID]int64{live.ID: live.RecordVersion, gone.ID: gone.RecordVersion} {
+		var got int64
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM compliance_item WHERE id = $1`, id).Scan(&got))
+		assert.Equal(t, version, got)
+	}
 }

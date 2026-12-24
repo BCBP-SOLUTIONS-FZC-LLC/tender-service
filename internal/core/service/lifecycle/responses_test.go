@@ -2,14 +2,19 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
@@ -83,4 +88,121 @@ func TestApplyResponse_ConditionalAward_IsNotRefusedForTheBidCost(t *testing.T) 
 		portlc.ResponseMove{Kind: responseAward, Favourable: &yes, AwardKind: &conditional})
 
 	assert.NoError(t, err, "a conditional award moves nothing")
+}
+
+func (f *fixture) records(entries *[]evidence.Draft, times int) {
+	f.log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		*entries = append(*entries, d)
+		return evidence.Entry{Draft: d, Seq: int64(len(*entries))}, nil
+	}).Times(times)
+}
+
+// The fixture's store is strict: a move, a Stage read or an entry on these paths would fail the test.
+func TestApplyResponse_NothingToMove(t *testing.T) {
+	yes := true
+	id := admin()
+	for name, c := range map[string]struct {
+		state lifecycle.State
+		move  portlc.ResponseMove
+	}{
+		"a favourable award on a Tender already won": {lifecycle.StateWon, portlc.ResponseMove{Kind: responseAward, Favourable: &yes}},
+		"a kind that moves nothing":                  {lifecycle.StateSubmitted, portlc.ResponseMove{Kind: "other", Favourable: &yes}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cur := lifecycle.Tender{ID: uuid.New(), TenantID: id.TenantID, State: c.state}
+			require.NoError(t, newFixture(t).svc.ApplyResponse(context.Background(), id, cur, c.move))
+		})
+	}
+}
+
+func TestApplyResponse_FavourableQualification_MovesTheFirstWaitingPrequalificationStage(t *testing.T) {
+	yes := true
+	id := admin()
+	response := uuid.New()
+	move := portlc.ResponseMove{ResponseID: response, Kind: responseQualification, Favourable: &yes}
+	stage := func(stageType, state string) lifecycle.LiveStage {
+		return lifecycle.LiveStage{ID: uuid.New(), Type: stageType, State: state}
+	}
+	for _, from := range []string{"in_progress", "submitted"} {
+		f := newFixture(t)
+		cur := lifecycle.Tender{ID: uuid.New(), TenantID: id.TenantID, State: lifecycle.StateActive}
+		first := stage("prequalification", from)
+		f.store.EXPECT().LockLiveStages(gomock.Any(), id.TenantID, cur.ID).
+			Return([]lifecycle.LiveStage{stage("bid_preparation", "in_progress"), first, stage("prequalification", "submitted")}, nil)
+		f.store.EXPECT().MoveStage(gomock.Any(), id.TenantID, first.ID, from, "qualified").Return(nil)
+		var entries []evidence.Draft
+		f.records(&entries, 1)
+
+		require.NoError(t, f.svc.ApplyResponse(context.Background(), id, cur, move))
+
+		assert.Equal(t, lifecycle.EntryStageMoved, entries[0].EntryType)
+		assert.Equal(t, "counterparty_response", entries[0].Payload["cause"])
+		assert.Equal(t, response, entries[0].Payload["response_id"])
+		assert.Equal(t, responseQualification, entries[0].Payload["response_kind"])
+	}
+
+	f := newFixture(t)
+	cur := lifecycle.Tender{ID: uuid.New(), TenantID: id.TenantID}
+	f.store.EXPECT().LockLiveStages(gomock.Any(), id.TenantID, cur.ID).
+		Return([]lifecycle.LiveStage{stage("prequalification", "not_started")}, nil)
+	require.NoError(t, f.svc.ApplyResponse(context.Background(), id, cur, move), "no waiting Stage, nothing to move")
+}
+
+func TestApplyResponse_FailedQualification_LosesTheTenderAndCancelsTheOtherStages(t *testing.T) {
+	no := false
+	id := admin()
+	response := uuid.New()
+	aed := "AED"
+	f := newFixture(t)
+	f.bidCost = filledBidCost()
+	cur := lifecycle.Tender{ID: uuid.New(), TenantID: id.TenantID, State: lifecycle.StateSubmitted, BidCostCurrency: &aed}
+	lost := cur
+	lost.State = lifecycle.StateLost
+	waiting := lifecycle.LiveStage{ID: uuid.New(), Type: "prequalification", State: "submitted"}
+	idle := lifecycle.LiveStage{ID: uuid.New(), Type: "prequalification", State: "not_started"}
+	bid := lifecycle.LiveStage{ID: uuid.New(), Type: "bid_preparation", State: "in_progress"}
+	f.store.EXPECT().WorkingDepartments(gomock.Any(), id.TenantID, cur.ID).Return(nil, nil)
+	f.store.EXPECT().Move(gomock.Any(), id.TenantID, cur.ID, lifecycle.StateSubmitted, lifecycle.StateLost).Return(lost, nil)
+	f.store.EXPECT().LockLiveStages(gomock.Any(), id.TenantID, cur.ID).Return([]lifecycle.LiveStage{waiting, idle, bid}, nil)
+	f.store.EXPECT().MoveStage(gomock.Any(), id.TenantID, waiting.ID, "submitted", "not_qualified").Return(nil)
+	f.store.EXPECT().MoveStage(gomock.Any(), id.TenantID, idle.ID, "not_started", "cancelled").Return(nil)
+	f.store.EXPECT().MoveStage(gomock.Any(), id.TenantID, bid.ID, "in_progress", "cancelled").Return(nil)
+	f.store.EXPECT().CancelInstancesOfEndedStages(gomock.Any(), id.TenantID, cur.ID).Return(nil)
+	var entries []evidence.Draft
+	f.records(&entries, 4)
+	var told port.Event
+	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+		told = evs[0]
+		return nil
+	})
+
+	require.NoError(t, f.svc.ApplyResponse(context.Background(), id, cur,
+		portlc.ResponseMove{ResponseID: response, Kind: responseQualification, Favourable: &no}))
+
+	causes := []any{entries[0].Payload["cause"], entries[1].Payload["cause"], entries[2].Payload["cause"]}
+	assert.Equal(t, []any{"counterparty_response", lifecycle.CauseTenderClosed, lifecycle.CauseTenderClosed}, causes)
+	assert.Equal(t, lifecycle.EntryTenderMoved, entries[3].EntryType)
+	assert.Equal(t, response, entries[3].Payload["response_id"])
+	assert.Equal(t, "TenderLost", told.Type)
+	payload, ok := told.Payload.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, response, payload["response_id"])
+	assert.Equal(t, responseQualification, payload["response_kind"])
+}
+
+func TestLiveInstancesNamesTheRunningInstancesOfLiveStages(t *testing.T) {
+	f := newFixture(t)
+	tenant, tender, running, ended := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	f.store.EXPECT().Stages(gomock.Any(), tenant, tender, true, nil, liveInstancePage).
+		Return([]lifecycle.Stage{{}, {InstanceID: &ended, EngineEndedAt: &at}, {InstanceID: &running}}, nil)
+
+	got, err := f.svc.LiveInstances(context.Background(), tenant, tender)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{running}, got)
+
+	down := errors.New("database down")
+	f.store.EXPECT().Stages(gomock.Any(), tenant, tender, true, nil, liveInstancePage).Return(nil, down)
+	_, err = f.svc.LiveInstances(context.Background(), tenant, tender)
+	require.ErrorIs(t, err, down)
 }

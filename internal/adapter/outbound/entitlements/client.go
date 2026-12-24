@@ -128,7 +128,7 @@ func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements
 func (c *Client) read(ctx context.Context, tenantID uuid.UUID, key string, now time.Time) (answer, error) {
 	var a answer
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/entitlements",
+		Operation: "entitlements", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/entitlements",
 		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &a,
 	})
 	if err != nil {

@@ -248,8 +248,13 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 	code := errorCode(cause)
 	kind, _ := portlc.EngineErrorKindOf(cause)
 	recorded := false
-	err := r.result(ctx, st, func(ctx context.Context) error {
+	err := r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
 		recorded = false
+		// A hold, resume or cancel re-armed the call during the attempt, and the job makes the new one (§7.1.0 terminal
+		// failure item 3).
+		if locked.Wanted != st.Wanted {
+			return nil
+		}
 		n, err := r.store.RecordAttemptFailed(ctx, st.TenantID, st.ID, r.cfg.Policy.NextAttempt(r.now(), st.Attempts))
 		if err != nil {
 			return err
@@ -320,7 +325,32 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 		}
 	}
 	cancelled := map[string]any{"from_state": locked.State, "cause": lifecycle.CauseStartRefused}
-	return r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled))
+	if err := r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled)); err != nil || locked.PackageID == nil {
+		return err
+	}
+	// A refused start ends no Package, so it never completes the evaluation's row (§7.1.25 item 5).
+	return completeStageRow(ctx, r.store, nil, locked.TenantID, locked.TenderID, locked.Type, func(st lifecycle.LiveStage) error {
+		return r.completed(ctx, locked.TenantID, st)
+	})
+}
+
+// completed records the Stage row the refused start of its last package workflow completed (§7.1.25 item 5).
+func (r *StageRetry) completed(ctx context.Context, tenantID uuid.UUID, st lifecycle.LiveStage) error {
+	if r.stages != nil {
+		err := r.stages.Ended(ctx, portauth.StageEnd{
+			TenantID: tenantID, TenderID: st.TenderID, StageID: st.ID, Cause: lifecycle.CausePackageWorkflowsEnded,
+			Actor: evidence.JobActor(stageRetryJob),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	_, err := r.evidence.Append(ctx, evidence.Draft{
+		ID: r.newID(), TenantID: tenantID, ChainKey: st.TenderID, OccurredAt: r.now(), EntryType: lifecycle.EntryStageMoved,
+		Actor:   evidence.JobActor(stageRetryJob),
+		Payload: lifecycle.StageMovedFacts(st, lifecycle.StageCompleted, lifecycle.CausePackageWorkflowsEnded),
+	})
+	return err
 }
 
 // recordFailure writes the terminal-failure record of §7.1.0: the row, its
@@ -380,6 +410,9 @@ func (r *StageRetry) lockedResult(ctx context.Context, st lifecycle.EngineStage,
 }
 
 func operation(st lifecycle.EngineStage) string {
+	if st.OwesOnlyBaseDate() {
+		return OpStageBaseDate
+	}
 	switch st.Wanted {
 	case lifecycle.PosturePaused:
 		return OpStagePause

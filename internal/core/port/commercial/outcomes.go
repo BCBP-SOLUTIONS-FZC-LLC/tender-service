@@ -27,11 +27,11 @@ type OutcomeStore interface {
 	SetOutcomeRestricted(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) error
 }
 
-// OutcomeEffects is the Commercial module's side of a superseding award response. It runs in the caller's transaction,
-// after the Tender row lock, and makes no peer call (LLD §7.4.19 step 5, §10.2).
+// OutcomeEffects is the Commercial module's side of an award response that changes a record already written. It runs in
+// the caller's transaction, after the Tender row lock, and makes no peer call (LLD §7.4.18 step 8, §7.4.19 step 5, §10.2).
 type OutcomeEffects interface {
-	// CorrectAward updates the Tender's outcome record, when it has one, with the superseding award's value, currency,
-	// reason category, competitors and close date, and writes the entry and the event of §7.6.12.
-	CorrectAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
-		reasonCategory *string) error
+	// ReadAwards updates the Tender's outcome record, when it has one, from the standing awards in rank order. It takes
+	// each fact from the first award that states it and writes the entry and the event of §7.6.12 only when a fact
+	// changed. With no award it leaves the record as it is (§7.6.12 rules 6 and 11).
+	ReadAwards(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, awards []lifecycle.AwardFacts) error
 }

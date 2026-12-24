@@ -57,6 +57,11 @@ func newErsDocRig(t *testing.T) *ersDocRig {
 		r.order = append(r.order, "remove object")
 		return nil
 	}).AnyTimes()
+	r.objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key string) error {
+		r.deleted = append(r.deleted, key)
+		r.order = append(r.order, "remove object")
+		return nil
+	}).AnyTimes()
 	r.svc = NewErasure(tx, r.store, r.objects, log, out)
 	return r
 }
@@ -201,8 +206,8 @@ func TestEraseVersionLeavesADeletedVersionWhenTheObjectCannotBeRemovedAndTheNext
 	r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).Return(erased, nil).Times(1)
 	objects := mocks.NewMockObjectStore(gomock.NewController(t))
 	gomock.InOrder(
-		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("bucket down")),
-		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil),
+		objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).Return(errors.New("bucket down")),
+		objects.EXPECT().DeleteStaged(gomock.Any(), gomock.Any()).Return(nil),
 	)
 	r.svc.objects = objects
 
@@ -268,6 +273,36 @@ func TestEraseVersionPurgeThatMatchesNoRow(t *testing.T) {
 			assert.Empty(t, r.events)
 		})
 	}
+}
+
+func TestEraseVersionEncryptedDuringItsRemovalRemovesTheEncryptedObjectToo(t *testing.T) {
+	r := newErsDocRig(t)
+	tender := uuid.New()
+	staged := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenderID: &tender, DocumentID: uuid.New(), VersionNo: 1, ObjectKey: "tenants/t/documents/o"}
+	version, wrapped, at := "v1", "w", time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	encrypted := staged
+	reason := documents.ReasonErasure
+	encrypted.ObjectVersionID, encrypted.WrappedDataKey, encrypted.EncryptedAt = &version, &wrapped, &at
+	encrypted.DeletedAt, encrypted.DeletedReason, encrypted.PurgeDueAt = &at, &reason, &at
+	gomock.InOrder(
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, staged.ID).Return(staged, nil),
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, staged.ID).Return(encrypted, nil),
+	)
+	r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, staged.ID, gomock.Any()).Return(0, nil).Times(2)
+	r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, staged.ID).Return(encrypted, nil).Times(2)
+	r.store.EXPECT().Purge(gomock.Any(), r.tenant, staged.ID).Return(encrypted, nil).Times(2)
+
+	purged, err := r.svc.EraseVersion(context.Background(), r.tenant, staged.ID)
+
+	require.NoError(t, err)
+	assert.True(t, purged)
+	assert.Equal(t, []string{documents.StagingKey(r.tenant, staged.ID), staged.ObjectKey}, r.deleted,
+		"the object the encryption recorded is removed too (§7.2.19 step 7)")
+	types := make([]string, len(r.entries))
+	for i, d := range r.entries {
+		types[i] = d.EntryType
+	}
+	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, types)
 }
 
 func TestEraseVersionRefusals(t *testing.T) {

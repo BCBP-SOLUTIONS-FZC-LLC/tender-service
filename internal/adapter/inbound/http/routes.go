@@ -16,7 +16,9 @@ type Route struct {
 	Handlers  []gin.HandlerFunc
 	Phase     int
 	FreshAuth bool
-	Callers   []string
+	// Sealing runs a user route under the sealing deadline, so the request ends no later than its key lease (§10.3 rule 5).
+	Sealing bool
+	Callers []string
 	// System is the system user an internal route admits; empty admits iam-system.
 	System string
 	// CrossTenant marks an internal route that belongs to no tenant: it has no tenant in its path and reads no

@@ -920,3 +920,11 @@ func TestLoad_TenderReadFails_AnswersTheCatalogueRefusalOrPassesTheStoreErrorThr
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestTheActorOfAFactIsThePersonOrTheJob(t *testing.T) {
+	user := uuid.New()
+	assert.Equal(t, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: user}, actorOf(identity.Identity{UserID: user}))
+	job := actorOf(identity.Identity{System: true, UserID: user, RequestID: "wf_workflow"})
+	assert.Equal(t, evidence.JobActor("wf_workflow"), job)
+	assert.Equal(t, evidence.ActorSystem, job.Kind)
+}

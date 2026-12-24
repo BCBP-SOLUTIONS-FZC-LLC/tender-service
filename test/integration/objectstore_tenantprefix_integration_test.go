@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
 // versionsUnder counts every version and delete marker whose key starts with the prefix.
@@ -53,6 +54,22 @@ func TestTenantPrefixDeleteRemovesEveryVersionUnderTheTenantOnly(t *testing.T) {
 	assert.Zero(t, versionsUnder(t, documentBucket, prefix))
 	assert.Equal(t, 1, versionsUnder(t, documentBucket, "tenants/"+neighbour+"/"), "another tenant's objects stay")
 	assert.NoError(t, r.DeleteDocumentPrefix(ctx, prefix), "an empty prefix counts as done")
+}
+
+func TestTenantPrefixDeleteClearsTheStagingPrefixOfTheTenantOnly(t *testing.T) {
+	ctx := context.Background()
+	r := objectstore.NewRetention(s3Client, documentBucket, artifactBucket, 30*time.Second)
+	tenant, neighbour := uuid.New(), uuid.New()
+	prefix := lifecycle.StagingPrefix(tenant)
+	put(t, documentBucket, prefix+"a", nil)
+	put(t, documentBucket, prefix+"a", nil)
+	_, err := s3Client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(documentBucket), Key: aws.String(prefix + "a")})
+	require.NoError(t, err)
+	put(t, documentBucket, lifecycle.StagingPrefix(neighbour)+"a", nil)
+
+	require.NoError(t, r.DeleteDocumentPrefix(ctx, prefix))
+	assert.Zero(t, versionsUnder(t, documentBucket, prefix), "no plain bytes of the tenant stay (§19.6 step 5)")
+	assert.Equal(t, 1, versionsUnder(t, documentBucket, lifecycle.StagingPrefix(neighbour)), "another tenant's uploads stay")
 }
 
 func TestTenantPrefixDeleteKeepsASealedVersionUnderItsLock(t *testing.T) {

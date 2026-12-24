@@ -86,6 +86,44 @@ func (mr *MockTransactorMockRecorder) RunSerializable(ctx, fn any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunSerializable", reflect.TypeOf((*MockTransactor)(nil).RunSerializable), ctx, fn)
 }
 
+// MockTenantScoper is a mock of TenantScoper interface.
+type MockTenantScoper struct {
+	ctrl     *gomock.Controller
+	recorder *MockTenantScoperMockRecorder
+	isgomock struct{}
+}
+
+// MockTenantScoperMockRecorder is the mock recorder for MockTenantScoper.
+type MockTenantScoperMockRecorder struct {
+	mock *MockTenantScoper
+}
+
+// NewMockTenantScoper creates a new mock instance.
+func NewMockTenantScoper(ctrl *gomock.Controller) *MockTenantScoper {
+	mock := &MockTenantScoper{ctrl: ctrl}
+	mock.recorder = &MockTenantScoperMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTenantScoper) EXPECT() *MockTenantScoperMockRecorder {
+	return m.recorder
+}
+
+// Scope mocks base method.
+func (m *MockTenantScoper) Scope(ctx context.Context, tenantID uuid.UUID) context.Context {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Scope", ctx, tenantID)
+	ret0, _ := ret[0].(context.Context)
+	return ret0
+}
+
+// Scope indicates an expected call of Scope.
+func (mr *MockTenantScoperMockRecorder) Scope(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Scope", reflect.TypeOf((*MockTenantScoper)(nil).Scope), ctx, tenantID)
+}
+
 // MockSnapshotRunner is a mock of SnapshotRunner interface.
 type MockSnapshotRunner struct {
 	ctrl     *gomock.Controller
@@ -243,6 +281,21 @@ func (m *MockIdempotencyStore) Lookup(ctx context.Context, tenantID uuid.UUID, k
 func (mr *MockIdempotencyStoreMockRecorder) Lookup(ctx, tenantID, key any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lookup", reflect.TypeOf((*MockIdempotencyStore)(nil).Lookup), ctx, tenantID, key)
+}
+
+// PendingFor mocks base method.
+func (m *MockIdempotencyStore) PendingFor(ctx context.Context, tenantID uuid.UUID, resultType string, resultID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PendingFor", ctx, tenantID, resultType, resultID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PendingFor indicates an expected call of PendingFor.
+func (mr *MockIdempotencyStoreMockRecorder) PendingFor(ctx, tenantID, resultType, resultID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingFor", reflect.TypeOf((*MockIdempotencyStore)(nil).PendingFor), ctx, tenantID, resultType, resultID)
 }
 
 // Release mocks base method.

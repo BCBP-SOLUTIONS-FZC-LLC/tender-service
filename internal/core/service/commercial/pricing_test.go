@@ -402,6 +402,11 @@ func TestPricingCreate(t *testing.T) {
 		assert.Equal(t, prNow, inserted.SentAt)
 		assert.Equal(t, []commercial.VendorPrice{{PackageID: r.pkg, Amount: &amount, Currency: &cur}}, inserted.VendorPrices)
 
+		entries, err := zip.NewReader(bytes.NewReader(bundle), int64(len(bundle)))
+		require.NoError(t, err)
+		for _, f := range entries.File {
+			assert.True(t, prNow.Equal(f.Modified), "%s carries the send time, not the time of the run", f.Name)
+		}
 		files := unzip(t, bundle)
 		assert.Equal(t, "boq-bytes", string(files["bill_of_quantities/boq.xlsx"]))
 		assert.Equal(t, "estimate-bytes", string(files["resource_estimate/programme.mpp"]))
@@ -448,6 +453,7 @@ func TestPricingCreate(t *testing.T) {
 			Result: &idempotency.Result{Status: 201, Type: "pricing_handoff", ID: r.handoff}}, nil)
 		first := r.sent()
 		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(first, nil)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		got, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, NewHandoff{BoQVersionID: r.boq})
 		require.NoError(t, err)
 		assert.True(t, replayed)
@@ -460,6 +466,7 @@ func TestPricingCreate(t *testing.T) {
 		r.keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "k-1").Return(&idempotency.Record{Fingerprint: "f-1",
 			Result: &idempotency.Result{Status: 201, Type: "pricing_handoff", ID: r.handoff}}, nil)
 		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(commercial.Handoff{}, commercial.ErrNotFound)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).Return(lifecycle.Tender{ID: r.tender}, nil)
 		_, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, NewHandoff{BoQVersionID: r.boq})
 		assertCode(t, err, errcode.PricingHandoffNotFound)
 		assert.True(t, replayed, "the answer is a replay")
@@ -624,6 +631,22 @@ func TestPricingCreate(t *testing.T) {
 			r.opens(boq, "b")
 			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, est).Return(nil, down)
 		}},
+		{name: "the data key cannot be unwrapped", want: errcode.EncryptionUnavailable, setup: func(r *prRig) {
+			boq, _ := r.createSetup(true)
+			free(r)
+			r.keys.EXPECT().Claim(gomock.Any(), r.id.TenantID, "k-1", "f-1", gomock.Any()).Return(nil, nil)
+			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
+			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
+			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, boq).Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+		}},
+		{name: "the object is gone from the bucket", want: errcode.DocumentVersionNotFound, setup: func(r *prRig) {
+			boq, _ := r.createSetup(true)
+			free(r)
+			r.keys.EXPECT().Claim(gomock.Any(), r.id.TenantID, "k-1", "f-1", gomock.Any()).Return(nil, nil)
+			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
+			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
+			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, boq).Return(nil, errcode.New(errcode.DocumentVersionNotFound, ""))
+		}},
 		{name: "the object store is down", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig) {
 			boq, est := r.createSetup(true)
 			free(r)
@@ -761,6 +784,9 @@ func TestPricingReturn(t *testing.T) {
 		{name: "a caller outside Tender/BD", want: errcode.RoleInsufficient, setup: func(r *prRig) {
 			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{State: lifecycle.StateActive}, nil)
 			r.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), r.id).Return(errcode.New(errcode.RoleInsufficient, ""))
+		}},
+		{name: "a caller with no standing on the Tender", want: errcode.TenderNotFound, setup: func(r *prRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
 		}},
 		{name: "a caller without edit standing", want: errcode.GrantLevelInsufficient, setup: func(r *prRig) {
 			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))

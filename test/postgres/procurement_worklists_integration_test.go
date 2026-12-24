@@ -96,6 +96,19 @@ func pwlPairs(items []procurement.WorkItem) []pwlPair {
 	return out
 }
 
+func TestLockingAPackageUnderAnotherTenderFindsNothing(t *testing.T) {
+	e := newPwlEnv(t)
+	other := e.otherTender(t)
+	pkg := e.pkg(t, e.tender, "draft", time.Hour)
+
+	got, err := e.store.GetForUpdate(e.ctx, e.tenant, e.tender, pkg)
+	require.NoError(t, err)
+	assert.Equal(t, pkg, got.ID)
+
+	_, err = e.store.GetForUpdate(e.ctx, e.tenant, other, pkg)
+	assert.ErrorIs(t, err, procurement.ErrNotFound)
+}
+
 func TestWorkListsProposedIssuesPairOpenPackagesWithUnnamedClientDocuments(t *testing.T) {
 	e := newPwlEnv(t)
 	d1, d2 := e.doc(t, e.tender, "addendum", time.Hour), e.doc(t, e.tender, "addendum", 2*time.Hour)

@@ -186,10 +186,20 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ki
 -- name: GetLimitSettings :one
 -- The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
 -- read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
--- currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
+-- currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1). The
+-- record version of a missing row is the one a new row starts with.
 SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
-  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver,
+  COALESCE(ts.record_version, 1)::bigint AS record_version
 FROM (SELECT sqlc.arg(tenant_id)::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id;
+
+-- name: EnsureDecisionSettings :exec
+-- A tenant with no settings row gets one with the defaults, so a decision has a row to lock (§7.6.14 step 1).
+INSERT INTO tenant_settings (tenant_id) VALUES (sqlc.arg(tenant_id)) ON CONFLICT (tenant_id) DO NOTHING;
+
+-- name: ShareSettingsVersion :one
+-- The settings row stays as it is until the decision commits: a settings write waits for the lock (§7.4.2 step 18).
+SELECT record_version FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id) FOR SHARE;
 
 -- name: GetFavourableAwardValue :one
 -- The contract value of the Tender's current award when it is favourable, for a contract acceptance (§2.12.2).
@@ -265,6 +275,7 @@ RETURNING id, record_version;
 -- The seal was made and the Workflow Engine answered that the step had already moved.
 UPDATE artifact
 SET state = 'unattached', sealed_object_key = sqlc.arg(sealed_object_key), sealed_hash = sqlc.arg(sealed_hash),
+    two_person_rule_waiver_id = (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
     embedded_file_hash = sqlc.narg(embedded_file_hash), approver_subject_id = sqlc.arg(approver_subject_id),
     approver_department_id = sqlc.arg(approver_department_id), signature_image_hash = sqlc.arg(signature_image_hash),
     auth_time = sqlc.arg(auth_time), sealing_key_version = sqlc.arg(sealing_key_version), tsa_profile = sqlc.arg(tsa_profile),
@@ -423,12 +434,14 @@ WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(id);
 INSERT INTO counterparty_response (
   id, tenant_id, tender_id, kind, submission_id, document_version_id, received_at, recorded_by_subject_id, favourable,
   award_kind, awarded_on, contract_value, currency, reason_category, competitors, requested_valid_until,
-  supersedes_response_id, protected
+  supersedes_response_id, protected, created_at
 ) VALUES (
   sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.narg(submission_id),
   sqlc.narg(document_version_id), sqlc.arg(received_at), sqlc.arg(recorded_by_subject_id), sqlc.narg(favourable),
   sqlc.narg(award_kind), sqlc.narg(awarded_on), sqlc.narg(contract_value), sqlc.narg(currency), sqlc.narg(reason_category),
-  sqlc.arg(competitors)::jsonb, sqlc.narg(requested_valid_until), sqlc.narg(supersedes_response_id), sqlc.narg(protected)
+  sqlc.arg(competitors)::jsonb, sqlc.narg(requested_valid_until), sqlc.narg(supersedes_response_id), sqlc.narg(protected),
+  -- The insert follows the Tender lock, so this orders responses as recorded; now() is when the transaction began.
+  clock_timestamp()
 ) RETURNING id, created_at;
 
 -- name: GetCurrentAwardResponse :one
@@ -447,6 +460,34 @@ SELECT EXISTS (
   WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AND r.kind = 'award' AND r.favourable
     AND r.award_kind = 'letter_of_award' AND r.id <> sqlc.arg(except_id)
 ) AS recorded;
+
+-- name: StandingAwards :many
+-- The awards the outcome record is read from, in rank order: the last favourable letter of award, the last favourable
+-- letter of intent and the unfavourable award, each as its latest correction states it and in the order of the first
+-- responses. A conditional award never is (LLD §7.6.12 rule 6).
+WITH RECURSIVE chain AS (
+  SELECT f.id AS first_id, f.created_at AS first_at, f.id AS award_id, 0 AS correction, f.favourable, f.award_kind
+  FROM counterparty_response f
+  WHERE f.tenant_id = sqlc.arg(tenant_id) AND f.tender_id = sqlc.arg(tender_id) AND f.kind = 'award'
+    AND f.supersedes_response_id IS NULL
+  UNION ALL
+  SELECT l.first_id, l.first_at, c.id, l.correction + 1, c.favourable, c.award_kind
+  FROM counterparty_response c
+  JOIN chain l ON c.supersedes_response_id = l.award_id
+  WHERE c.tenant_id = sqlc.arg(tenant_id)
+), ranked AS (
+  SELECT h.first_id, h.first_at, h.award_id,
+    CASE WHEN h.favourable AND h.award_kind = 'letter_of_award' THEN 0 WHEN h.favourable THEN 1 ELSE 2 END AS place
+  FROM chain h
+  WHERE NOT EXISTS (SELECT 1 FROM chain n WHERE n.first_id = h.first_id AND n.correction > h.correction)
+    AND h.award_kind IS DISTINCT FROM 'conditional_award'
+), standing AS (
+  SELECT DISTINCT ON (place) place, award_id FROM ranked ORDER BY place, first_at DESC, first_id DESC
+)
+SELECT r.*, false AS superseded FROM standing s
+JOIN counterparty_response r ON r.id = s.award_id
+WHERE r.tenant_id = sqlc.arg(tenant_id)
+ORDER BY s.place;
 
 -- name: GetCurrentResponseOfKind :one
 SELECT r.id, r.kind, r.favourable, r.requested_valid_until, r.received_at FROM counterparty_response r

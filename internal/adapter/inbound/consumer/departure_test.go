@@ -76,13 +76,15 @@ func TestDepartureHandlersRefuseAPurgeWhoseEnvelopeIdIsNoUUID(t *testing.T) {
 func TestDepartureHandlersRefuseWhatTheyCannotRead(t *testing.T) {
 	h, _, _ := departureHandlers(t)
 	tenant := uuid.New()
+	nobody := testEvent("TenantMembershipsPurged", uuid.Nil, `{}`)
+	nobody.Time = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 	for eventType, bad := range map[string][]Event{
 		"TenantStateChanged": {
 			testEvent("TenantStateChanged", tenant, `{`),
 			testEvent("TenantStateChanged", uuid.Nil, `{"status":"cancelled","changed_at":"2027-01-02T03:04:05Z"}`),
 			testEvent("TenantStateChanged", tenant, `{"status":"cancelled"}`),
 		},
-		"TenantMembershipsPurged": {testEvent("TenantMembershipsPurged", tenant, `{}`), testEvent("TenantMembershipsPurged", tenant, `{`)},
+		"TenantMembershipsPurged": {testEvent("TenantMembershipsPurged", tenant, `{}`), testEvent("TenantMembershipsPurged", tenant, `{`), nobody},
 	} {
 		for _, ev := range bad {
 			_, err := h[eventType][0].Apply(context.Background(), ev, nil)

@@ -139,3 +139,20 @@ func TestAnswerMapping(t *testing.T) {
 		})
 	}
 }
+
+func TestACheckWithoutAStatusAnswerIsUnavailable(t *testing.T) {
+	undecodable := server(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not json")) })
+	refused := New(peer.New("tender_acl", "http://127.0.0.1:1", nil), time.Second, time.Second, time.Second)
+	// The server answers only when the caller has given up.
+	silent := func() *Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+		t.Cleanup(srv.Close)
+		return New(peer.New("tender_acl", srv.URL, nil), 50*time.Millisecond, time.Second, time.Second)
+	}()
+	for name, c := range map[string]*Client{"an answer that does not decode": undecodable, "no connection": refused, "no answer in time": silent} {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.Check(context.Background(), uuid.New(), uuid.New(), uuid.New(), false)
+			assert.Equal(t, errcode.TenderACLUnavailable, codeOf(t, err))
+		})
+	}
+}

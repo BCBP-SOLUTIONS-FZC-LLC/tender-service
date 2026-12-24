@@ -23,7 +23,7 @@ func New(p *peer.Client, timeout time.Duration) *Client { return &Client{peer: p
 // Reindex asks for a quarantined version to be processed again. It is not retried (§16.11).
 func (c *Client) Reindex(ctx context.Context, tenantID, versionID uuid.UUID) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/internal/reindex/" + versionID.String(), Tenant: tenantID, Caller: peer.System, Timeout: c.timeout,
+		Operation: "reindex", Method: http.MethodPost, Path: "/internal/reindex/" + versionID.String(), Tenant: tenantID, Caller: peer.System, Timeout: c.timeout,
 	})
 	var se *peer.StatusError
 	switch {

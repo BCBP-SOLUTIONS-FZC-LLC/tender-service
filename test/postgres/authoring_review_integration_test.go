@@ -441,6 +441,16 @@ func TestSubmitForReviewFailsWholeOnAnyDependencyFailure(t *testing.T) {
 			svc := e.failing(f)
 
 			var moved svcauth.Moved
+			if c.approve {
+				read := newArmedFaults(t)
+				svcRead := e.failing(read)
+				err := failNamedCall(t, read, "Objects.Get", func() error {
+					_, _, err := svcRead.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: uuid.NewString(), Fingerprint: "r"}, e.tender,
+						e.deliverable, d.RecordVersion)
+					return err
+				})
+				assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err))
+			}
 			failed := e.failEveryStepCall(t, f, "submit", func(attempt int) error {
 				var err error
 				moved, _, err = svc.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("review-%d", attempt), Fingerprint: "r"}, e.tender,
@@ -850,6 +860,23 @@ func TestSubmitForReview_KeyWhoseLeaseExpired_TakesOverWithoutRepeatingTheComple
 
 	assert.Equal(t, "in_review", got["state"], "the effect runs on the takeover")
 	assert.Equal(t, 1, steps.completeCalls(), "the takeover reads the task back and does not complete it again (§7.3.1 rule 9)")
+}
+
+func TestSubmitForReview_TakeoverOfACompletionThatNeverReachedTheEngine_SendsItAgain(t *testing.T) {
+	e := newReviewEnv(t)
+	_, rv := authoringReady(t, e)
+	steps := &authoringSteps{StepActions: e.engine}
+	api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	path, body := authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": rv}
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", "unsent-key").refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+	e.engine.completeErr = nil
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-key'`, e.id.TenantID)
+
+	got := api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", "unsent-key").ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "in_review", got["state"], "a task still open and held by the caller is completed again (§7.3.1 rule 9)")
+	assert.Equal(t, 2, steps.completeCalls())
 }
 
 func TestSubmitForReview_KeyCompletedByAnotherRequestBetweenClaimAndEffect_AnswersTheReplay(t *testing.T) {

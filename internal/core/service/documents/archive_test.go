@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -69,6 +72,108 @@ func TestArchivesCountATamperedObjectOnce(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// expansionOf runs process over the zipped bytes, failing the object read of the first part with readErr when it is set.
+func expansionOf(t *testing.T, zipped []byte, readErr error, quarantined string) error {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	key := datakey.New(t)
+	sealed, err := envelope.SealAll(key, zipped)
+	require.NoError(t, err)
+	tender, wrapped, objectVersion := uuid.New(), "wrapped", "v1"
+	v := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenderID: &tender, ObjectKey: "tenants/x/archive.zip",
+		ObjectVersionID: &objectVersion, WrappedDataKey: &wrapped, SizeBytes: int64(len(zipped))}
+	store, profiles := docmocks.NewMockArchiveStore(ctrl), mocks.NewMockProfileSource(ctrl)
+	keys, objects, tx := mocks.NewMockKeyService(ctrl), mocks.NewMockObjectStore(ctrl), mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), v.TenantID, versionTable, gomock.Any(), wrapped).Return(key, nil)
+	objects.EXPECT().GetRange(gomock.Any(), v.ObjectKey, objectVersion, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ string, off, n int64) ([]byte, error) {
+			if off == 0 && readErr != nil {
+				return nil, readErr
+			}
+			return sealed[off:min(off+n, int64(len(sealed)))], nil
+		}).AnyTimes()
+	objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Any()).Return("upload", nil).AnyTimes()
+	objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), gomock.Any()).Return("v1", nil).AnyTimes()
+	profiles.EXPECT().Latest(gomock.Any(), v.TenantID).Return(profile.Profile{}, nil)
+	store.EXPECT().EntryRecorded(gomock.Any(), v.TenantID, v.ID, gomock.Any(), gomock.Any()).Return(false, nil)
+	if quarantined != "" {
+		store.EXPECT().QuarantineArchive(gomock.Any(), v.TenantID, v.ID, quarantined).Return(nil)
+	}
+	docs := &Documents{keys: keys, objects: objects, profiles: profiles, newID: uuid.New}
+	cfg := ArchiveConfig{MaxEntries: 10, MaxExpandedBytes: 4 * envelope.PartSize, MaxRatio: 100}
+	return NewArchives(cfg, tx, store, docs, nil, nil).process(context.Background(), v)
+}
+
+func TestArchivesAStorageFailureWhileAnEntryInflatesIsNotAnUnreadableArchive(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "a.bin", Method: zip.Store})
+	require.NoError(t, err)
+	// The entry starts in the first part and the central directory sits in the second, so opening reads only the second.
+	_, err = w.Write(make([]byte, envelope.PartSize+1<<17))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	for name, cause := range map[string]error{
+		"the store is down":           assert.AnError,
+		"the store's body is cut":     fmt.Errorf("get range: %w", io.ErrUnexpectedEOF),
+		"the pass is out of its time": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, expansionOf(t, zipped.Bytes(), cause, ""), cause, "the pass counts an attempt and backs off (§7.2.3 step 8)")
+		})
+	}
+}
+
+func TestArchivesAnEntryShorterThanItDeclaresIsUnreadable(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := zip.NewWriter(&zipped)
+	body := []byte("short")
+	w, err := zw.CreateRaw(&zip.FileHeader{Name: "a.txt", Method: zip.Store, CRC32: crc32.ChecksumIEEE(body),
+		CompressedSize64: uint64(len(body)), UncompressedSize64: uint64(len(body)) + 5})
+	require.NoError(t, err)
+	_, err = w.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	assert.NoError(t, expansionOf(t, zipped.Bytes(), nil, documents.ArchiveUnreadable))
+}
+
+func TestArchivesRunTheStageTriggerCheckAfterABatchCommits(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tender := uuid.New()
+	archive := documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenderID: &tender}
+	staged := documents.Version{ID: uuid.New(), TenantID: archive.TenantID, TenderID: &tender, Role: "drawings"}
+	tx, gate := mocks.NewMockTransactor(ctrl), lifecyclemocks.NewMockTenderAccess(ctrl)
+	store, log := docmocks.NewMockStore(ctrl), mocks.NewMockEvidenceLog(ctrl)
+	triggers := lifecyclemocks.NewMockStageTriggers(ctrl)
+	committed := false
+	tx.EXPECT().RunInTenantTx(gomock.Any(), archive.TenantID, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
+			committed = false
+			err := fn(ctx)
+			committed = err == nil
+			return err
+		}).Times(2)
+	gate.EXPECT().Lock(gomock.Any(), archive.TenantID, tender).Return(lifecycle.Tender{ID: tender, TenantID: archive.TenantID, State: lifecycle.StateReceived}, nil).Times(2)
+	gate.EXPECT().Holders(gomock.Any(), gomock.Any(), uuid.Nil).Return(nil)
+	store.EXPECT().LiveOriginal(gomock.Any(), archive.TenantID, tender, gomock.Any()).Return(documents.Version{}, documents.ErrNotFound)
+	store.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, v documents.Version) (documents.Version, bool, error) {
+		return v, true, nil
+	})
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	triggers.EXPECT().DocumentRole(gomock.Any(), archive.TenantID, tender, staged.ID, "drawings").Do(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) {
+			assert.True(t, committed, "the check runs after the batch commits (§7.1.34 step 2)")
+		})
+	docs := &Documents{tenders: gate, store: store, evidence: log, now: time.Now, newID: uuid.New}
+	docs.WithStageTriggers(triggers)
+
+	require.NoError(t, NewArchives(ArchiveConfig{}, tx, nil, docs, nil, nil).flush(context.Background(), archive, []documents.Version{staged}))
 }
 
 func TestArchivesCountEachExpansionByItsResult(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -55,6 +57,9 @@ type ersRig struct {
 	failDecrypt, failEncrypt error
 	// fail names a port call that fails with the error.
 	fail map[string]error
+	// beforeReplace is another writer committing between a page's read and its write.
+	beforeReplace func(table string)
+	deadlock      bool
 }
 
 func ersPlain(s string) string { return "enc:" + s }
@@ -69,6 +74,17 @@ func newErsRig(t *testing.T, req lifecycle.PrivacyRequest) *ersRig {
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
 		r.txs++
+		if r.deadlock {
+			// A deadlock rolls the first run back and runs the function again.
+			held := map[string][]lifecycle.AuthoredRow{}
+			for table, rows := range r.tables {
+				held[table] = slices.Clone(rows)
+			}
+			if err := fn(ctx); err != nil {
+				return err
+			}
+			r.tables = held
+		}
 		return fn(ctx)
 	}).AnyTimes()
 	crypto := mocks.NewMockEncrypter(ctrl)
@@ -130,6 +146,9 @@ func newErsRig(t *testing.T, req lifecycle.PrivacyRequest) *ersRig {
 			assert.LessOrEqual(t, len(changes), erasureRows, "a transaction changes at most 100 rows")
 			if err := r.fail["replace"]; err != nil {
 				return 0, err
+			}
+			if r.beforeReplace != nil {
+				r.beforeReplace(table)
 			}
 			var n int64
 			for _, c := range changes {
@@ -261,7 +280,7 @@ func TestErasureTombstonesTheTextsAPersonAuthored(t *testing.T) {
 	require.Len(t, r.completed, 1)
 	assert.Equal(t, map[string]int64{
 		lifecycle.TableComment: 250, lifecycle.TableGap: 0, lifecycle.TablePostBidItem: 0, lifecycle.TableWaiver: 0, lifecycle.TableEntryText: 0, lifecycle.TableClarification: 2,
-		lifecycle.TableDecision: 150, lifecycle.TableResponse: 3, lifecycle.TablePreference: 4, lifecycle.TableDraft: 230,
+		lifecycle.TableCompliance: 0, lifecycle.TableDecision: 150, lifecycle.TableResponse: 3, lifecycle.TablePreference: 4, lifecycle.TableDraft: 230,
 	}, r.completed[0])
 	require.Len(t, r.entries, 1)
 	assert.Equal(t, lifecycle.EntryErasureApplied, r.entries[0].EntryType)
@@ -321,6 +340,57 @@ func TestErasureFailuresLeaveTheRequestPending(t *testing.T) {
 			assert.Empty(t, r.events)
 		})
 	}
+}
+
+func TestErasureTombstonesARowChangedBetweenItsReadAndItsWrite(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	writes := 0
+	r.beforeReplace = func(table string) {
+		if writes++; writes == 1 {
+			r.tables[table][0].Protected = ersPlain(`{"body":"edited"}`)
+		}
+	}
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, done)
+	assert.True(t, lifecycle.IsTombstone([]byte(strings.TrimPrefix(r.tables[lifecycle.TableComment][0].Protected, "enc:"))))
+	assert.Equal(t, int64(1), r.completed[0][lifecycle.TableComment])
+}
+
+func TestErasureStaysPendingWhileARowKeepsChanging(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	writes := 0
+	r.beforeReplace = func(table string) {
+		writes++
+		r.tables[table][0].Protected = ersPlain(fmt.Sprintf(`{"body":"edit %d"}`, writes))
+	}
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.Error(t, err)
+	assert.Zero(t, done)
+	assert.Empty(t, r.completed)
+	assert.Equal(t, erasureRowAttempts, writes, "the page is read again a bounded number of times")
+}
+
+func TestErasureCountsARowOnceWhenItsTransactionRunsAgain(t *testing.T) {
+	r := newErsRig(t, ersUserRequest())
+	r.tables[lifecycle.TableComment] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ersPlain(`{"body":"mine"}`)}}
+	r.prefs = 2
+	r.deadlock = true
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, done)
+	require.NotEmpty(t, r.completed)
+	counts := r.completed[len(r.completed)-1]
+	assert.Equal(t, int64(1), counts[lifecycle.TableComment])
+	assert.Equal(t, int64(2), counts[lifecycle.TablePreference])
 }
 
 func TestErasureRequestAnotherRunCompletedFirstChangesNothing(t *testing.T) {
@@ -515,6 +585,13 @@ func TestErasureReportsAFailedClaimAndAFailedRequestRead(t *testing.T) {
 
 	_, err = job.RunOnce(context.Background())
 	require.ErrorContains(t, err, "read failed")
+
+	// The strict store and gauge hold no expectation for the age: a failed claim ends the run before it.
+	stuck := lifecyclemocks.NewMockErasureStore(ctrl)
+	stuck.EXPECT().ClaimPrivacyRequests(gomock.Any(), lifecycle.PrivacyKindErasure, erasureRequests, erasureLease).Return(nil, errors.New("claim failed"))
+	n, err := NewErasure(ErasureDeps{Store: stuck, Metrics: lifecyclemocks.NewMockErasureBacklogMetrics(ctrl)}).RunOnce(context.Background())
+	require.Error(t, err)
+	assert.Zero(t, n)
 }
 
 func TestErasureSetsTheOldestPendingAgeAfterTheRun(t *testing.T) {

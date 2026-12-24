@@ -122,9 +122,14 @@ func (j *PackagingJob) assemble(ctx context.Context, ref portcomm.PackageRef) (b
 		}
 		return moved, err
 	}
-	var f *packageFailure
-	if !errors.As(err, &f) || ctx.Err() != nil {
+	// An attempt ended by its own context is left to the lease.
+	if ctx.Err() != nil {
 		return false, err
+	}
+	var f *packageFailure
+	if !errors.As(err, &f) {
+		// Whatever no step names, such as a full temporary disk, is tried again, and the third attempt ends the package.
+		f = transient(commercial.FailObjectStore, err)
 	}
 	err = j.fail(ctx, p, f)
 	j.delete(ctx, p, "failed package attempt object left behind", b)
@@ -239,7 +244,7 @@ func (j *PackagingJob) build(ctx context.Context, p commercial.SubmissionPackage
 		}
 		files[i] = f
 	}
-	placed := rules.Place(files, commercial.NameValues{TenderReference: p.TenderID.String(), ClientReference: clientRef})
+	placed := rules.Place(files, commercial.NameValues{ClientReference: clientRef})
 	return j.archive(ctx, p, rules, sources, placed)
 }
 

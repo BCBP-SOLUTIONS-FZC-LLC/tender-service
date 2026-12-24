@@ -91,6 +91,16 @@ func (b *keyBook) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uu
 	return b.src.Unwrap(from.row, libkeys.WrappedKey(from.wrapped)), nil
 }
 
+func (b *keyBook) UnwrapDataKeyForResume(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	b.mu.Lock()
+	issued := b.issued[wrapped]
+	b.mu.Unlock()
+	if !issued {
+		return nil, errors.New("the wrapped key was not issued by this key service")
+	}
+	return b.src.UnwrapForResume(row, libkeys.WrappedKey(wrapped)), nil
+}
+
 func (b *keyBook) Rebind(_ context.Context, _ uuid.UUID, _ string, fromRow uuid.UUID, _ string, toRow uuid.UUID, wrapped string) (string, int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -365,6 +375,51 @@ func TestEncryptionStoreRecordsAndClearsTheStagingVersion(t *testing.T) {
 	assert.Nil(t, v.NextPart)
 }
 
+func TestEncryptionJobEncryptsAPurgedOriginalWhoseObjectADuplicateStillShares(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RolePurge)
+	purge := svcdoc.NewPurge(postgres.NewTransactor(pool), ownedPurges{PurgeStore: pgdoc.NewStore(pool), tenant: e.id.TenantID}, e.objects,
+		pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, 50)
+	tid := e.tender(t)
+	content := []byte("priced schedule")
+	original := e.record(t, tid, "schedule.pdf", content)
+	duplicate := e.record(t, tid, "schedule-copy.pdf", content)
+	require.NotNil(t, duplicate.DuplicateOfID)
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, original.DocumentID, original.ID, "")
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now() - interval '8 days',
+		purge_due_at = now() - interval '1 day' WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	n, err := purge.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	require.Contains(t, versionsDueForEncryption(t, e.id.TenantID), original.ID,
+		"the duplicate's bytes are only in the staging object of the purged original (§7.2.19 step 1)")
+	e.versionsEncryptOnly(t, original.ID)
+
+	assert.Equal(t, content, e.versionsContent(t, tid, duplicate))
+	_, err = e.objects.Head(ctx, documents.StagingKey(e.id.TenantID, original.ID))
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "the staging object is deleted once the final object holds the bytes")
+	rows, err := admin(t).Query(ctx, `SELECT payload::text FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentVersionReceived'`, tid.String())
+	require.NoError(t, err)
+	events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Len(t, events, 1, "the duplicate is announced and the purged original is not")
+	assert.Contains(t, events[0], `"document_version_id": "`+duplicate.ID.String()+`"`)
+}
+
+func TestEncryptionClaimLeavesAPurgedVersionThatSharesItsObjectWithNoLiveRow(t *testing.T) {
+	tenant, version := recordedVersion(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, version)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, version)
+	require.NoError(t, err)
+
+	assert.NotContains(t, versionsDueForEncryption(t, tenant), version)
+}
+
 // ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
 // a pass touches no other test's rows.
 type ownedClaims struct {
@@ -396,7 +451,9 @@ func (l *recordLog) count() int {
 }
 
 type encryptionFixture struct {
-	job     *svcdoc.Encryption
+	job *svcdoc.Encryption
+	// restart builds the job again on the same database, bucket and key service, as a new process does.
+	restart func() *svcdoc.Encryption
 	log     *recordLog
 	svc     *svcdoc.Documents
 	objects *memObjects
@@ -415,13 +472,17 @@ func newEncryptionFixture(t *testing.T, f *armedFaults, maxTries int, jobKeys po
 // newEncryptionFixtureWith lets a test put its own bucket between the job and the in-memory one.
 func newEncryptionFixtureWith(t *testing.T, f *armedFaults, maxTries int, jobKeys port.KeyService, bucket func(port.ObjectStore) port.ObjectStore) encryptionFixture {
 	t.Helper()
-	svc, tenders, objects := documentsService(t)
+	return newEncryptionFixtureOf(t, f, maxTries, jobKeys, bucket, []byte("bill of quantities"))
+}
+
+func newEncryptionFixtureOf(t *testing.T, f *armedFaults, maxTries int, jobKeys port.KeyService, bucket func(port.ObjectStore) port.ObjectStore, body []byte) encryptionFixture {
+	t.Helper()
+	svc, tenders, objects := documentsServiceUpTo(t, 1<<24)
 	keys := newKeyBook(t)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(id.TenantID)
 	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
 	require.NoError(t, err)
-	body := []byte("bill of quantities")
 	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("boq.pdf", body)}, false)
 	require.NoError(t, err)
 	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
@@ -440,18 +501,20 @@ func newEncryptionFixtureWith(t *testing.T, f *armedFaults, maxTries int, jobKey
 	if bucket != nil {
 		jobObjects = bucket(objects)
 	}
-	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
-		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: maxTries}},
-		postgres.NewTransactor(pool),
-		faulty[portdoc.EncryptionStore](f, "Store", documentsmocks.NewMockEncryptionStore(c),
-			portdoc.EncryptionStore(ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: got[0].ID}}})),
-		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lcStore)),
-		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), jobObjects),
-		faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), jobKeys),
-		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
-		faulty[portlc.FailureRecorder](f, "Failures", lifecyclemocks.NewMockFailureRecorder(c), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption")),
-		log)
-	return encryptionFixture{job: job, log: log, svc: svc, objects: objects, id: id, tender: d.ID, version: got[0], body: body}
+	build := func() *svcdoc.Encryption {
+		return svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+			Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: maxTries}},
+			postgres.NewTransactor(pool),
+			faulty[portdoc.EncryptionStore](f, "Store", documentsmocks.NewMockEncryptionStore(c),
+				portdoc.EncryptionStore(ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: got[0].ID}}})),
+			faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lcStore)),
+			faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), jobObjects),
+			faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), jobKeys),
+			faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
+			faulty[portlc.FailureRecorder](f, "Failures", lifecyclemocks.NewMockFailureRecorder(c), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption")),
+			log)
+	}
+	return encryptionFixture{job: build(), restart: build, log: log, svc: svc, objects: objects, id: id, tender: d.ID, version: got[0], body: body}
 }
 
 func (x encryptionFixture) announced(t *testing.T) int {
@@ -471,7 +534,7 @@ func (x encryptionFixture) encrypted(t *testing.T) bool {
 
 func TestEncryptionJobRecoversFromAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
-	f.spare("Objects.Delete")
+	f.spare("Objects.Delete", "Objects.DeleteStaged")
 	var failed []string
 	eachCall(t, 60, func(t *testing.T, call int) bool {
 		x := newEncryptionFixture(t, f, 1000, nil)
@@ -567,6 +630,68 @@ func (b cancelingBucket) Get(ctx context.Context, key, version string) (io.ReadC
 		return nil, ctx.Err()
 	}
 	return b.ObjectStore.Get(ctx, key, version)
+}
+
+// stoppingBucket stops the process, by its context, when the job sends the second part for the first time.
+type stoppingBucket struct {
+	port.ObjectStore
+	stop     context.CancelFunc
+	stopped  bool
+	started  int
+	uploaded []int32
+}
+
+func (b *stoppingBucket) StartUpload(ctx context.Context, key string, metadata map[string]string) (string, error) {
+	b.started++
+	return b.ObjectStore.StartUpload(ctx, key, metadata)
+}
+
+func (b *stoppingBucket) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
+	if part == 2 && !b.stopped {
+		b.stopped = true
+		b.stop()
+		return ctx.Err()
+	}
+	b.uploaded = append(b.uploaded, part)
+	return b.ObjectStore.UploadPart(ctx, key, uploadID, part, body)
+}
+
+func TestEncryptionJobStoppedBetweenPartsIsFinishedByARestartedJobUnderTheSameDataKey(t *testing.T) {
+	f := newArmedFaults(t)
+	running, stop := context.WithCancel(context.Background())
+	defer stop()
+	bucket := &stoppingBucket{stop: stop}
+	body := []byte(strings.Repeat("p", domainenvelope.PartSize) + "end")
+	x := newEncryptionFixtureOf(t, f, 24, nil, func(o port.ObjectStore) port.ObjectStore {
+		bucket.ObjectStore = o
+		return bucket
+	}, body)
+
+	_, err := x.job.RunOnce(running)
+	require.NoError(t, err)
+	require.True(t, bucket.stopped)
+	require.Equal(t, []int32{1}, bucket.uploaded, "the process stopped after the first part")
+	require.False(t, x.encrypted(t))
+	var pending string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT encryption_wrapped_key_pending FROM document_version WHERE id = $1`, x.version.ID).Scan(&pending))
+
+	_, err = x.restart().RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, x.log.count())
+	assert.Equal(t, []int32{1, 2}, bucket.uploaded, "the restarted job sends only the missing part")
+	assert.Equal(t, 1, bucket.started, "in the upload that was under way")
+	var wrapped string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT coalesce(wrapped_data_key, '') FROM document_version WHERE id = $1`, x.version.ID).Scan(&wrapped))
+	assert.Equal(t, pending, wrapped, "both parts are sealed under one data key (§7.2.19 step 4)")
+	assert.Equal(t, 1, x.announced(t))
+
+	_, content, err := x.svc.Content(asTenant(x.id.TenantID), x.id, x.tender, x.version.DocumentID, x.version.ID)
+	require.NoError(t, err)
+	plain, err := io.ReadAll(content)
+	require.NoError(t, err)
+	assert.True(t, string(body) == string(plain), "the finished object opens to the uploaded bytes")
 }
 
 // brokenReadBucket serves a staging object whose read fails.
@@ -672,7 +797,7 @@ func TestEncryptionJobPassesAndRefusals(t *testing.T) {
 
 func TestQuarantineRecoversFromAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
-	f.spare("Objects.Delete")
+	f.spare("Objects.Delete", "Objects.DeleteStaged")
 	ctx := context.Background()
 	quarantined := func(x encryptionFixture) (state string, events int) {
 		require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text FROM document_version WHERE id = $1`, x.version.ID).Scan(&state))

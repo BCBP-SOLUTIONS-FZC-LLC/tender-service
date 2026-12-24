@@ -116,6 +116,8 @@ func TestContractPositionsAreChecked(t *testing.T) {
 		{"an at-least fallback that is stricter", []ContractPosition{pos("a", DirectionAtLeast, 12, new(24.0), nil)}, []string{"positions[0].fallback_bound"}},
 		{"an unknown direction", []ContractPosition{pos("a", "around", 1, nil, nil)}, []string{"positions[0].direction"}},
 		{"an empty field key", []ContractPosition{pos("", DirectionAtMost, 1, nil, nil)}, []string{"positions[0].field_key"}},
+		{"a field key and a unit at their longest in characters of several bytes",
+			[]ContractPosition{pos(strings.Repeat("ب", 200), DirectionAtMost, 1, nil, new(strings.Repeat("ب", 30)))}, nil},
 		{"a field key over 200", []ContractPosition{pos(strings.Repeat("k", 201), DirectionAtMost, 1, nil, nil)}, []string{"positions[0].field_key"}},
 		{"a unit over 30", []ContractPosition{pos("a", DirectionAtMost, 1, nil, new(strings.Repeat("u", 31)))}, []string{"positions[0].unit"}},
 		{"a field named twice", []ContractPosition{pos("a", DirectionAtMost, 1, nil, nil), pos("a", DirectionAtLeast, 1, nil, nil)}, []string{"positions[1].field_key"}},
@@ -146,6 +148,8 @@ func TestSettingsPatchRanges(t *testing.T) {
 		{"no field", SettingsPatch{}, nil},
 		{"hold days 0", SettingsPatch{HandoverHoldDays: new(0)}, []string{"handover_hold_days"}},
 		{"hold days 366", SettingsPatch{HandoverHoldDays: new(366)}, []string{"handover_hold_days"}},
+		{"retention days 0", SettingsPatch{DeletedDocumentRetentionDays: new(0)}, []string{"deleted_document_retention_days"}},
+		{"retention years 0", SettingsPatch{RecordRetentionYears: new(0)}, []string{"record_retention_years"}},
 		{"retention days 3651", SettingsPatch{DeletedDocumentRetentionDays: new(3651)}, []string{"deleted_document_retention_days"}},
 		{"retention years 51", SettingsPatch{RecordRetentionYears: new(51)}, []string{"record_retention_years"}},
 		{"won review days 0", SettingsPatch{WonReviewDays: new(0)}, []string{"won_review_days"}},
@@ -170,6 +174,8 @@ func TestSettingsPatchChanges(t *testing.T) {
 	assert.Equal(t, []string{SettingTwoPersonRule, SettingRecordRetentionYears}, p.Changed(cur), "a value equal to the stored one is no change")
 	assert.Empty(t, SettingsPatch{}.Changed(cur))
 	assert.Equal(t, []string{SettingDeadlineWarningDays}, SettingsPatch{DeadlineWarningDays: &[]int{7, 3}}.Changed(cur))
+	assert.Equal(t, []string{SettingDeadlineWarningDays}, SettingsPatch{DeadlineWarningDays: &[]int{1, 3, 7}}.Changed(cur),
+		"the offsets are a list, so another order is another value")
 
 	for _, name := range []string{SettingTwoPersonRule, SettingHandoverHoldDays, SettingDeletedDocumentRetentionDays, SettingRecordRetentionYears,
 		SettingWonReviewDays, SettingDeadlineWarningDays, SettingApprovalLimits, SettingContractPositions} {

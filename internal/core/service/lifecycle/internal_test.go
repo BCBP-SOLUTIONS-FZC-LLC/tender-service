@@ -111,6 +111,39 @@ func TestRepublishStopsAtTheFirstFailure(t *testing.T) {
 		_, err := svc.Republish(context.Background(), id)
 		assert.ErrorIs(t, err, down, "no event is enqueued")
 	})
+	t.Run("a later batch fails", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		var outcomes []error
+		tx := mocks.NewMockTransactor(ctrl)
+		tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(ctx context.Context, fn func(context.Context) error) error {
+				outcomes = append(outcomes, fn(ctx))
+				return outcomes[len(outcomes)-1]
+			}).Times(2)
+		store, out := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockOutbox(ctrl)
+		svc := NewInternal(tx, store, out, mocks.NewMockGrants(ctrl))
+		id := identity.Identity{TenantID: uuid.New(), System: true}
+		first := make(map[uuid.UUID]int64, republishBatch)
+		for range republishBatch {
+			first[uuid.New()] = 1
+		}
+		gomock.InOrder(
+			store.EXPECT().RestrictedForRepublish(gomock.Any(), id.TenantID, uuid.Nil, republishBatch).Return(first, nil),
+			store.EXPECT().RestrictedForRepublish(gomock.Any(), id.TenantID, gomock.Any(), republishBatch).Return(map[uuid.UUID]int64{uuid.New(): 1}, nil),
+		)
+		store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, gomock.Any()).Return(lifecycle.Tender{}, nil).Times(republishBatch + 1)
+		gomock.InOrder(
+			out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil),
+			out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(down),
+		)
+
+		_, err := svc.Republish(context.Background(), id)
+
+		assert.ErrorIs(t, err, down)
+		require.Len(t, outcomes, 2)
+		assert.NoError(t, outcomes[0], "the first batch committed and stays announced")
+		assert.ErrorIs(t, outcomes[1], down)
+	})
 	t.Run("the outbox refuses the batch", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		var rolledBack error

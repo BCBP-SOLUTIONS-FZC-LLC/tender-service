@@ -37,6 +37,7 @@ func (c *teCounter) Incr(_ context.Context, key string, _ time.Duration) (int64,
 }
 
 type teRig struct {
+	counter *teCounter
 	svc     *TenantExports
 	store   *lifecyclemocks.MockDepartureStore
 	objects *mocks.MockObjectStore
@@ -65,7 +66,7 @@ func (teRandom) Read(p []byte) (int, error) {
 func newTERig(t *testing.T) *teRig {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	r := &teRig{
+	r := &teRig{counter: &teCounter{n: map[string]int64{}},
 		store: lifecyclemocks.NewMockDepartureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), keys: mocks.NewMockKeyService(ctrl),
 		crypto: mocks.NewMockEncrypter(ctrl), outbox: mocks.NewMockOutbox(ctrl), tenant: uuid.New(), export: uuid.New(),
 		plain: []byte(strings.Repeat("tenant export bytes ", 1000)),
@@ -102,7 +103,7 @@ func newTERig(t *testing.T) *teRig {
 	}).AnyTimes()
 	r.svc = NewTenantExports(TenantExportDeps{
 		Tx: tx, Store: r.store, Objects: r.objects, Keys: r.keys, Crypto: r.crypto, Outbox: r.outbox,
-		Limiter: ratelimit.New(&teCounter{n: map[string]int64{}}), PerMinute: 3,
+		Limiter: ratelimit.New(r.counter), PerMinute: 3,
 		LinkBaseURL: "https://app.example/export/", Window: 30 * 24 * time.Hour, Random: teRandom{}, Now: func() time.Time { return r.now },
 	})
 	return r
@@ -266,6 +267,44 @@ func TestTenantExportsRefuseALinkThatDoesNotMatch(t *testing.T) {
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "no link has been minted")
 }
 
+func TestTenantExportsEndTheEarlierLinkWhenANewOneIsMinted(t *testing.T) {
+	r := newTERig(t)
+	r.svc.d.PerMinute = 100
+	r.crypto.EXPECT().Decrypt(gomock.Any(), r.tenant, gomock.Any()).Return([][]byte{[]byte("owner@example.com")}, nil)
+	r.store.EXPECT().SetExportToken(gomock.Any(), r.tenant, r.export, gomock.Any(), "").DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, sum, _ string) (bool, error) {
+			r.row.ExportTokenSHA256 = sum
+			return true, nil
+		})
+
+	minted, err := r.svc.Link(context.Background(), r.tenant, r.export, nil)
+	require.NoError(t, err)
+
+	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", r.token, "203.0.113.9")
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "the token of the earlier link")
+	_, fragment, _ := strings.Cut(minted.Link, "#")
+	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", fragment, "203.0.113.9")
+	require.NoError(t, err)
+}
+
+func TestTenantExportsServeNoPartOutsideAReadyExport(t *testing.T) {
+	r := newTERig(t)
+	r.svc.d.PerMinute = 100
+	refused := func(why string, name string) {
+		_, err := r.svc.ByLink(context.Background(), r.export, name, r.token, "203.0.113.9")
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "by link: %s", why)
+		_, err = r.svc.Part(context.Background(), r.admin(), name)
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "in the interface: %s", why)
+	}
+	refused("a part the export does not list", "part-0002.zip")
+	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
+		r.row.State = state
+		refused(state, "part-0001.zip")
+	}
+	r.row.State, r.row.ExportID = lifecycle.DepartureExportReady, nil
+	refused("no export id", "part-0001.zip")
+}
+
 func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 	r := newTERig(t)
 	other, _, err := lifecycle.NewLinkToken(append(make([]byte, 31), 1))
@@ -279,6 +318,15 @@ func TestTenantExportsCountAWrongTokenTowardTheLimit(t *testing.T) {
 
 	_, err = r.svc.ByLink(context.Background(), r.export, "part-0001.zip", r.token, "198.51.100.1")
 	assert.Equal(t, errcode.RateLimited, teCode(t, err), "the export's own limit covers every client address")
+
+	_, err = r.svc.ByLink(context.Background(), uuid.New(), "part-0001.zip", r.token, "203.0.113.9")
+	assert.Equal(t, errcode.RateLimited, teCode(t, err), "naming another export does not give an address a new allowance")
+
+	address := uuid.NewSHA1(uuid.NameSpaceURL, []byte("203.0.113.9")).String()
+	assert.Equal(t, int64(5), r.counter.n["tnd:rl:"+uuid.Nil.String()+":export_download:"+address],
+		"the address is counted over every export, as an id of its own and never as itself")
+	assert.Equal(t, int64(4), r.counter.n["tnd:rl:"+r.export.String()+":export_download:tenant"],
+		"the export's count, over every client address")
 }
 
 func TestTenantExportsRecordADownloadEvent(t *testing.T) {
@@ -315,9 +363,14 @@ func TestTenantExportsRefuseALinkForWhatIsNotReady(t *testing.T) {
 	other := uuid.New()
 	_, err := r.svc.Link(context.Background(), r.tenant, other, nil)
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "another export id")
-	r.row.State = lifecycle.DepartureWindowOpen
+	for _, state := range []string{lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed, lifecycle.DepartureDestroying, lifecycle.DepartureDestroyed} {
+		r.row.State = state
+		_, err = r.svc.Link(context.Background(), r.tenant, r.export, nil)
+		assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a departure in %s", state)
+	}
+	r.row.State, r.row.Protected = lifecycle.DepartureExportReady, ""
 	_, err = r.svc.Link(context.Background(), r.tenant, r.export, nil)
-	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "an export still being built")
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "no recipient address was recorded")
 }
 
 func TestTenantExportsAnswerEncryptionUnavailableWhenTheAddressCannotBeRead(t *testing.T) {
@@ -330,12 +383,14 @@ func TestTenantExportsAnswerEncryptionUnavailableWhenTheAddressCannotBeRead(t *t
 func TestTenantExportsAnswerNotFoundWhenTheTenantHasNoDeparture(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	store := lifecyclemocks.NewMockDepartureStore(ctrl)
-	store.EXPECT().Departure(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
+	store.EXPECT().Departure(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound).Times(2)
 	store.EXPECT().DepartureByExport(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound)
 	svc := NewTenantExports(TenantExportDeps{Store: store})
 	tenant := uuid.New()
 	_, err := svc.Parts(context.Background(), identity.Identity{TenantID: tenant, Roles: []string{identity.RoleTenantAdmin}})
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err))
+	_, err = svc.Link(context.Background(), tenant, uuid.New(), nil)
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a link")
 	tok, _, _ := lifecycle.NewLinkToken(make([]byte, 32))
 	_, err = svc.ByLink(context.Background(), uuid.New(), "part-0001.zip", tok, "x")
 	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err))
@@ -580,4 +635,34 @@ func TestTenantExportsMapAPartThatCannotBeOpened(t *testing.T) {
 		_, err = io.ReadAll(io.NewSectionReader(c.Content, 0, c.Size))
 		assert.Equal(t, errcode.ObjectStoreUnavailable, teCode(t, err))
 	})
+}
+
+func TestTenantExportsReplayTheLinkValidNowUntilAnUnkeyedMint(t *testing.T) {
+	k := newTEKeyed(t)
+	k.crypto.EXPECT().Decrypt(gomock.Any(), k.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+			out := [][]byte{[]byte("owner@example.com")}
+			if len(items) == 2 {
+				out = append(out, []byte(items[1].Ciphertext))
+			}
+			return out, nil
+		}).AnyTimes()
+	k.crypto.EXPECT().Encrypt(gomock.Any(), k.tenant, lifecycle.DepartureTable, k.export, gomock.Any()).Return("first-token", nil)
+	k.store.EXPECT().SetExportToken(gomock.Any(), k.tenant, k.export, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, _, protected string) (bool, error) {
+			k.row.ExportLinkProtected = protected
+			return true, nil
+		}).Times(2)
+	_, err := k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	require.NoError(t, err)
+
+	k.row.ExportLinkProtected = "later-keyed-token"
+	again, err := k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(again.Link, "#later-keyed-token"), "§5.2.1.12.4 a replay returns the link valid now: %s", again.Link)
+
+	_, err = k.svc.Link(context.Background(), k.tenant, k.export, nil)
+	require.NoError(t, err)
+	_, err = k.svc.Link(context.Background(), k.tenant, k.export, k.key())
+	assert.Equal(t, errcode.TenantExportNotFound, teCode(t, err), "a later mint without a key leaves nothing to replay")
 }

@@ -8,13 +8,14 @@ type Competitor struct {
 	Rank     *int    `json:"rank,omitempty"`
 }
 
-// AwardFacts is what the current award response says for the outcome record: its date, the awarded value and its
-// currency, and the competitors (LLD §7.6.12 rule 6).
+// AwardFacts is what an award response says for the outcome record: its date, the awarded value and its currency, the
+// reason category and the competitors (LLD §7.6.12 rule 6).
 type AwardFacts struct {
-	AwardedOn   string
-	Value       *string
-	Currency    *string
-	Competitors []Competitor
+	AwardedOn      string
+	Value          *string
+	Currency       *string
+	ReasonCategory *string
+	Competitors    []Competitor
 }
 
 // The parties of a withdrawal, as the withdrawal event and the outcome record name them.

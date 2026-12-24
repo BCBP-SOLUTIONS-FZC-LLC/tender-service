@@ -419,13 +419,15 @@ func (j *Departure) destroyKeys(ctx context.Context, d lifecycle.Departure) erro
 	})
 }
 
-// deleteObjects deletes every version under the tenant's prefix in the primary and replica buckets. A sealed version under
-// its lock stays, and the bucket's lifecycle rule removes it (§19.6 step 5).
+// deleteObjects deletes every version under the tenant's prefixes, the staging one included, in the primary and replica
+// buckets. A sealed version under its lock stays, and the bucket's lifecycle rule removes it (§19.6 step 5).
 func (j *Departure) deleteObjects(ctx context.Context, tenantID uuid.UUID) error {
 	prefix := lifecycle.TenantPrefix(tenantID)
 	for _, objects := range j.buckets() {
-		if err := objects.DeleteDocumentPrefix(ctx, prefix); err != nil {
-			return fmt.Errorf("delete document objects: %w", err)
+		for _, p := range []string{prefix, lifecycle.StagingPrefix(tenantID)} {
+			if err := objects.DeleteDocumentPrefix(ctx, p); err != nil {
+				return fmt.Errorf("delete document objects: %w", err)
+			}
 		}
 		if _, err := objects.DeleteSealedPrefix(ctx, prefix); err != nil {
 			return fmt.Errorf("delete sealed objects: %w", err)

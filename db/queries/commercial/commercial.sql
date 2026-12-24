@@ -86,6 +86,7 @@ RETURNING id;
 
 -- name: MarkInvitationOfferArrived :one
 -- A vendor's offer document is filed. The invitation becomes offer_received, or late when the offer is after the due date.
+-- One closed as no_response becomes late even when the due date was moved since (LLD §7.6.2 step 15).
 WITH open AS (
   SELECT x.id, x.status FROM invitation x JOIN package p ON p.tenant_id = x.tenant_id AND p.id = x.package_id AND x.round = p.round
   WHERE x.tenant_id = sqlc.arg(tenant_id) AND x.package_id = sqlc.arg(package_id) AND x.vendor_id = sqlc.arg(vendor_id)
@@ -93,7 +94,8 @@ WITH open AS (
   FOR UPDATE OF x
 )
 UPDATE invitation i
-SET status = CASE WHEN sqlc.arg(arrived_at)::timestamptz > p.offer_due_at THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
+SET status = CASE WHEN o.status = 'no_response' OR sqlc.arg(arrived_at)::timestamptz > p.offer_due_at
+  THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
 FROM package p, open o
 WHERE i.id = o.id AND i.tenant_id = sqlc.arg(tenant_id) AND p.tenant_id = i.tenant_id AND p.id = i.package_id
 RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status, i.status;

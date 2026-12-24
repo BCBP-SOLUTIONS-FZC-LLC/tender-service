@@ -25,6 +25,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -174,6 +175,8 @@ type lifecycleSharingEnv struct {
 	store  *lifecycleSharingStore
 	// level is the grant the Tender ACL answers for every caller, read by a restricted Tender.
 	level access.Level
+	// aclErr fails the grant check.
+	aclErr error
 }
 
 func newLifecycleSharingEnv(t *testing.T, dir port.DepartmentDirectory) *lifecycleSharingEnv {
@@ -191,7 +194,7 @@ func newLifecycleSharingEnv(t *testing.T, dir port.DepartmentDirectory) *lifecyc
 	grants := mocks.NewMockGrants(ctrl)
 	grants.EXPECT().Check(gomock.Any(), tenant, tender, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
-			return access.Grant{Level: e.level}, nil
+			return access.Grant{Level: e.level}, e.aclErr
 		}).AnyTimes()
 	cache := &memCache{m: map[string][]byte{}}
 	sharing := svclc.NewSharing(svclc.NewAccess(sysDepts, grants, e.store), postgres.NewTransactor(pool), e.store, dir, pgevidence.NewLog(),
@@ -301,8 +304,44 @@ func TestShareRoute_RestrictedTenderWithoutAnEditGrant_IsRefused(t *testing.T) {
 			e.api.do(e.admin, http.MethodPut, e.path(roads), nil).refused(t, tc.status, tc.code)
 			assert.Empty(t, e.shared(t))
 			assert.Zero(t, e.changedEvents(t))
+
+			e.api.do(e.admin, http.MethodDelete, e.path(roads), nil).refused(t, tc.status, tc.code)
+			e.aclErr = errcode.New(errcode.TenderACLUnavailable, "")
+			e.api.do(e.admin, http.MethodDelete, e.path(roads), nil).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+			assert.Zero(t, e.changedEvents(t))
 		})
 	}
+}
+
+func TestShareRoute_WorkingDepartmentAndTheSixtyFifthShare(t *testing.T) {
+	roads := uuid.New()
+	e := newLifecycleSharingEnv(t, directory{roads: "Roads"})
+	tenantAdmin := identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+	e.store.workingDepartments = func(context.Context, uuid.UUID, uuid.UUID) ([]uuid.UUID, error) { return []uuid.UUID{roads}, nil }
+
+	items := e.api.do(tenantAdmin, http.MethodPut, e.path(roads), nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, items, 1, "a department both working and shared is listed once")
+	assert.Equal(t, "working", items[0]["relation"])
+	entries := lifecycleEntries(t, e.tender.String(), "DepartmentsShared")
+	require.Len(t, entries, 1)
+	assert.Equal(t, roads.String(), entries[0]["department_id"])
+	events := lifecycleEvents(t, e.tender.String(), "TenderDepartmentsChanged")
+	require.Len(t, events, 1)
+	assert.EqualValues(t, lifecycleDepartmentsVersion(t, e.tender), events[0]["version"])
+	assert.NotZero(t, events[0]["chain_seq"])
+
+	items = e.api.do(tenantAdmin, http.MethodDelete, e.path(roads), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, items, 1, "the department stays listed as working once its share is gone")
+	assert.Equal(t, "working", items[0]["relation"])
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids =
+		ARRAY(SELECT gen_random_uuid() FROM generate_series(1, 64)) WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	entryCount := len(lifecycleEntries(t, e.tender.String(), "DepartmentsShared"))
+	e.api.do(e.admin, http.MethodPut, e.path(roads), nil).refused(t, http.StatusConflict, "SHARE_LIMIT_REACHED")
+	assert.Len(t, e.shared(t), 64)
+	assert.Len(t, lifecycleEntries(t, e.tender.String(), "DepartmentsShared"), entryCount)
 }
 
 func TestShareRoute_TenderBecomesRestrictedBetweenReadAndLock_Returns409(t *testing.T) {
@@ -608,6 +647,9 @@ func TestUnshareRoute_TenderNotOpen_Returns200(t *testing.T) {
 			assert.Empty(t, got["items"])
 			assert.Empty(t, e.shared(t))
 			assert.Equal(t, 1, e.changedEvents(t))
+
+			e.api.do(e.admin, http.MethodPut, e.path(roads), nil).ok(t, http.StatusOK)
+			assert.Equal(t, []string{roads.String()}, e.shared(t), "a share is added in the same states")
 		})
 	}
 }
@@ -752,6 +794,11 @@ func TestListDepartmentsRoute_AccessOrTenderReadRefuses_Returns404AndReadsNoDepa
 
 			assert.Zero(t, working.Load(), "no working department is read before standing")
 			assert.Zero(t, dir.names.Load(), "no name is looked up before standing")
+
+			if tc.restricted {
+				e.level = access.LevelView
+				e.api.do(e.admin, http.MethodGet, tc.path(e), nil).ok(t, http.StatusOK)
+			}
 		})
 	}
 }

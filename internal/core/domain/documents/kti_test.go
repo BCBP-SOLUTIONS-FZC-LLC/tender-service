@@ -103,6 +103,9 @@ func TestReturnableMark(t *testing.T) {
 	na.Outcome = OutcomeNotApplicable
 	assert.Equal(t, ReturnableNotApplicable, na.ReturnableStatus(), "a not applicable returnable needs no mark")
 	assert.Equal(t, "RETURNABLE_NOT_FOUND", codeOf(na.Mark(ReturnableSupplied, by, at)))
+	mark := ReturnableSupplied
+	na.ReturnableMark = &mark
+	assert.Equal(t, ReturnableNotApplicable, na.ReturnableStatus(), "the outcome outranks a stored mark")
 }
 
 func TestChangedKeys(t *testing.T) {

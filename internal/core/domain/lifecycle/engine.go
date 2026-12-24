@@ -64,6 +64,7 @@ type EngineStage struct {
 	ID                 uuid.UUID
 	TenantID           uuid.UUID
 	TenderID           uuid.UUID
+	PackageID          *uuid.UUID
 	Type               string
 	State              string
 	Ended              bool
@@ -130,6 +131,11 @@ func NextEngineAction(s EngineStage, status InstanceStatus) EngineAction {
 		return ActionMoveBaseDate
 	}
 	return ActionNone
+}
+
+// OwesOnlyBaseDate reports an instance whose posture is applied and whose base date is still to move.
+func (s EngineStage) OwesOnlyBaseDate() bool {
+	return s.InstanceID != nil && s.Applied != nil && *s.Applied == s.Wanted && !sameTime(s.BaseDate, s.BaseDateApplied)
 }
 
 func sameTime(a, b *time.Time) bool {

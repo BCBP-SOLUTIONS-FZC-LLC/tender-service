@@ -27,6 +27,18 @@ func (a *Authoring) RenderSource(ctx context.Context, tenantID uuid.UUID, d auth
 	return a.renderSource(ctx, tenantID, d)
 }
 
+func (a *Authoring) SourceVersions(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]uuid.UUID, error) {
+	rows, err := a.renderRows(ctx, tenantID, d)
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for _, r := range renderedSections(d, rows) {
+		ids = append(ids, r.version.ID)
+	}
+	return ids, nil
+}
+
 func (a *Authoring) ContentVersions(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]authoring.ContentVersion, error) {
 	return a.d.Reads.ContentVersionsByID(ctx, tenantID, ids)
 }
@@ -77,7 +89,7 @@ func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d author
 	}
 	var moved []uuid.UUID
 	for _, s := range locks {
-		if s.State == authoring.SectionAbandoned || !s.Declares(authoring.TierApprove) {
+		if s.State == authoring.SectionAbandoned || s.Waived() || !s.Declares(authoring.TierApprove) {
 			continue
 		}
 		if err := reviewable(s, authoring.TierApprove); err != nil || s.CurrentContentVersionID == nil {

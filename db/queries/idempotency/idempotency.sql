@@ -11,6 +11,12 @@ VALUES (
 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING idempotency_key;
 
+-- name: DeleteExpiredIdempotencyKey :execrows
+-- A key past its expiry that the prune has not yet removed counts as absent (§10.3 rule 12).
+DELETE FROM idempotency_key
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
+  AND expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL);
+
 -- name: GetIdempotencyKeyForUpdate :one
 SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
 FROM idempotency_key
@@ -21,7 +27,8 @@ FOR UPDATE;
 -- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
 SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
 FROM idempotency_key
-WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
+  AND (expires_at >= now() OR (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL));
 
 -- name: TakeOverIdempotencyKey :exec
 -- A duplicate that arrives after the lease passed takes the request over (§10.3 rule 7).
@@ -43,6 +50,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 -- after its peer call (§7.4.13 step 4).
 UPDATE idempotency_key SET result_type = sqlc.arg(result_type), result_id = sqlc.arg(result_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
+
+-- name: PendingIdempotencyKeyExists :one
+-- Whether a request that named the row at its claim has no response yet (§7.4.10 step 7).
+SELECT EXISTS (
+  SELECT 1 FROM idempotency_key
+  WHERE tenant_id = sqlc.arg(tenant_id) AND result_type = sqlc.arg(result_type)::text AND result_id = sqlc.arg(result_id)::uuid
+    AND response_status IS NULL AND expires_at >= now()
+);
 
 -- name: SetIdempotencyKeyPendingRequest :exec
 -- The request a repair needs, encrypted by the caller before the claim transaction (§8.6).

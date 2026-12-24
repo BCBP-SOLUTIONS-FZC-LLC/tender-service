@@ -54,6 +54,7 @@ type Tenders struct {
 	required    portauth.RequiredDocuments
 	engine      EngineSettler
 	stages      portauth.StageDeliverables
+	packages    portlc.TenderPackages
 	extraction  portlc.ExtractionTrigger
 	grantList   portlc.SystemGrantList
 	metrics     port.Metrics
@@ -75,6 +76,12 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+// WithPackages names the Packages the evaluation's Stage row waits for; without it the row never completes.
+func (s *Tenders) WithPackages(p portlc.TenderPackages) *Tenders {
+	s.packages = p
 	return s
 }
 

@@ -247,6 +247,7 @@ func (r *djRig) destruction() {
 	for _, o := range []*mocks.MockTenantObjects{r.objects, r.replica} {
 		name := map[*mocks.MockTenantObjects]string{r.objects: "primary", r.replica: "replica"}[o]
 		o.EXPECT().DeleteDocumentPrefix(gomock.Any(), lifecycle.TenantPrefix(r.tenant)).DoAndReturn(func(context.Context, string) error { return r.call("documents " + name) }).AnyTimes()
+		o.EXPECT().DeleteDocumentPrefix(gomock.Any(), "staging/tenants/"+r.tenant.String()+"/").DoAndReturn(func(context.Context, string) error { return r.call("staging " + name) }).AnyTimes()
 		o.EXPECT().DeleteSealedPrefix(gomock.Any(), lifecycle.TenantPrefix(r.tenant)).DoAndReturn(func(context.Context, string) (bool, error) {
 			return true, r.call("sealed " + name)
 		}).AnyTimes()
@@ -347,7 +348,7 @@ func TestDepartureDestroysATenantInTheStepOrderOfTheLLD(t *testing.T) {
 		"lock departure", "enqueue TenderPurged", "enqueue TenderPurged", "lock departure", "step done",
 		"destroy keys", "record attempt records", "record attempt documents",
 		"enqueue TenderTenantKeyDestroyed", "set destroyed event records", "enqueue TenderTenantKeyDestroyed", "set destroyed event documents", "step done",
-		"documents primary", "sealed primary", "documents replica", "sealed replica", "step done",
+		"documents primary", "staging primary", "sealed primary", "documents replica", "staging replica", "sealed replica", "step done",
 		"purge tender", "purge tenant rows", "step done",
 		"cache", "step done",
 		"destroyed",
@@ -609,6 +610,22 @@ func TestDepartureDefaultsItsBatchAndMetrics(t *testing.T) {
 	require.NotNil(t, job.d.Metrics)
 	job.d.Metrics.DepartureStepAge("export", time.Hour)
 	job.d.Metrics.DestroyedKeyFound()
+}
+
+func TestDepartureSetsTheAgeOfEveryStepAndZeroForOneWithNoWork(t *testing.T) {
+	r := newDJRig(t)
+	ctrl := gomock.NewController(t)
+	store, metrics := lifecyclemocks.NewMockDepartureStore(ctrl), lifecyclemocks.NewMockDepartureMetrics(ctrl)
+	r.job.d.Store, r.job.d.Metrics = store, metrics
+	store.EXPECT().WorkAges(gomock.Any()).Return(map[string]time.Duration{"export": time.Hour}, nil)
+	store.EXPECT().WithWork(gomock.Any(), gomock.Any()).Return(nil, nil)
+	metrics.EXPECT().DepartureStepAge("export", time.Hour)
+	metrics.EXPECT().DepartureStepAge("destruction", time.Duration(0))
+	metrics.EXPECT().DepartureStepAge("cleanup", time.Duration(0))
+
+	_, err := r.job.Run(context.Background())
+
+	require.NoError(t, err)
 }
 
 func TestDepartureRunGoesOnWhenTheAgesCannotBeRead(t *testing.T) {
@@ -1001,4 +1018,19 @@ func TestDepartureDestroyKeysAnswersAFailureOfEachStoreCall(t *testing.T) {
 		r.destr.EXPECT().SetKeyDestroyedEvent(gomock.Any(), confirmed[0].ID, gomock.Any()).Return(false, down)
 		require.ErrorIs(t, r.job.destroyKeys(ctx, destroying(r.tenant, 3)), down)
 	})
+}
+
+func TestDepartureStopsThePeerDeletionsAtTheFirstFailure(t *testing.T) {
+	for failing, called := range map[string][]string{
+		"delete domain profile":  {"delete domain profile"},
+		"delete company records": {"delete domain profile", "delete company records"},
+	} {
+		t.Run(failing, func(t *testing.T) {
+			r := newDJRig(t)
+			r.failAt = failing
+			_, err := r.job.step(context.Background(), destroying(r.tenant, 1), 2)
+			require.ErrorContains(t, err, failing+" failed")
+			assert.Equal(t, called, r.calls, "a later peer is left for the next run")
+		})
+	}
 }

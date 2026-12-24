@@ -22,10 +22,11 @@ func (h *decisionHandlers) routes() []web.Route {
 	base := "/tenders/:tender_id/decisions"
 	return []web.Route{
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
-		{Method: http.MethodPost, Path: base, Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.take}},
+		{Method: http.MethodPost, Path: base, Phase: 1, FreshAuth: true, Sealing: true, Handlers: []gin.HandlerFunc{h.take}},
 		{Method: http.MethodGet, Path: base + "/:decision_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
-		{Method: http.MethodPost, Path: base + "/:decision_id/cancel", Phase: 1, Handlers: []gin.HandlerFunc{h.cancel}},
-		{Method: http.MethodPost, Path: base + "/:decision_id/approvals", Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.approve}},
+		{Method: http.MethodPost, Path: base + "/:decision_id/cancel", Phase: 1, Sealing: true, Handlers: []gin.HandlerFunc{h.cancel}},
+		{Method: http.MethodPost, Path: base + "/:decision_id/approvals", Phase: 1, FreshAuth: true, Sealing: true,
+			Handlers: []gin.HandlerFunc{h.approve}},
 		{Method: http.MethodGet, Path: "/decisions/waiting-on-me", Phase: 1, Handlers: []gin.HandlerFunc{h.waiting}},
 		{Method: http.MethodGet, Path: "/decisions/waiting-on-me/count", Phase: 1, Handlers: []gin.HandlerFunc{h.waitingCount}},
 	}
@@ -260,8 +261,8 @@ func (h *decisionHandlers) waiting(c *gin.Context) {
 	var bad []*errcode.FieldError
 	limit := web.ParseLimit(c, &bad)
 	// One page is one grant batch of at most 50 pairs (LLD §5.2.4.1.6).
-	if len(bad) == 0 && limit > waitingPageMax {
-		bad = append(bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 50"})
+	if len(bad) > 0 || limit > waitingPageMax {
+		bad = []*errcode.FieldError{{Field: "limit", Message: "is not between 1 and 50"}}
 	}
 	after, err := web.DecodeCursor(c)
 	if err == nil {

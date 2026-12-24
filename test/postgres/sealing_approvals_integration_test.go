@@ -5,6 +5,8 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,15 +14,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -74,6 +82,7 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 
 	got, err := e.approve(eng, "a1", d, nil)
 	require.NoError(t, err)
+	assert.Len(t, sealingDecisionEvents(t, e.tender), 1, "only the taking has been announced")
 	assert.Equal(t, sealing.DecisionAwaiting, got.State, "an approval that leaves a slot open seals nothing (§7.4.6 step 13)")
 	assert.Equal(t, eng.UserID, *got.Slots[0].ApprovedBy, "the higher level fills the reviewer slot")
 	assert.Equal(t, 0, e.keys.signs)
@@ -97,6 +106,14 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 2, recorded, "one event at taking and one at sealing (§6.2.4.1)")
+	events := sealingDecisionEvents(t, e.tender)
+	require.Len(t, events, 2)
+	sealed := events[1]
+	assert.Equal(t, "sealed", sealed["state"])
+	assert.NotEmpty(t, sealed["sealed_at"])
+	assert.Equal(t, *got.CanonicalHash, sealed["canonical_hash"])
+	assert.ElementsMatch(t, []any{eng.UserID.String(), board.UserID.String()}, sealed["approver_user_ids"])
+	assert.Len(t, sealed["approval_slots"], 2)
 
 	again, err := e.approve(board, "a2", d, nil)
 	require.NoError(t, err, "a repeated key replays")
@@ -218,6 +235,27 @@ func TestSealedApprovalRebuildsFromItsRow(t *testing.T) {
 	requireSealRebuilds(t, e, got, &risk)
 }
 
+func TestPriceSealedByItsLastApprovalKeepsTheRiskProfileVersion(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	deliverable := decisionDeliverable(t, e)
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`+limitsUpsert, e.id.TenantID,
+		`[{"decision_kind":"price","min_risk_score":0,"approver_role":"board"}]`)
+	require.NoError(t, err)
+	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
+	d, _, err := e.take("price", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "1250.50", Currency: "AED"}})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 1)
+
+	got, err := e.approve(e.approver([]string{"board"}, identity.LevelNone), "a1", d, nil)
+
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionSealed, got.State)
+	requireSealRebuilds(t, e, got, &sealing.RiskRef{Version: 1})
+}
+
 func TestApprovalRefusals(t *testing.T) {
 	e, d := twoSlotBid(t)
 	nobody := e.approver(nil, identity.LevelPreparator)
@@ -238,6 +276,10 @@ func TestApprovalRefusals(t *testing.T) {
 	stale.RecordVersion++
 	_, err = e.approve(board, "r5", stale, nil)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "§7.4.6 step 4")
+	conflict, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, d.RecordVersion, conflict.Extensions["current_record_version"], "§10.3")
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "r5"), "a refusal before the claim leaves no key row")
 	noAuth := board
 	noAuth.AuthTime = ""
 	_, err = e.approve(noAuth, "r6", d, nil)
@@ -252,6 +294,48 @@ func TestApprovalRefusals(t *testing.T) {
 	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
 	require.NoError(t, err)
 	assert.True(t, got.Slots[1].Open(), "the slot stays open")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing', held_from_state = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	sealed, err := e.approve(board, "r5", d, nil)
+	require.NoError(t, err, "the refused key runs again once the version is right")
+	assert.Equal(t, sealing.DecisionSealed, sealed.State)
+}
+
+func TestLastApproval_TenderStateTheDecisionNoLongerFits(t *testing.T) {
+	cases := []struct {
+		name string
+		kind sealing.DecisionKind
+		move string
+		want string
+	}{
+		{"a withdrawal is sealed on a held Tender", sealing.KindWithdraw,
+			`UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = $1`, ""},
+		{"a bid is refused once the Tender left assessing", sealing.KindBid,
+			`UPDATE tender SET state = 'active' WHERE id = $1`, "DECISION_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := `[{"department_id":"` + engDept.String() + `","role_level":"reviewer"}]`
+			e := newDecisionEnv(t, `{"bid":`+slot+`,"withdraw":`+slot+`}`)
+			d, _, err := e.take("d", svcseal.TakeInput{Kind: tc.kind, Outcome: string(tc.kind)})
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionAwaiting, d.State)
+			_, err = admin(t).Exec(context.Background(), tc.move, e.tender)
+			require.NoError(t, err)
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "a", d, nil)
+
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, sealing.DecisionSealed, got.State)
+				return
+			}
+			assert.Equal(t, tc.want, codeName(t, err))
+			state, _ := sealingDecisionColumns(t, d.ID)
+			assert.Equal(t, string(sealing.DecisionAwaiting), state)
+		})
+	}
 }
 
 func TestApprovalWarnings(t *testing.T) {
@@ -265,6 +349,10 @@ func TestApprovalWarnings(t *testing.T) {
 	got, err := e.approve(e.id, "w1", d, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{sealing.WarnApproverIsDecider}, got.Slots[0].Warnings, "§7.4.6 step 7")
+	lowest := slices.MinFunc(d.Slots, func(a, b sealing.Slot) int { return strings.Compare(a.ID.String(), b.ID.String()) })
+	for _, sl := range got.Slots {
+		assert.Equal(t, sl.ID != lowest.ID, sl.Open(), "with no slot named, the matching slot with the lowest id is filled")
+	}
 	got, err = e.approve(e.id, "w2", d, nil)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{sealing.WarnSamePersonMultipleSlots, sealing.WarnApproverIsDecider}, got.Slots[1].Warnings)
@@ -378,6 +466,14 @@ func TestDecisionsWaitingOnMe(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1, "a higher level sees the reviewer slot")
 
+	items, _, err = e.svc.WaitingOnMe(e.ctx, e.approver(nil, identity.LevelPreparator), nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items, "a lower level matches no slot")
+	nobody := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}
+	n, err = e.svc.CountWaitingOnMe(e.ctx, nobody)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a caller with no role and no department waits for nothing, though slots are open")
+
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
 	require.NoError(t, err)
 	items, _, err = e.svc.WaitingOnMe(e.ctx, board, nil, 10)
@@ -390,12 +486,108 @@ func TestDecisionsWaitingOnMe(t *testing.T) {
 	items, _, err = e.svc.WaitingOnMe(e.ctx, board, nil, 10)
 	require.NoError(t, err)
 	assert.Len(t, items, 1)
+	n, err = e.svc.CountWaitingOnMe(e.ctx, board)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a grant does not bring a restricted Tender into the count")
+	e.grantAt = access.LevelEdit
+	items, _, err = e.svc.WaitingOnMe(e.ctx, board, nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items, "a grant below approve does not list the slot")
+	e.grantAt = access.LevelNone
 
 	_, err = e.approve(board, "x", d, nil)
 	require.NoError(t, err)
 	items, _, err = e.svc.WaitingOnMe(e.ctx, board, nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, items, "a filled slot never appears (§7.4.8 step 5)")
+}
+
+func TestWaitingOnMe_RestrictedRowWithoutAnApproveGrant_LeavesTheOtherRows(t *testing.T) {
+	expired := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name    string
+		granted bool
+		level   access.Level
+		until   *time.Time
+	}{
+		{"no grant", false, access.LevelNone, nil},
+		{"a grant below approve", true, access.LevelEdit, nil},
+		{"an expired approve grant", true, access.LevelApprove, &expired},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			_, _, err := e.take("restricted", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err)
+			other := uuid.New()
+			require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+			setTenderState(t, other, "assessing")
+			withEstimate(t, other)
+			open, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "other", Fingerprint: "other"}, other,
+				svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Strong fit."})
+			require.NoError(t, err)
+			asReplica(t, "UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = '"+e.tender.String()+"'")
+			e.granted, e.grantAt, e.grantUntil = map[uuid.UUID]bool{e.tender: tc.granted}, tc.level, tc.until
+
+			items, _, err := e.svc.WaitingOnMe(e.ctx, e.approver(nil, identity.LevelApprover), nil, 10)
+
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, open.ID, items[0].DecisionID)
+		})
+	}
+}
+
+func TestLastApproval_StageTriggerCheckFails_StillAnswers200(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(gomock.NewController(t))
+	profiles.EXPECT().Latest(gomock.Any(), e.id.TenantID).Return(profile.Profile{}, errInjected)
+	logger := &recordLog{}
+	pool := tenantPool(t, postgres.RoleApp)
+	e.svc.WithStageTriggers(svclc.NewStageTriggers(postgres.NewTransactor(pool), pglc.NewStore(pool), profiles, postgres.NewOutbox(), logger))
+
+	got := e.api.keyed(e.approver(nil, identity.LevelApprover), http.MethodPost, e.path(d.ID.String(), "approvals"),
+		map[string]any{"record_version": d.RecordVersion}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "sealed", got["state"])
+	assert.Equal(t, 1, logger.count(), "the failed check is logged")
+	assert.Empty(t, triggerNotices(t, e.tender))
+	assert.Equal(t, "active", tenderState(t, e.tender))
+}
+
+func TestApprovalOnARestrictedTender_GrantLookupDown_Answers503(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	asReplica(t, "UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = '"+e.tender.String()+"'")
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	down := sealingChecksDownGrants{errcode.New(errcode.TenderACLUnavailable, "")}
+	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sealingDepts{}, down, store), store, nil, nil, nil, nil))
+
+	e.api.keyed(e.approver(nil, identity.LevelApprover), http.MethodPost, e.path(d.ID.String(), "approvals"),
+		map[string]any{"record_version": d.RecordVersion}).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+
+	var filled, keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE approved_at IS NOT NULL) FROM decision_approval WHERE decision_id = $1`, d.ID).Scan(&filled))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key <> 'bid'`, e.id.TenantID).Scan(&keys))
+	assert.Zero(t, filled)
+	assert.Zero(t, keys, "nothing is claimed")
+}
+
+func TestWaitingOnMe_CancelledDecision_LeavesNoSlot(t *testing.T) {
+	e, d := twoSlotBid(t)
+	board := e.approver([]string{"board"}, identity.LevelNone)
+	_, _, err := e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c", Fingerprint: "c"}, e.tender, d.ID, d.RecordVersion)
+	require.NoError(t, err)
+
+	items, _, err := e.svc.WaitingOnMe(e.ctx, board, nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	n, err := e.svc.CountWaitingOnMe(e.ctx, board)
+	require.NoError(t, err)
+	assert.Zero(t, n)
 }
 
 func TestCountWaitingOnMe_DepartmentSlot_CountsFromTheSlotLevelUp(t *testing.T) {
@@ -612,6 +804,30 @@ func TestApprovingAnAcceptedValidityExtensionMovesTheOfferValidity(t *testing.T)
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 		"TenderStore.Stage": completeStepAbsorbs,
 	}, nil)
+}
+
+func TestApprovingAValidityExtensionAfterAnotherRequestArrivedIsRefused(t *testing.T) {
+	e := newDecisionEnvWith(t, `{"validity_extension":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, nil)
+	setTenderState(t, e.tender, "submitted")
+	request := func(validUntil string, age string) uuid.UUID {
+		id := uuid.New()
+		_, err := admin(t).Exec(context.Background(), `
+			INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+			VALUES ($1, $2, $3, 'validity_extension_request', now() - $4::interval, $5, $6::date)`, id, e.id.TenantID, e.tender, age, uuid.New(), validUntil)
+		require.NoError(t, err)
+		return id
+	}
+	first := request("2027-05-20", "1 hour")
+	d, _, err := e.take("v", svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &first})
+	require.NoError(t, err)
+	request("2027-09-30", "0 seconds")
+
+	_, err = e.approve(e.approver(nil, identity.LevelApprover), "a", d, nil)
+
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "the date taken is that of the request the decision names (§7.4.6 step 8)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
 }
 
 func TestApprovalOfABidForASuspendedTenantIsRefused(t *testing.T) {
@@ -1092,6 +1308,12 @@ func TestRevisedOfferMakeLastApprovalRefusedWhenItsReferencesChanged(t *testing.
 			id := e.approver(nil, identity.LevelApprover)
 			id.AuthTime = later.Format(time.RFC3339)
 			return id
+		}},
+		{"a later revised-offer request replaced the one the decision answers", func(e *revisedEnv) identity.Identity {
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id)
+				VALUES ($1, $2, $3, 'revised_offer_request', now() + interval '1 hour', $4)`, uuid.New(), e.id.TenantID, e.tender, uuid.New())
+			require.NoError(t, err)
+			return e.approver(nil, identity.LevelApprover)
 		}},
 	}
 	for _, tc := range cases {

@@ -73,6 +73,8 @@ func TestStageListAndCancel(t *testing.T) {
 	_, replayed, err := svc.CancelStage(ctx, id, &write.Key{Value: "cancel", Fingerprint: "x"}, tid, first, "assigned in error")
 	require.NoError(t, err)
 	assert.True(t, replayed)
+	assert.Len(t, lifecycleEntries(t, tid.String(), "StageCancelled"), 1, "a replay records nothing")
+	assert.Empty(t, lifecycleEvents(t, tid.String(), "TenderDepartmentsChanged"), "no Deliverable was abandoned, so no department changed")
 
 	_, _, err = svc.CancelStage(ctx, id, &write.Key{Value: "again", Fingerprint: "y"}, tid, first, "again")
 	assert.Equal(t, "STAGE_ENDED", codeName(t, err))
@@ -804,6 +806,16 @@ func TestStageReadRoute_RestrictedTenderWithoutAViewGrant_AnswersTenderNotFound(
 	e.acl.grants[holder.UserID] = lifecycle.AccessGrant{UserID: holder.UserID, Level: access.LevelView}
 	got := e.api.do(holder, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, stage.String(), got["id"], "a view grant is enough to read")
+	e.api.do(holder, http.MethodGet, path+"/steps", nil).ok(t, http.StatusOK)
+
+	longAgo := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.acl.grants[holder.UserID] = lifecycle.AccessGrant{UserID: holder.UserID, Level: access.LevelEdit, ExpiresAt: &longAgo}
+	e.api.do(holder, http.MethodGet, path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.api.do(holder, http.MethodGet, path+"/steps", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	e.api.do(e.admin, http.MethodGet, lifecycleStageReadPath(uuid.NewString(), stage), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.api.do(e.person(), http.MethodGet, lifecycleStageReadPath(e.create(t, "Other"), stage)+"/steps", nil).
+		refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
 // lifecycleStageReadFails answers the Stage read from a store whose pool is closed, so the failure is the driver's, and

@@ -837,9 +837,11 @@ CREATE TABLE submission_package (
   CHECK (kind IN ('main_offer', 'revised_offer')),
   CHECK (envelope IS NULL OR envelope IN ('technical', 'commercial')),
   CHECK (rules_source IN ('tender', 'client', 'none')),
-  CHECK ((state = 'assembled') = (package_hash IS NOT NULL)),
+  CHECK (state <> 'assembled' OR package_hash IS NOT NULL),
+  CHECK (package_hash IS NULL OR state IN ('assembled', 'superseded')),
   CHECK ((package_hash IS NULL) = (object_key IS NULL)),
-  CHECK ((state = 'failed') = (failure_reason IS NOT NULL)),
+  CHECK (state <> 'failed' OR failure_reason IS NOT NULL),
+  CHECK (failure_reason IS NULL OR state IN ('failed', 'superseded')),
   UNIQUE (id, tender_id)
 );
 CREATE TABLE decision_record (
@@ -1321,7 +1323,7 @@ CREATE INDEX document_archive_pending_idx ON document_version (received_at) WHER
 CREATE INDEX document_version_addendum_queue_idx ON document_version (tenant_id, received_at, id) WHERE addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX document_version_client_addenda_idx ON document_version (tenant_id, tender_id, received_at, id) WHERE deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL;
 CREATE INDEX document_tender_list_idx ON document_version (tenant_id, tender_id, received_at) WHERE tender_id IS NOT NULL;
-CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND ingest_state <> 'quarantined';
+CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND ingest_state <> 'quarantined';
 CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) WHERE ingest_state = 'quarantined';
@@ -1379,7 +1381,7 @@ CREATE INDEX submission_record_vendor_package_idx ON submission_record (tenant_i
 CREATE INDEX submission_record_tender_id_kind_sent_at_idx ON submission_record (tenant_id, tender_id, kind, sent_at);
 CREATE INDEX submission_record_package_id_about_document_version_id_idx ON submission_record (tenant_id, package_id, about_document_version_id) WHERE kind = 'vendor_package';
 CREATE INDEX submission_package_tender_idx ON submission_package (tenant_id, tender_id, created_at DESC, id DESC);
-CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state IN ('assembling', 'assembled');
+CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state = 'assembling';
 CREATE INDEX submission_package_due_idx ON submission_package (next_attempt_at) WHERE state = 'assembling';
 CREATE INDEX decision_record_tender_taken_idx ON decision_record (tenant_id, tender_id, taken_at DESC, id DESC);
 CREATE INDEX decision_record_step_retry_idx ON decision_record (tenant_id, sealed_at, id) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
@@ -1601,7 +1603,7 @@ CREATE POLICY tenant_isolation ON two_person_rule_waiver USING (tenant_id = null
 CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_generated() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_except() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
-CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(OLD, NEW); END $$;
+CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(NEW, OLD); END $$;
 CREATE FUNCTION enforce_move() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE col text := TG_ARGV[0]; mach text := TG_ARGV[1]; o text; n text; BEGIN IF TG_OP = 'INSERT' AND to_jsonb(NEW) ->> col IS NULL THEN RETURN NEW; END IF; n := coalesce(to_jsonb(NEW) ->> col, '(none)'); o := CASE WHEN TG_OP = 'INSERT' THEN '(none)' ELSE coalesce(to_jsonb(OLD) ->> col, '(none)') END; IF TG_OP = 'UPDATE' AND n IS NOT DISTINCT FROM o THEN RETURN NEW; END IF; IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = mach AND from_state = o AND to_state = n) THEN RAISE EXCEPTION 'illegal % move % to % in machine %', col, o, n, mach USING ERRCODE = '23514'; END IF; RETURN NEW; END $$;
 CREATE TRIGGER handover_state_move BEFORE INSERT OR UPDATE ON handover FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'handover');
 CREATE TRIGGER document_version_ingest_state_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('ingest_state', 'document_ingest');
@@ -1737,10 +1739,14 @@ END $$;
 CREATE TRIGGER stage_move_ins BEFORE INSERT ON stage FOR EACH ROW EXECUTE FUNCTION stage_move();
 CREATE TRIGGER stage_move_upd BEFORE UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION stage_move();
 
+-- The function runs as the schema owner, which forced row-level security binds when it is no superuser. It therefore
+-- works on the head under the tenant of the appended row, and puts the caller's tenant back before the row itself is
+-- checked: a job that bypasses row-level security appends without a tenant of its own (LLD §3.2).
 CREATE FUNCTION chain_append() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp AS $$
-DECLARE h chain_head%ROWTYPE;
+DECLARE h chain_head%ROWTYPE; caller text := coalesce(current_setting('app.tenant_id', true), '');
 BEGIN
+  PERFORM set_config('app.tenant_id', NEW.tenant_id::text, true);
   SELECT * INTO h FROM chain_head WHERE chain_key = NEW.chain_key AND tenant_id = NEW.tenant_id FOR UPDATE;
   IF NOT FOUND THEN
     IF NEW.seq <> 1 OR NEW.prev_hash <> repeat('0', 64) THEN
@@ -1765,6 +1771,7 @@ BEGIN
     END IF;
     UPDATE chain_head SET last_seq = NEW.seq, last_hash = NEW.hash WHERE chain_key = NEW.chain_key;
   END IF;
+  PERFORM set_config('app.tenant_id', caller, true);
   RETURN NEW;
 END $$;
 CREATE TRIGGER evidence_log_chain BEFORE INSERT ON evidence_log FOR EACH ROW EXECUTE FUNCTION chain_append();
@@ -1819,6 +1826,23 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER artifact_freeze BEFORE UPDATE ON artifact FOR EACH ROW EXECUTE FUNCTION artifact_freeze();
+
+-- Submission package: an assembled row only moves to superseded, and not once a Submission record names it (LLD §3.6).
+CREATE FUNCTION submission_package_freeze() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE moving text[] := ARRAY['state', 'record_version', 'updated_at'];
+BEGIN
+  IF OLD.state <> 'assembled' OR NEW IS NOT DISTINCT FROM OLD THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.state <> 'superseded' OR to_jsonb(NEW) - moving <> to_jsonb(OLD) - moving THEN
+    RAISE EXCEPTION 'an assembled package never changes except to superseded' USING ERRCODE = '23514';
+  END IF;
+  IF EXISTS (SELECT 1 FROM submission_record r WHERE r.tenant_id = OLD.tenant_id AND r.submission_package_id = OLD.id) THEN
+    RAISE EXCEPTION 'a Submission record names the package' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER submission_package_freeze BEFORE UPDATE ON submission_package FOR EACH ROW EXECUTE FUNCTION submission_package_freeze();
 
 -- Decision: sealed and cancelled rows never change except the step completion time and the redaction.
 CREATE FUNCTION decision_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -2034,7 +2058,9 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('deliverable', '(none)', 'not_started'),
   ('deliverable', 'approved', 'abandoned'),
+  ('deliverable', 'approved', 'awaiting_approval'),
   ('deliverable', 'approved', 'in_preparation'),
+  ('deliverable', 'approved', 'in_review'),
   ('deliverable', 'awaiting_approval', 'abandoned'),
   ('deliverable', 'awaiting_approval', 'approved'),
   ('deliverable', 'awaiting_approval', 'in_preparation'),
@@ -2268,6 +2294,7 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('privacy_request', 'pending', 'completed'),
   ('privacy_request', 'completed', 'expired'),
   ('tenant_departure', '(none)', 'window_open'),
+  ('tenant_departure', '(none)', 'closed'),
   ('tenant_departure', '(none)', 'destroying'),
   ('tenant_departure', 'window_open', 'export_ready'),
   ('tenant_departure', 'window_open', 'closed'),
@@ -2421,7 +2448,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   UPDATE document_version v SET encryption_next_attempt_at = now() + p_lease
   WHERE v.id IN (
     SELECT id FROM document_version
-    WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND duplicate_of_id IS NULL
+    WHERE wrapped_data_key IS NULL
+      -- A purged version whose object a live row still shares gives that row its encrypted object (LLD §7.2.19 step 1).
+      AND (purged_at IS NULL OR EXISTS (SELECT 1 FROM document_version s
+                                        WHERE s.tenant_id = document_version.tenant_id AND s.object_key = document_version.object_key
+                                          AND s.purged_at IS NULL))
+      AND split_part(object_key, '/', -1) = id::text
       AND ingest_state <> 'quarantined'
       AND (encryption_next_attempt_at IS NULL OR encryption_next_attempt_at <= now())
       AND NOT EXISTS (SELECT 1 FROM tenant_departure d
@@ -2808,7 +2840,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   UPDATE decision_record d SET step_lease_until = now() + p_lease
   WHERE d.id IN (
     SELECT x.id FROM decision_record x
-    WHERE x.state = 'sealed' AND x.stage_id IS NOT NULL AND x.step_completed_at IS NULL
+    WHERE x.state = 'sealed' AND x.stage_id IS NOT NULL AND x.step_key IS NOT NULL AND x.step_completed_at IS NULL
       AND x.sealed_at < now() - interval '30 seconds'
       AND (x.step_lease_until IS NULL OR x.step_lease_until <= now())
       AND NOT EXISTS (SELECT 1 FROM terminal_failure f
@@ -3010,75 +3042,81 @@ $$;
 
 -- Generated by claims_grants.py from the claim-function files. Do not edit.
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
-ALTER FUNCTION claim_stage_engine_calls(int, interval) OWNER TO tender_system;
+-- The grants come before the change of owner: a migration role that is no superuser may act as tender_system
+-- without inheriting its rights, and could not grant on a function it has already handed over (LLD §3.2).
 GRANT EXECUTE ON FUNCTION claim_stage_engine_calls(int, interval) TO tender_loop;
-ALTER FUNCTION claim_document_encryptions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_document_encryptions(int, interval) TO tender_loop;
-ALTER FUNCTION claim_kti_extractions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_kti_extractions(int, interval) TO tender_loop;
-ALTER FUNCTION claim_unanswered_extractions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_unanswered_extractions(int, interval) TO tender_loop;
-ALTER FUNCTION claim_archive_expansions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_archive_expansions(int, interval) TO tender_loop;
-ALTER FUNCTION claim_expired_handovers(int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_expired_handovers(int) TO tender_loop;
-ALTER FUNCTION claim_lapse_candidates(timestamptz, timestamptz, interval, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_lapse_candidates(timestamptz, timestamptz, interval, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_won_review_candidates(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_won_review_candidates(timestamptz, timestamptz, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_date_warnings(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_date_warnings(timestamptz, timestamptz, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_changed_chains(timestamptz, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_changed_chains(timestamptz, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_all_chains(uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_all_chains(uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_checkpoint_tenants(uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_checkpoint_tenants(uuid, int) TO tender_loop;
-ALTER FUNCTION claim_privacy_requests(privacy_request_kind, int, interval) OWNER TO tender_system;
 -- The erasure job runs under the retention purge role (LLD §19.4 step 2).
 GRANT EXECUTE ON FUNCTION claim_privacy_requests(privacy_request_kind, int, interval) TO tender_loop, tender_purge;
-ALTER FUNCTION claim_expired_privacy_exports(int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_expired_privacy_exports(int) TO tender_loop;
-ALTER FUNCTION claim_restore_tenants(uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_restore_tenants(uuid, int) TO tender_loop;
-ALTER FUNCTION claim_starting_runs(interval, int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_starting_runs(interval, int, interval) TO tender_loop;
-ALTER FUNCTION claim_started_runs(interval, int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_started_runs(interval, int, interval) TO tender_loop;
-ALTER FUNCTION claim_runs_to_cancel(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_runs_to_cancel(int, interval) TO tender_loop;
-ALTER FUNCTION claim_unapplied_steps(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_unapplied_steps(int, interval) TO tender_loop;
-ALTER FUNCTION claim_alignment_deliverables(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_alignment_deliverables(int, interval) TO tender_loop;
-ALTER FUNCTION claim_participation_steps(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_participation_steps(int, interval) TO tender_loop;
-ALTER FUNCTION claim_projection_chains(timestamptz, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_projection_chains(timestamptz, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_decision_steps(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_decision_steps(int, interval) TO tender_loop;
-ALTER FUNCTION claim_connector_submissions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_connector_submissions(int, interval) TO tender_loop;
-ALTER FUNCTION claim_stale_approval_attempts(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_stale_approval_attempts(int, interval) TO tender_loop;
-ALTER FUNCTION claim_submission_packages(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_submission_packages(int, interval) TO tender_loop;
-ALTER FUNCTION claim_package_closes(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_package_closes(int, interval) TO tender_loop;
-ALTER FUNCTION claim_package_reminders(timestamptz, timestamptz, int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_package_reminders(timestamptz, timestamptz, int, interval) TO tender_loop;
-ALTER FUNCTION claim_security_warnings(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_security_warnings(timestamptz, timestamptz, uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_security_coverage_gaps(uuid, uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_security_coverage_gaps(uuid, uuid, int) TO tender_loop;
-ALTER FUNCTION claim_security_expiries(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_security_expiries(int, interval) TO tender_loop;
-ALTER FUNCTION claim_risk_checks(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_risk_checks(int, interval) TO tender_loop;
-ALTER FUNCTION claim_durability_shard_tenants(int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_durability_shard_tenants(int) TO tender_loop;
-ALTER FUNCTION claim_company_copy_resyncs(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_company_copy_resyncs(int, interval) TO tender_loop;
+
+-- A new owner needs CREATE on the schema, which tender_system holds only while the functions are handed over.
+GRANT CREATE ON SCHEMA public TO tender_system;
+ALTER FUNCTION claim_stage_engine_calls(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_document_encryptions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_kti_extractions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_unanswered_extractions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_archive_expansions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_expired_handovers(int) OWNER TO tender_system;
+ALTER FUNCTION claim_lapse_candidates(timestamptz, timestamptz, interval, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_won_review_candidates(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_date_warnings(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_changed_chains(timestamptz, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_all_chains(uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_checkpoint_tenants(uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_privacy_requests(privacy_request_kind, int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_expired_privacy_exports(int) OWNER TO tender_system;
+ALTER FUNCTION claim_restore_tenants(uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_starting_runs(interval, int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_started_runs(interval, int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_runs_to_cancel(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_unapplied_steps(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_alignment_deliverables(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_participation_steps(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_projection_chains(timestamptz, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_decision_steps(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_connector_submissions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_stale_approval_attempts(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_submission_packages(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_package_closes(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_package_reminders(timestamptz, timestamptz, int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_security_warnings(timestamptz, timestamptz, uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_security_coverage_gaps(uuid, uuid, int) OWNER TO tender_system;
+ALTER FUNCTION claim_security_expiries(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_risk_checks(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_durability_shard_tenants(int) OWNER TO tender_system;
+ALTER FUNCTION claim_company_copy_resyncs(int, interval) OWNER TO tender_system;
+REVOKE CREATE ON SCHEMA public FROM tender_system;
 GRANT UPDATE (job_lease_until) ON automation_run TO tender_system;
 GRANT UPDATE (job_lease_until) ON company_copy_state TO tender_system;
 GRANT UPDATE (step_lease_until) ON decision_record TO tender_system;
@@ -3103,7 +3141,7 @@ GRANT UPDATE (workflow_completion) ON counterparty_response TO tender_app, tende
 DROP TRIGGER counterparty_response_immutable ON counterparty_response;
 CREATE FUNCTION counterparty_response_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF current_user = 'tender_purge' THEN RETURN COALESCE(OLD, NEW); END IF;
+  IF current_user = 'tender_purge' THEN RETURN COALESCE(NEW, OLD); END IF;
   IF TG_OP = 'UPDATE' AND to_jsonb(NEW) - 'workflow_completion' = to_jsonb(OLD) - 'workflow_completion'
      AND ((OLD.workflow_completion IS NULL AND NEW.workflow_completion IS NOT NULL)
           OR (OLD.workflow_completion = 'failed' AND NEW.workflow_completion IN ('completed', 'none'))) THEN

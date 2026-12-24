@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
 var pkgSources = Sources{
@@ -42,7 +43,7 @@ func TestPackagingRulesValidate(t *testing.T) {
 	}{
 		{"an empty rule set", PackagingRules{}, ""},
 		{"a full rule set", PackagingRules{
-			Entries:       []RuleEntry{{Source: "deliverable:technical_proposal", Folder: "Technical/Part 1", FileName: "{tender_reference}-{n}", Format: FormatPDFA}},
+			Entries:       []RuleEntry{{Source: "deliverable:technical_proposal", Folder: "Technical/Part 1", FileName: "{client_reference}-{n}", Format: FormatPDFA}},
 			MaxFileBytes:  i64(MinPackageBytes),
 			RequiredForms: []RequiredForm{{FormKey: "form_a", Title: "Form A", Source: "deliverable:forms"}},
 		}, ""},
@@ -56,6 +57,7 @@ func TestPackagingRulesValidate(t *testing.T) {
 		{"an empty folder level", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a//b"}}}, "rules.entries[0].folder"},
 		{"a forbidden folder character", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "a|b"}}}, "rules.entries[0].folder"},
 		{"an unknown template token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{title}"}}}, "rules.entries[0].file_name"},
+		{"a tender reference, which a Tender does not have", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{tender_reference}-{n}"}}}, "rules.entries[0].file_name"},
 		{"a slash in a template", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "{n}/x"}}}, "rules.entries[0].file_name"},
 		{"an over-long template", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: strings.Repeat("a", 151)}}}, "rules.entries[0].file_name"},
 		{"a format outside the list", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Format: "docx"}}}, "rules.entries[0].format"},
@@ -63,6 +65,9 @@ func TestPackagingRulesValidate(t *testing.T) {
 		{"a package limit above the ceiling", PackagingRules{MaxPackageBytes: i64(platformMax + 1)}, "rules.max_package_bytes"},
 		{"a form key out of shape", PackagingRules{RequiredForms: []RequiredForm{{FormKey: "Form A", Title: "t", Source: "deliverable:forms"}}}, "rules.required_forms[0].form_key"},
 		{"a form with no title", PackagingRules{RequiredForms: []RequiredForm{{FormKey: "a", Source: "deliverable:forms"}}}, "rules.required_forms[0].title"},
+		{"a form title of 200 characters", PackagingRules{RequiredForms: []RequiredForm{{FormKey: "a", Title: strings.Repeat("ب", 200), Source: "deliverable:forms"}}}, ""},
+		{"a form title of 201 characters", PackagingRules{RequiredForms: []RequiredForm{{FormKey: "a", Title: strings.Repeat("t", 201), Source: "deliverable:forms"}}}, "rules.required_forms[0].title"},
+		{"a form key of 65 characters", PackagingRules{RequiredForms: []RequiredForm{{FormKey: strings.Repeat("a", 65), Title: "t", Source: "deliverable:forms"}}}, "rules.required_forms[0].form_key"},
 		{"a form of an unknown source", PackagingRules{RequiredForms: []RequiredForm{{FormKey: "a", Title: "t", Source: "document_role:x"}}}, "rules.required_forms[0].source"},
 		{"over 200 entries", PackagingRules{Entries: make([]RuleEntry, 201)}, "rules.entries"},
 		{"over 50 forms", PackagingRules{RequiredForms: make([]RequiredForm, 51)}, "rules.required_forms"},
@@ -76,6 +81,11 @@ func TestPackagingRulesValidate(t *testing.T) {
 			}
 			assert.Equal(t, c.path, rulesPath(t, err))
 		})
+	}
+
+	both := PackagingRules{MaxFileBytes: i64(1), MaxPackageBytes: i64(1)}
+	for range 100 {
+		require.Equal(t, "rules.max_file_bytes", rulesPath(t, both.Validate(pkgSources, platformMax)), "the field named does not vary")
 	}
 }
 
@@ -108,7 +118,7 @@ func file(key, title, name string) File {
 }
 
 func TestPlace(t *testing.T) {
-	v := NameValues{TenderReference: "T-77", ClientReference: "C/9"}
+	v := NameValues{ClientReference: "C/9"}
 	sealed := File{Kind: SourceArtifact, ID: uuid.New(), DeliverableKey: "technical_proposal", DeliverableTitle: "Technical Proposal", Role: "compiled_offer",
 		OriginalName: "Technical Proposal.pdf", PDF: true, Sealed: true}
 	cases := []struct {
@@ -121,8 +131,8 @@ func TestPlace(t *testing.T) {
 	}{
 		{"no entry goes to the Deliverable folder with its original name", PackagingRules{},
 			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Forms/a.xlsx"}, []bool{false}, []bool{false}},
-		{"each token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "Pack/Part 1", FileName: "{tender_reference}_{client_reference}_{source_title}_{original_name}_{n}"}}},
-			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Pack/Part 1/T-77_C_9_Forms_a_1.xlsx"}, []bool{false}, []bool{false}},
+		{"each token", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", Folder: "Pack/Part 1", FileName: "{client_reference}_{source_title}_{original_name}_{n}"}}},
+			[]File{file("forms", "Forms", "a.xlsx")}, []string{"Pack/Part 1/C_9_Forms_a_1.xlsx"}, []bool{false}, []bool{false}},
 		{"two files that resolve to one path", PackagingRules{Entries: []RuleEntry{{Source: "deliverable:forms", FileName: "form"}}},
 			[]File{file("forms", "Forms", "a.xlsx"), file("forms", "Forms", "b.xlsx"), file("forms", "Forms", "c.xlsx")},
 			[]string{"Forms/form.xlsx", "Forms/form-2.xlsx", "Forms/form-3.xlsx"}, []bool{false, false, false}, []bool{false, true, true}},
@@ -195,7 +205,7 @@ func TestSourcesAndTemplateHelpers(t *testing.T) {
 	for tmpl, want := range map[string]string{
 		"{original_name}":        "",
 		strings.Repeat("a", 151): "is longer than 150 characters",
-		"{bogus}":                "holds the token {bogus}, which is not one of the five",
+		"{bogus}":                "holds the token {bogus}, which is not one of the four",
 		"a{b":                    "holds an unmatched brace",
 		"a/b":                    "holds a slash or ..",
 		"a?b":                    "holds a character a file system refuses",
@@ -205,7 +215,7 @@ func TestSourcesAndTemplateHelpers(t *testing.T) {
 	assert.Equal(t, "a.pdf", joinPath("", "a", ".pdf"))
 	assert.Equal(t, "f/a.pdf", joinPath("f", "a", ".pdf"))
 	f := File{DeliverableTitle: "Title"}
-	assert.Equal(t, "T-C-Title-base-3", expand("{tender_reference}-{client_reference}-{source_title}-{original_name}-{n}", f, "base", 3, NameValues{TenderReference: "T", ClientReference: "C"}))
+	assert.Equal(t, "C-Title-base-3", expand("{client_reference}-{source_title}-{original_name}-{n}", f, "base", 3, NameValues{ClientReference: "C"}))
 	assert.Equal(t, "file", safeName(".", ""))
 	assert.Equal(t, "folder", safeName(" . ", "folder"))
 	assert.Len(t, []rune(safeName(strings.Repeat("é", 300), "file")), 100)
@@ -235,4 +245,16 @@ func TestPackageKeysAndFacts(t *testing.T) {
 	raw, err := json.Marshal(RulesFacts(id, "x"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "rules_hash")
+}
+
+func TestPackagingEvidenceShapesHoldTheirDocumentedFields(t *testing.T) {
+	for entryType, want := range map[string][]string{
+		EntryPackagingRulesChanged:      {"tender_id", "rules_hash"},
+		EntrySubmissionPackageAssembled: {"package_id", "kind", "envelope", "rules_hash", "package_hash", "failed_check_count"},
+		EntryPricingHandoffMoved:        {"handoff_id", "from_state", "to_state"},
+	} {
+		got, ok := evidence.Shape(entryType)
+		require.True(t, ok, entryType)
+		assert.ElementsMatch(t, want, got, entryType)
+	}
 }

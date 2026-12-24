@@ -282,6 +282,7 @@ func TestFileUploadURL_Refused_AnswersItsCodeAndStopsAtTheLastCallMade(t *testin
 		{name: "the encryption of the upload record failing", through: uploadEncrypt, failure: errcode.New(errcode.EncryptionUnavailable, ""),
 			want: errcode.EncryptionUnavailable},
 		{name: "the upload record failing to store on the key row", through: uploadStoreRecord, failure: down, raw: true},
+		{name: "the presign of the upload failing", through: uploadPresign, failure: down, want: errcode.ObjectStoreUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,6 +329,41 @@ func TestFileSection_SectionOnASecondPage_ResolvesIt(t *testing.T) {
 	assert.Equal(t, late.ID, got.section.ID)
 }
 
+func TestFileUploadURL_CompletedKeyForACallerWhoLostEditAccess_IssuesNoUpload(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringUploadEnv(t)
+	key := &write.Key{Value: authoringUploadKey, Fingerprint: "fp"}
+	e.keys.EXPECT().Lookup(gomock.Any(), e.tenant, key.Value).Return(&idempotency.Record{
+		Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultFileUpload, ID: e.uploadID},
+	}, nil)
+	// The answer is a new upload permission, so view access is not enough. The strict store and object fakes fail the
+	// test if anything is read or presigned.
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelEdit, false).
+		Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+
+	_, err := e.svc.FileUploadURL(context.Background(), e.caller, key, e.tender.ID, e.deliverable.ID, e.request)
+
+	got, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.GrantLevelInsufficient, got.Code)
+}
+
+func TestConfirmFile_CompletedKeyWhoseVersionRowIsGone_AnswersContentVersionNotFound(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	tenant, tender, version := uuid.New(), uuid.New(), uuid.New()
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New()}
+	a, tenders, _ := completedKeyService(t, tenant, version)
+	reads := authoringmocks.NewMockReadStore(ctrl)
+	a.d.Reads = reads
+	tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil)
+	reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{version}).Return(map[uuid.UUID]authoring.ContentVersion{}, nil)
+
+	_, _, err := a.ConfirmFile(context.Background(), id, &write.Key{Value: "k", Fingerprint: "f"}, tender, uuid.New(), FileConfirm{})
+
+	assertCode(t, err, errcode.ContentVersionNotFound)
+}
+
 func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresignsAgain(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringUploadEnv(t)
@@ -336,7 +372,7 @@ func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresig
 	e.keys.EXPECT().Lookup(ctx, e.tenant, key.Value).Return(&idempotency.Record{
 		Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultFileUpload, ID: e.uploadID},
 	}, nil)
-	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelView, false).Return(e.tender, nil)
+	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelEdit, false).Return(e.tender, nil)
 	e.store.EXPECT().UploadRecord(ctx, e.tenant, e.uploadID).Return("", authoring.ErrNotFound)
 	e.reads.EXPECT().Deliverable(ctx, e.tenant, e.tender.ID, e.deliverable.ID).Return(e.deliverable, nil)
 	e.reads.EXPECT().Sections(ctx, e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return(e.sections, nil)

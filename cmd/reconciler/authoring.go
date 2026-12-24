@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
@@ -30,8 +29,6 @@ const (
 	alignmentLease = time.Hour
 	runsLease      = 4 * time.Minute
 	runsInterval   = 5 * time.Minute
-	// stepsLease is the run's deadline, so a decision is attempted once a minute (§7.4.9 step 8).
-	stepsLease = 50 * time.Second
 )
 
 // authoringAlignment aligns the Deliverables whose instance's live step is earlier than their state (§7.3.26 item 7).
@@ -84,7 +81,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		Outbox: postgres.NewOutbox(), Cache: cache, Log: log,
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
 		// The replay of an unapplied step (§7.3.26 item 8) reads the task as its actor and runs the step's transaction again.
-		Steps: steps, FailureStore: lcStore, Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: objects, Crypto: crypto,
+		Engine: steps, Steps: steps, FailureStore: lcStore, Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: objects, Crypto: crypto,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence).WithTemplates(rendering.Templates(cfg, pool, cache, m)),
 	})
 	batch := int(cfg.Database.ReconcilerBatch)
@@ -100,43 +97,9 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	return n, err
 }
 
-// decisionStep repeats the participation task completions whose answer committed but whose completion was not
-// confirmed (§7.3.29 step 13), the step completions of sealed decisions (§7.4.9 step 8) and the Submission records of
-// connector send steps (§7.4.17).
-func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = pool.DrainAndClose(context.Background()) }()
-	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	client := engine.Client(cfg, m)
-	svc := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
-		Evidence: evidence, Outbox: postgres.NewOutbox(),
-		Failures: svclc.NewRecorder(lcStore, evidence, "decision_step"), Log: log,
-	})
-	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
-		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
-		Failures: svclc.NewRecorder(lcStore, evidence, "decision_step"),
-	})
-	batch := int(cfg.Database.ReconcilerBatch)
-	if batch <= 0 {
-		batch = alignmentBatch
-	}
-	connectors, cerr := connectorRecords(ctx, cfg, pool, m, log)
-	questions, qerr := svc.ParticipationStepsPass(ctx, batch, stepsLease)
-	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
-	recorded := 0
-	if cerr == nil {
-		recorded, cerr = connectors.Pass(ctx, batch, stepsLease)
-	}
-	log.Info("decision step finished", map[string]any{"cronjob": "decision_step", "completed": questions, "decisions": completed, "connector_records": recorded})
-	return questions + completed + recorded, errors.Join(qerr, derr, cerr)
-}
-
-// projectionWindow is one hourly run of authoring_projection with its one-hour overlap (§7.3.26 item 1).
-const projectionWindow = 2 * time.Hour
+// projectionWindow is how far back the hourly authoring_projection reads. No time of the last success is stored, so it
+// covers a day of failed runs and the one-hour overlap (§7.3.26 item 1).
+const projectionWindow = 25 * time.Hour
 
 func authoringProjection(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
 	since := time.Now().Add(-projectionWindow)

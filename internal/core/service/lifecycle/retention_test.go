@@ -43,8 +43,40 @@ func purgeRig(t *testing.T, due int) (*Retention, *mocks.MockRetentionObjects, *
 	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
 		return fn(ctx)
 	}).AnyTimes()
+	store.EXPECT().PurgeStillDue(gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 	store.EXPECT().Purge(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, false, nil).AnyTimes()
 	return NewRetention(tx, store, primary, mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), log, 10), primary, info
+}
+
+// A deleted object cannot be brought back, so a Tender whose retention was raised since the batch was read keeps all
+// of them (§19.2 step 3). The mocks refuse any delete and any row purge.
+func TestRetentionDeletesNothingOfATenderNoLongerDue(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{name: "the retention was raised"},
+		{name: "the check fails", err: errors.New("database down"), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store := lifecyclemocks.NewMockRetentionStore(ctrl)
+			log, _ := recordingLog(ctrl)
+			d := portlc.PurgeDue{TenantID: uuid.New(), TenderID: uuid.New()}
+			store.EXPECT().DueForPurge(gomock.Any(), gomock.Any()).Return([]portlc.PurgeDue{d}, nil)
+			store.EXPECT().ObjectsOf(gomock.Any(), d.TenantID, d.TenderID).Return(portlc.PurgeObjects{Documents: []string{"doc"}}, nil)
+			store.EXPECT().PurgeStillDue(gomock.Any(), d.TenantID, d.TenderID).Return(false, tc.err)
+			r := NewRetention(mocks.NewMockTransactor(ctrl), store, mocks.NewMockRetentionObjects(ctrl), mocks.NewMockEvidenceLog(ctrl),
+				mocks.NewMockOutbox(ctrl), log, 10)
+
+			n, err := r.RunOnce(context.Background())
+
+			assert.Equal(t, tc.wantErr, err != nil, "%v", err)
+			assert.Zero(t, n)
+		})
+	}
 }
 
 func TestRetentionDeletesEachObjectInTheReplicaToo(t *testing.T) {

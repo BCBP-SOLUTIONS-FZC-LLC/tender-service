@@ -52,7 +52,7 @@ func recipients(rs []portauth.Recipient) []portauth.Recipient {
 
 // Draft opens the Assistance draft stream, or a regeneration's (§7.3.16 step 5).
 func (c *Client) Draft(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, call portauth.DraftCall) (io.ReadCloser, error) {
-	p := peer.Call{Method: http.MethodPost, Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Header: headers(tenantID, who, call.Key)}
+	p := peer.Call{Operation: "stream_generation", Method: http.MethodPost, Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Header: headers(tenantID, who, call.Key)}
 	if r := call.Regenerate; r != nil {
 		p.Path = "/api/v1/artefacts/" + url.PathEscape(r.ArtefactID) + "/sections/" + url.PathEscape(call.SectionRef) + "/regenerate"
 		p.Body = map[string]any{
@@ -94,7 +94,7 @@ func (c *Client) StartRun(ctx context.Context, tenantID uuid.UUID, who portauth.
 		ArtefactID   string `json:"artefact_id"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations", Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
+		Operation: "start_generation", Method: http.MethodPost, Path: "/api/v1/generations", Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
 		Header: headers(tenantID, who, call.RunID.String()), Response: &out,
 		Body: map[string]any{
 			"capability": call.Capability, "tender_id": call.TenderID, "target_ref": call.DeliverableID.String(),
@@ -125,11 +125,11 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 		} `json:"progress"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID), Tenant: tenantID, Caller: peer.System,
+		Operation: "read_generation", Method: http.MethodGet, Path: "/api/v1/generations/" + url.PathEscape(generationID), Tenant: tenantID, Caller: peer.System,
 		Timeout: c.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
-		return portauth.RunState{}, c.generationError(err, errcode.GenerationNotFound)
+		return portauth.RunState{}, runError(err, c.generationError(err, errcode.GenerationNotFound))
 	}
 	return portauth.RunState{
 		GenerationID: out.GenerationID, ArtefactID: out.ArtefactID, Status: out.Status, OutlineState: out.Outline.State,
@@ -143,7 +143,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 // or answers 500 and is counted.
 func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, generationID string, version int, key string) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/outline/approve", Tenant: tenantID,
+		Operation: "approve_outline", Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/outline/approve", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{"outline_version": version},
 	})
 	var se *peer.StatusError
@@ -164,10 +164,25 @@ func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who por
 // CancelRun asks the generation subsystem to cancel a run (§7.3.19 step 3).
 func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, generationID, key string) error {
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
+		Operation: "cancel_generation", Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{},
 	})
-	return c.generationError(err, errcode.LlmUnavailable)
+	mapped := c.generationError(err, errcode.LlmUnavailable)
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusConflict && se.Code == "WORKFLOW_STATE_CONFLICT" {
+		return errors.Join(portauth.ErrRunEnded, mapped) // the run is in no state a cancel is valid for
+	}
+	return runError(err, mapped)
+}
+
+// runError marks the subsystem's coded 404 on a run route as ErrRunUnknown. A bare 404, a proxy's, is not one.
+// The subsystem names a run it does not have ARTEFACT_NOT_FOUND as well.
+func runError(err, mapped error) error {
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound && (se.Code == "GENERATION_NOT_FOUND" || se.Code == "ARTEFACT_NOT_FOUND") {
+		return errors.Join(portauth.ErrRunUnknown, mapped)
+	}
+	return mapped
 }
 
 // SectionVersion reads a generated Section version's text and its version's groundedness for the Section: the
@@ -178,7 +193,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 	}
 	base := "/api/v1/artefacts/" + url.PathEscape(artefactID)
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: base + "/sections/" + url.PathEscape(sectionRef) + "/versions/" + url.PathEscape(versionNo) + "/content",
+		Operation: "read_section_version", Method: http.MethodGet, Path: base + "/sections/" + url.PathEscape(sectionRef) + "/versions/" + url.PathEscape(versionNo) + "/content",
 		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &content,
 	})
 	if err != nil {
@@ -196,7 +211,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 		} `json:"sections"`
 	}
 	err = c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: base + "/versions/" + url.PathEscape(versionNo), Tenant: tenantID, Caller: peer.System,
+		Operation: "read_artefact_version", Method: http.MethodGet, Path: base + "/versions/" + url.PathEscape(versionNo), Tenant: tenantID, Caller: peer.System,
 		Timeout: c.read, Retries: 1, Response: &version,
 	})
 	if err != nil {
@@ -256,7 +271,7 @@ func (c *Client) generationError(err error, notFound errcode.Code) error {
 		if notFound != errcode.LlmUnavailable {
 			return errcode.Wrap(notFound, "", err)
 		}
-	case "IDEMPOTENCY_KEY_CONFLICT", "PLAN_NOT_RECOGNISED":
+	case "IDEMPOTENCY_KEY_CONFLICT", "PLAN_NOT_RECOGNISED", "GATE_NOT_OPEN":
 		return errcode.Wrap(errcode.InternalError, "", err)
 	}
 	return errcode.Wrap(errcode.LlmUnavailable, "", err)

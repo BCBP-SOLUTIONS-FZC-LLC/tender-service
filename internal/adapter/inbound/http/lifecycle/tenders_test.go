@@ -116,36 +116,17 @@ func TestCreateTenderRoute(t *testing.T) {
 	assert.Contains(t, body, "live_stages")
 }
 
-func TestCreateTenderRoute_NegativeEstimatedValue_IsStoredAndAnswers201(t *testing.T) {
+func TestCreateTenderRoute_NegativeEstimatedValue_Answers400AndStoresNothing(t *testing.T) {
 	a := newTenderAPI(t)
 	tenant := uuid.MustParse(adminHeaders["x-tenant-id"])
-	var stored lifecycle.NewTender
-	var created lifecycle.Tender
-	a.keys.EXPECT().Lookup(gomock.Any(), tenant, "k1").Return(nil, nil)
-	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil)
-	a.store.EXPECT().Insert(gomock.Any(), gomock.Any(), tenant, gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, id, tn uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
-			stored = in
-			created = lifecycle.Tender{ID: id, TenantID: tn, Title: in.Title, State: lifecycle.StateReceived, ReceivedAt: at,
-				EstimatedValue: in.EstimatedValue, EstimatedValueCurrency: in.EstimatedValueCurrency}
-			return created, nil
-		})
-	a.log.EXPECT().CreateTenderChain(gomock.Any(), tenant, gomock.Any()).Return(nil)
-	a.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 1}, nil)
-	a.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
-	a.keys.EXPECT().Complete(gomock.Any(), tenant, "k1", gomock.Any()).Return(nil)
-	a.store.EXPECT().Get(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
-		func(context.Context, uuid.UUID, uuid.UUID) (lifecycle.Tender, error) { return created, nil })
+	a.keys.EXPECT().Lookup(gomock.Any(), tenant, "k1").Return(nil, nil).AnyTimes()
 
 	w := a.do(http.MethodPost, "/api/v1/tenders", `{"title":"Bridge works","estimated_value":"-5.00","estimated_value_currency":"USD"}`,
 		map[string]string{"Idempotency-Key": "k1"})
 
-	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	require.NotNil(t, stored.EstimatedValue)
-	assert.Equal(t, "-5.00", *stored.EstimatedValue)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	assert.Equal(t, "-5.00", body["estimated_value"])
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "VALIDATION_FAILED")
+	assert.Contains(t, w.Body.String(), `"field":"estimated_value"`)
 }
 
 func TestBidCostRoute_TenantAdminWithoutTheTenderAdminRole_Answers403(t *testing.T) {

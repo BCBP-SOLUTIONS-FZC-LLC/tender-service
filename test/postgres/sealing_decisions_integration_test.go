@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +35,7 @@ import (
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -44,6 +47,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
@@ -61,9 +65,14 @@ type decisionKeys struct {
 	signs int
 	// digest is the last digest signed.
 	digest []byte
+	// down fails every signature.
+	down error
 }
 
 func (k *decisionKeys) Sign(_ context.Context, _ uuid.UUID, _ int, digest []byte) ([]byte, int, error) {
+	if k.down != nil {
+		return nil, 0, k.down
+	}
 	k.signs++
 	k.digest = digest
 	return []byte("signature"), 3, nil
@@ -92,12 +101,42 @@ func (r *decisionRoles) DeliverableRole(context.Context, uuid.UUID, uuid.UUID, u
 	return r.role, r.err
 }
 
+// releaseHook runs after once, when a transaction that released an idempotency key has committed.
+type releaseHook struct {
+	port.Transactor
+	port.IdempotencyStore
+	after    func()
+	released bool
+}
+
+func (h *releaseHook) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
+	err := h.IdempotencyStore.Release(ctx, tenantID, key)
+	h.released = err == nil
+	return err
+}
+
+func (h *releaseHook) RunInTx(ctx context.Context, fn func(context.Context) error) error {
+	err := h.Transactor.RunInTx(ctx, fn)
+	if f := h.after; err == nil && h.released && f != nil {
+		h.after = nil
+		f()
+	}
+	return err
+}
+
 type decisionEnv struct {
-	svc *svcseal.Decisions
+	svc      *svcseal.Decisions
+	released *releaseHook
 	// granted names the restricted Tenders the batch grant check gives approve level.
 	granted map[uuid.UUID]bool
-	keys    *decisionKeys
-	limit   *int
+	// grantAt, when set, is the level those Tenders' grant has instead of approve.
+	grantAt access.Level
+	// grantUntil, when set, is when those Tenders' grant expires.
+	grantUntil *time.Time
+	keys       *decisionKeys
+	limit      *int
+	// onEntitlements runs once, while the checks of a bid read the entitlements and before its key is claimed.
+	onEntitlements func()
 	// inactive makes the tenant's entitlements answer a state that takes no new bid.
 	inactive bool
 	id       identity.Identity
@@ -157,8 +196,9 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
 	tx := postgres.NewTransactor(pool)
-	writes := write.NewRunner(tx, wrapped[port.IdempotencyStore](t, f, "idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
-	e := &decisionEnv{keys: &decisionKeys{}, roles: &decisionRoles{}, tender: tender, ctx: asTenant(tenant), granted: map[uuid.UUID]bool{},
+	released := &releaseHook{Transactor: tx, IdempotencyStore: pgidem.NewStore()}
+	writes := write.NewRunner(released, wrapped[port.IdempotencyStore](t, f, "idem", mocks.NewMockIdempotencyStore, port.IdempotencyStore(released)))
+	e := &decisionEnv{released: released, keys: &decisionKeys{}, roles: &decisionRoles{}, tender: tender, ctx: asTenant(tenant), granted: map[uuid.UUID]bool{},
 		engine: &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}},
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin},
 			AuthTime: time.Now().UTC().Format(time.RFC3339)}}
@@ -175,7 +215,7 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 			out := make([]access.Grant, len(pairs))
 			for i, p := range pairs {
 				if e.granted[p.TenderID] {
-					out[i] = access.Grant{Level: access.LevelApprove}
+					out[i] = access.Grant{Level: cmp.Or(e.grantAt, access.LevelApprove), ExpiresAt: e.grantUntil}
 				}
 			}
 			return out, nil
@@ -190,6 +230,10 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
 	ents.EXPECT().Get(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (port.Entitlements, error) {
+		if f := e.onEntitlements; f != nil {
+			e.onEntitlements = nil
+			f()
+		}
 		if e.inactive {
 			return port.Entitlements{State: "suspended"}, nil
 		}
@@ -388,6 +432,15 @@ func TestDecisionRefusesAnApprovalEntryNamingNoDepartment(t *testing.T) {
 	assert.Equal(t, "assessing", tenderState(t, e.tender))
 }
 
+func TestRejectionRefusesAnApprovalEntryNamingNoDepartment(t *testing.T) {
+	e := newDecisionEnv(t, `{"reject":[{"department_id":"not-a-department","role_level":"approver"}]}`)
+	setTenderState(t, e.tender, "received")
+	err := e.svc.Reject(e.ctx, e.id, &write.Key{Value: "r0", Fingerprint: "r0"}, e.tender, "Out of scope.", new("not_our_sector"))
+	assert.Equal(t, "PROFILE_UNRESOLVABLE", codeName(t, err), "a rejection is never sealed without the approver it cannot read (§7.4.2 step 14)")
+	assert.Equal(t, "received", tenderState(t, e.tender))
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "r0"), "the refusal comes before the key is claimed")
+}
+
 func TestDecisionRefusesAnApprovalEntryWithAnUnknownRoleLevel(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"director"}]}`)
 	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
@@ -425,6 +478,9 @@ func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	assert.Equal(t, "NOT_DECISION_AUTHOR", codeName(t, err))
 	_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c1", Fingerprint: "c1"}, e.tender, got.ID, got.RecordVersion+1)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	conflict, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, got.RecordVersion, conflict.Extensions["current_record_version"], "§10.3")
 	cancelled, _, err := e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c2", Fingerprint: "c2"}, e.tender, got.ID, got.RecordVersion)
 	require.NoError(t, err)
 	assert.Equal(t, sealing.DecisionCancelled, cancelled.State)
@@ -494,6 +550,28 @@ func TestContractRiskBandsAreRiskScoreLimits(t *testing.T) {
 			assert.Equal(t, tc.want, roles, "40 or below acceptable, above 40 a Director, above 60 the Managing Director too (§2.12.5)")
 		})
 	}
+}
+
+func TestBidAboveTheValueAndTheRiskLimits_OneDirectorAndOneManagingDirectorApprove_Seals(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`+limitsAndBaseUpsert,
+		e.id.TenantID, `[{"decision_kind":"bid","min_value":"5000000","approver_role":"director"},{"decision_kind":"bid","min_value":"20000000","approver_role":"managing_director"},
+			{"decision_kind":"bid","min_risk_score":40,"approver_role":"director"},{"decision_kind":"bid","min_risk_score":60,"approver_role":"managing_director"}]`)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 25000000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	insertRiskProfile(t, e.id.TenantID, e.tender, "65.00")
+
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 2, "two limits that name one approver make one slot (§7.4.2 step 14)")
+	first, err := e.approve(e.approver([]string{"director"}, identity.LevelNone), "director", d, nil)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, first.State)
+	got, err := e.approve(e.approver([]string{"managing_director"}, identity.LevelNone), "managing", d, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State, "a company with one Managing Director can approve its largest bids")
 }
 
 func TestBidInAnotherCurrencyIsComparedAtTheCompanysRate(t *testing.T) {
@@ -1003,6 +1081,9 @@ type sealingRejectOpts struct {
 	grants   *sealingRejectGrants
 	faults   *faults
 	triggers portlc.StageTriggers
+	// approvals is the profile's approvers by decision kind; crypto replaces the pass-through cipher.
+	approvals string
+	crypto    *sealingCrypto
 }
 
 // sealingRejectEnv is the intake rejection route over the real Tender and Decisions services, on a Received Tender.
@@ -1027,6 +1108,9 @@ func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
 	if o.grants == nil {
 		o.grants = &sealingRejectGrants{grant: access.Grant{Level: access.LevelApprove}}
 	}
+	if o.crypto == nil {
+		o.crypto = &sealingCrypto{}
+	}
 	tenant, tender := acceptedTender(t)
 	noApprovalLimits(t, tenant)
 	asReplica(t, "UPDATE tender SET state = 'received' WHERE id = '"+tender.String()+"'")
@@ -1040,7 +1124,7 @@ func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, o.grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
 	profiles := mocks.NewMockProfileSource(ctrl)
-	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, ""), nil).AnyTimes()
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, o.approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
 	ents.EXPECT().Get(gomock.Any(), tenant).Return(port.Entitlements{State: "active"}, nil).AnyTimes()
 	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
@@ -1051,7 +1135,7 @@ func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
 		Store:    wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, portseal.DecisionStore(pgseal.NewStore(pool))),
 		Moves:    wrapped[portlc.DecisionMoves](t, f, "moves", lifecyclemocks.NewMockDecisionMoves, portlc.DecisionMoves(tenders)),
 		Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"), Cited: pgdoc.NewStore(pool), Entitlements: ents, Profiles: profiles,
-		Sealer: newRecordSealer(o.keys, o.stamps), Crypto: openCrypto{},
+		Sealer: newRecordSealer(o.keys, o.stamps), Crypto: o.crypto,
 		Evidence: wrapped[port.EvidenceLog](t, f, "evidence", mocks.NewMockEvidenceLog, port.EvidenceLog(pgevidence.NewLog())),
 		Outbox:   wrapped[port.Outbox](t, f, "outbox", mocks.NewMockOutbox, port.Outbox(postgres.NewOutbox())),
 		Writes:   writes, Lease: 10 * time.Minute,
@@ -1462,7 +1546,15 @@ func TestRejectionRoute_FailureInTheEffect_RollsBackEveryWrite(t *testing.T) {
 
 func TestRejectionRoute_Success_EmitsTheDecisionEventAndTheMove(t *testing.T) {
 	e := newSealingRejectEnv(t, sealingRejectOpts{})
-	e.reject(uuid.NewString()).ok(t, http.StatusOK)
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+	signed := e.keys.calls
+	again := e.reject(key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "rejected", again["state"], "a repeat answers the Tender as it is now")
+	assert.Equal(t, signed, e.keys.calls, "a repeat seals nothing")
+	var decisions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decisions))
+	assert.Equal(t, 1, decisions)
 
 	var decision, hash string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id::text, canonical_hash FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decision, &hash))
@@ -1479,6 +1571,35 @@ func TestRejectionRoute_Success_EmitsTheDecisionEventAndTheMove(t *testing.T) {
 	assert.Equal(t, e.id.UserID.String(), accountable)
 	assert.Equal(t, e.tender.String(), tender)
 	assert.Len(t, outboxOf(t, e.tender.String(), "TenderRejected"), 1, "the move emits its own event")
+}
+
+func TestRejectionRoute_ProfileNamesApprovers_WaitsForThemAndLeavesTheTenderReceived(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{approvals: `{"reject":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`})
+
+	got := e.reject(uuid.NewString()).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "received", got["state"], "the Tender moves when the rejection is sealed (§7.1.6 step 11)")
+	assert.Equal(t, "received", tenderState(t, e.tender))
+	var state string
+	var hash *string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, canonical_hash FROM decision_record WHERE tender_id = $1`,
+		e.tender).Scan(&state, &hash))
+	assert.Equal(t, "awaiting_approval", state)
+	assert.Nil(t, hash)
+	assert.Zero(t, e.keys.calls, "nothing is sealed")
+}
+
+func TestRejectionRoute_RationaleCannotBeReadAfterTheCommit_Answers503AndTheRetryAnswers200(t *testing.T) {
+	crypto := &sealingCrypto{decryptErr: errcode.New(errcode.EncryptionUnavailable, "")}
+	e := newSealingRejectEnv(t, sealingRejectOpts{crypto: crypto})
+	key := uuid.NewString()
+
+	e.reject(key).refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+	assert.Equal(t, "rejected", tenderState(t, e.tender), "the rejection committed before the read")
+
+	crypto.decryptErr = nil
+	e.reject(key).ok(t, http.StatusOK)
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender))
 }
 
 func TestRejectionRoute_ClientRowGone_Answers200WithNullClientName(t *testing.T) {
@@ -1697,6 +1818,7 @@ func TestSealingStoreAnswersADeadConnection(t *testing.T) {
 		"LatestRiskProfile":         func() error { _, err := store.LatestRiskProfile(ctx, id, other); return err },
 		"RiskProfile":               func() error { _, err := store.RiskProfile(ctx, id, other, id); return err },
 		"LimitSettings":             func() error { _, err := store.LimitSettings(ctx, id); return err },
+		"ShareSettingsVersion":      func() error { _, err := store.ShareSettingsVersion(ctx, id); return err },
 		"FavourableAwardValue":      func() error { _, err := store.FavourableAwardValue(ctx, id, other); return err },
 		"CurrentValidityRequest":    func() error { _, err := store.CurrentValidityRequest(ctx, id, other); return err },
 		"DecisionForUpdate":         func() error { _, err := store.DecisionForUpdate(ctx, id, other); return err },
@@ -1831,6 +1953,19 @@ func TestPriceDecisionChecksItsDeliverableAndTerms(t *testing.T) {
 	zero.FinalPrice = "0"
 	assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price("p6", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: &zero})),
 		"a final price that is not positive")
+	for i, change := range []func(*svcseal.PriceTerms){
+		func(p *svcseal.PriceTerms) { p.Margin = "" },
+		func(p *svcseal.PriceTerms) { p.Contingency = "" },
+		func(p *svcseal.PriceTerms) { p.Margin = "ten" },
+		func(p *svcseal.PriceTerms) { p.Contingency = "5.125" },
+		func(p *svcseal.PriceTerms) { p.FinalPrice = "1/3" },
+		func(p *svcseal.PriceTerms) { p.FinalPrice = "1e5" },
+	} {
+		bad := *terms
+		change(&bad)
+		assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price(fmt.Sprintf("bad%d", i), svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: &bad})),
+			"an amount that is missing or not Money: %+v", bad)
+	}
 
 	got, _, err := e.take("p7", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable, PriceTerms: terms})
 	require.NoError(t, err)
@@ -1875,7 +2010,7 @@ func TestPriceDecisionComparesItsFinalPrice(t *testing.T) {
 	valueLimit(t, e, "price", "500000")
 	price := func(key, final, currency string) (svcseal.Decision, error) {
 		got, _, err := e.take(key, svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
-			PriceTerms: &svcseal.PriceTerms{FinalPrice: final, Currency: currency}})
+			PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: final, Currency: currency}})
 		return got, err
 	}
 
@@ -1899,7 +2034,7 @@ func TestPriceThatGrewPastTheLimitNeedsTheDirector(t *testing.T) {
 	valueLimit(t, e, "price", "5000000")
 
 	got, _, err := e.take("p", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
-		PriceTerms: &svcseal.PriceTerms{FinalPrice: "8000000", Currency: "AED"}})
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "8000000", Currency: "AED"}})
 	require.NoError(t, err)
 	assert.Len(t, got.Slots, 1, "an estimate of 3 million that becomes a price of 8 million (§2.12.4)")
 }
@@ -2159,6 +2294,12 @@ func TestRevisedOfferRefusals(t *testing.T) {
 		_, err := e.make("r", future, e.offer)
 		assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err))
 	})
+	t.Run("a Deliverable of another Stage type", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		e.roles.role.StageType = "generic"
+		_, err := e.make("r", future, e.offer)
+		assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err))
+	})
 	t.Run("a revoked automation principal", func(t *testing.T) {
 		e := newRevisedEnv(t, true)
 		e.principalErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
@@ -2307,6 +2448,163 @@ func TestDecisionTake_TenderChangesBeforeTheLock_CommitRefuses(t *testing.T) {
 			assert.Equal(t, sealing.DecisionAwaiting, got.State)
 		})
 	}
+}
+
+// changeSettings writes the tenant's settings row from another connection, as a Tenant Admin's committed update does.
+func changeSettings(t *testing.T, e *decisionEnv, set string, args ...any) {
+	t.Helper()
+	tag, err := admin(t).Exec(context.Background(), `UPDATE tenant_settings SET `+set+` WHERE tenant_id = $1`, append([]any{e.id.TenantID}, args...)...)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+}
+
+func TestDecisionTake_LimitsChangeBeforeTheLock_TheNewLimitsNameTheApprovers(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	valueLimit(t, e, "bid", "1000000")
+	ran := false
+	e.hook.before = func() {
+		ran = true
+		changeSettings(t, e, `approval_limits = $2::jsonb`, `[{"decision_kind":"bid","min_value":"50000","approver_role":"board"}]`)
+	}
+
+	got, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.True(t, ran, "the limits changed between the checks and the lock")
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State, "the bid was about to seal with no approver (§7.4.2 step 18)")
+	require.Len(t, got.Slots, 1)
+	assert.Equal(t, "board", *got.Slots[0].ApproverRole)
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender), "the dropped attempt wrote nothing")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+
+	again, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	assert.True(t, replayed, "the same key answers the decision the second attempt committed")
+	assert.Equal(t, got.ID, again.ID)
+}
+
+func TestDecisionTake_BaseCurrencyChangesBeforeTheLock_TheValueIsNotComparedInTheOldOne(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	valueLimit(t, e, "bid", "1000000")
+	ran := false
+	e.hook.before = func() {
+		ran = true
+		changeSettings(t, e, `base_currency = 'USD'`)
+	}
+
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.True(t, ran, "the base currency changed between the checks and the lock")
+	require.Error(t, err)
+	assert.Equal(t, "CURRENCY_RATE_UNAVAILABLE", codeName(t, err), "an estimate in dirhams has no rate into the new base currency")
+	assert.Zero(t, sealingDecisionRows(t, e.tender))
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "bid"), "the refused request leaves no key")
+}
+
+func TestDecisionTake_SettingsChangeAtEveryAttempt_RefusesAfterThreeAndReleasesTheKey(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	attempts := 0
+	var change func()
+	change = func() {
+		attempts++
+		changeSettings(t, e, `handover_hold_days = $2`, 20+attempts)
+		e.hook.before = change
+	}
+	e.hook.before = change
+
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.Error(t, err)
+	assert.Equal(t, "DECISION_SETTINGS_CHANGED", codeName(t, err))
+	assert.Equal(t, 3, attempts, "a decision is attempted three times (§7.4.2 step 18)")
+	assert.Zero(t, sealingDecisionRows(t, e.tender))
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "bid"))
+
+	e.hook.before = nil
+	_, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err, "the same key runs again once the settings are still")
+	assert.False(t, replayed)
+}
+
+func TestDecisionTake_DuplicateCommitsBetweenTwoAttempts_ReplaysItsDecision(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	e.hook.before = func() { changeSettings(t, e, `handover_hold_days = 21`) }
+	var duplicate svcseal.Decision
+	e.released.after = func() {
+		var err error
+		duplicate, _, err = e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+	}
+
+	got, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NotEqual(t, uuid.Nil, duplicate.ID, "the duplicate request committed once the key was released")
+	require.NoError(t, err, "each attempt looks for a completed key first (§7.4.2 step 18)")
+	assert.True(t, replayed)
+	assert.Equal(t, duplicate.ID, got.ID)
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender))
+}
+
+func TestDecisionTake_KeyReleaseFailsAfterASettingsChange_MakesNoSecondAttempt(t *testing.T) {
+	f := newFaults()
+	f.target = "idem.Release#1"
+	e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, f)
+	e.hook.before = func() { changeSettings(t, e, `handover_hold_days = 21`) }
+	f.armed = true
+
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.ErrorIs(t, err, errInjected, "the failed release is answered, not hidden by a second attempt")
+	assert.Equal(t, "DECISION_SETTINGS_CHANGED", codeName(t, err))
+	assert.Equal(t, 1, e.hook.locks, "a second attempt would meet its own unreleased key")
+	assert.Zero(t, sealingDecisionRows(t, e.tender))
+}
+
+func TestDecisionTake_KindWithoutLimits_IgnoresASettingsChange(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	ran := false
+	e.hook.before = func() {
+		ran = true
+		changeSettings(t, e, `handover_hold_days = 21`)
+	}
+
+	got, _, err := e.take("no-bid", svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid"})
+	require.True(t, ran)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	assert.Equal(t, 1, e.keys.signs, "only bid, price and contract_acceptance consult the settings, so nothing is signed again")
+}
+
+func TestDecisionTake_TenantWithNoSettingsRow_TakesTheDecisionOnTheDefaults(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	deliverable := decisionDeliverable(t, e)
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+	_, err := admin(t).Exec(context.Background(), `DELETE FROM tenant_settings WHERE tenant_id = $1`, e.id.TenantID)
+	require.NoError(t, err)
+
+	_, _, err = e.take("price", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
+		PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "600000", Currency: "AED"}})
+	require.NoError(t, err, "the default limits name no price")
+	assert.Equal(t, 1, e.keys.signs, "the row the decision creates holds the version its checks assumed")
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.id.TenantID).Scan(&rows))
+	assert.Equal(t, 1, rows, "the decision had a row to lock")
+}
+
+func TestShareSettingsVersion_HoldsASettingsWriteUntilTheDecisionCommits(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	pool := tenantPool(t, postgres.RoleApp)
+	store, conn := pgseal.NewStore(pool), admin(t)
+	lock := func() error {
+		_, err := conn.Exec(context.Background(), `SELECT 1 FROM tenant_settings WHERE tenant_id = $1 FOR UPDATE NOWAIT`, e.id.TenantID)
+		return err
+	}
+
+	require.NoError(t, postgres.NewTransactor(pool).RunInTx(e.ctx, func(ctx context.Context) error {
+		if _, err := store.ShareSettingsVersion(ctx, e.id.TenantID); err != nil {
+			return err
+		}
+		assert.ErrorContains(t, lock(), "55P03", "a settings write waits for the decision")
+		return nil
+	}))
+	assert.NoError(t, lock(), "the write goes on once the decision has committed")
 }
 
 func TestVendorSelectionHasNoPackageToChoose(t *testing.T) {
@@ -2633,6 +2931,221 @@ func TestVendorSelectionReferenceRefusals(t *testing.T) {
 
 			assert.Equal(t, tc.want, codeName(t, err))
 			assert.Equal(t, "under_evaluation", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg))
+		})
+	}
+}
+
+// sealingDecisionEvents are the data of the Tender's TenderDecisionRecorded events, oldest first.
+func sealingDecisionEvents(t *testing.T, tender uuid.UUID) []map[string]any {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT (payload::jsonb -> 'data')::text FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderDecisionRecorded' ORDER BY (payload::jsonb -> 'data' ->> 'chain_seq')::bigint`, tender.String())
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var data map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &data))
+		out = append(out, data)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestDecisionRecordKeepsWhatTheDecisionRestedOn(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	risk := insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
+	stage := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", true)
+	ref := svcseal.InputRef{Kind: "clarification", ID: uuid.New()}
+
+	got, _, err := e.take("record", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "A sealed reason.",
+		StageID: &stage, ReasonCategory: new("strategic"), InputRefs: []svcseal.InputRef{ref}})
+	require.NoError(t, err)
+
+	require.NotNil(t, got.RiskProfileID, "the latest Risk Profile is recorded when the request names none (§7.4.2 step 15)")
+	assert.Equal(t, risk, *got.RiskProfileID)
+	require.NotNil(t, got.StageID)
+	assert.Equal(t, stage, *got.StageID)
+	raw, err := json.Marshal(got.Inputs)
+	require.NoError(t, err)
+	var inputs map[string]any
+	require.NoError(t, json.Unmarshal(raw, &inputs))
+	assert.Equal(t, risk.String(), inputs["risk_profile_id"])
+	assert.NotEmpty(t, inputs["risk_score"])
+	assert.Equal(t, "r1", inputs["rule_version"])
+	assert.Equal(t, stage.String(), inputs["stage_id"])
+	assert.Equal(t, "strategic", inputs["reason_category"])
+	assert.NotEmpty(t, inputs["estimated_value"])
+	assert.Equal(t, "AED", inputs["estimated_value_currency"])
+	assert.Equal(t, []any{map[string]any{"kind": "clarification", "id": ref.ID.String()}}, inputs["input_refs"])
+	for _, absent := range []string{"deliverable_id", "price_terms", "pricing_handoff_id", "cost_build_up", "response_id"} {
+		assert.NotContains(t, inputs, absent, "an input the decision did not rest on is left out")
+	}
+
+	state, protected := sealingDecisionColumns(t, got.ID)
+	assert.Equal(t, string(sealing.DecisionSealed), state)
+	assert.NotContains(t, protected, "A sealed reason.", "the rationale is stored encrypted")
+	require.NotNil(t, got.Rationale)
+	assert.Equal(t, "A sealed reason.", *got.Rationale)
+
+	events := sealingDecisionEvents(t, e.tender)
+	require.Len(t, events, 1)
+	ev := events[0]
+	assert.Equal(t, got.ID.String(), ev["decision_id"])
+	assert.Equal(t, "bid", ev["kind"])
+	assert.Equal(t, "bid", ev["outcome"])
+	assert.Equal(t, "sealed", ev["state"])
+	assert.Equal(t, e.id.UserID.String(), ev["accountable_user_id"])
+	assert.Equal(t, risk.String(), ev["risk_profile_id"])
+	assert.Equal(t, stage.String(), ev["stage_id"])
+	assert.NotEmpty(t, ev["sealed_at"])
+	assert.Equal(t, *got.CanonicalHash, ev["canonical_hash"])
+	assert.NotZero(t, ev["chain_seq"])
+}
+
+func TestPriceDecisionTakenRecordsTheReturnedPricingHandoff(t *testing.T) {
+	returned := &commercial.Handoff{ID: uuid.New(), DirectCost: new("100.00"), Currency: new("AED")}
+	cases := []struct {
+		name   string
+		wired  bool
+		latest *commercial.Handoff
+	}{
+		{"the latest returned hand-off", true, returned},
+		{"no returned hand-off", true, nil},
+		{"no Commercial side", false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			setTenderState(t, e.tender, "active")
+			deliverable := decisionDeliverable(t, e)
+			e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+			if tc.wired {
+				reads := commercialmocks.NewMockPricingReads(gomock.NewController(t))
+				reads.EXPECT().LatestReturned(gomock.Any(), e.id.TenantID, e.tender).Return(tc.latest, nil)
+				e.svc.WithPricing(reads)
+			}
+
+			got, _, err := e.take("price", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable,
+				PriceTerms: &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "1250.50", Currency: "AED"}})
+
+			require.NoError(t, err)
+			if tc.latest == nil {
+				assert.NotContains(t, got.Inputs, "pricing_handoff_id")
+				assert.NotContains(t, got.Inputs, "cost_build_up")
+				return
+			}
+			assert.Equal(t, returned.ID.String(), got.Inputs["pricing_handoff_id"])
+			assert.Equal(t, map[string]any{"direct_cost": "100.00", "currency": "AED"}, got.Inputs["cost_build_up"])
+		})
+	}
+}
+
+func TestDecisionWhoseSealFails_AnswersItsCodeAndKeepsOnlyTheLeasedKey(t *testing.T) {
+	cases := []struct {
+		name string
+		code errcode.Code
+	}{
+		{"the signing service is down", errcode.SealingUnavailable},
+		{"the timestamp authority is down", errcode.TimestampUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			e.keys.down = errcode.New(tc.code, "")
+
+			_, _, err := e.take("seal", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+
+			assert.Equal(t, tc.code.Name(), codeName(t, err))
+			assert.Zero(t, sealingRejectRows(t, e.tender), "no decision is stored")
+			assert.Equal(t, 1, sealingKeyRows(t, e.id.TenantID, "seal"), "the leased key row stays until its lease ends (§10.3 rule 10)")
+			assert.Equal(t, "assessing", tenderState(t, e.tender))
+		})
+	}
+}
+
+func TestDecisionTakenForAnotherKind_HoldsNoPricingHandoff(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	e.svc.WithPricing(commercialmocks.NewMockPricingReads(gomock.NewController(t)))
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+
+	require.NoError(t, err, "no pricing read is expected, so any call fails the test")
+	assert.NotContains(t, got.Inputs, "pricing_handoff_id")
+	assert.NotContains(t, got.Inputs, "cost_build_up")
+}
+
+// countingTriggers counts the stage trigger checks a decision runs.
+type countingTriggers struct {
+	portlc.StageTriggers
+	decisions int
+}
+
+func (c *countingTriggers) Decision(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) {
+	c.decisions++
+}
+
+func TestDecisionTake_PeerCompletesTheKeyBeforeTheClaim_ReplaysItAndRunsNothingAfter(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	stage, _ := openDecisionStep(t, e)
+	triggers := &countingTriggers{}
+	e.svc.WithStageTriggers(triggers)
+	in := svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")}
+	var peer svcseal.Decision
+	e.onEntitlements = func() {
+		// The peer's completion fails, so a completion by the replaying call would show on the decision.
+		e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+		var err error
+		peer, _, err = e.take("bid", in)
+		require.NoError(t, err)
+		e.engine.completeErr = nil
+	}
+
+	got, replayed, err := e.take("bid", in)
+
+	require.NoError(t, err)
+	require.NotEqual(t, uuid.Nil, peer.ID, "the peer committed between the replay lookup and the claim")
+	assert.True(t, replayed)
+	assert.Equal(t, peer.ID, got.ID)
+	assert.Nil(t, got.StepCompletedAt, "the replaying call completes no step")
+	assert.Equal(t, 1, triggers.decisions, "only the peer's seal runs the stage trigger check")
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender))
+}
+
+func TestDecisionRefusedByItsChecks_SignsNothingAndLeavesTheKeyFree(t *testing.T) {
+	cases := []struct {
+		name   string
+		code   string
+		refuse func(t *testing.T, e *decisionEnv)
+		mend   func(t *testing.T, e *decisionEnv)
+	}{
+		{"a closed Tender", "TENDER_CLOSED",
+			func(t *testing.T, e *decisionEnv) { closeTender(t, e.tender) },
+			nil},
+		{"a risk-score limit with no Risk Profile", "RISK_PROFILE_REQUIRED",
+			func(t *testing.T, e *decisionEnv) {
+				changeSettings(t, e, `approval_limits = '[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]'`)
+			},
+			func(t *testing.T, e *decisionEnv) { changeSettings(t, e, `approval_limits = '[]'`) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			tc.refuse(t, e)
+
+			_, _, err := e.take("again", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+
+			require.Equal(t, tc.code, codeName(t, err))
+			assert.Zero(t, e.keys.signs, "nothing is signed")
+			assert.Zero(t, sealingRejectRows(t, e.tender))
+			assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "again"), "a refusal before the claim leaves no row")
+			if tc.mend != nil {
+				tc.mend(t, e)
+				_, _, err = e.take("again", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+				require.NoError(t, err, "the same key runs again")
+			}
 		})
 	}
 }

@@ -313,6 +313,22 @@ func TestAddendumAcknowledgedReturnableIsListedAndMarked(t *testing.T) {
 	assert.Equal(t, documents.ReturnableOutstanding, f.ReturnableStatus())
 	assert.Nil(t, f.ReturnableMark)
 
+	// A purged version, a duplicate and a partner's, vendor's or Package's file is no addendum to acknowledge.
+	for _, change := range []string{
+		`deleted_at = now(), deleted_reason = 'person', purge_due_at = now(), purged_at = now(), name = NULL, folder_path = NULL`,
+		`duplicate_of_id = '` + first.String() + `'`, `partner_id = gen_random_uuid()`, `package_id = gen_random_uuid(), vendor_id = gen_random_uuid()`,
+	} {
+		version := insertClientDocument(t, e.id.TenantID, tid, documents.RoleAddendum)
+		tx, err := admin(t).Begin(context.Background())
+		require.NoError(t, err)
+		_, err = tx.Exec(context.Background(), `SET LOCAL session_replication_role = replica`)
+		require.NoError(t, err)
+		_, err = tx.Exec(context.Background(), `UPDATE document_version SET `+change+` WHERE id = $1`, version)
+		require.NoError(t, err, change)
+		require.NoError(t, tx.Commit(context.Background()))
+		_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(version), 0, 0, documents.ReturnableSupplied)
+		assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), change)
+	}
 	for _, key := range []string{documents.AddendumKey(uuid.New()), documents.AddendumKey(gone), "addendum_acknowledged:not-a-version",
 		documents.AddendumKey(insertClientDocument(t, e.id.TenantID, tid, "unknown")), documents.AddendumAcknowledged + ":"} {
 		_, err = keys.Mark(e.ctx, e.id, tid, key, 0, 0, documents.ReturnableSupplied)
@@ -534,6 +550,58 @@ func TestKeySupplyRefusalsAndClashes(t *testing.T) {
 	ids, err := keys.Present(e.ctx, e.id.TenantID, tid, []authoring.Gap{{ID: uuid.New(), Source: authoring.GapSource("other")}})
 	require.NoError(t, err)
 	assert.Empty(t, ids, "a gap that is not about a key information field is left to its own routes")
+}
+
+// supersedingCrypto runs before once, just before the next field is sealed, which is between a change's read and its
+// transaction.
+type supersedingCrypto struct {
+	openCrypto
+	before func()
+}
+
+func (c *supersedingCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, plain []byte) (string, error) {
+	if f := c.before; f != nil {
+		c.before = nil
+		f()
+	}
+	return c.openCrypto.Encrypt(ctx, tenant, table, row, plain)
+}
+
+func TestKeyChangeOnAVersionAnExtractionSupersededIsRefused(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	tx := postgres.NewTransactor(pool)
+	crypto := &supersedingCrypto{}
+	keys := svcdoc.NewKeys(tx, svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, crypto, pgevidence.NewLog())
+	tid := e.tender(t)
+	first := insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	finished := func(versionNo int) func() {
+		return func() { insertKey(t, e.id.TenantID, tid, versionNo, keyInfo("16 January")) }
+	}
+	current := func(err error) {
+		t.Helper()
+		assert.Equal(t, "KEY_VERSION_SUPERSEDED", codeName(t, err), "the change does not land on an old version (§7.2.16)")
+		ae, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.NotNil(t, ae.Extensions["current_version_no"])
+	}
+
+	crypto.before = finished(2)
+	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1,
+		Change: documents.FieldChange{Kind: documents.ChangeConfirm}})
+	current(err)
+
+	apply, err := keys.Supply(e.ctx, e.id, tid, "insurance", "policy 12345")
+	require.NoError(t, err)
+	finished(3)()
+	current(tx.RunInTx(e.ctx, apply))
+
+	var rv int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM kti_version WHERE id = $1`, first).Scan(&rv))
+	assert.Equal(t, int64(1), rv, "nothing was written to the superseded version")
 }
 
 func TestKeyTermsReportSupportedFields(t *testing.T) {
@@ -1057,6 +1125,105 @@ func TestKeyChangeRoute_RefusesTenderTheCallerCannotEdit(t *testing.T) {
 			assert.Equal(t, ownerVersion, afterOwnerVersion)
 		})
 	}
+}
+
+func TestKeyFieldRoute_MovesNotesDatesAndRefusals(t *testing.T) {
+	e := newDocsHTTP(t)
+	tid := documentsKeyTender(t, e, 1)
+	change := func(tender uuid.UUID, field string, body map[string]any) *apiResponse {
+		return e.api.do(e.id, http.MethodPatch, documentsFieldPath(tender, field), body)
+	}
+	mark := func(field string, version, revision int) *apiResponse {
+		return e.api.do(e.id, http.MethodPut, documentsMarkPath(tid, field),
+			map[string]any{"kti_version_no": version, "field_revision": revision, "status": documents.ReturnableSupplied})
+	}
+	with := func(v map[string]any) map[string]any { return map[string]any{"interpretation": v} }
+
+	without := e.versionsEnv.tender(t)
+	change(without, "bid_bond", documentsChange(1, 0, documents.ChangeConfirm, nil)).refused(t, http.StatusNotFound, "KEY_INFORMATION_NOT_FOUND")
+
+	for _, kind := range []string{documents.ChangeCorrect, documents.ChangeSupply} {
+		for _, extra := range []map[string]any{nil, with(nil), with(map[string]any{})} {
+			field := "bid_bond"
+			if kind == documents.ChangeSupply {
+				field = "insurance"
+			}
+			change(tid, field, documentsChange(1, 0, kind, extra)).refused(t, http.StatusUnprocessableEntity, "KEY_VALUE_INVALID")
+		}
+	}
+	change(tid, "insurance", documentsChange(1, 0, documents.ChangeCorrect, with(map[string]any{"value": "x"}))).
+		refused(t, http.StatusConflict, "KEY_FIELD_MOVE_INVALID")
+	change(tid, "closing_date", documentsChange(1, 0, documents.ChangeChooseExtract, map[string]any{"extract_id": "c1", "interpretation": map[string]any{}})).
+		refused(t, http.StatusUnprocessableEntity, "KEY_VALUE_INVALID")
+	assert.Empty(t, entryTypes(t, tid)[1:], "no refusal writes an entry")
+
+	got := change(tid, "bid_bond", documentsChange(1, 0, documents.ChangeDispute, nil)).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, documents.Disputed, got["verification"], "an unverified field is disputed")
+	assert.NotContains(t, lifecycleEntries(t, tid.String(), documents.EntryKeyVerified)[0], "text_sha256", "no note, no text")
+	got = change(tid, "bid_bond", documentsChange(1, 1, documents.ChangeCorrect,
+		map[string]any{"interpretation": map[string]any{"value": "3%"}, "note": "read again"})).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, documents.Disputed, got["verification"], "a corrected disputed field stays disputed")
+	assert.Equal(t, map[string]any{"value": "3%"}, got["interpretation"])
+	assert.NotContains(t, got, "note")
+	assert.NotEmpty(t, lifecycleEntries(t, tid.String(), documents.EntryKeyVerified)[1]["text_sha256"])
+	var sealed string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM evidence_entry_text WHERE chain_key = $1`, tid).Scan(&sealed))
+	assert.NotContains(t, sealed, "read again")
+	got = change(tid, "bid_bond", documentsChange(1, 2, documents.ChangeChooseExtract, map[string]any{"extract_id": "b1", "interpretation": map[string]any{}})).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Empty(t, got["interpretation"], "a field with no date takes an empty interpretation")
+	change(tid, "bid_bond", documentsChange(1, 3, documents.ChangeCorrect, with(map[string]any{"value": "4%"}))).ok(t, http.StatusOK)
+	got = change(tid, "bid_bond", documentsChange(1, 4, documents.ChangeConfirm, nil)).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, documents.Verified, got["verification"])
+	change(tid, "bid_bond", documentsChange(1, 5, documents.ChangeCorrect, with(map[string]any{"value": "5%"}))).
+		refused(t, http.StatusConflict, "KEY_FIELD_MOVE_INVALID")
+
+	stale := mark("bid_bond", 1, 0)
+	stale.refused(t, http.StatusConflict, "KEY_FIELD_REVISION_CONFLICT")
+	assert.EqualValues(t, 5, stale.JSON(t)["current_field_revision"])
+	for _, version := range []int{2, 7} {
+		r := mark("bid_bond", version, 5)
+		r.refused(t, http.StatusConflict, "KEY_VERSION_SUPERSEDED")
+		assert.EqualValues(t, 1, r.JSON(t)["current_version_no"])
+	}
+
+	// The first correction of a date has no previous date to name; the next one names it.
+	for i, day := range []string{"2031-03-01T12:00:00Z", "2031-04-01T12:00:00Z"} {
+		change(tid, "closing_date", documentsChange(1, i, documents.ChangeCorrect, with(map[string]any{"value": day}))).ok(t, http.StatusOK)
+	}
+	moves := lifecycleEvents(t, tid.String(), "TenderDeadlineMoved")
+	require.Len(t, moves, 2)
+	assert.NotContains(t, moves[0], "previous_at")
+	assert.Equal(t, moves[0]["new_at"], moves[1]["previous_at"])
+
+	// The submission envelopes field is not one of the Tender's dates.
+	envelopes := documentsKeyTender(t, e, 1)
+	api := documentsKeysRoute(t, e.versionsEnv, `{"version":"7","fact_keys":{"submission_envelopes":"closing_date"}}`, openCrypto{})
+	api.do(e.id, http.MethodPatch, documentsFieldPath(envelopes, "closing_date"),
+		documentsChange(1, 0, documents.ChangeCorrect, with(map[string]any{"value": "2031-03-01T12:00:00Z"}))).ok(t, http.StatusOK)
+	assert.Empty(t, lifecycleEvents(t, envelopes.String(), "TenderDeadlineMoved"))
+
+	closeTender(t, tid)
+	change(tid, "bid_bond", documentsChange(1, 5, documents.ChangeDispute, nil)).refused(t, http.StatusConflict, "TENDER_CLOSED")
+}
+
+func TestKeyMarkRoute_RestrictedTender_NeedsAnEditGrant(t *testing.T) {
+	e := newDocumentsKeyAccess(t, nil)
+	tid := documentsKeyTender(t, e.docsHTTP, 1)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+	require.NoError(t, err)
+	viewer := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	stranger := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	e.grants[viewer.UserID] = access.LevelView
+	blob, version := documentsKeyBlob(t, tid)
+	body := map[string]any{"kti_version_no": 1, "field_revision": 0, "status": documents.ReturnableSupplied}
+
+	e.keys.do(viewer, http.MethodPut, documentsMarkPath(tid, "bid_bond"), body).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+	e.keys.do(stranger, http.MethodPut, documentsMarkPath(tid, "bid_bond"), body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	after, afterVersion := documentsKeyBlob(t, tid)
+	assert.Equal(t, blob, after)
+	assert.Equal(t, version, afterVersion)
 }
 
 // documentsKeysRoute serves the key-information routes over the environment's real stores with the profile and crypto given.

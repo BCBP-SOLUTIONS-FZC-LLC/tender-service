@@ -120,7 +120,7 @@ func TestFullVerifiesEveryChainAndCountsTheBrokenOnes(t *testing.T) {
 	bad[1].Hash = evidence.ZeroHash
 	f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(goodHead, true, nil)
 	f.store.EXPECT().ChainEntries(gomock.Any(), chain1.TenantID, chain1.ChainKey, int64(0), entriesPage).Return(good, nil)
-	f.store.EXPECT().ChainHead(gomock.Any(), chain2.TenantID, chain2.ChainKey).Return(badHead, true, nil)
+	f.store.EXPECT().ChainHead(gomock.Any(), chain2.TenantID, chain2.ChainKey).Return(badHead, true, nil).Times(2)
 	f.store.EXPECT().ChainEntries(gomock.Any(), chain2.TenantID, chain2.ChainKey, int64(0), entriesPage).Return(bad, nil)
 	got := map[uuid.UUID]evidence.Verdict{}
 	f.store.EXPECT().RecordVerification(gomock.Any(), gomock.Any()).Do(func(_ context.Context, v port.Verification) {
@@ -143,10 +143,11 @@ func TestTenantVerifiesOnlyItsOwnChainsAndSetsNoGauge(t *testing.T) {
 	f.claims.EXPECT().ClaimAllChains(gomock.Any(), &chain2, 2).Return([]port.ChainRef{other}, nil)
 	for _, ref := range []port.ChainRef{chain1, chain2} {
 		entries, head := rows(t, ref, 1)
+		reads := 1
 		if ref == chain2 {
-			entries[0].Hash = evidence.ZeroHash
+			entries[0].Hash, reads = evidence.ZeroHash, 2
 		}
-		f.store.EXPECT().ChainHead(gomock.Any(), ref.TenantID, ref.ChainKey).Return(head, true, nil)
+		f.store.EXPECT().ChainHead(gomock.Any(), ref.TenantID, ref.ChainKey).Return(head, true, nil).Times(reads)
 		f.store.EXPECT().ChainEntries(gomock.Any(), ref.TenantID, ref.ChainKey, int64(0), entriesPage).Return(entries, nil)
 	}
 	f.store.EXPECT().RecordVerification(gomock.Any(), gomock.Any()).Times(2)
@@ -181,7 +182,7 @@ func TestVerificationStopsReadingAtTheFirstBreak(t *testing.T) {
 	entries, head := rows(t, chain1, 4)
 	entries[0].Hash = evidence.ZeroHash
 	f.svc.page = 2
-	f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(head, true, nil)
+	f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(head, true, nil).Times(2)
 	f.store.EXPECT().ChainEntries(gomock.Any(), chain1.TenantID, chain1.ChainKey, int64(0), 2).Return(entries[:2], nil)
 	f.store.EXPECT().RecordVerification(gomock.Any(), gomock.Any()).Do(func(_ context.Context, v port.Verification) {
 		assert.Equal(t, evidence.Verdict{Result: evidence.ResultBroken, FirstBadSeq: 1}, v.Verdict)
@@ -200,6 +201,23 @@ func TestAChainWithNoHeadIsSkipped(t *testing.T) {
 	report, err := f.svc.Full(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, Report{}, report, "a chain removed by a departure since the claim writes no row")
+}
+
+// The head and the pages are read in separate transactions, so a purge between them reads as a break.
+func TestAChainPurgedWhileItWasReadRecordsNoBreak(t *testing.T) {
+	f := newVerifyFixture(t, 10)
+	f.claims.EXPECT().ClaimAllChains(gomock.Any(), nil, 10).Return([]port.ChainRef{chain1}, nil)
+	_, head := rows(t, chain1, 2)
+	gomock.InOrder(
+		f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(head, true, nil),
+		f.store.EXPECT().ChainEntries(gomock.Any(), chain1.TenantID, chain1.ChainKey, int64(0), entriesPage).Return(nil, nil),
+		f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(evidence.Head{}, false, nil),
+	)
+
+	report, err := f.svc.Full(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, Report{}, report)
 }
 
 func TestAFailedChainDoesNotStopTheOthersAndFailsTheRun(t *testing.T) {
@@ -223,7 +241,7 @@ func TestAFailedRunStillReportsTheBreaksItFound(t *testing.T) {
 	f.claims.EXPECT().ClaimAllChains(gomock.Any(), nil, 10).Return([]port.ChainRef{chain1, chain2}, nil)
 	entries, head := rows(t, chain1, 2)
 	entries[1].Hash = evidence.ZeroHash
-	f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(head, true, nil)
+	f.store.EXPECT().ChainHead(gomock.Any(), chain1.TenantID, chain1.ChainKey).Return(head, true, nil).Times(2)
 	f.store.EXPECT().ChainEntries(gomock.Any(), chain1.TenantID, chain1.ChainKey, int64(0), entriesPage).Return(entries, nil)
 	f.store.EXPECT().RecordVerification(gomock.Any(), gomock.Any())
 	f.store.EXPECT().ChainHead(gomock.Any(), chain2.TenantID, chain2.ChainKey).Return(evidence.Head{}, false, errors.New("read failed"))

@@ -12,7 +12,9 @@ package lifecyclemocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
+	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
@@ -86,6 +88,20 @@ func (m *MockFailureStore) LockFailure(ctx context.Context, tenantID, id uuid.UU
 func (mr *MockFailureStoreMockRecorder) LockFailure(ctx, tenantID, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockFailure", reflect.TypeOf((*MockFailureStore)(nil).LockFailure), ctx, tenantID, id)
+}
+
+// PostponeFailure mocks base method.
+func (m *MockFailureStore) PostponeFailure(ctx context.Context, tenantID, id uuid.UUID, by time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PostponeFailure", ctx, tenantID, id, by)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PostponeFailure indicates an expected call of PostponeFailure.
+func (mr *MockFailureStoreMockRecorder) PostponeFailure(ctx, tenantID, id, by any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PostponeFailure", reflect.TypeOf((*MockFailureStore)(nil).PostponeFailure), ctx, tenantID, id, by)
 }
 
 // RearmStageCall mocks base method.
@@ -345,17 +361,55 @@ func (m *MockPackageStates) EXPECT() *MockPackageStatesMockRecorder {
 	return m.recorder
 }
 
-// PackageOpen mocks base method.
-func (m *MockPackageStates) PackageOpen(ctx context.Context, tenantID, packageID uuid.UUID) (bool, error) {
+// TakeStage mocks base method.
+func (m *MockPackageStates) TakeStage(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, stageType string, starts bool) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PackageOpen", ctx, tenantID, packageID)
+	ret := m.ctrl.Call(m, "TakeStage", ctx, id, tenderID, packageID, stageType, starts)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// TakeStage indicates an expected call of TakeStage.
+func (mr *MockPackageStatesMockRecorder) TakeStage(ctx, id, tenderID, packageID, stageType, starts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeStage", reflect.TypeOf((*MockPackageStates)(nil).TakeStage), ctx, id, tenderID, packageID, stageType, starts)
+}
+
+// MockTenderPackages is a mock of TenderPackages interface.
+type MockTenderPackages struct {
+	ctrl     *gomock.Controller
+	recorder *MockTenderPackagesMockRecorder
+	isgomock struct{}
+}
+
+// MockTenderPackagesMockRecorder is the mock recorder for MockTenderPackages.
+type MockTenderPackagesMockRecorder struct {
+	mock *MockTenderPackages
+}
+
+// NewMockTenderPackages creates a new mock instance.
+func NewMockTenderPackages(ctrl *gomock.Controller) *MockTenderPackages {
+	mock := &MockTenderPackages{ctrl: ctrl}
+	mock.recorder = &MockTenderPackagesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTenderPackages) EXPECT() *MockTenderPackagesMockRecorder {
+	return m.recorder
+}
+
+// AnyPackageOpen mocks base method.
+func (m *MockTenderPackages) AnyPackageOpen(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AnyPackageOpen", ctx, tenantID, tenderID)
 	ret0, _ := ret[0].(bool)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// PackageOpen indicates an expected call of PackageOpen.
-func (mr *MockPackageStatesMockRecorder) PackageOpen(ctx, tenantID, packageID any) *gomock.Call {
+// AnyPackageOpen indicates an expected call of AnyPackageOpen.
+func (mr *MockTenderPackagesMockRecorder) AnyPackageOpen(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackageOpen", reflect.TypeOf((*MockPackageStates)(nil).PackageOpen), ctx, tenantID, packageID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AnyPackageOpen", reflect.TypeOf((*MockTenderPackages)(nil).AnyPackageOpen), ctx, tenantID, tenderID)
 }

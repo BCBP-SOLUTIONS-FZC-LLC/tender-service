@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -55,23 +56,26 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 		body["review_by"] = *call.ReviewBy
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/library/items", Tenant: tenantID,
+		Operation: "create_library_item", Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/library/items", Tenant: tenantID,
 		Caller: peer.System, Body: body, Timeout: c.writeTimeout, Retries: 1, Response: &out,
-		Header: http.Header{"Idempotency-Key": []string{key}},
+		Header: http.Header{"Idempotency-Key": []string{key}}, RetryCode: errcode.IdempotencyKeyInFlight.Name(),
 	})
 	var se *peer.StatusError
+	if errors.As(err, &se) && se.Code != errcode.IdempotencyKeyInFlight.Name() {
+		refusal := portauth.ErrLibraryRefused
+		if se.Status == http.StatusUnprocessableEntity {
+			refusal = portauth.ErrLibraryUnprocessable
+		}
+		err = fmt.Errorf("%w: %w", refusal, err)
+	}
 	switch {
 	case err == nil:
 		return portauth.LibraryItem{ItemID: out.ItemID, VersionID: out.VersionID, VersionNo: out.VersionNo}, nil
-	case errors.As(err, &se) && se.Code == errcode.LibraryValidityRequired.Name():
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.LibraryValidityRequired, "", err)
-	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyReused.Name():
-		// The content version's key was first sent with other values (LLD §7.6.9 step 7, open item B16).
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.IdempotencyKeyReused, "", err)
-	case errors.As(err, &se) && se.Code == errcode.ValidationFailed.Name():
-		return portauth.LibraryItem{}, errcode.Wrap(errcode.ValidationFailed, "", err)
+	case errors.As(err, &se) && se.Code == errcode.IdempotencyKeyInFlight.Name():
+		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	case errors.As(err, &se):
-		return portauth.LibraryItem{}, c.peer.Unmapped(se)
+		c.peer.CountUnmapped(se)
+		return portauth.LibraryItem{}, errcode.Wrap(errcode.InternalError, "", err)
 	case errors.Is(err, peer.ErrUnavailable):
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	}
@@ -94,7 +98,7 @@ func (c *Client) RecordsPage(ctx context.Context, tenantID uuid.UUID, cursor str
 		NextCursor *string           `json:"next_cursor"`
 	}
 	if err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System, Timeout: c.readTimeout, Response: &body,
+		Operation: "list_records", Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System, Timeout: c.readTimeout, Response: &body,
 	}); err != nil {
 		return portcomm.RecordsPage{}, err
 	}

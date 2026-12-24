@@ -32,19 +32,36 @@ func (s *Packages) CheckIssue(ctx context.Context, id identity.Identity, tenderI
 		return nil, errcode.New(errcode.PackageHasNoBidders, "")
 	}
 	vendors, err := s.d.Invitations.IssueVendors(ctx, id.TenantID, tenderID, packageID, p.Round, invitationIDs)
-	if err != nil || about == nil {
+	if err != nil {
 		return vendors, err
 	}
-	issues, err := s.d.Issues.VendorIssues(ctx, id.TenantID, packageID)
-	if err != nil {
+	if err := s.unsent(ctx, id.TenantID, packageID, about, uuid.Nil); err != nil {
 		return nil, err
 	}
+	return vendors, nil
+}
+
+// unsent refuses a document that already went to the Package's vendors. except is the record being written, which its own
+// transaction already reads (§7.5.2).
+func (s *Packages) unsent(ctx context.Context, tenantID, packageID uuid.UUID, about *uuid.UUID, except uuid.UUID) error {
+	if about == nil {
+		return nil
+	}
+	issues, err := s.d.Issues.VendorIssues(ctx, tenantID, packageID)
+	if err != nil {
+		return err
+	}
 	for _, is := range issues {
-		if is.AboutDocumentVersionID != nil && *is.AboutDocumentVersionID == *about {
-			return nil, errcode.New(errcode.IssueNotProposed, "the document already went to the Package's vendors")
+		if is.SubmissionID != except && is.AboutDocumentVersionID != nil && *is.AboutDocumentVersionID == *about {
+			return errcode.New(errcode.IssueNotProposed, "the document already went to the Package's vendors")
 		}
 	}
-	return vendors, nil
+	return nil
+}
+
+// CorrectionVendors answers the vendors of the invitations a corrected issue names, in order (§7.4.16 step 4).
+func (s *Packages) CorrectionVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, invitationIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return s.d.Invitations.RecordVendors(ctx, tenantID, tenderID, packageID, invitationIDs)
 }
 
 // IssueRoles reads the document roles of client addenda and clarifications from the latest profile (§7.5.6 step 1).
@@ -69,6 +86,10 @@ func (s *Packages) ApplyIssue(ctx context.Context, id identity.Identity, tenderI
 		return staleVersion(row.RecordVersion)
 	}
 	if err := issuable(row, about); err != nil {
+		return err
+	}
+	// An addendum issue keeps the record version, so another one can have committed since the check (§7.5.2).
+	if err := s.unsent(ctx, id.TenantID, packageID, about, submissionID); err != nil {
 		return err
 	}
 	// Removal and status moves lock this Package row too, so the check before the seal is repeated here (§7.4.15 step 10).

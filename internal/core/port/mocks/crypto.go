@@ -146,6 +146,21 @@ func (mr *MockKeyServiceMockRecorder) UnwrapDataKey(ctx, tenantID, table, rowID,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapDataKey", reflect.TypeOf((*MockKeyService)(nil).UnwrapDataKey), ctx, tenantID, table, rowID, wrapped)
 }
 
+// UnwrapDataKeyForResume mocks base method.
+func (m *MockKeyService) UnwrapDataKeyForResume(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UnwrapDataKeyForResume", ctx, tenantID, table, rowID, wrapped)
+	ret0, _ := ret[0].(*envelope.DataKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UnwrapDataKeyForResume indicates an expected call of UnwrapDataKeyForResume.
+func (mr *MockKeyServiceMockRecorder) UnwrapDataKeyForResume(ctx, tenantID, table, rowID, wrapped any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapDataKeyForResume", reflect.TypeOf((*MockKeyService)(nil).UnwrapDataKeyForResume), ctx, tenantID, table, rowID, wrapped)
+}
+
 // MockSigningKeys is a mock of SigningKeys interface.
 type MockSigningKeys struct {
 	ctrl     *gomock.Controller

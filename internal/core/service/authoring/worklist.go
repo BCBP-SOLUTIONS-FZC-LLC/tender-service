@@ -53,7 +53,7 @@ type WorkPage struct {
 func (r *Reads) WorkItems(ctx context.Context, id identity.Identity, step authoring.Tier, after uuid.UUID, limit int) (WorkPage, error) {
 	var items []WorkItem
 	var source string
-	steps, _, err := r.d.Engine.MyOpenSteps(ctx, id)
+	steps, _, err := r.d.Engine.WorkListSteps(ctx, id)
 	if err == nil {
 		items, source, err = r.engineItems(ctx, id, steps)
 	} else {
@@ -208,7 +208,7 @@ func (r *Reads) needingAction(ctx context.Context, tenantID uuid.UUID, w WorkIte
 	n := 0
 	for _, s := range sections {
 		switch {
-		case s.State == authoring.SectionAbandoned:
+		case s.State == authoring.SectionAbandoned || (s.Waived() && w.Step != authoring.TierPrepare):
 		case w.Step == authoring.TierPrepare && s.Unsubmitted():
 			n++
 		case w.Step != authoring.TierPrepare && s.Declares(w.Step) && s.TierReached < w.Step:

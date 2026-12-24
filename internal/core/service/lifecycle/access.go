@@ -209,11 +209,13 @@ func (a *Access) grantsOf(ctx context.Context, tenantID, tenderID uuid.UUID, use
 	return out, nil
 }
 
+// maxGrantPairs is the most pairs one grant check takes.
+const maxGrantPairs = 50
+
 func (a *Access) VisibleRestricted(ctx context.Context, id identity.Identity, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	out := map[uuid.UUID]bool{}
 	now := a.now()
-	for start := 0; start < len(ids); start += 50 {
-		chunk := ids[start:min(start+50, len(ids))]
+	for chunk := range slices.Chunk(ids, maxGrantPairs) {
 		pairs := make([]port.GrantPair, len(chunk))
 		for i, tid := range chunk {
 			pairs[i] = port.GrantPair{TenderID: tid, UserID: id.UserID}

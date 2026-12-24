@@ -1481,6 +1481,36 @@ func (mr *MockStoreMockRecorder) StartingRunOfTender(ctx, tenantID, tenderID any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartingRunOfTender", reflect.TypeOf((*MockStore)(nil).StartingRunOfTender), ctx, tenantID, tenderID)
 }
 
+// SubmissionGaps mocks base method.
+func (m *MockStore) SubmissionGaps(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring0.OpenGap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubmissionGaps", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]authoring0.OpenGap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SubmissionGaps indicates an expected call of SubmissionGaps.
+func (mr *MockStoreMockRecorder) SubmissionGaps(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmissionGaps", reflect.TypeOf((*MockStore)(nil).SubmissionGaps), ctx, tenantID, tenderID)
+}
+
+// SubmissionItems mocks base method.
+func (m *MockStore) SubmissionItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring0.RegisterItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubmissionItems", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]authoring0.RegisterItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SubmissionItems indicates an expected call of SubmissionItems.
+func (mr *MockStoreMockRecorder) SubmissionItems(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmissionItems", reflect.TypeOf((*MockStore)(nil).SubmissionItems), ctx, tenantID, tenderID)
+}
+
 // SubmissionRecord mocks base method.
 func (m *MockStore) SubmissionRecord(ctx context.Context, tenantID, submissionID uuid.UUID) (authoring.SubmissionRecord, error) {
 	m.ctrl.T.Helper()

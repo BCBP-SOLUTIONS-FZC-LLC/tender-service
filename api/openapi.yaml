@@ -306,7 +306,7 @@ components:
       description: Opaque cursor from `next_cursor` of the previous page. Absent reads the first page.
       schema:
         type: string
-        maxLength: 512
+        maxLength: 4096
       example: eyJrIjoiMjAyNi0xMi0wMSJ9
     DecisionIdPath:
       name: decision_id
@@ -1418,9 +1418,9 @@ components:
             `409 OPTIMISTIC_LOCK_CONFLICT`.
         hours:
           type: string
-          pattern: ^-?\d{1,7}(\.\d{1,2})?$
+          pattern: ^\d{1,7}(\.\d{1,2})?$
           nullable: true
-          description: Hours spent on the bid. Null clears it.
+          description: Hours spent on the bid, zero or more. Null clears it.
         currency:
           type: string
           pattern: ^[A-Z]{3}$
@@ -5855,8 +5855,8 @@ components:
               file_name:
                 type: string
                 maxLength: 150
-                description: File-name template with the tokens {tender_reference}, {client_reference},
-                  {source_title}, {original_name} and {n}.
+                description: File-name template with the tokens {client_reference}, {source_title},
+                  {original_name} and {n}.
               format:
                 type: string
                 enum:
@@ -9116,7 +9116,9 @@ components:
             type: string
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Ids of the Invitation records.
+          description: For a vendor_package, the invitations the issue went to. At least one, each once and
+            each of the record's Package, in any round and status, otherwise `422 SUBMISSION_REFERENCE_INVALID`.
+            No other kind names one.
         clarification_item_ids:
           type: array
           items:
@@ -9934,7 +9936,7 @@ components:
           description: Pipeline field set by Tender / Business Development.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
           type: string
@@ -10080,7 +10082,7 @@ components:
           description: Copied from Key Tender Information.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
@@ -10164,12 +10166,12 @@ components:
           description: Pipeline and analytics field.
         bid_cost_hours:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Effort spent on the bid, entered by Tender / Business Development.
         bid_cost_amount:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Cost of the bid, the sum of `categories`. Null when no category is set.
         bid_cost_currency:
@@ -10370,6 +10372,7 @@ components:
         client_reference:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 200
           description: The client's own reference for the enquiry. Null clears it.
         expected_issue_date:
@@ -10379,7 +10382,7 @@ components:
           description: Pipeline field set by Tender / Business Development.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
@@ -10400,11 +10403,13 @@ components:
         sector:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 64
           description: Pipeline and analytics field. A Domain-defined value.
         region:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 64
           description: Pipeline and analytics field.
       required:
@@ -10527,7 +10532,7 @@ components:
           description: Copied from Key Tender Information.
         estimated_value:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,16}(\.\d{1,2})?$
           nullable: true
           description: Pipeline field. Set with its currency.
         estimated_value_currency:
@@ -13616,15 +13621,19 @@ paths:
         - IDENTITY_MISSING
         '403':
         - ROLE_INSUFFICIENT
+        '404':
+        - UPLOAD_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
         '413':
+        - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
         '422':
         - IDEMPOTENCY_KEY_REUSED
         - UPLOAD_HASH_MISMATCH
         - UPLOAD_OBJECT_MISSING
         '503':
+        - DEPARTMENTS_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -13652,6 +13661,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
         '413':
@@ -13683,6 +13694,7 @@ paths:
         '429':
         - RATE_LIMITED
         '503':
+        - DEPARTMENTS_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -15770,6 +15782,8 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         '404':
         - SECTION_NOT_FOUND
+        '503':
+        - ENCRYPTION_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -15794,6 +15808,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/sections/{section_id}/draft:
     get:
       tags:
@@ -16217,6 +16233,7 @@ paths:
         '503':
         - COMPANY_RECORDS_UNAVAILABLE
         - ENCRYPTION_UNAVAILABLE
+        - OBJECT_STORE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -17919,6 +17936,7 @@ paths:
         - CONTRACT_VALUE_REQUIRED
         - DECISION_ALREADY_TAKEN
         - DECISION_NOT_ALLOWED_IN_STATE
+        - DECISION_SETTINGS_CHANGED
         - ESTIMATE_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RISK_PROFILE_REQUIRED
@@ -18508,6 +18526,7 @@ paths:
         - DELIVERABLE_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - ARTIFACT_SEAL_PENDING
         - DELIVERABLE_NOT_AWAITING_APPROVAL
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - TENDER_CLOSED
@@ -18567,6 +18586,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -18839,6 +18859,7 @@ paths:
         - SUBMISSION_REFERENCE_INVALID
         '503':
         - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - SEALING_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
         - TIMESTAMP_UNAVAILABLE

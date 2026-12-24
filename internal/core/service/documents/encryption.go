@@ -90,9 +90,13 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 // process encrypts one version and gives the item's result when it is not done: skipped, retry or terminal.
 func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (string, error) {
 	var v documents.Version
+	sharers := 0
 	err := e.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
-		v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID)
+		if v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID); err != nil || v.PurgedAt == nil {
+			return err
+		}
+		sharers, err = e.store.ObjectSharers(ctx, v.TenantID, v.ID, v.ObjectKey)
 		return err
 	})
 	if errors.Is(err, documents.ErrNotFound) {
@@ -101,7 +105,9 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	if err != nil {
 		return port.ItemRetry, err
 	}
-	if v.Encrypted() || v.PurgedAt != nil || v.DuplicateOfID != nil {
+	// A version on another row's object takes that row's key when it is encrypted (LLD §7.2.19 step 5).
+	// A purged version is still encrypted for the live rows that share its object (§7.2.19 step 1).
+	if v.Encrypted() || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
 		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)
@@ -173,7 +179,8 @@ func (e *Encryption) resume(ctx context.Context, v documents.Version) (up *pendi
 	if err != nil {
 		return nil, false, err
 	}
-	key, err := e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
+	// The staging version is pinned and write compares every listed part with its reseal (§7.2.19 step 4).
+	key, err := e.keys.UnwrapDataKeyForResume(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
 	if err != nil {
 		return nil, false, err
 	}
@@ -320,7 +327,7 @@ func (e *Encryption) record(ctx context.Context, v documents.Version, uploadID, 
 	if err != nil {
 		return err
 	}
-	_ = e.objects.Delete(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	_ = e.objects.DeleteStaged(ctx, documents.StagingKey(v.TenantID, v.ID))
 	if unused {
 		if err := e.objects.Delete(ctx, v.ObjectKey, info.VersionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 			e.log.Error("the final object of a version purged while it was encrypted was not deleted", map[string]any{

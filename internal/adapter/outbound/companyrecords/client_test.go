@@ -3,6 +3,7 @@ package companyrecords
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -150,25 +151,19 @@ func TestPromote(t *testing.T) {
 		assert.NotContains(t, bodies[0], "valid_until")
 	})
 
-	for _, tc := range []struct {
-		peer, want string
-		status     int
-	}{
-		{"IDEMPOTENCY_KEY_REUSED", "IDEMPOTENCY_KEY_REUSED", http.StatusUnprocessableEntity},
-		{"VALIDATION_FAILED", "VALIDATION_FAILED", http.StatusBadRequest},
-	} {
-		t.Run("a refusal "+tc.peer+" is answered as "+tc.want, func(t *testing.T) {
+	// The service checks the body first and derives the key from the content version, so a 422 is its own fault (§16.19).
+	for _, peerCode := range []string{"IDEMPOTENCY_KEY_REUSED", "VALIDATION_FAILED", "LIBRARY_VALIDITY_REQUIRED"} {
+		t.Run("a 422 "+peerCode+" is an internal error and is not retried", func(t *testing.T) {
 			var seen []*http.Request
 			var bodies []map[string]any
-			problem := `{"code":"` + tc.peer + `"}`
-			c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, problem)}, &seen, &bodies)
+			c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, `{"errorCode":"`+peerCode+`"}`)}, &seen, &bodies)
 
 			_, err := c.Promote(context.Background(), tenant, "k", call)
 
 			var e *errcode.Error
 			require.ErrorAs(t, err, &e)
-			assert.Equal(t, tc.want, e.Code.Name())
-			assert.Equal(t, tc.status, e.Code.Status())
+			assert.Equal(t, errcode.InternalError, e.Code)
+			assert.Len(t, seen, 1)
 		})
 	}
 
@@ -199,6 +194,34 @@ func TestPromote(t *testing.T) {
 		assert.Len(t, seen, 2)
 	})
 
+	inFlight := answer(http.StatusConflict, `{"errorCode":"IDEMPOTENCY_KEY_IN_FLIGHT"}`)
+
+	t.Run("one retry with the same key follows a key still in flight", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){inFlight, answer(http.StatusOK, created)}, &seen, &bodies)
+
+		got, err := c.Promote(context.Background(), tenant, "k1", call)
+
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		require.Len(t, seen, 2)
+		assert.Equal(t, "k1", seen[1].Header.Get("Idempotency-Key"))
+	})
+
+	t.Run("a second key still in flight is COMPANY_RECORDS_UNAVAILABLE", func(t *testing.T) {
+		var seen []*http.Request
+		var bodies []map[string]any
+		c := promoteServer(t, []func(http.ResponseWriter){inFlight}, &seen, &bodies)
+
+		_, err := c.Promote(context.Background(), tenant, "k", call)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
+		assert.Len(t, seen, 2)
+	})
+
 	t.Run("a refused connection is COMPANY_RECORDS_UNAVAILABLE", func(t *testing.T) {
 		c := New(peer.New("company_records", "http://127.0.0.1:1", nil), time.Second).WithWriteTimeout(time.Second)
 
@@ -207,19 +230,6 @@ func TestPromote(t *testing.T) {
 		e, ok := errcode.As(err)
 		require.True(t, ok)
 		assert.Equal(t, errcode.CompanyRecordsUnavailable, e.Code)
-	})
-
-	t.Run("a validity refusal keeps its code and is not retried", func(t *testing.T) {
-		var seen []*http.Request
-		var bodies []map[string]any
-		c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, `{"errorCode":"LIBRARY_VALIDITY_REQUIRED"}`)}, &seen, &bodies)
-
-		_, err := c.Promote(context.Background(), tenant, "k", call)
-
-		e, ok := errcode.As(err)
-		require.True(t, ok)
-		assert.Equal(t, errcode.LibraryValidityRequired, e.Code)
-		assert.Len(t, seen, 1)
 	})
 
 	t.Run("a refusal no mapping covers is an internal error", func(t *testing.T) {
@@ -233,6 +243,31 @@ func TestPromote(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, errcode.InternalError, e.Code)
 	})
+
+	// The repair of a stale promotion tells the answers apart by these marks (§7.4.14 step 8).
+	for _, tc := range []struct {
+		name                   string
+		answer                 func(http.ResponseWriter)
+		refused, unprocessable bool
+	}{
+		{"a 422", answer(http.StatusUnprocessableEntity, `{"errorCode":"VALIDATION_FAILED"}`), true, true},
+		{"another refusal", answer(http.StatusForbidden, `{"errorCode":"CALLER_NOT_ADMITTED"}`), true, false},
+		{"a key in flight", inFlight, false, false},
+		{"an unavailable answer", answer(http.StatusServiceUnavailable, `{}`), false, false},
+		{"an answer that is not the item", answer(http.StatusCreated, `not json`), false, false},
+	} {
+		t.Run(tc.name+" is marked for the repair", func(t *testing.T) {
+			var seen []*http.Request
+			var bodies []map[string]any
+			c := promoteServer(t, []func(http.ResponseWriter){tc.answer}, &seen, &bodies)
+
+			_, err := c.Promote(context.Background(), tenant, "k", call)
+
+			require.Error(t, err)
+			assert.Equal(t, tc.refused, errors.Is(err, portauth.ErrLibraryRefused), "refused")
+			assert.Equal(t, tc.unprocessable, errors.Is(err, portauth.ErrLibraryUnprocessable), "unprocessable")
+		})
+	}
 
 	t.Run("an answer that is not the item is an internal error", func(t *testing.T) {
 		var seen []*http.Request

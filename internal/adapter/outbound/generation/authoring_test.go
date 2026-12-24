@@ -117,6 +117,20 @@ func TestRunAnswersCountACodeNoMappingCovers(t *testing.T) {
 	}
 }
 
+func TestAGateNotOpenOutsideAnOutlineApprovalIsAnInternalError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusConflict, "GATE_NOT_OPEN")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+	err := c.CancelRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, "g1", "k")
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code, "§16.10")
+}
+
 func TestOutlineApprovalAnswers(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -309,6 +323,43 @@ func TestRunReadsTheRunState(t *testing.T) {
 	assert.Equal(t, errcode.GenerationNotFound, e.Code, "a missing run is its own answer")
 }
 
+func TestRunAndCancelRunReportARunTheSubsystemDoesNotHave(t *testing.T) {
+	status, code := http.StatusNotFound, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if code == "" {
+			w.WriteHeader(status)
+			return
+		}
+		problem(w, status, code)
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	calls := map[string]func() error{
+		"read": func() error {
+			_, err := c.Run(context.Background(), uuid.New(), "g1")
+			return err
+		},
+		"cancel": func() error {
+			return c.CancelRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, "g1", "k")
+		},
+	}
+	for name, call := range calls {
+		for _, unknown := range []string{"GENERATION_NOT_FOUND", "ARTEFACT_NOT_FOUND"} {
+			status, code = http.StatusNotFound, unknown
+			assert.ErrorIs(t, call(), portauth.ErrRunUnknown, "%s %s", name, unknown)
+		}
+		for _, other := range []struct {
+			status int
+			code   string
+		}{{http.StatusNotFound, ""}, {http.StatusNotFound, "COLLECTION_NOT_FOUND"}, {http.StatusConflict, "GENERATION_NOT_FOUND"}} {
+			status, code = other.status, other.code
+			err := call()
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, portauth.ErrRunUnknown, "%s %d %q", name, other.status, other.code)
+		}
+	}
+}
+
 func TestCancelRunSendsTheKeyAndMapsRefusals(t *testing.T) {
 	var gotKey, gotPath string
 	status, code := http.StatusAccepted, ""
@@ -348,6 +399,11 @@ func TestCancelRunSendsTheKeyAndMapsRefusals(t *testing.T) {
 		require.True(t, ok, tc.code)
 		assert.Equal(t, tc.want, e.Code, tc.code)
 	}
+
+	status, code = http.StatusConflict, "WORKFLOW_STATE_CONFLICT"
+	assert.ErrorIs(t, cancel(), portauth.ErrRunEnded, "the subsystem refuses a cancel of a run that has ended")
+	status, code = http.StatusConflict, "TENDER_CLOSED"
+	assert.NotErrorIs(t, cancel(), portauth.ErrRunEnded)
 
 	status, code = http.StatusTooManyRequests, "QUOTA_EXHAUSTED"
 	err := cancel()

@@ -105,6 +105,9 @@ func TestValidateRefuses(t *testing.T) {
 		{name: "entry type with no shape yet", mutate: func(d *Draft) { d.EntryType = "RestoreApplied" }, want: ErrShapeUndefined},
 		{name: "unknown payload field (§18.9 rule 3)", mutate: func(d *Draft) { d.Payload["note"] = "x" }, want: ErrUnknownField},
 		{name: "missing chain key", mutate: func(d *Draft) { d.ChainKey = uuid.Nil }, want: ErrInvalidEntry},
+		{name: "missing id", mutate: func(d *Draft) { d.ID = uuid.Nil }, want: ErrInvalidEntry},
+		{name: "missing tenant", mutate: func(d *Draft) { d.TenantID = uuid.Nil }, want: ErrInvalidEntry},
+		{name: "missing time", mutate: func(d *Draft) { d.OccurredAt = time.Time{} }, want: ErrInvalidEntry},
 		{name: "unknown actor kind", mutate: func(d *Draft) { d.Actor.Kind = "robot" }, want: ErrInvalidEntry},
 		{name: "text without its hash", mutate: func(d *Draft) { d.Text = &Text{Protected: "c"} }, want: ErrInvalidEntry},
 	}

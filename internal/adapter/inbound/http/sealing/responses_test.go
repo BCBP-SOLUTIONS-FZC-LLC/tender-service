@@ -75,6 +75,24 @@ func TestResponseBody_UnknownAwardKind_AnswersValidationFailedNamingTheField(t *
 	})
 }
 
+func TestResponseBody_RefusedCompetitor_NamesItsEntry(t *testing.T) {
+	h := &responseHandlers{}
+	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}
+	response := gin.Param{Key: "response_id", Value: uuid.NewString()}
+	body := `{"kind":"eoi_reply","received_at":"2026-12-01T09:30:00Z","competitors":[{"name":"a"},` +
+		`{"name":"` + strings.Repeat("a", 201) + `","price":"x","currency":"aed","rank":0}]}`
+	routes := map[string]*httptest.ResponseRecorder{
+		"recording":  call(h.record, http.MethodPost, "", body, true, tender),
+		"correction": call(h.correct, http.MethodPost, "", strings.Replace(body, `"kind":"eoi_reply",`, "", 1), true, tender, response),
+	}
+	for name, w := range routes {
+		errorCode, fields := fieldsOf(t, w)
+
+		assert.Equal(t, "VALIDATION_FAILED", errorCode, name)
+		assert.Equal(t, []string{"competitors[1].name", "competitors[1].price", "competitors[1].currency", "competitors[1].rank"}, fields, name)
+	}
+}
+
 func TestResponseList_InvalidParams_AnswersEveryRefusal(t *testing.T) {
 	h := &responseHandlers{}
 	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}

@@ -209,7 +209,14 @@ func (s *Stages) cancelStartingRun(ctx context.Context, in portauth.StageEnd, d 
 	if err != nil {
 		return err
 	}
-	return endRunRow(ctx, s.store, s.evidence, s.newID, s.now, in.Actor, in.TraceID, d.TenderID, r, s.now(), authoring.EndCancelled, sourcePerson)
+	ended, err := s.store.EndStartingRun(ctx, r, s.now(), authoring.EndCancelled)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return runEnded(ctx, s.evidence, s.newID(), s.now(), in.Actor, in.TraceID, d.TenderID, ended, authoring.EndCancelled, sourcePerson)
 }
 
 // abandonRows moves a locked Deliverable and its Sections that are not Abandoned to Abandoned and deletes the

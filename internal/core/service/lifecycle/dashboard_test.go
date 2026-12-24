@@ -129,16 +129,22 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 	put(old, 61*time.Second)
 	put(secured, 20*time.Second)
 	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
+	sameInstant, garbled := uuid.New(), uuid.New()
+	put(sameInstant, 20*time.Second)
+	put(garbled, 20*time.Second)
+	f.epochs[epochKey(f.id.TenantID, sameInstant)] = []byte(strconv.FormatInt(f.now.Add(-20*time.Second).UnixMilli(), 10))
+	f.epochs[epochKey(f.id.TenantID, garbled)] = []byte("soon")
 
-	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{old, secured}).Return([]lifecycle.Tender{
-		{ID: old, State: lifecycle.StateActive}, {ID: secured, State: lifecycle.StateActive},
+	// An epoch at the build time makes the item stale, and a value that is no number is ignored.
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{old, secured, sameInstant}).Return([]lifecycle.Tender{
+		{ID: old, State: lifecycle.StateActive}, {ID: secured, State: lifecycle.StateActive}, {ID: sameInstant, State: lifecycle.StateActive},
 	}, nil)
 	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil)
 	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
-	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, old, secured})
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, old, secured, sameInstant, garbled})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 3)
+	require.Len(t, page.Items, 5)
 	assert.Equal(t, f.now.Add(-40*time.Second), page.AsOf, "as_of is the oldest build time served")
 	assert.Empty(t, f.locks, "no item is near its expiry")
 }

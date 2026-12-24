@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,6 +114,10 @@ func (m *memObjects) Delete(_ context.Context, key, _ string) error {
 	return nil
 }
 
+func (m *memObjects) DeleteStaged(ctx context.Context, key string) error {
+	return m.Delete(ctx, key, "")
+}
+
 func (m *memObjects) Copy(context.Context, string, string, string) (port.ObjectInfo, error) {
 	return port.ObjectInfo{}, nil
 }
@@ -135,11 +140,16 @@ func testProfile(t *testing.T) profile.Profile {
 
 func documentsService(t *testing.T) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
 	t.Helper()
+	return documentsServiceUpTo(t, 1<<20)
+}
+
+func documentsServiceUpTo(t *testing.T, documentMaxBytes int64) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
+	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	tenders := tenderService(t)
 	objects := &memObjects{objects: map[string][]byte{}}
 	tx := postgres.NewTransactor(pool)
-	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders),
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: documentMaxBytes, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders),
 		pgdoc.NewStore(pool), objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(tx, pgidem.NewStore()))
 	return svc, tenders, objects
 }
@@ -616,7 +626,7 @@ func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	objects.put(documents.StagingKey(id.TenantID, slotsNext[0].UploadID), revised)
 	objects.put(documents.StagingKey(id.TenantID, slotsNext[1].UploadID), boq)
 
-	f.spare("Objects.Delete")
+	f.spare("Objects.DeleteStaged")
 	failed = failEveryDependency(t, f, id.TenantID, func(attempt int) error {
 		_, _, err := svc.Record(ctx, id, &write.Key{Value: fmt.Sprintf("r-%d", attempt), Fingerprint: "r"}, d.ID, []documents.Recording{
 			{UploadID: slotsNext[0].UploadID, Upload: files[0], ReplacesDocumentID: &first[0].DocumentID},
@@ -872,6 +882,29 @@ func TestDocumentRecordingReplaysAfterTheTenderCloses(t *testing.T) {
 	assert.Equal(t, first[0].ID, again[0].ID)
 }
 
+func TestDocumentRecordingRepeatedByACallerWhoLostAccess_AnswersTheTenderAsAbsent(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	key := &write.Key{Value: "r", Fingerprint: "r"}
+	_, _, err = svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err)
+
+	lost := id
+	lost.Roles = nil
+	got, _, err := svc.Record(ctx, lost, key, d.ID, items)
+
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	assert.Empty(t, got, "no stored version is answered")
+}
+
 func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	f := newArmedFaults(t)
 	replay := func(t *testing.T) func() error {
@@ -914,11 +947,13 @@ func TestDocumentRecordingARepeatedUploadIdReturnsTheExistingVersion(t *testing.
 	first, _, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, d.ID, items)
 	require.NoError(t, err)
 	received := count(entryTypes(t, d.ID), documents.EntryReceived)
+	events := outboxTypes(t, d.ID.String())
 	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
 
 	again, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r2", Fingerprint: "r2"}, d.ID, items)
 
 	require.NoError(t, err)
+	assert.ElementsMatch(t, events, outboxTypes(t, d.ID.String()), "nothing is announced twice")
 	assert.False(t, replayed, "a new key is no replay")
 	require.Len(t, again, 1)
 	assert.Equal(t, first[0].ID, again[0].ID)
@@ -1526,6 +1561,9 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 
 			got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).ok(t, http.StatusOK)
 			assert.Equal(t, content, got.Body)
+			assert.Equal(t, "attachment; filename="+*v.Name, got.Header.Get("Content-Disposition"))
+			assert.Equal(t, strconv.Itoa(len(content)), got.Header.Get("Content-Length"), "the length of the file, not of the sealed object")
+			assert.Equal(t, v.MediaType, got.Header.Get("Content-Type"))
 			tc.check(t, objects, v)
 		})
 	}
@@ -1617,7 +1655,7 @@ func TestDocumentRoutesRecord_RestrictedTenderBelowEditLevel_Refuses(t *testing.
 			require.NoError(t, err)
 			ctrl := gomock.NewController(t)
 			grants := mocks.NewMockGrants(ctrl)
-			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(tc.grant, nil).Times(1)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(tc.grant, nil).Times(3)
 			pool := tenantPool(t, postgres.RoleApp)
 			store := pglc.NewStore(pool)
 			gate := svclc.NewGate(svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store,
@@ -1626,10 +1664,237 @@ func TestDocumentRoutesRecord_RestrictedTenderBelowEditLevel_Refuses(t *testing.
 			item := documentsStagedItem(t, e, "plan.pdf", []byte("plan "+uuid.NewString()))
 
 			api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{item}}).refused(t, tc.status, tc.code)
+			files := map[string]any{"files": []any{e.fileBody("plan.pdf", []byte("plan"))}}
+			api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"), files).refused(t, tc.status, tc.code)
+			api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), e.fileBody("set.zip", []byte("set"))).refused(t, tc.status, tc.code)
 
 			assert.Zero(t, documentsVersionCount(t, e.tender), "a refused recording writes nothing")
 		})
 	}
+}
+
+func TestDocumentRoutesUploadAndRecord_TenderStandingRoleAndArchiveLimit(t *testing.T) {
+	e := newDocsHTTP(t)
+	api := documentsRecordAPI(t, svclc.NewGate(e.tenders), e.objects)
+	content := []byte("plan " + uuid.NewString())
+	routes := map[string]any{
+		"/documents/upload-urls":         map[string]any{"files": []any{e.fileBody("plan.pdf", content)}},
+		"/documents/archive-upload-urls": e.fileBody("plan.pdf", content),
+	}
+	archive := routes["/documents/archive-upload-urls"]
+	recording := func(item map[string]any) map[string]any { return map[string]any{"documents": []any{item}} }
+	item := documentsStagedItem(t, e, "plan.pdf", content)
+
+	stranger := e.id
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+	unknown := "/api/v1/tenders/" + uuid.NewString()
+	for route, body := range routes {
+		api.do(e.id, http.MethodPost, unknown+route, body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+		api.do(stranger, http.MethodPost, "/api/v1/tenders/"+e.tender.String()+route, body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+	api.keyed(e.id, http.MethodPost, unknown+"/documents", recording(item)).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	api.keyed(stranger, http.MethodPost, e.path("documents"), recording(item)).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	roleless := documentsStagedItem(t, e, "plan.pdf", content)
+	roleless["document_role"] = "not_a_role"
+	api.keyed(e.id, http.MethodPost, e.path("documents"), recording(roleless)).refused(t, http.StatusUnprocessableEntity, "ROLE_NOT_IN_TAXONOMY")
+	huge := documentsStagedItem(t, e, "set.zip", content)
+	huge["kind"], huge["size_bytes"] = "archive", 1<<22+1
+	api.keyed(e.id, http.MethodPost, e.path("documents"), recording(huge)).refused(t, http.StatusRequestEntityTooLarge, "ARCHIVE_TOO_LARGE")
+	assert.Zero(t, documentsVersionCount(t, e.tender))
+
+	first := api.keyed(e.id, http.MethodPost, e.path("documents"), recording(item)).ok(t, http.StatusCreated).JSON(t)["versions"].([]any)[0].(map[string]any)
+	named := func(tender string) any {
+		return api.do(e.id, http.MethodPost, "/api/v1/tenders/"+tender+"/documents/archive-upload-urls", archive).
+			ok(t, http.StatusOK).JSON(t)["slots"].([]any)[0].(map[string]any)["duplicate_of_version_id"]
+	}
+	assert.Equal(t, first["version_id"], named(e.tender.String()), "an archive slot names the live original of the same bytes")
+	assert.Nil(t, named(e.versionsEnv.tender(t).String()), "of this Tender only")
+
+	closeTender(t, e.tender)
+	api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), archive).refused(t, http.StatusConflict, "TENDER_CLOSED")
+	unstaged := documentsStagedItem(t, e, "late.pdf", []byte("late"))
+	unstaged["upload_id"] = uuid.New()
+	api.keyed(e.id, http.MethodPost, e.path("documents"), recording(unstaged)).refused(t, http.StatusConflict, "TENDER_CLOSED")
+}
+
+// undeletableObjects refuses every delete.
+type undeletableObjects struct{ port.ObjectStore }
+
+func (undeletableObjects) Delete(context.Context, string, string) error {
+	return errors.New("delete refused")
+}
+
+func (undeletableObjects) DeleteStaged(context.Context, string) error {
+	return errors.New("delete refused")
+}
+
+func TestDocumentRecordingOfADuplicateWhoseStagedObjectCannotBeDeletedStillSucceeds(t *testing.T) {
+	_, tenders, objects := documentsService(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders), pgdoc.NewStore(pool),
+		undeletableObjects{objects}, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	record := func(key, name string) documents.Version {
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload(name, body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, d.ID,
+			[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, body)}})
+		require.NoError(t, err)
+		return got[0]
+	}
+	original := record("r1", "a.pdf")
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v1:k', data_key_version = 1,
+		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, d.ID)
+	require.NoError(t, err)
+
+	copied := record("r2", "b.pdf")
+
+	require.NotNil(t, copied.DuplicateOfID)
+	assert.Equal(t, original.ID, *copied.DuplicateOfID)
+	assert.Equal(t, 2, documentsVersionCount(t, d.ID))
+	events := lifecycleEvents(t, d.ID.String(), documents.EventDocumentVersionReceived)
+	require.Len(t, events, 1, "a duplicate of encrypted bytes is announced at the recording, the unencrypted original is not")
+	assert.Equal(t, copied.ID.String(), events[0]["document_version_id"])
+	assert.Equal(t, true, events[0]["tender_restricted"])
+	assert.Equal(t, "vault:v1:k", events[0]["wrapped_data_key"])
+}
+
+// recordingCheckHooks lets a recording reach its transaction and runs check there.
+type recordingCheckHooks struct {
+	failingHooks
+	check func() error
+}
+
+func (recordingCheckHooks) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (h recordingCheckHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID, profile.RequiredDocumentsInput) error {
+	return h.check()
+}
+
+// claimedAfterReplay claims the key under another body once the request has found it unused.
+type claimedAfterReplay struct {
+	portlc.TenderAccess
+	claim func()
+}
+
+func (c *claimedAfterReplay) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, allowRole bool) (lifecycle.Tender, error) {
+	c.claim()
+	return c.TenderAccess.Load(ctx, id, tenderID, need, allowRole)
+}
+
+func TestDocumentRecordingUnderAClaimedKeyOrAFailedCheckWritesNothing(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	claim := func(key, fingerprint string) {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+			VALUES ($1, $2, $3, now() + interval '10 years', now() + interval '11 years')`, id.TenantID, key, fingerprint)
+		require.NoError(t, err)
+	}
+	before := 0
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		assert.Equal(t, before, documentsVersionCount(t, d.ID))
+		assert.NotContains(t, outboxTypes(t, d.ID.String()), "TenderDocumentVersionReceived")
+	}
+
+	claim("flight", "same")
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "flight", Fingerprint: "same"}, d.ID, items)
+	assert.Equal(t, "IDEMPOTENCY_KEY_IN_FLIGHT", codeName(t, err))
+	unchanged(t)
+
+	pool := tenantPool(t, postgres.RoleApp)
+	hook := &claimedAfterReplay{TenderAccess: svclc.NewGate(tenders), claim: func() { claim("reused", "another body") }}
+	raced := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, hook, pgdoc.NewStore(pool), objects,
+		fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	_, _, err = raced.Record(ctx, id, &write.Key{Value: "reused", Fingerprint: "mine"}, d.ID, items)
+	assert.Equal(t, "IDEMPOTENCY_KEY_REUSED", codeName(t, err))
+	unchanged(t)
+
+	down := errors.New("required documents check failed")
+	key := &write.Key{Value: "checked", Fingerprint: "checked"}
+	svc.WithAuthoring(recordingCheckHooks{check: func() error { return down }})
+	_, _, err = svc.Record(ctx, id, key, d.ID, items)
+	assert.ErrorIs(t, err, down)
+	unchanged(t)
+
+	svc.WithAuthoring(nil)
+	got, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err, "the key of the failed request is free")
+	assert.False(t, replayed)
+	assert.Len(t, got, 1)
+}
+
+func TestDocumentRecordingsOfOneKeyAtOnceRecordOnce(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	key := &write.Key{Value: "twice", Fingerprint: "twice"}
+	observer := admin(t)
+
+	type answer struct {
+		versions []documents.Version
+		replayed bool
+		err      error
+	}
+	second := make(chan answer, 1)
+	record := func() answer {
+		got, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+		return answer{got, replayed, err}
+	}
+	var holding bool
+	svc.WithAuthoring(recordingCheckHooks{check: func() error {
+		if holding {
+			return nil
+		}
+		holding = true
+		// The second request starts while the first holds its claimed key, and must wait on that row.
+		go func() { second <- record() }()
+		require.Eventually(t, func() bool {
+			var n int
+			return observer.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+				AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO idempotency_key%'`).Scan(&n) == nil && n > 0
+		}, 30*time.Second, 10*time.Millisecond)
+		return nil
+	}})
+	first := record()
+	require.NoError(t, first.err)
+	var other answer
+	select {
+	case other = <-second:
+	case <-time.After(30 * time.Second):
+		require.Fail(t, "the second request never answered")
+	}
+	require.NoError(t, other.err)
+	assert.False(t, first.replayed)
+	assert.True(t, other.replayed)
+	assert.Equal(t, first.versions[0].ID, other.versions[0].ID)
+	assert.Equal(t, 1, documentsVersionCount(t, d.ID))
 }
 
 func TestDocumentRoutesRecord_ObjectStoreHeadFails_MapsTheStoreAnswer(t *testing.T) {

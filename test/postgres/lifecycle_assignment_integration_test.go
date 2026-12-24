@@ -62,6 +62,20 @@ type assignEnv struct {
 	// inactive makes the tenant's entitlements answer a state that starts no workflow; unpublished makes the catalog
 	// answer a workflow with no published version.
 	inactive, unpublished bool
+	// beforeStart runs between a Stage's insert and its inline start.
+	beforeStart func(stageID uuid.UUID)
+}
+
+type hookedStarter struct {
+	svclc.InlineStarter
+	env *assignEnv
+}
+
+func (s hookedStarter) StartInline(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, timeout time.Duration) string {
+	if s.env.beforeStart != nil {
+		s.env.beforeStart(stageID)
+	}
+	return s.InlineStarter.StartInline(ctx, tenantID, tenderID, stageID, timeout)
 }
 
 func newAssignEnv(t *testing.T) *assignEnv {
@@ -143,7 +157,7 @@ func newAssignEnvWith(t *testing.T, stageType string, f *faults) *assignEnv {
 			wrapped[portlc.WorkflowCatalog](t, f, "Catalog", lifecyclemocks.NewMockWorkflowCatalog, portlc.WorkflowCatalog(catalog)),
 			wrapped[port.ProfileSource](t, f, "Profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)),
 			wrapped[port.EntitlementSource](t, f, "Ents", mocks.NewMockEntitlementSource, port.EntitlementSource(ents)),
-			wrapped[portauth.StageDeliverables](t, f, "Stages", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)), retry, 10*time.Second),
+			wrapped[portauth.StageDeliverables](t, f, "Stages", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)), hookedStarter{retry, env}, 10*time.Second),
 		tenders: tenders, engine: engine, id: id, tender: tender, workflow: workflow, ctx: asTenant(tenant),
 	}
 	return env
@@ -281,8 +295,14 @@ func TestCancelledStageAbandonsItsOpenDeliverables(t *testing.T) {
 	got, _, err := e.run("assign-1")
 	require.NoError(t, err)
 
+	announced := len(lifecycleEvents(t, e.tender.String(), "TenderDepartmentsChanged"))
+
 	_, _, err = e.tenders.CancelStage(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "c"}, e.tender, got.Stage.ID, "wrong workflow")
 	require.NoError(t, err)
+	changed := lifecycleEvents(t, e.tender.String(), "TenderDepartmentsChanged")
+	require.Len(t, changed, announced+1)
+	assert.EqualValues(t, 2, changed[announced]["version"])
+	assert.NotZero(t, changed[announced]["chain_seq"])
 	var state string
 	var version int64
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT d.state::text, t.departments_version FROM deliverable d
@@ -296,16 +316,49 @@ func TestCancelledStageAbandonsItsOpenDeliverables(t *testing.T) {
 	assert.Equal(t, []string{"DeliverableMoved", "StageStarted", "DeliverableMoved", "StageCancelled"}, entryTypes(t, e.tender))
 }
 
+func TestAssignWorkflowOfAStageCancelledByAPersonAnswersTheStage(t *testing.T) {
+	e := newAssignEnv(t)
+	e.beforeStart = func(stageID uuid.UUID) {
+		_, _, err := e.tenders.CancelStage(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "c"}, e.tender, stageID, "wrong workflow")
+		require.NoError(t, err)
+	}
+
+	got, _, err := e.run("assign-1")
+
+	require.NoError(t, err, "only a Stage cancelled with cause start_refused is a refused start (§7.1.21 step 16)")
+	assert.Equal(t, "cancelled", got.Stage.State)
+	assert.False(t, got.Accepted)
+}
+
+func TestAssignWorkflowRefusesAnUnknownOverrideBeforeTheDeliverableSet(t *testing.T) {
+	e := newAssignEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET regime = NULL, structure = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	_, _, err = e.assign.Assign(e.ctx, e.id, &write.Key{Value: "a", Fingerprint: "a"}, e.tender,
+		svclc.AssignInput{WorkflowID: e.workflow, AssigneeOverrides: map[string]uuid.UUID{"No/Such": uuid.New()}})
+
+	assert.Equal(t, "OVERRIDE_MAP_INVALID", codeName(t, err), "the overrides are checked first (§7.1.21 steps 5 and 6)")
+}
+
 func TestStrategyAssignmentSupersedesTheApprovedStrategy(t *testing.T) {
 	e := newAssignEnvFor(t, "tender_strategy")
 	old := insertStage(t, e.id.TenantID, e.tender, "tender_strategy", false)
 	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET state = 'approved' WHERE id = $1`, old)
 	require.NoError(t, err)
+	open := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+		profile_version, eligibility, owning_department_id, prepare_node_key)
+		VALUES ($1, $2, $3, $4, 'risks', 'Risks', 'v9', 'generatable', $5, 'Old/Prep')`, open, e.id.TenantID, e.tender, old, engDept)
+	require.NoError(t, err)
 
 	_, _, err = e.run("assign-1")
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", readStage(t, old).state, "a new strategy workflow starts the strategy revision (§7.1.21 step 9)")
-	assert.Equal(t, []string{"StageMoved", "StageStarted"}, entryTypes(t, e.tender))
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, open).Scan(&state))
+	assert.Equal(t, "abandoned", state, "the superseded Stage's open Deliverables are abandoned (§7.1.23 step 9)")
+	assert.Equal(t, []string{"StageMoved", "DeliverableMoved", "StageStarted"}, entryTypes(t, e.tender)[:3])
 }
 
 func TestAssigningAWorkflowReturnsEveryStoreAndPeerFailure(t *testing.T) {
@@ -476,6 +529,19 @@ func TestGenericStageOfAConfirmedAddendum(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
 	assert.Equal(t, "WORKFLOW_REQUIRED", codeName(t, err), "several bound generic workflows with none named")
+	named, err := e.assign.PlanGeneric(e.ctx, e.id, tender, &e.workflow)
+	require.NoError(t, err, "the named one of several is chosen")
+	namedID := uuid.New()
+	require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTx(e.ctx, func(ctx context.Context) error {
+		return e.assign.InsertGeneric(ctx, e.id, e.tender, namedID, named)
+	}))
+	var workflow uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_id FROM stage WHERE id = $1`, namedID).Scan(&workflow))
+	assert.Equal(t, e.workflow, workflow)
+	unclassified := tender
+	unclassified.Regime = nil
+	_, err = e.assign.PlanGeneric(e.ctx, e.id, unclassified, &e.workflow)
+	assert.Equal(t, "CLASSIFICATION_REQUIRED", codeName(t, err))
 	tender.State = lifecycle.StateOnHold
 	_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
 	assert.Equal(t, "TENDER_ON_HOLD", codeName(t, err))
@@ -523,6 +589,7 @@ func TestAssignWorkflowRoute_RestrictedTenderGrantBelowEdit_Returns403(t *testin
 	}{
 		{name: "a view grant only", level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT", stages: 0},
 		{name: "an edit grant", level: access.LevelEdit, status: http.StatusCreated, stages: 1},
+		{name: "no grant", level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,6 +610,16 @@ func TestAssignWorkflowRoute_RestrictedTenderGrantBelowEdit_Returns403(t *testin
 			assert.Len(t, lifecycleAssignStages(t, id), tc.stages)
 		})
 	}
+	t.Run("an admin of another tenant", func(t *testing.T) {
+		e, other := newLCHTTP(t), newLCHTTP(t)
+		id := e.accepted(t, "Culvert")
+		e.classified(t, id)
+
+		e.api.keyed(other.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}).
+			refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+		assert.Empty(t, lifecycleAssignStages(t, id))
+	})
 }
 
 func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEndsTheStage(t *testing.T) {
@@ -557,6 +634,7 @@ func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEnd
 		{name: "an override map the engine rejects", engineCode: "OVERRIDE_MAP_INVALID", status: http.StatusUnprocessableEntity, code: "OVERRIDE_MAP_INVALID"},
 		{name: "a version the engine cannot find", engineCode: "VERSION_NOT_FOUND", status: http.StatusNotFound, code: "WORKFLOW_NOT_FOUND"},
 		{name: "a version the engine finds invalid", engineCode: "VERSION_INVALID", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
+		{name: "a version that is not published", engineCode: "VERSION_NOT_PUBLISHED", status: http.StatusConflict, code: "WORKFLOW_NOT_PUBLISHED"},
 		{name: "a code the map does not list", engineCode: "SOMETHING_NEW", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
 	}
 	for _, tc := range cases {

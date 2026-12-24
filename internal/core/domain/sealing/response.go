@@ -60,6 +60,11 @@ func init() {
 
 var reasonToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+var moneyAmount = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
+
+// IsMoney reports whether s follows the spec's Money pattern: a decimal amount with at most two decimals.
+func IsMoney(s string) bool { return moneyAmount.MatchString(s) }
+
 const (
 	maxCompetitors     = 50
 	maxCompetitorName  = 200

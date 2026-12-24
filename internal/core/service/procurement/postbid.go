@@ -276,6 +276,14 @@ func (s *PostBids) references(ctx context.Context, it procurement.PostBidItem, p
 			bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is not an item of the Tender"})
 		case it.Kind == procurement.PostBidAnswer && p.Kind != procurement.PostBidQuery:
 			bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is not a query of the Tender"})
+		default:
+			loops, err := s.follows(ctx, it, p)
+			if err != nil {
+				return err
+			}
+			if loops {
+				bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is the item itself or follows it"})
+			}
 		}
 	}
 	if submission && it.SubmissionID != nil {
@@ -301,6 +309,29 @@ func (s *PostBids) references(ctx context.Context, it procurement.PostBidItem, p
 		return errcode.New(errcode.PostBidReferenceInvalid, "").WithFields(bad...)
 	}
 	return nil
+}
+
+// follows reports whether it is p or one of p's parents. It reads one item per step up the chain, and each item once,
+// under the Tender's lock that every change of a parent holds.
+func (s *PostBids) follows(ctx context.Context, it, p procurement.PostBidItem) (bool, error) {
+	seen := map[uuid.UUID]bool{}
+	for {
+		if p.ID == it.ID {
+			return true, nil
+		}
+		seen[p.ID] = true
+		if p.ParentItemID == nil || seen[*p.ParentItemID] {
+			return false, nil
+		}
+		next, err := s.d.Store.Get(ctx, it.TenantID, it.TenderID, *p.ParentItemID)
+		if errors.Is(err, procurement.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		p = next
+	}
 }
 
 func (s *PostBids) encrypt(ctx context.Context, tenantID, itemID uuid.UUID, text string) (string, error) {

@@ -23,6 +23,7 @@ import (
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/entitlements"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -543,4 +544,23 @@ func TestServiceAccountRegisteredDeletesTheCachedPrincipal(t *testing.T) {
 	keys, err = hs[0].Apply(context.Background(), consumer.Event{Type: "ServiceAccountRegistered"}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, keys, "an event about no tenant deletes nothing")
+}
+
+func TestBuiltInCacheEventsDeleteTheKeyOfTheirTenant(t *testing.T) {
+	tenant := uuid.New()
+	cases := []struct{ queue, event, key string }{
+		{"entitlements", "TenantEntitlementsChanged", entitlements.Key(tenant)},
+		{"membership", "TenantStateChanged", entitlements.Key(tenant)},
+		{"domainprofile", "DomainProfilePublished", domainprofile.LatestKey(tenant)},
+	}
+	for _, tc := range cases {
+		hs := handlers(moduleHandlers{})[tc.queue][tc.event]
+		require.Len(t, hs, 1, tc.event)
+		keys, err := hs[0].Apply(context.Background(), consumer.Event{Type: tc.event, TenantID: tenant}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{tc.key}, keys, tc.event)
+		keys, err = hs[0].Apply(context.Background(), consumer.Event{Type: tc.event}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, keys, "%s about no tenant deletes nothing", tc.event)
+	}
 }

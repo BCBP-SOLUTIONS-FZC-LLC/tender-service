@@ -1,7 +1,7 @@
 {{- /*
 Gotenberg Deployments that turn a file into PDF, each with a Service and a NetworkPolicy (LLD §12.11 rules 11 and 12):
 tender-converter converts the files of Client Packaging for the packaging job (§7.4.26 step 4), and tender-renderer
-renders the artifacts for the API and the authoring runs job (§7.4.10 step 4). They are apart because the first opens
+renders the artifacts for the API, the authoring runs job and the approval reconciler (§7.4.10 step 4, §7.4.14 step 8). They are apart because the first opens
 uploaded files. Non-root, read-only root file system with an emptyDir for /tmp, no service account token, no egress.
 */ -}}
 {{- $instances := list }}
@@ -11,7 +11,8 @@ uploaded files. Non-root, read-only root file system with an emptyDir for /tmp, 
 {{- end }}
 {{- $instances = append $instances (dict "name" "tender-renderer" "values" .Values.renderer "callers" (list
       (include "tender.apiSelector" . | fromYaml)
-      (dict "app.kubernetes.io/component" "job" "tender.bcbp-solutions.com/job" "authoring-runs"))) }}
+      (dict "app.kubernetes.io/component" "job" "tender.bcbp-solutions.com/job" "authoring-runs")
+      (dict "app.kubernetes.io/component" "job" "tender.bcbp-solutions.com/job" "approval-reconciler"))) }}
 {{- range $i, $instance := $instances }}
 {{- $c := $instance.values }}
 {{- $selector := dict "app.kubernetes.io/name" $instance.name "app.kubernetes.io/instance" $.Release.Name }}

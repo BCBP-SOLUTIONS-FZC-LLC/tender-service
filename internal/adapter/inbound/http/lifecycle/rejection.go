@@ -23,7 +23,7 @@ type rejectionHandlers struct {
 }
 
 func (h *rejectionHandlers) routes() []web.Route {
-	return []web.Route{{Method: http.MethodPost, Path: "/tenders/:tender_id/rejection", Phase: 1, FreshAuth: true,
+	return []web.Route{{Method: http.MethodPost, Path: "/tenders/:tender_id/rejection", Phase: 1, FreshAuth: true, Sealing: true,
 		Handlers: []gin.HandlerFunc{h.rejectEnquiry}}}
 }
 

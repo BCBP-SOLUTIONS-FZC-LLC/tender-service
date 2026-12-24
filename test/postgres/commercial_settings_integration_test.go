@@ -45,6 +45,9 @@ type settingsEnv struct {
 	roles []string
 	// tenantAdmin, owner, tenderAdmin, approver, reviewer and nobody are the callers of the routes.
 	tenantAdmin, owner, tenderAdmin, approver, reviewer, nobody identity.Identity
+	deps                                                        svccomm.SettingsDeps
+	// noContracts answers a tenant that has no Contracts department.
+	noContracts bool
 }
 
 // settingsRoles answers the Catalog roles read from the env: not served while roles is nil, an outage while down.
@@ -71,7 +74,13 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
-	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: commBDDept, Contracts: commContractsDept}, nil).AnyTimes()
+	var e *settingsEnv
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		if e.noContracts {
+			return access.SystemDepartments{TenderBD: commBDDept}, nil
+		}
+		return access.SystemDepartments{TenderBD: commBDDept, Contracts: commContractsDept}, nil
+	}).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
@@ -79,7 +88,7 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 	prof, err := profile.Parse([]byte(`{"version":"7","compliance":{"risk_rules":{"rule_version":"r1","factors":[
 		{"key":"liability","field_keys":["liability_cap","indirect_loss"],"weight":2},{"key":"payment","field_keys":["payment_terms"],"weight":1}]}}}`))
 	require.NoError(t, err)
-	e := &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
+	e = &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
 	dirs := mocks.NewMockDepartmentDirectory(ctrl)
 	dirs.EXPECT().Active(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (map[uuid.UUID]string, error) {
 		if e.down {
@@ -87,8 +96,9 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 		}
 		return e.active, nil
 	}).AnyTimes()
-	e.svc = svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
-		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{e}})
+	e.deps = svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
+		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}, Outbox: postgres.NewOutbox(), Roles: settingsRoles{e}}
+	e.svc = svccomm.NewSettings(e.deps)
 	person := func(roles []string, level identity.Level) identity.Identity {
 		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
 		if level != identity.LevelNone {
@@ -435,6 +445,63 @@ func TestExchangeRatesReplacement(t *testing.T) {
 		changed = append(changed, c["setting"])
 	}
 	assert.ElementsMatch(t, []any{"base_currency", "exchange_rates", "won_review_days", "base_currency", "exchange_rates"}, changed)
+
+	again, err := e.svc.PutRates(e.ctx, e.tenantAdmin, emptied.RecordVersion, list)
+	require.NoError(t, err)
+	removed, err := e.svc.PutRates(e.ctx, e.tenantAdmin, again.RecordVersion, []commercial.ExchangeRate{})
+	require.NoError(t, err)
+	assert.Empty(t, removed.ExchangeRates, "an empty list removes the stored rates")
+	read, err = e.svc.Rates(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, read.ExchangeRates)
+}
+
+func TestSettingsWritesRollBackWithAFailedEntryOrEvent(t *testing.T) {
+	rates := []commercial.ExchangeRate{{Currency: "USD", Rate: "3.6725", AsOf: "2026-12-01", Source: "Finance"}}
+	stored := func(t *testing.T, e *settingsEnv) string {
+		t.Helper()
+		var row string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT to_jsonb(s)::text FROM tenant_settings s WHERE tenant_id = $1`, e.tenant).Scan(&row))
+		return row
+	}
+	writes := map[string]func(svc *svccomm.Settings, e *settingsEnv) error{
+		"settings": func(svc *svccomm.Settings, e *settingsEnv) error {
+			_, err := svc.Update(e.ctx, e.tenantAdmin, 2, commercial.SettingsPatch{WonReviewDays: new(45)})
+			return err
+		},
+		"approval limits": func(svc *svccomm.Settings, e *settingsEnv) error {
+			_, err := svc.PutLimits(e.ctx, e.tenantAdmin, 2, []commercial.ApprovalLimit{{DecisionKind: "bid", MinValue: new("1"), ApproverRole: new("board")}})
+			return err
+		},
+		"company positions": func(svc *svccomm.Settings, e *settingsEnv) error {
+			_, err := svc.PutPositions(e.ctx, e.approver, 2, []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 1}})
+			return err
+		},
+		"exchange rates": func(svc *svccomm.Settings, e *settingsEnv) error {
+			_, err := svc.PutRates(e.ctx, e.tenantAdmin, 2, rates)
+			return err
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			e := newSettingsEnv(t)
+			_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+			require.NoError(t, err)
+			before, entries := stored(t, e), len(e.changes(t))
+			noEntry := e.deps
+			noEntry.Evidence = lifecycleFailingEvidence{}
+
+			require.ErrorContains(t, write(svccomm.NewSettings(noEntry), e), "evidence log unavailable")
+			assert.Equal(t, before, stored(t, e))
+			if name == "exchange rates" {
+				noEvent := e.deps
+				noEvent.Outbox = prvFailingOutbox{}
+				require.ErrorIs(t, write(svccomm.NewSettings(noEvent), e), errInjected)
+				assert.Equal(t, before, stored(t, e))
+			}
+			assert.Len(t, e.changes(t), entries, "no entry is left behind")
+		})
+	}
 }
 
 func TestExchangeRatesStayInTheirTenant(t *testing.T) {
@@ -517,6 +584,9 @@ func TestApprovalLimitsRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, defaultLimits(), got.ApprovalLimits, "the default limits (§2.18.9 item 15)")
 	assert.EqualValues(t, 1, got.RecordVersion)
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&rows))
+	assert.Equal(t, 1, rows, "the first read creates the tenant's row")
 	_, err = e.svc.Limits(e.ctx, e.tenderAdmin)
 	require.NoError(t, err, "a Tender Admin reads the limits")
 	_, err = e.svc.Limits(e.ctx, e.owner)
@@ -592,6 +662,13 @@ func TestApprovalLimitsReplacement(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, "approval_limits", entries[0]["setting"])
 	assert.EqualValues(t, 2, entries[0]["record_version"])
+	assert.Len(t, entries[0]["value_sha256"], 64)
+	var actorKind string
+	var actor uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text, actor_subject_id FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'TenantSettingChanged'`, e.tenant).Scan(&actorKind, &actor))
+	assert.Equal(t, "person", actorKind)
+	assert.Equal(t, e.tenantAdmin.UserID, actor)
 	var stored string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT approval_limits->1->>'approver_department_id' FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&stored))
 	assert.Equal(t, dept.String(), stored, "the Sealing module reads the stored shape")
@@ -685,6 +762,11 @@ func TestContractPositionsReplacement(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Equal(t, "contract_positions", entries[0]["setting"])
 	assert.EqualValues(t, 2, entries[0]["record_version"])
+	assert.Len(t, entries[0]["value_sha256"], 64)
+	var actor uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_subject_id FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'TenantSettingChanged'`, e.tenant).Scan(&actor))
+	assert.Equal(t, e.approver.UserID, actor, "the approver, who is no Tenant Admin, is the actor")
 	assert.Equal(t, "percent of the contract value", *got.ContractPositions[0].Unit, "a unit is stored as given")
 
 	same, err := e.svc.PutPositions(e.ctx, e.tenantAdmin, 2, list)
@@ -882,4 +964,28 @@ func TestSettingsStoreAnswersNotFoundForATenantWithNoSettingsOrWaiver(t *testing
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "settings are read only once the tenant's row exists")
 	err = store.CloseWaiver(ctx, tenant, uuid.New(), time.Now())
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "closing a waiver that is not open changes no row")
+}
+
+func TestExchangeRatesTakeTwoHundredAndCheckTheVersionFirst(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: new("AED")})
+	require.NoError(t, err)
+	rates := make([]commercial.ExchangeRate, 200)
+	for i := range rates {
+		code := string([]byte{'B', byte('A' + i/26), byte('A' + i%26)})
+		rates[i] = commercial.ExchangeRate{Currency: code, Rate: "1.5", AsOf: "2026-12-01", Source: "Finance"}
+	}
+
+	got, err := e.svc.PutRates(e.ctx, e.tenantAdmin, 2, rates)
+	require.NoError(t, err)
+	assert.Len(t, got.ExchangeRates, 200)
+	stored, err := e.svc.Rates(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Len(t, stored.ExchangeRates, 200)
+
+	bad := []commercial.ExchangeRate{{Currency: "USD", Rate: "0", AsOf: "2026-12-01", Source: "Finance"}}
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, 2, bad)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a stale version answers before the rates are judged (§7.6.14 step 19)")
+	_, err = e.svc.PutRates(e.ctx, e.tenantAdmin, got.RecordVersion, bad)
+	assert.Equal(t, "EXCHANGE_RATE_INVALID", codeName(t, err))
 }

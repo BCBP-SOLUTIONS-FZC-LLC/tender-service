@@ -50,24 +50,27 @@ type mvsStages struct {
 	ended    []mvsEnded
 	planned  []portlc.ServiceStart
 	inserted int
+	// planErr, insertErr and endErr fail the Stage plan, insert and end.
+	planErr, insertErr, endErr error
 }
 
 func (s *mvsStages) PlanService(_ context.Context, _ identity.Identity, _ lifecycle.Tender, start portlc.ServiceStart) (portlc.ServicePlan, error) {
 	s.planned = append(s.planned, start)
-	return portlc.ServicePlan{Start: start}, nil
+	return portlc.ServicePlan{Start: start}, s.planErr
 }
 
 func (s *mvsStages) InsertService(context.Context, identity.Identity, uuid.UUID, uuid.UUID, portlc.ServicePlan) error {
 	s.inserted++
-	return nil
+	return s.insertErr
 }
 
 func (s *mvsStages) EndPackageStages(_ context.Context, _ identity.Identity, _, packageID uuid.UUID, to map[string]string, cause string) error {
 	s.ended = append(s.ended, mvsEnded{pkg: packageID, to: to, cause: cause})
-	return nil
+	return s.endErr
 }
 
 type mvsEnv struct {
+	list           *pkgsListHook
 	svc            *svcproc.Packages
 	stages         *mvsStages
 	tx             port.Transactor
@@ -76,6 +79,9 @@ type mvsEnv struct {
 	// admin is a Tender Admin; proc is a Procurement member with standing on the Tender.
 	admin, proc identity.Identity
 	keys        int
+	deps        svcproc.PackageDeps
+	// grant is the caller's own grant on a restricted Tender.
+	grant access.Grant
 }
 
 func newMvsEnv(t *testing.T) *mvsEnv {
@@ -89,7 +95,13 @@ func newMvsEnv(t *testing.T) *mvsEnv {
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store), store, log, postgres.NewOutbox(), writes, openCrypto{})
+	var e *mvsEnv
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+			return e.grant, nil
+		}).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
 	invitations := svccomm.NewInvitations(svccomm.InvitationDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: pgdoc.NewStore(pool),
 		Tenders: svclc.NewGate(tenders), SysDepts: sysDepts, Evidence: log, Writes: writes,
@@ -98,12 +110,14 @@ func newMvsEnv(t *testing.T) *mvsEnv {
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
-	e := &mvsEnv{stages: &mvsStages{}, tx: tx, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
-	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
-		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
+	e = &mvsEnv{stages: &mvsStages{}, tx: tx, tenant: tenant, tender: tender, ctx: asTenant(tenant),
+		list: &pkgsListHook{PackageStore: pgproc.NewStore(pool)}}
+	e.deps = svcproc.PackageDeps{
+		Tx: tx, Store: e.list, Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: mocks.NewMockDepartmentDirectory(ctrl), Profiles: profiles, Stages: e.stages,
 		Invitations: invitations, Evidence: log, Writes: writes,
-	})
+	}
+	e.svc = svcproc.NewPackages(e.deps)
 	e.admin = identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{mvsProcDept: identity.LevelPreparator}}
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
@@ -354,6 +368,27 @@ func TestPackagesRetenderFromUnderEvaluationEndsTheEvaluationAndStartsANewRound(
 	assert.Equal(t, 2, again.Round, "the replay raises no second round")
 }
 
+func TestPackagesRetenderDuringThePackageListApprovalStartsTheNewRoundsWorkflow(t *testing.T) {
+	e := newMvsEnv(t)
+	pkg := e.pkg(t, e.tender, "offers_received", mvsPast)
+	approved := false
+	e.list.after = func() {
+		e.approvePackageList(t)
+		approved = true
+	}
+
+	got, _, err := e.svc.Retender(e.ctx, e.proc, e.key(), e.tender, pkg,
+		procurement.Retender{RecordVersion: e.version(t, pkg), OfferDueAt: &mvsDue})
+
+	require.NoError(t, err)
+	require.True(t, approved, "the approval commits between the read and the re-tender transaction")
+	assert.Equal(t, 2, got.Round)
+	require.Len(t, e.stages.planned, 1, "the re-tender plans again (§7.5.4 step 8)")
+	assert.Equal(t, "package_retendered", e.stages.planned[0].Cause)
+	assert.Equal(t, 1, e.stages.inserted)
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'PackageRetendered'`, e.tender))
+}
+
 func TestPackagesRetenderFromSelectedWithdrawsTheSelection(t *testing.T) {
 	e := newMvsEnv(t)
 	pkg := e.pkg(t, e.tender, "selected", mvsDue)
@@ -457,4 +492,148 @@ func TestPackagesRetenderRefusals(t *testing.T) {
 			assert.Zero(t, e.stages.inserted)
 		})
 	}
+}
+
+func TestPackagesMovesNeedStandingAndTheGrantTheyAct(t *testing.T) {
+	e := newMvsEnv(t)
+	issued, selected := e.pkg(t, e.tender, "offers_received", mvsDue), e.pkg(t, e.tender, "selected", mvsDue)
+	reason := "vendor_withdrew"
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{name: "abandon", call: func() error {
+			_, _, err := e.svc.Abandon(e.ctx, e.admin, e.key(), e.tender, issued, e.version(t, issued))
+			return err
+		}},
+		{name: "re-tender before the selection", call: func() error {
+			_, _, err := e.svc.Retender(e.ctx, e.proc, e.key(), e.tender, issued, procurement.Retender{RecordVersion: e.version(t, issued)})
+			return err
+		}},
+		{name: "re-tender after the selection", call: func() error {
+			_, _, err := e.svc.Retender(e.ctx, e.admin, e.key(), e.tender, selected,
+				procurement.Retender{RecordVersion: e.version(t, selected), FallAwayReason: &reason})
+			return err
+		}},
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	for _, c := range calls {
+		e.grant = access.Grant{}
+		assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, c.call()), "%s with no grant", c.name)
+		e.grant = access.Grant{Level: access.LevelView}
+		assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, c.call()), "%s with a view grant", c.name)
+	}
+	e.grant = access.Grant{Level: access.LevelEdit}
+	for _, c := range []int{0, 2} {
+		assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, calls[c].call()), "%s needs approve standing", calls[c].name)
+	}
+	assert.Equal(t, 2, mvsCount(t, `SELECT count(*) FROM package WHERE tender_id = $1 AND round = 1 AND state <> 'abandoned'`, e.tender))
+}
+
+func TestPackagesMovesCommitNothingWhenAWriteFails(t *testing.T) {
+	cases := []struct {
+		name string
+		fail func(e *mvsEnv) *svcproc.Packages
+		move func(e *mvsEnv, s *svcproc.Packages, pkg uuid.UUID, version int64) error
+	}{}
+	failEntry := func(e *mvsEnv) *svcproc.Packages {
+		deps := e.deps
+		deps.Evidence = lifecycleFailingEvidence{}
+		return svcproc.NewPackages(deps)
+	}
+	abandon := func(e *mvsEnv, s *svcproc.Packages, pkg uuid.UUID, version int64) error {
+		_, _, err := s.Abandon(e.ctx, e.admin, e.key(), e.tender, pkg, version)
+		return err
+	}
+	retender := func(e *mvsEnv, s *svcproc.Packages, pkg uuid.UUID, version int64) error {
+		_, _, err := s.Retender(e.ctx, e.proc, e.key(), e.tender, pkg, procurement.Retender{RecordVersion: version, OfferDueAt: &mvsDue})
+		return err
+	}
+	cases = append(cases, []struct {
+		name string
+		fail func(e *mvsEnv) *svcproc.Packages
+		move func(e *mvsEnv, s *svcproc.Packages, pkg uuid.UUID, version int64) error
+	}{
+		{name: "abandon, the evidence entry", fail: failEntry, move: abandon},
+		{name: "abandon, the Stage end", move: abandon, fail: func(e *mvsEnv) *svcproc.Packages {
+			e.stages.endErr = errInjected
+			return e.svc
+		}},
+		{name: "re-tender, the evidence entry", fail: failEntry, move: retender},
+		{name: "re-tender, the Stage insert", move: retender, fail: func(e *mvsEnv) *svcproc.Packages {
+			e.stages.insertErr = errInjected
+			return e.svc
+		}},
+		{name: "re-tender, the automation principal at the Stage plan", move: retender, fail: func(e *mvsEnv) *svcproc.Packages {
+			e.stages.planErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
+			return e.svc
+		}},
+	}...)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newMvsEnv(t)
+			e.approvePackageList(t)
+			pkg := e.pkg(t, e.tender, "under_evaluation", mvsPast)
+			invited := e.invitation(t, pkg, "invited")
+			version := e.version(t, pkg)
+
+			require.Error(t, c.move(e, c.fail(e), pkg, version))
+
+			assert.Equal(t, "under_evaluation 1", mvsText(t, `SELECT state::text || ' ' || round FROM package WHERE id = $1`, pkg))
+			assert.Equal(t, version, e.version(t, pkg))
+			assert.Equal(t, "invited", mvsText(t, `SELECT status::text FROM invitation WHERE id = $1`, invited))
+			assert.Zero(t, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1`, e.tender))
+			assert.Zero(t, mvsCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.tenant))
+		})
+	}
+}
+
+func TestPackagesMovesRecheckThePackageUnderTheLock(t *testing.T) {
+	const lockPackage = `SELECT 1 FROM package WHERE id = $1 FOR UPDATE`
+	cases := []struct {
+		name, state, change string
+		move                func(e *mvsEnv, pkg uuid.UUID, version int64) error
+	}{
+		{name: "abandon", state: "under_evaluation", change: `UPDATE package SET state = 'selected' WHERE id = $1`,
+			move: func(e *mvsEnv, pkg uuid.UUID, version int64) error {
+				_, _, err := e.svc.Abandon(e.ctx, e.admin, e.key(), e.tender, pkg, version)
+				return err
+			}},
+		{name: "re-tender", state: "offers_received", change: `UPDATE package SET state = 'abandoned', abandon_reason = 'by_user' WHERE id = $1`,
+			move: func(e *mvsEnv, pkg uuid.UUID, version int64) error {
+				_, _, err := e.svc.Retender(e.ctx, e.proc, e.key(), e.tender, pkg, procurement.Retender{RecordVersion: version})
+				return err
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newMvsEnv(t)
+			pkg := e.pkg(t, e.tender, c.state, mvsDue)
+			version := e.version(t, pkg)
+
+			errs := holdRow(t, lockPackage, pkg, c.change, func() error { return c.move(e, pkg, version) })
+
+			assert.Equal(t, "PACKAGE_STATE_INVALID", codeName(t, errs[0]))
+			assert.Zero(t, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1`, e.tender))
+		})
+	}
+}
+
+func TestPackagesRetenderFromSelectedKeepsAFutureDueDateAndStartsTheWorkflow(t *testing.T) {
+	e := newMvsEnv(t)
+	e.approvePackageList(t)
+	pkg := e.pkg(t, e.tender, "selected", mvsDue)
+	e.selected(t, pkg)
+	reason := "company_withdrew"
+
+	got, _, err := e.svc.Retender(e.ctx, e.admin, e.key(), e.tender, pkg, procurement.Retender{RecordVersion: e.version(t, pkg), FallAwayReason: &reason})
+
+	require.NoError(t, err)
+	require.NotNil(t, got.OfferDueAt)
+	assert.True(t, mvsDue.Equal(*got.OfferDueAt), "a future due date stays (§7.5.4 step 3)")
+	require.Len(t, e.stages.planned, 1, "every re-tender after the approval starts the workflow (§7.5.4 step 8)")
+	assert.Equal(t, "package_retendered", e.stages.planned[0].Cause)
+	assert.Equal(t, 1, e.stages.inserted)
 }

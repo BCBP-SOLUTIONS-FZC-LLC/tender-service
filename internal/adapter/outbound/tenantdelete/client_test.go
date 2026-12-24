@@ -42,6 +42,14 @@ func TestDeleteTenantDataCallsTheRouteWithTheSystemCallerHeaders(t *testing.T) {
 	}
 }
 
+func TestDeleteTenantDataIsDoneOnlyOn204(t *testing.T) {
+	var got seen
+	for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+		err := New(fake(t, status, &got), ReportingReadModel, time.Second, true).DeleteTenantData(context.Background(), uuid.New())
+		assert.Error(t, err, "status %d does not say the data is gone (§19.6 destruction step 2)", status)
+	}
+}
+
 func TestDeleteTenantDataTreatsAnAbsentTenantAsDoneOnlyWhereTheContractSaysSo(t *testing.T) {
 	var got seen
 	assert.NoError(t, New(fake(t, http.StatusNotFound, &got), DomainProfileOverrides, time.Second, true).DeleteTenantData(context.Background(), uuid.New()))

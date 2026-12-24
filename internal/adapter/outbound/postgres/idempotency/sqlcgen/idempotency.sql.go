@@ -130,6 +130,26 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	return result.RowsAffected(), nil
 }
 
+const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :execrows
+DELETE FROM idempotency_key
+WHERE tenant_id = $1 AND idempotency_key = $2
+  AND expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL)
+`
+
+type DeleteExpiredIdempotencyKeyParams struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+}
+
+// A key past its expiry that the prune has not yet removed counts as absent (§10.3 rule 12).
+func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredIdempotencyKey, arg.TenantID, arg.IdempotencyKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteExpiredIdempotencyKeys = `-- name: DeleteExpiredIdempotencyKeys :execrows
 DELETE FROM idempotency_key k
 WHERE (k.tenant_id, k.idempotency_key) IN (
@@ -152,6 +172,7 @@ const getIdempotencyKey = `-- name: GetIdempotencyKey :one
 SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
+  AND (expires_at >= now() OR (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL))
 `
 
 type GetIdempotencyKeyParams struct {
@@ -263,6 +284,28 @@ func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotenc
 	var idempotency_key string
 	err := row.Scan(&idempotency_key)
 	return idempotency_key, err
+}
+
+const pendingIdempotencyKeyExists = `-- name: PendingIdempotencyKeyExists :one
+SELECT EXISTS (
+  SELECT 1 FROM idempotency_key
+  WHERE tenant_id = $1 AND result_type = $2::text AND result_id = $3::uuid
+    AND response_status IS NULL AND expires_at >= now()
+)
+`
+
+type PendingIdempotencyKeyExistsParams struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	ResultType string    `db:"result_type"`
+	ResultID   uuid.UUID `db:"result_id"`
+}
+
+// Whether a request that named the row at its claim has no response yet (§7.4.10 step 7).
+func (q *Queries) PendingIdempotencyKeyExists(ctx context.Context, arg PendingIdempotencyKeyExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pendingIdempotencyKeyExists, arg.TenantID, arg.ResultType, arg.ResultID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :exec

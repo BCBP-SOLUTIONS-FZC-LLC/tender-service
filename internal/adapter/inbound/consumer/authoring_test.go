@@ -11,13 +11,17 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 )
 
 func authoringOver(ctrl *gomock.Controller) (*svcauth.Authoring, *authoringmocks.MockStore) {
 	store := authoringmocks.NewMockStore(ctrl)
-	return svcauth.New(svcauth.Deps{Store: store}), store
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Lock(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, nil).AnyTimes()
+	return svcauth.New(svcauth.Deps{Store: store, Tenders: tenders}), store
 }
 
 func TestForceRoutedAlignmentRefusesWhatItCannotRead(t *testing.T) {
@@ -40,6 +44,13 @@ func TestForceRoutedAlignmentRefusesWhatItCannotRead(t *testing.T) {
 	keys, err = align.Apply(ctx, testEvent("WorkflowInstanceForceRouted", tenant, `{"direction":"back","business_key":"a-company","subject_id":"`+tender.String()+`"}`), []string{"Eng/Prep"})
 	require.NoError(t, err)
 	assert.Empty(t, keys, "an instance of another kind of subject aligns nothing")
+	nobody := testEvent("WorkflowInstanceForceRouted", uuid.Nil, `{"direction":"back"}`)
+	live, err = align.Prepare(ctx, nobody)
+	require.NoError(t, err)
+	assert.Nil(t, live, "an event about no tenant reads no live instance")
+	keys, err = align.Apply(ctx, nobody, live)
+	require.NoError(t, err)
+	assert.Empty(t, keys, "and aligns nothing")
 }
 
 func TestForceRoutedAlignmentReturnsTheStoreFailure(t *testing.T) {
@@ -181,8 +192,16 @@ func TestMembershipRevokedDeletesThePreferencesAndRecipient(t *testing.T) {
 }
 
 func TestMergeKeepsModuleOrder(t *testing.T) {
-	first, second := Handler{}, Handler{}
-	out := Merge(map[string][]Handler{"T": {first}}, map[string][]Handler{"T": {second}, "U": {first}})
-	assert.Len(t, out["T"], 2)
+	named := func(key string) Handler {
+		return Invalidate(func(Event) []string { return []string{key} })
+	}
+	out := Merge(map[string][]Handler{"T": {named("first")}}, map[string][]Handler{"T": {named("second")}, "U": {named("other")}})
+	var ran []string
+	for _, h := range out["T"] {
+		keys, err := h.Apply(context.Background(), Event{}, nil)
+		require.NoError(t, err)
+		ran = append(ran, keys...)
+	}
+	assert.Equal(t, []string{"first", "second"}, ran, "both modules' handlers run, in the order given")
 	assert.Len(t, out["U"], 1)
 }

@@ -57,7 +57,8 @@ SELECT d.deliverable_key, d.profile_version
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
 WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND d.state = 'approved'
-  AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement';
+  AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement'
+ORDER BY d.deliverable_key, d.profile_version;
 
 -- name: GetPackageForUpdate :one
 SELECT * FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;

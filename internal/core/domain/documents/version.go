@@ -3,6 +3,7 @@ package documents
 
 import (
 	"errors"
+	"path"
 	"regexp"
 	"time"
 
@@ -135,13 +136,13 @@ func (v Version) AddendumPending() bool {
 
 func (v Version) Encrypted() bool { return v.WrappedDataKey != nil }
 
-// KeyRowID is the row the version's data key is wrapped for. A duplicate shares its original's object and key, so its
-// key is the original's. A restored duplicate keeps the object built from its own row id and a key wrapped for itself.
+// KeyRowID is the row the version's stored object and data key belong to: the one the last segment of its object key
+// names (LLD §7.2.19 step 10). The recorded original can be another row, after a restore or a filed handover.
 func (v Version) KeyRowID() uuid.UUID {
-	if v.DuplicateOfID == nil || (v.TenderID != nil && v.ObjectKey == ObjectKey(v.TenantID, *v.TenderID, v.ID)) {
-		return v.ID
+	if id, err := uuid.Parse(path.Base(v.ObjectKey)); err == nil {
+		return id
 	}
-	return *v.DuplicateOfID
+	return v.ID
 }
 
 // IsLibraryItem is true for a tenant-level version uploaded for a library item.

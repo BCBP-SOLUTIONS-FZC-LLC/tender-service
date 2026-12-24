@@ -98,6 +98,9 @@ func (a *Addenda) Decide(ctx context.Context, id identity.Identity, key *write.K
 		if err != nil {
 			return Decided{}, true, err
 		}
+		if _, err := a.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return Decided{}, true, err
+		}
 		return a.decided(ctx, id.TenantID, res.ID, versionID)
 	}
 	if !id.HasRole(identity.RoleTenderAdmin) {

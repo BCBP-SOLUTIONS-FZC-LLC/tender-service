@@ -270,6 +270,88 @@ func TestVersionRestoreAsDuplicate(t *testing.T) {
 	assert.Equal(t, bytes, read(other, moved.Target), "a restored duplicate moves with its own key")
 }
 
+// versionsContent reads a version's bytes through the download path.
+func (e *versionsEnv) versionsContent(t *testing.T, tender uuid.UUID, v documents.Version) []byte {
+	t.Helper()
+	_, body, err := e.docs.Content(e.ctx, e.id, tender, v.DocumentID, v.ID)
+	require.NoError(t, err)
+	defer func() { _ = body.Close() }()
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	return plain
+}
+
+func TestVersionRestoredAsDuplicateOfALaterOriginalIsReadWithTheKeyOfItsObject(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	content := []byte("bill of quantities")
+	first := e.record(t, tid, "boq.pdf", content)
+	e.encrypt(t, tid, first, content)
+	twin := e.record(t, tid, "boq-twin.pdf", content)
+	require.NotNil(t, twin.DuplicateOfID)
+	for _, v := range []documents.Version{twin, first} {
+		_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, v.DocumentID, v.ID, "")
+		require.NoError(t, err)
+	}
+	later := e.record(t, tid, "boq-again.pdf", content)
+	e.encrypt(t, tid, later, content)
+
+	restored, _, err := e.vers.Restore(e.ctx, e.id, e.key(), tid, twin.DocumentID, twin.ID)
+
+	require.NoError(t, err)
+	require.NotNil(t, restored.DuplicateOfID)
+	require.Equal(t, later.ID, *restored.DuplicateOfID)
+	assert.Equal(t, content, e.versionsContent(t, tid, restored), "the object and its key are still the first original's (§7.2.19 step 10)")
+	other := e.tender(t)
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), tid, restored.DocumentID, restored.ID, other, "")
+	require.NoError(t, err)
+	assert.Equal(t, content, e.versionsContent(t, other, moved.Target))
+}
+
+func TestVersionNotYetEncryptedAndRestoredAsDuplicateIsEncryptedUnderItsOwnObject(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	content := []byte("site drawing")
+	first := e.record(t, tid, "site.pdf", content)
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID, "")
+	require.NoError(t, err)
+	later := e.record(t, tid, "site-again.pdf", content)
+	restored, _, err := e.vers.Restore(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID)
+	require.NoError(t, err)
+	require.NotNil(t, restored.DuplicateOfID)
+	require.Equal(t, later.ID, *restored.DuplicateOfID)
+
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, later.ID}, versionsDueForEncryption(t, e.id.TenantID),
+		"each version with an object of its own is claimed (§7.2.19 step 2)")
+	e.versionsEncryptOnly(t, later.ID, first.ID)
+
+	assert.Equal(t, content, e.versionsContent(t, tid, later))
+	assert.Equal(t, content, e.versionsContent(t, tid, restored))
+}
+
+// versionsDueForEncryption is what the claim function hands the encryption job of one tenant, in a transaction that
+// rolls back and in which no other tenant's version is due.
+func versionsDueForEncryption(t *testing.T, tenant uuid.UUID) []uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
+	require.NoError(t, err)
+	rows, err := tx.Query(ctx, `SELECT document_version_id FROM claim_document_encryptions(100, interval '1 minute')`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		require.NoError(t, rows.Scan(&id))
+		out = append(out, id)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 // versionsEncryptOnly runs the encryption job over the given versions only.
 func (e *versionsEnv) versionsEncryptOnly(t *testing.T, ids ...uuid.UUID) {
 	t.Helper()
@@ -778,6 +860,70 @@ func TestDocumentRestore_TwoKeysAtOnce_RestoresOnce(t *testing.T) {
 	assert.Equal(t, 1, events, "one restore event")
 }
 
+// documentsRecordedHooks records the Authoring calls of a removing write.
+type documentsRecordedHooks struct {
+	calls []string
+}
+
+func (*documentsRecordedHooks) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (*documentsRecordedHooks) RemovalNotice(context.Context, identity.Identity, uuid.UUID, bool, uuid.UUID) (portdoc.SourceRecipients, error) {
+	return nil, nil
+}
+
+func (h *documentsRecordedHooks) SourceRemoved(_ context.Context, _ identity.Identity, tender, _ uuid.UUID, cause string, _ portdoc.SourceRecipients) error {
+	h.calls = append(h.calls, "removed "+cause+" "+tender.String())
+	return nil
+}
+
+func (h *documentsRecordedHooks) CheckRequiredDocuments(_ context.Context, _ identity.Identity, tender uuid.UUID, _ profile.RequiredDocumentsInput) error {
+	h.calls = append(h.calls, "checked "+tender.String())
+	return nil
+}
+
+// onFirstLock runs before once, ahead of the first Tender lock of a move's transaction, so what it commits lands
+// between the move's reads and its lock.
+type onFirstLock struct {
+	portlc.TenderAccess
+	before func()
+}
+
+func (g *onFirstLock) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	if f := g.before; f != nil {
+		g.before = nil
+		f()
+	}
+	return g.TenderAccess.Lock(ctx, tenantID, tenderID)
+}
+
+func TestVersionMoveOntoAnOriginalEncryptedDuringTheMoveTakesItsKey(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	bytes := []byte("the same drawing")
+	v := e.record(t, src, "site.pdf", bytes)
+	orig := e.record(t, dst, "plan.pdf", bytes)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	gate := &onFirstLock{TenderAccess: svclc.NewGate(e.tenders), before: func() { e.versionsEncryptOnly(t, orig.ID) }}
+	vers := svcdoc.NewVersions(gate, store, store, e.objects, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}, time.Minute).WithKeys(e.dataKey)
+
+	moved, _, err := vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
+
+	require.NoError(t, err)
+	encrypted, err := store.Get(e.ctx, e.id.TenantID, orig.ID)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted.WrappedDataKey, "the original was encrypted during the move")
+	target, err := store.Get(e.ctx, e.id.TenantID, moved.Target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, orig.ID, *target.DuplicateOfID)
+	assert.Equal(t, []any{encrypted.ObjectVersionID, encrypted.WrappedDataKey, encrypted.DataKeyVersion, encrypted.EncryptedAt},
+		[]any{target.ObjectVersionID, target.WrappedDataKey, target.DataKeyVersion, target.EncryptedAt},
+		"the duplicate inherits what the original holds at the commit (§7.2.19 step 5)")
+}
+
 func TestVersionMove(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
@@ -796,10 +942,18 @@ func TestVersionMove(t *testing.T) {
 	_, _, err = e.vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, closed, "")
 	assert.Equal(t, "MOVE_TARGET_INVALID", codeName(t, err), "a terminal target")
 
+	hooks := &documentsRecordedHooks{}
+	e.vers.WithAuthoring(hooks)
 	key := e.key()
 	moved, replayed, err := e.vers.Move(e.ctx, e.id, key, src, v.DocumentID, v.ID, dst, "wrong tender")
 	require.NoError(t, err)
 	assert.False(t, replayed)
+	assert.Equal(t, []string{"removed moved " + src.String(), "checked " + src.String(), "checked " + dst.String()}, hooks.calls,
+		"the citations hear of the move and both Tenders are checked again")
+	var retention float64
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT extract(epoch FROM purge_due_at - deleted_at) FROM document_version WHERE id = $1`, v.ID).Scan(&retention))
+	assert.InDelta(t, (30 * 24 * time.Hour).Seconds(), retention, 60, "a tenant with no setting keeps a deleted version for 30 days (§7.2.7)")
 	assert.Equal(t, documents.ReasonMoved, *moved.Source.DeletedReason)
 	assert.Equal(t, dst, *moved.Target.TenderID)
 	assert.Equal(t, 1, moved.Target.VersionNo)
@@ -1021,6 +1175,80 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 }
 
+// foreignVersion stores a live version that belongs to a handover and no Tender, with its staged object.
+func (e *versionsEnv) foreignVersion(t *testing.T) (document, version uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	handover := uuid.New()
+	document, version = uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		version, e.id.TenantID, handover, document)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
+	return document, version
+}
+
+// stoppingObjects stops the request at its first object delete, as a process that dies there does.
+type stoppingObjects struct{ port.ObjectStore }
+
+func (stoppingObjects) DeleteStaged(context.Context, string) error {
+	panic("stopped before the delete")
+}
+
+func TestVersionPurgeRetriedAfterItsFirstAttemptStoppedTakesTheKeyOver(t *testing.T) {
+	e := newVersionsEnv(t)
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
+	document, version := e.foreignVersion(t)
+	key := e.key()
+	stopping := e.documentsVersions(t, documentsMoveParts{objects: stoppingObjects{ObjectStore: e.objects}})
+
+	require.Panics(t, func() { _, _, _ = stopping.Purge(e.ctx, tenantAdmin, key, document, version, "") })
+	purged, _ := documentsPurgeState(t, version)
+	require.False(t, purged)
+	rows, results, leases := documentsKeyState(t, e.id.TenantID, key.Value)
+	require.Equal(t, []int{1, 0, 1}, []int{rows, results, leases}, "the key stays leased with no result")
+	require.Equal(t, []string{documents.EntryDeleted}, entryTypes(t, e.id.TenantID))
+
+	documentsExpireLease(t, e.id.TenantID, key.Value)
+	got, _, err := e.vers.Purge(e.ctx, tenantAdmin, key, document, version, "")
+
+	require.NoError(t, err)
+	assert.NotNil(t, got.PurgedAt)
+	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "the soft delete is not run again")
+	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, version))
+	assert.ErrorIs(t, err, port.ErrObjectMissing)
+	rows, results, _ = documentsKeyState(t, e.id.TenantID, key.Value)
+	assert.Equal(t, []int{1, 1}, []int{rows, results})
+}
+
+func TestVersionPurgeWhoseReasonCannotBeEncryptedDeletesNothing(t *testing.T) {
+	e := newVersionsEnv(t)
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
+	document, version := e.foreignVersion(t)
+	down := errcode.New(errcode.EncryptionUnavailable, "")
+	crypto := mocks.NewMockEncrypter(gomock.NewController(t))
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("", down)
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	vers := e.documentsVersions(t, documentsMoveParts{objects: objects, crypto: crypto})
+	key := e.key()
+	before := tenantRows(t, e.id.TenantID)
+
+	_, _, err := vers.Purge(e.ctx, tenantAdmin, key, document, version, "uploaded to the wrong tenant")
+
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err))
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
+	assert.Empty(t, objects.deleted())
+	rows, _, _ := documentsKeyState(t, e.id.TenantID, key.Value)
+	assert.Zero(t, rows, "no key is claimed")
+}
+
 // permissiveHooks accept every call, so that a sweep reaches the Authoring hooks of a write.
 type permissiveHooks struct{}
 
@@ -1118,7 +1346,7 @@ func TestVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	})
 	for _, call := range []string{"Crypto.Encrypt", "Writer.GetForUpdate", "Writer.RetentionDays", "Writer.SoftDelete", "Evidence.Append",
-		"Outbox.Enqueue", "Extractions.Ask", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
+		"Outbox.Enqueue", "Extractions.Ask", "Hooks.RemovalNotice", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
@@ -1231,15 +1459,31 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	assert.Equal(t, "Store.Get", name, "the first read is of the version to purge")
 	assert.ErrorIs(t, err, f.err)
 	f.spare("Store.Get")
-	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
-		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version, "")
-		return err
-	})
-	for _, call := range []string{"Objects.Delete", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
+	// A failure after the first transaction leaves the version deleted, so it is made live again for each attempt and
+	// every attempt makes the same calls in the same order.
+	var failed []string
+	for call := 1; ; call++ {
+		require.Less(t, call, 100, "the purge made too many dependency calls")
+		_, err := admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL
+			WHERE id = $1`, version)
+		require.NoError(t, err)
+		f.arm(call)
+		_, _, err = vers.Purge(e.ctx, admin1, e.keyOf(call, "purge"), document, version, "")
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err, "no call was failed, so the purge completes")
+			break
+		}
+		failed = append(failed, name)
+		assert.ErrorIs(t, err, f.err, "a failed %s is the refusal's cause", name)
+		purged, _ := documentsPurgeState(t, version)
+		assert.False(t, purged, "a failed %s purges nothing", name)
+	}
+	for _, call := range []string{"Objects.DeleteStaged", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
 		assert.Contains(t, failed, call)
 	}
-	var purged bool
-	require.NoError(t, admin(t).QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM document_version WHERE id = $1`, version).Scan(&purged))
+	purged, _ := documentsPurgeState(t, version)
 	assert.True(t, purged, "the run no failure purged the version")
 }
 
@@ -1383,6 +1627,18 @@ func (o *documentsMoveObjects) Delete(ctx context.Context, key, version string) 
 		return failure
 	}
 	return o.ObjectStore.Delete(ctx, key, version)
+}
+
+// DeleteStaged is recorded with the version "*", for every version of the key.
+func (o *documentsMoveObjects) DeleteStaged(ctx context.Context, key string) error {
+	o.mu.Lock()
+	o.deletes = append(o.deletes, documentsMoveDelete{key: key, version: "*"})
+	failure := o.deleteFail
+	o.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
+	return o.ObjectStore.DeleteStaged(ctx, key)
 }
 
 func (o *documentsMoveObjects) deleted() []documentsMoveDelete {
@@ -1771,7 +2027,7 @@ func TestDocumentMoveAfterALeaseTakeoverCopiesToTheSameObjectKey(t *testing.T) {
 	require.Len(t, copies, 2)
 	assert.NotEqual(t, copies[0].dst, copies[1].dst, "another key copies to another object key")
 	assert.Zero(t, documentsCount(t, `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst))
-	assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst}, {key: copies[1].dst}}, objects.deleted(), "a failure after the copy deletes the copy too (LLD §7.2.7 step 3)")
+	assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst, version: "*"}, {key: copies[1].dst, version: "*"}}, objects.deleted(), "a failure after the copy deletes the copy too (LLD §7.2.7 step 3)")
 
 	documentsExpireLease(t, e.id.TenantID, retried)
 	hooks.fail = false
@@ -1876,7 +2132,7 @@ func TestDocumentMoveWhenTheTransactionFailsAfterTheCopyDeletesTheCopyAndAnswers
 			require.ErrorIs(t, err, lockFails, "the move answers the error of the transaction")
 			copies := objects.copied()
 			require.Len(t, copies, 1)
-			wantVersion := ""
+			wantVersion := "*"
 			if tc.encrypted {
 				wantVersion = "v-" + copies[0].dst
 			}
@@ -1939,7 +2195,7 @@ func TestDocumentMoveOfADuplicateWhoseTransactionFailsDeletesNothing(t *testing.
 	assert.NoError(t, err)
 }
 
-func TestDocumentMoveReplayAnswersBeforeTheRoleAndTenderAccessChecks(t *testing.T) {
+func TestDocumentMoveReplaySkipsTheRoleCheckAndNeedsViewAccess(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
@@ -1950,16 +2206,22 @@ func TestDocumentMoveReplayAnswersBeforeTheRoleAndTenderAccessChecks(t *testing.
 	first := documentsMoveCall(api, e.id, key, request).ok(t, http.StatusOK).JSON(t)
 
 	viewer := e.id
-	viewer.Roles = nil
+	viewer.Roles = []string{identity.RoleTenantAdmin}
 	documentsMoveCall(api, viewer, uuid.NewString(), request).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	asViewer := documentsMoveCall(api, viewer, key, request).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, first, asViewer, "a caller who is no longer a Tender Admin gets the recorded source and target")
+	stranger := e.id
+	stranger.Roles = nil
+	documentsMoveCall(api, stranger, key, request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 
 	documentsRestrict(t, src, dst)
 	noGrants := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects, gate: documentsGate(t, documentsGrants{})}))
 	documentsMoveCall(noGrants, e.id, uuid.NewString(), request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
-	assert.Equal(t, first, documentsMoveCall(noGrants, e.id, key, request).ok(t, http.StatusOK).JSON(t),
-		"a caller who has lost access to both Tenders gets the same answer")
+	documentsMoveCall(noGrants, e.id, key, request).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	viewGrants := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects,
+		gate: documentsGate(t, documentsGrants{levels: map[uuid.UUID]access.Level{src: access.LevelView, dst: access.LevelView}})}))
+	assert.Equal(t, first, documentsMoveCall(viewGrants, e.id, key, request).ok(t, http.StatusOK).JSON(t),
+		"view access to both Tenders is enough for the recorded answer (§10.3 rule 8)")
 	assert.Len(t, objects.copied(), 1, "no replay copies again")
 }
 
@@ -2205,7 +2467,7 @@ func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyMovesAsADuplicat
 	assert.Equal(t, 4, hook.locks, "the effect ran twice, locking both Tenders each time")
 	assert.Equal(t, late.ID.String(), got["target"].(map[string]any)["duplicate_of_version_id"], "the moved version is a duplicate of the live original")
 	assert.Len(t, objects.copied(), 1, "the second run copies no object")
-	assert.Equal(t, []documentsMoveDelete{{key: objects.copied()[0].dst}}, objects.deleted(), "the first run's copy is deleted, because the duplicate shares its original's object")
+	assert.Equal(t, []documentsMoveDelete{{key: objects.copied()[0].dst, version: "*"}}, objects.deleted(), "the first run's copy is deleted, because the duplicate shares its original's object")
 	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_reason = 'moved'`, v.ID))
 	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
 	assert.Equal(t, []int{1, 1}, []int{rows, results}, "the key is completed once")
@@ -2750,9 +3012,13 @@ type documentsPurgeObjects struct {
 	mu      sync.Mutex
 	deleted []documentsPurgeDelete
 	fail    error
+	during  func()
 }
 
 func (o *documentsPurgeObjects) Delete(ctx context.Context, key, versionID string) error {
+	if o.during != nil {
+		o.during()
+	}
 	o.mu.Lock()
 	o.deleted = append(o.deleted, documentsPurgeDelete{key: key, versionID: versionID})
 	fail := o.fail
@@ -2761,6 +3027,21 @@ func (o *documentsPurgeObjects) Delete(ctx context.Context, key, versionID strin
 		return fail
 	}
 	return o.ObjectStore.Delete(ctx, key, versionID)
+}
+
+// DeleteStaged is recorded with the version "*", for every version of the key.
+func (o *documentsPurgeObjects) DeleteStaged(ctx context.Context, key string) error {
+	if o.during != nil {
+		o.during()
+	}
+	o.mu.Lock()
+	o.deleted = append(o.deleted, documentsPurgeDelete{key: key, versionID: "*"})
+	fail := o.fail
+	o.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
+	return o.ObjectStore.DeleteStaged(ctx, key)
 }
 
 func (o *documentsPurgeObjects) calls() []documentsPurgeDelete {
@@ -2843,10 +3124,12 @@ func newDocumentsPurgeEnv(t *testing.T) *documentsPurgeEnv {
 }
 
 type documentsPurgeRow struct {
+	id        uuid.UUID
 	objectKey string
 	sealed    bool
 	deleted   bool
 	purged    bool
+	duplicate *uuid.UUID
 }
 
 // insert adds a tenant-level version, which belongs to no Tender.
@@ -2854,6 +3137,9 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 	t.Helper()
 	ctx := context.Background()
 	version, document = uuid.New(), uuid.New()
+	if r.id != uuid.Nil {
+		version = r.id
+	}
 	if r.objectKey == "" {
 		r.objectKey = "obj-" + version.String()
 	}
@@ -2866,6 +3152,9 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
 		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 		version, e.id.TenantID, document, r.objectKey, version.String())
+	if r.duplicate != nil {
+		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+	}
 	if r.sealed {
 		exec(`UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
 			encrypted_at = now() WHERE id = $1`, version)
@@ -2906,12 +3195,89 @@ func documentsPurgeKeyRows(t *testing.T, tenant uuid.UUID, key string) int {
 	return n
 }
 
+// documentsCountingWriter runs afterCount once a purge has counted the sharers of its object, or fails the mark.
+type documentsCountingWriter struct {
+	portdoc.VersionWriter
+	afterCount func()
+	markFail   error
+}
+
+func (w *documentsCountingWriter) ObjectSharers(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error) {
+	n, err := w.VersionWriter.ObjectSharers(ctx, tenantID, versionID, objectKey)
+	if hook := w.afterCount; hook != nil {
+		w.afterCount = nil
+		hook()
+	}
+	return n, err
+}
+
+func (w *documentsCountingWriter) MarkPurged(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	if w.markFail != nil {
+		return documents.Version{}, w.markFail
+	}
+	return w.VersionWriter.MarkPurged(ctx, tenantID, versionID)
+}
+
+// From the first commit no upload of the same bytes can become a duplicate of the version (§7.2.8 step 3).
+func TestDocumentPurge_TheVersionIsDeletedBeforeItsObjectIs(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	var deletedFirst []bool
+	objects := &documentsPurgeObjects{ObjectStore: e.objects, during: func() {
+		_, deleted := documentsPurgeState(t, version)
+		deletedFirst = append(deletedFirst, deleted)
+	}}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects}))
+
+	documentsPurgeCall(api, e.caller, document, version, uuid.NewString()).ok(t, http.StatusOK)
+
+	assert.Equal(t, []bool{true}, deletedFirst)
+}
+
+// The object is deleted between the two transactions and its sharers are counted outside them (§7.2.8 step 4).
+func TestDocumentPurge_FailureAfterTheDeleteAndTwoPurgesAtOnce(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	objects := &documentsPurgeObjects{ObjectStore: e.objects}
+	writer := &documentsCountingWriter{markFail: errors.New("database gone")}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects, writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
+		writer.VersionWriter = w
+		return writer
+	}}))
+	version, document := e.insert(t, documentsPurgeRow{objectKey: "obj-" + uuid.NewString()})
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	require.Len(t, objects.calls(), 1, "the object is gone")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.True(t, deleted, "no live version is left without its file")
+	writer.markFail = nil
+	documentsPurgeCall(api, e.caller, document, version, key).ok(t, http.StatusOK)
+
+	shared := "obj-" + uuid.NewString()
+	first, firstDoc := e.insert(t, documentsPurgeRow{objectKey: shared})
+	second, secondDoc := e.insert(t, documentsPurgeRow{objectKey: shared})
+	before := len(objects.calls())
+	writer.afterCount = func() { documentsPurgeCall(api, e.caller, secondDoc, second, uuid.NewString()).ok(t, http.StatusOK) }
+	documentsPurgeCall(api, e.caller, firstDoc, first, uuid.NewString()).ok(t, http.StatusOK)
+
+	assert.Nil(t, writer.afterCount, "the second purge ran between the count and the transaction of the first")
+	assert.Len(t, objects.calls(), before, "each counted the other, so neither deleted the object")
+	for _, v := range []uuid.UUID{first, second} {
+		purged, _ := documentsPurgeState(t, v)
+		assert.True(t, purged)
+	}
+}
+
 func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(t *testing.T) {
 	deleted := []string{documents.EntryDeleted, documents.EntryPurged}
 	cases := []struct {
 		name        string
 		row         documentsPurgeRow
 		sharer      bool
+		duplicate   bool
 		missing     bool
 		wantObject  string
 		wantEntries []string
@@ -2924,6 +3290,8 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 		{name: "a missing object counts as deleted", missing: true, wantObject: "staging", wantEntries: deleted, wantReason: documents.ReasonForeignPurge},
 		{name: "a version a job already deleted keeps its deletion and writes only the purged entry", row: documentsPurgeRow{deleted: true},
 			wantObject: "staging", wantEntries: []string{documents.EntryPurged}, wantReason: documents.ReasonUnnamed},
+		{name: "the last duplicate of an unencrypted original deletes the original's staging object", duplicate: true,
+			wantObject: "original", wantEntries: deleted, wantReason: documents.ReasonForeignPurge},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2932,6 +3300,15 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			key := "obj-" + uuid.NewString()
 			row := tc.row
 			row.objectKey = key
+			var original uuid.UUID
+			if tc.duplicate {
+				// The shared object key ends in the original's row, which names its staging object.
+				original = uuid.New()
+				key = documents.TenantObjectKey(tenant, original)
+				row.objectKey = key
+				e.insert(t, documentsPurgeRow{id: original, objectKey: key, purged: true})
+				row.duplicate = &original
+			}
 			version, document := e.insert(t, row)
 			var sharer uuid.UUID
 			if tc.sharer {
@@ -2952,7 +3329,9 @@ func TestDocumentPurge_ObjectOwnership_DeletesTheObjectOnlyWhenNoOtherRowShares(
 			var want []documentsPurgeDelete
 			switch tc.wantObject {
 			case "staging":
-				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, version)}}
+				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, version), versionID: "*"}}
+			case "original":
+				want = []documentsPurgeDelete{{key: documents.StagingKey(tenant, original), versionID: "*"}}
 			case "sealed":
 				want = []documentsPurgeDelete{{key: key, versionID: "ov-1"}}
 			}
@@ -3020,12 +3399,14 @@ func TestDocumentPurge_DependencyFails_AnswersTheErrorAndPurgesNothing(t *testin
 		status     int
 		code       string
 		wantCalls  int
+		// wantDeleted is for a failure after the first transaction, which leaves the version deleted and not purged.
+		wantDeleted bool
 	}{
 		{name: "the object store delete fails", objectFail: errcode.Wrap(errcode.ObjectStoreUnavailable, "", failure),
-			status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", wantCalls: 1},
+			status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", wantCalls: 1, wantDeleted: true},
 		{name: "the idempotency lookup fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR",
 			parts: documentsPurgeParts{lookupFail: failure}},
-		{name: "the object sharer count fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR",
+		{name: "the object sharer count fails", status: http.StatusInternalServerError, code: "INTERNAL_ERROR", wantDeleted: true,
 			parts: documentsPurgeParts{writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
 				return documentsPurgeWriter{VersionWriter: w, sharersFail: failure}
 			}}},
@@ -3050,8 +3431,12 @@ func TestDocumentPurge_DependencyFails_AnswersTheErrorAndPurgesNothing(t *testin
 			assert.NoError(t, err, "the object is still stored")
 			purged, deleted := documentsPurgeState(t, version)
 			assert.False(t, purged)
-			assert.False(t, deleted)
-			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the failed purge wrote no entry")
+			assert.Equal(t, tc.wantDeleted, deleted)
+			if tc.wantDeleted {
+				assert.Equal(t, []string{documents.EntryDeleted}, entryTypes(t, e.id.TenantID))
+			} else {
+				assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the failed purge wrote no entry")
+			}
 			assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a failed purge stores no key")
 		})
 	}
@@ -3111,7 +3496,8 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 	var locks int
 	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects, writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
 		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
-			if locks++; locks > 1 {
+			// The second lock is the one after the object is deleted.
+			if locks++; locks != 2 {
 				return
 			}
 			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
@@ -3123,9 +3509,9 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 	got := documentsPurgeCall(api, e.caller, document, version, uuid.NewString()).ok(t, http.StatusOK).JSON(t)
 
 	assert.Equal(t, true, got["purged"])
-	assert.Equal(t, 2, locks, "the purge starts again from the encrypted row")
+	assert.Equal(t, 4, locks, "the purge starts again from the encrypted row")
 	assert.Equal(t, []documentsPurgeDelete{
-		{key: documents.StagingKey(e.id.TenantID, version)}, {key: "obj-" + version.String(), versionID: "ov-1"},
+		{key: documents.StagingKey(e.id.TenantID, version), versionID: "*"}, {key: "obj-" + version.String(), versionID: "ov-1"},
 	}, objects.calls())
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "the purge is recorded once")
 }

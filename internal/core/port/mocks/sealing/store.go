@@ -207,6 +207,45 @@ func (mr *MockArtifactStoreMockRecorder) VoidRendered(ctx, tenantID, deliverable
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VoidRendered", reflect.TypeOf((*MockArtifactStore)(nil).VoidRendered), ctx, tenantID, deliverableID)
 }
 
+// MockRateSource is a mock of RateSource interface.
+type MockRateSource struct {
+	ctrl     *gomock.Controller
+	recorder *MockRateSourceMockRecorder
+	isgomock struct{}
+}
+
+// MockRateSourceMockRecorder is the mock recorder for MockRateSource.
+type MockRateSourceMockRecorder struct {
+	mock *MockRateSource
+}
+
+// NewMockRateSource creates a new mock instance.
+func NewMockRateSource(ctrl *gomock.Controller) *MockRateSource {
+	mock := &MockRateSource{ctrl: ctrl}
+	mock.recorder = &MockRateSourceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRateSource) EXPECT() *MockRateSourceMockRecorder {
+	return m.recorder
+}
+
+// Rate mocks base method.
+func (m *MockRateSource) Rate(ctx context.Context, s sealing.LimitSettings, currency string) (*sealing.ExchangeRate, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Rate", ctx, s, currency)
+	ret0, _ := ret[0].(*sealing.ExchangeRate)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Rate indicates an expected call of Rate.
+func (mr *MockRateSourceMockRecorder) Rate(ctx, s, currency any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rate", reflect.TypeOf((*MockRateSource)(nil).Rate), ctx, s, currency)
+}
+
 // MockDecisionStore is a mock of DecisionStore interface.
 type MockDecisionStore struct {
 	ctrl     *gomock.Controller
@@ -525,6 +564,21 @@ func (m *MockDecisionStore) SetStepTask(ctx context.Context, tenantID, id, taskI
 func (mr *MockDecisionStoreMockRecorder) SetStepTask(ctx, tenantID, id, taskID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStepTask", reflect.TypeOf((*MockDecisionStore)(nil).SetStepTask), ctx, tenantID, id, taskID)
+}
+
+// ShareSettingsVersion mocks base method.
+func (m *MockDecisionStore) ShareSettingsVersion(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ShareSettingsVersion", ctx, tenantID)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ShareSettingsVersion indicates an expected call of ShareSettingsVersion.
+func (mr *MockDecisionStoreMockRecorder) ShareSettingsVersion(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ShareSettingsVersion", reflect.TypeOf((*MockDecisionStore)(nil).ShareSettingsVersion), ctx, tenantID)
 }
 
 // WaitingOnMe mocks base method.

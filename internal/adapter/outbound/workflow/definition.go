@@ -41,7 +41,7 @@ func (d *Definition) Workflow(ctx context.Context, caller identity.Identity, wor
 }
 
 func (d *Definition) read(caller identity.Identity, path string, q url.Values, out any) peer.Call {
-	call := peer.Call{Method: http.MethodGet, Tenant: caller.TenantID, Caller: peer.Person, Timeout: d.timeout, Retries: 1, Response: out}
+	call := peer.Call{Operation: "read_definition", Method: http.MethodGet, Tenant: caller.TenantID, Caller: peer.Person, Timeout: d.timeout, Retries: 1, Response: out}
 	if caller.System {
 		if q == nil {
 			q = url.Values{}

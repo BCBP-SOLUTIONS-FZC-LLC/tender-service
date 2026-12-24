@@ -200,7 +200,7 @@ func serveWorkItems(t *testing.T, query string, wire func(reads *authoringmocks.
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	engine, reads := lifecyclemocks.NewMockWorkflowEngine(ctrl), authoringmocks.NewMockReadStore(ctrl)
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, false, errors.New("engine unreachable"))
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(nil, false, errors.New("engine unreachable"))
 	tenant := uuid.New()
 	wire(reads, tenant)
 	router, err := web.NewRouter(web.Config{
@@ -290,7 +290,7 @@ func TestWorkItemsRoute_ApproveItem_CarriesTheArtifactAndOtherItemsNull(t *testi
 	t.Parallel()
 	ctrl := gomock.NewController(t)
 	engine, reads, artifacts := lifecyclemocks.NewMockWorkflowEngine(ctrl), authoringmocks.NewMockReadStore(ctrl), authoringmocks.NewMockArtifacts(ctrl)
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, false, errors.New("engine unreachable"))
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(nil, false, errors.New("engine unreachable"))
 	tenant := uuid.New()
 	approving := domauth.Deliverable{ID: uuid.MustParse("00000000-0000-7000-8000-000000000001"), TenderID: uuid.New(), State: domauth.DeliverableAwaitingApproval}
 	preparing := domauth.Deliverable{ID: uuid.MustParse("00000000-0000-7000-8000-000000000002"), TenderID: uuid.New(), State: domauth.DeliverableInPreparation}

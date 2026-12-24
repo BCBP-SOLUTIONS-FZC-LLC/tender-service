@@ -75,7 +75,7 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 		res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease:        s.d.Lease,
 			Serializable: a.last && a.d.Kind == sealing.KindBid,
-			Release:      func(err error) bool { return errors.Is(err, errSlotsChanged) || refusedInTx(err) },
+			Release:      func(err error) bool { return errors.Is(err, errSlotsChanged) || write.Refused(err) },
 			Call: func(ctx context.Context, _ bool) error {
 				if !a.last {
 					return nil
@@ -118,7 +118,7 @@ func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, t
 	case d.State != sealing.DecisionAwaiting:
 		return approval{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
 	case d.RecordVersion != recordVersion:
-		return approval{}, errcode.New(errcode.OptimisticLockConflict, "")
+		return approval{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 	}
 	idx, err := pickSlot(d, id, slotID)
 	if err != nil {
@@ -205,8 +205,13 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 	if err := stateRefusal(t, a.d.Kind); err != nil {
 		return err
 	}
-	if a.d.RiskProfileID != nil {
-		ref, err := s.d.Store.RiskProfile(ctx, id.TenantID, a.d.TenderID, *a.d.RiskProfileID)
+	// The inputs name the version for every kind that cites one; the column only for bid and no-bid.
+	if cited, ok := a.d.Inputs["risk_profile_id"]; ok {
+		riskID, err := uuid.Parse(fmt.Sprint(cited))
+		if err != nil {
+			return err
+		}
+		ref, err := s.d.Store.RiskProfile(ctx, id.TenantID, a.d.TenderID, riskID)
 		if err != nil {
 			return err
 		}
@@ -230,10 +235,11 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 		if err != nil {
 			return err
 		}
-		if req != nil {
-			end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
-			a.validUntil = &end
+		if req == nil || fmt.Sprint(a.d.Inputs["response_id"]) != req.ID.String() {
+			return refInvalid("the response is no longer the current validity extension request")
 		}
+		end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
+		a.validUntil = &end
 	case a.d.Kind == sealing.KindRevisedOffer && a.d.Outcome == "make":
 		return s.prepareRevision(ctx, id, t, a)
 	}

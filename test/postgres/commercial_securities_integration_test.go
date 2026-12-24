@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,9 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
@@ -44,6 +47,18 @@ type secsEnv struct {
 	bd             identity.Identity
 	dept           uuid.UUID
 	keys           int
+	deps           svccomm.SecurityDeps
+	// grant is what the Tender ACL answers for a restricted Tender.
+	grant access.Grant
+	// grantErr fails the grant check of a restricted Tender.
+	grantErr error
+}
+
+// secsBrokenList is a Tender ACL whose grant list cannot be read.
+type secsBrokenList struct{}
+
+func (secsBrokenList) SystemGrants(context.Context, uuid.UUID, uuid.UUID, int, int) ([]lifecycle.AccessGrant, bool, error) {
+	return nil, false, errInjected
 }
 
 func newSecsEnv(t *testing.T) *secsEnv {
@@ -59,12 +74,18 @@ func newSecsEnv(t *testing.T) *secsEnv {
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	log := pgevidence.NewLog()
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{})
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, log, postgres.NewOutbox(), writes, openCrypto{}).
+		WithGrantList(secsBrokenList{})
 	e := &secsEnv{ctx: asTenant(tenant), tenant: tenant, tender: tender, dept: workDept}
-	e.svc = svccomm.NewSecurities(svccomm.SecurityDeps{
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+			return e.grant, e.grantErr
+		}).AnyTimes()
+	e.deps = svccomm.SecurityDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Documents: pgdoc.NewStore(pool), Tenders: svclc.NewGate(tenders), Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes,
-	})
+	}
+	e.svc = svccomm.NewSecurities(e.deps)
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
@@ -119,6 +140,16 @@ func (e *secsEnv) file(t *testing.T, s commercial.Security, to commercial.Securi
 func (e *secsEnv) move(t *testing.T, s commercial.Security, to commercial.SecurityStatus) commercial.Security {
 	t.Helper()
 	got, err := e.svc.SetStatus(e.ctx, e.bd, e.tender, s.ID, s.RecordVersion, svccomm.SecurityMove{To: to})
+	require.NoError(t, err)
+	return got
+}
+
+// askExtension makes the deadline job's move to extension_requested, which the status route does not offer.
+func (e *secsEnv) askExtension(t *testing.T, id uuid.UUID) commercial.Security {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE security_record SET status = 'extension_requested' WHERE id = $1`, id)
+	require.NoError(t, err)
+	got, err := e.svc.Get(e.ctx, e.bd, e.tender, id)
 	require.NoError(t, err)
 	return got
 }
@@ -361,12 +392,65 @@ func TestSecuritiesStaleRecordVersionConflicts(t *testing.T) {
 
 	_, err = e.svc.Update(e.ctx, e.bd, e.tender, s.ID, s.RecordVersion, commercial.SecurityFields{Issuer: secsStr("Other")})
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	refusal, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, updated.RecordVersion, refusal.Extensions["current_record_version"])
 	_, err = e.svc.SetStatus(e.ctx, e.bd, e.tender, s.ID, s.RecordVersion, svccomm.SecurityMove{To: commercial.SecurityCancelled})
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
 	assert.Equal(t, "requested", e.status(t, s.ID))
 	got, err := e.svc.Get(e.ctx, e.bd, e.tender, s.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Bank", *got.Issuer)
+
+	cancelled := e.move(t, got, commercial.SecurityCancelled)
+	_, err = e.svc.Update(e.ctx, e.bd, e.tender, s.ID, cancelled.RecordVersion, commercial.SecurityFields{Issuer: secsStr("Other")})
+	assert.Equal(t, "SECURITY_STATE_INVALID", codeName(t, err))
+	refusal, ok = errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, "cancelled", refusal.Extensions["status"])
+}
+
+func TestSecuritiesAFailedEntryLeavesTheKeyUncompleted(t *testing.T) {
+	e := newSecsEnv(t)
+	deps := e.deps
+	deps.Evidence = lifecycleFailingEvidence{}
+
+	_, _, err := svccomm.NewSecurities(deps).Create(e.ctx, e.bd, &write.Key{Value: "failed-entry", Fingerprint: "f"}, e.tender,
+		svccomm.NewSecurity{Kind: commercial.SecurityBidBond})
+
+	require.ErrorContains(t, err, "evidence log unavailable")
+	assert.Zero(t, secsCount(t, `SELECT count(*) FROM security_record WHERE tender_id = $1`, e.tender))
+	assert.Zero(t, secsCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'failed-entry'`, e.tenant))
+}
+
+func TestSecuritiesAmendmentOfARestrictedTenderSurvivesAnUnreadableGrantList(t *testing.T) {
+	e := newSecsEnv(t)
+	s := e.create(t, commercial.SecurityPerformanceBond, commercial.SecurityFields{})
+	received, _ := e.file(t, s, commercial.SecurityReceived, "2099-01-31")
+	requested := e.askExtension(t, received.ID)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.grant = access.Grant{Level: access.LevelEdit}
+
+	amended, _ := e.file(t, requested, commercial.SecurityExtended, secsFar)
+
+	assert.Equal(t, commercial.SecurityExtended, amended.Status)
+	assert.Equal(t, 1, secsCount(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDeadlineMoved'
+		AND payload::jsonb -> 'data' -> 'recipients' = '[]'::jsonb`, e.tender.String()))
+}
+
+func TestSecuritiesOfATenderWithoutStandingAreNotFound(t *testing.T) {
+	e := newSecsEnv(t)
+	s := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	outsider := identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelPreparator}}
+
+	_, err := e.svc.Get(e.ctx, outsider, e.tender, s.ID)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	_, err = e.svc.Update(e.ctx, outsider, e.tender, s.ID, s.RecordVersion, commercial.SecurityFields{Issuer: secsStr("Bank")})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err))
+	got, err := e.svc.Get(e.ctx, e.bd, e.tender, s.ID)
+	require.NoError(t, err)
+	assert.Equal(t, s.RecordVersion, got.RecordVersion)
 }
 
 func TestSecuritiesAmountAndCurrencyTravelTogether(t *testing.T) {
@@ -387,8 +471,16 @@ func TestSecuritiesOnAClosedTender(t *testing.T) {
 	held := e.create(t, commercial.SecurityPerformanceBond, commercial.SecurityFields{})
 	received, _ := e.file(t, held, commercial.SecurityReceived, secsFar)
 	open := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	late := e.create(t, commercial.SecurityRetentionBond, commercial.SecurityFields{})
+	asked, _ := e.file(t, e.create(t, commercial.SecurityPerformanceBond, commercial.SecurityFields{}), commercial.SecurityReceived, "2099-01-31")
+	asked = e.askExtension(t, asked.ID)
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'lost' WHERE id = $1`, e.tender)
 	require.NoError(t, err)
+
+	filed, _ := e.file(t, late, commercial.SecurityReceived, secsFar)
+	assert.Equal(t, commercial.SecurityReceived, filed.Status, "a filing is recorded on a closed Tender")
+	amended, _ := e.file(t, asked, commercial.SecurityExtended, secsFar)
+	assert.Equal(t, commercial.SecurityExtended, amended.Status, "so is an amendment")
 
 	_, _, err = e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewSecurity{Kind: commercial.SecurityBidBond})
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
@@ -511,6 +603,31 @@ func TestSecuritiesCoverageComparesTheValidityEndWithTheDateToCover(t *testing.T
 	got, err = e.svc.Coverage(e.ctx, e.bd, e.tender)
 	require.NoError(t, err)
 	assert.True(t, got.AllCovered, "a validity end on the date to cover covers it")
+
+	// A second bid bond, and one released, one expired and one cancelled record.
+	second := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	e.file(t, second, commercial.SecurityReceived, secsFar)
+	released := e.create(t, commercial.SecurityRetentionBond, commercial.SecurityFields{})
+	received, _ := e.file(t, released, commercial.SecurityReceived, secsFar)
+	e.move(t, received, commercial.SecurityReleased)
+	expired := e.create(t, commercial.SecurityRetentionBond, commercial.SecurityFields{})
+	e.file(t, expired, commercial.SecurityReceived, secsFar)
+	_, err = admin(t).Exec(context.Background(), `UPDATE security_record SET status = 'expired' WHERE id = $1`, expired.ID)
+	require.NoError(t, err)
+	e.move(t, e.create(t, commercial.SecurityRetentionBond, commercial.SecurityFields{}), commercial.SecurityCancelled)
+
+	end := time.Date(2099, 6, 30, 0, 0, 0, 0, time.UTC)
+	days := func(now time.Time) int { return int(end.Sub(now.UTC().Truncate(24*time.Hour)) / (24 * time.Hour)) }
+	before := days(time.Now())
+	got, err = e.svc.Coverage(e.ctx, e.bd, e.tender)
+	require.NoError(t, err)
+
+	bids := []string{gap.ID.String(), second.ID.String()}
+	slices.Sort(bids)
+	require.Len(t, got.Items, 3)
+	assert.Equal(t, []string{bids[0], bids[1], covered.ID.String()},
+		[]string{got.Items[0].SecurityID.String(), got.Items[1].SecurityID.String(), got.Items[2].SecurityID.String()}, "by kind, then id")
+	assert.Contains(t, []int{before, days(time.Now())}, got.Items[0].DaysRemaining)
 }
 
 func TestSecuritiesCoverageTakesTheDateToCoverFromTheKind(t *testing.T) {
@@ -556,4 +673,35 @@ func TestSecurityStoreRefusesAValueThePostgresTypesCannotHold(t *testing.T) {
 	moves, err := store.RequestBidBondExtensions(ctx, tenant, uuid.New(), badDate)
 	stxAssertNotADate(t, err)
 	assert.Nil(t, moves)
+}
+
+func TestSecuritiesOfARestrictedTenderFailWhileTheGrantCheckDoes(t *testing.T) {
+	e := newSecsEnv(t)
+	kept := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.grantErr = errcode.New(errcode.TenderACLUnavailable, "")
+	calls := map[string]func() error{
+		"list": func() error {
+			_, _, err := e.svc.List(e.ctx, e.bd, e.tender, portcomm.SecurityFilter{Limit: 10})
+			return err
+		},
+		"create": func() error {
+			_, _, err := e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewSecurity{Kind: commercial.SecurityBidBond})
+			return err
+		},
+		"coverage": func() error { _, err := e.svc.Coverage(e.ctx, e.bd, e.tender); return err },
+		"read":     func() error { _, err := e.svc.Get(e.ctx, e.bd, e.tender, kept.ID); return err },
+		"update": func() error {
+			_, err := e.svc.Update(e.ctx, e.bd, e.tender, kept.ID, kept.RecordVersion, commercial.SecurityFields{})
+			return err
+		},
+	}
+
+	for name, call := range calls {
+		assert.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, call()), name)
+	}
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM security_record WHERE tender_id = $1`, e.tender).Scan(&rows))
+	assert.Equal(t, 1, rows)
 }

@@ -206,7 +206,17 @@ func (s *Partners) mutate(ctx context.Context, id identity.Identity, key *write.
 			return c.out, false, nil
 		}
 		if err := c.list.Check(); err != nil {
-			return commercial.Partner{}, false, err
+			// A retry reads the list its own first request may have committed since the lookup, so the key is read once
+			// more before the refusal stands (§7.6.11 step 2a).
+			res, done, replayErr := s.d.Writes.Replay(ctx, id.TenantID, key)
+			if replayErr != nil {
+				return commercial.Partner{}, false, replayErr
+			}
+			if !done {
+				return commercial.Partner{}, false, err
+			}
+			got, err := s.read(ctx, id, tenderID, res.ID)
+			return got, true, err
 		}
 		sealed, err := s.seal(ctx, id.TenantID, tenderID, c.list)
 		if err != nil {

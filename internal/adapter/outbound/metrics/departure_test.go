@@ -10,6 +10,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFoundKeysStartAtZero(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	_, err := NewDeparture(reg)
+	require.NoError(t, err)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+
+	var names []string
+	for _, f := range families {
+		names = append(names, f.GetName())
+	}
+	assert.Contains(t, names, "tender_management_tender_service_destroyed_keys_found_total")
+}
+
 func TestDepartureMetricsAreExportedUnderTheNamesOfTheAlerts(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	d, err := NewDeparture(reg)

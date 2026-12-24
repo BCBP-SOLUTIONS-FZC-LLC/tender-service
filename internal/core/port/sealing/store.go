@@ -46,6 +46,12 @@ type Ref struct {
 	ID       uuid.UUID
 }
 
+// RateSource answers the rate that converts a currency into the settings' base currency, nil when there is none
+// (§2.12.2).
+type RateSource interface {
+	Rate(ctx context.Context, s sealing.LimitSettings, currency string) (*sealing.ExchangeRate, error)
+}
+
 // DecisionStore holds the decision records and their approval slots (§3.6). A missing row answers sealing.ErrNotFound.
 type DecisionStore interface {
 	// InsertDecision inserts the decision and its slots; a second live bid or no-bid decision answers
@@ -61,6 +67,9 @@ type DecisionStore interface {
 	LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.RiskRef, error)
 	RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error)
 	LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.LimitSettings, error)
+	// ShareSettingsVersion share-locks the tenant's settings row, creating it when the tenant has none, and answers its
+	// record version.
+	ShareSettingsVersion(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	// FavourableAwardValue reads the contract value of the Tender's current award when it is favourable, or nil.
 	FavourableAwardValue(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.Money, error)
 	// DecisionForUpdate locks the decision row and reads it with its slots.

@@ -23,6 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -132,7 +133,8 @@ func newPromoEnv(t *testing.T) *promoEnv {
 
 // stub answers the reads every promotion makes before its checks.
 func (e *promoEnv) stub() {
-	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender.ID, access.LevelView, false).DoAndReturn(
+	// The route loads with the strong grant check, a replay with the ordinary one.
+	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender.ID, access.LevelView, gomock.Any()).DoAndReturn(
 		func(context.Context, identity.Identity, uuid.UUID, access.Level, bool) (lifecycle.Tender, error) {
 			return e.tender, nil
 		}).AnyTimes()
@@ -175,6 +177,17 @@ func (e *promoEnv) run(t *testing.T) (Promotion, bool, error) {
 	t.Helper()
 	e.stub()
 	return e.svc.PromoteToLibrary(context.Background(), e.caller, e.key, e.tender.ID, e.section.ID, e.version.ID, e.req)
+}
+
+// A grant removed a moment ago must not let a promotion through, so the grant check is the strong one (§12 rule 2).
+func TestPromoteToLibraryLoadsTheTenderWithTheStrongGrantCheck(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender.ID, access.LevelView, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+	_, _, err := e.svc.PromoteToLibrary(context.Background(), e.caller, e.key, e.tender.ID, e.section.ID, e.version.ID, e.req)
+
+	require.ErrorIs(t, err, errcode.New(errcode.TenderNotFound, ""))
 }
 
 func TestPromoteToLibraryRefusals(t *testing.T) {
@@ -256,10 +269,11 @@ func TestPromoteToLibraryRecordsThePromotion(t *testing.T) {
 			tc.setup(e)
 			var got portauth.LibraryPromotionCall
 			var gotKey string
+			item := portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}
 			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, _ uuid.UUID, key string, c portauth.LibraryPromotionCall) (portauth.LibraryItem, error) {
 					gotKey, got = key, c
-					return portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil
+					return item, nil
 				})
 			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
 			e.stub()
@@ -274,6 +288,11 @@ func TestPromoteToLibraryRecordsThePromotion(t *testing.T) {
 			assert.Equal(t, authoring.EntryLibraryPromotion, e.entries[0].EntryType)
 			assert.Equal(t, e.tender.ID, e.entries[0].ChainKey)
 			facts := e.entries[0].Payload
+			assert.Equal(t, e.version.ID, facts["content_version_id"])
+			assert.Equal(t, e.section.ID, facts["section_id"])
+			assert.Equal(t, item.ItemID, facts["library_item_id"])
+			assert.Equal(t, item.VersionID, facts["library_item_version_id"])
+			assert.Equal(t, item.VersionNo, facts["library_item_version_no"])
 			assert.Equal(t, tc.replaced, facts["text_replaced"])
 			if tc.replaced {
 				assert.Equal(t, evidence.HashText(text), facts["text_sha256"])
@@ -343,20 +362,25 @@ func TestPromoteToLibraryFailures(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(e *promoEnv)
+		code  errcode.Code
 	}{
 		{"the object cannot be read", func(e *promoEnv) {
 			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(nil, boom)
-		}},
+		}, errcode.ObjectStoreUnavailable},
+		{"the content cannot be decrypted", func(e *promoEnv) {
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Any()).Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+		}, errcode.EncryptionUnavailable},
 		{"the call fails", func(e *promoEnv) {
 			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
 			e.promoter.EXPECT().Promote(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, boom)
-		}},
+		}, errcode.Code{}},
 		{"the text is longer than a library answer", func(e *promoEnv) {
 			long := strings.Repeat("a", MaxPromotionText+1)
 			e.tender.Restricted, e.tender.TerminalAt = true, new(time.Time)
 			e.caller.Roles = []string{identity.RoleTenderAdmin}
 			e.req.Text = &long
-		}},
+		}, errcode.ValidationFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -365,10 +389,30 @@ func TestPromoteToLibraryFailures(t *testing.T) {
 			tc.setup(e)
 			_, _, err := e.run(t)
 			require.Error(t, err)
+			if tc.code != (errcode.Code{}) {
+				assert.ErrorIs(t, err, errcode.New(tc.code, ""))
+			}
 			assert.Empty(t, e.entries)
-			assert.Nil(t, e.keys.rows[e.key.Value].Result)
+			row := e.keys.rows[e.key.Value]
+			assert.Nil(t, row.Result)
+			assert.True(t, strings.HasPrefix(row.Pending, `sealed:{"tender_id":"`+e.tender.ID.String()),
+				"the sealed request stays on the key row for the repair job (§7.6.9 step 7)")
 		})
 	}
+}
+
+func TestPromoteToLibraryWhileTheFirstRequestHoldsTheKeyMakesNoCall(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	lease := time.Now().Add(time.Hour)
+	e.keys.rows[e.key.Value] = &idempotency.Record{Fingerprint: e.key.Fingerprint, LeaseUntil: &lease}
+	// The text is read before the key is claimed; the promoter has no expectation, so a call fails the test.
+	e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil).AnyTimes()
+
+	_, _, err := e.run(t)
+
+	assert.ErrorIs(t, err, errcode.New(errcode.IdempotencyKeyInFlight, ""))
+	assert.Empty(t, e.entries)
 }
 
 func TestPromotionRepairsAStaleRow(t *testing.T) {
@@ -398,6 +442,13 @@ func TestPromotionRepairsAStaleRow(t *testing.T) {
 	left, err := e.svc.RepairStale(context.Background(), port.StaleRow{TenantID: e.tenant, Key: "stale", ResultType: ResultLibraryPromotion, ResultID: e.version.ID})
 	require.NoError(t, err)
 	assert.Equal(t, port.StaleLeft, left)
+
+	// A row that holds no stored request is one whose outcome is not known: the sweep leaves it and calls nothing.
+	e.keys.rows["unsent"] = &idempotency.Record{Fingerprint: "fp", ActsOnType: ResultLibraryPromotion, ActsOnID: e.version.ID}
+	left, err = e.svc.RepairStale(context.Background(), port.StaleRow{TenantID: e.tenant, Key: "unsent", ResultType: ResultLibraryPromotion, ResultID: e.version.ID})
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleLeft, left)
+	assert.Nil(t, e.keys.rows["unsent"].Result)
 }
 
 func TestPromoteToLibraryReadFailuresAreReturned(t *testing.T) {
@@ -594,4 +645,85 @@ func TestPromoteToLibraryATenderAdminFilesTheItemUnderAnyDepartment(t *testing.T
 
 	require.NoError(t, err)
 	assert.True(t, created)
+}
+
+func TestPromotionRepairDeletesTheRowOfARefusedPromotion(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		refusal error
+		records bool
+	}{
+		"a 422 is recorded as a terminal failure": {errcode.Wrap(errcode.InternalError, "", portauth.ErrLibraryUnprocessable), true},
+		"another refusal is not":                  {errcode.Wrap(errcode.InternalError, "", portauth.ErrLibraryRefused), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPromoEnv(t)
+			failures := lifecyclemocks.NewMockFailureRecorder(gomock.NewController(t))
+			e.svc.d.Failures = failures
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil).MinTimes(1)
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, tc.refusal)
+			var got portlc.TerminalFailure
+			if tc.records {
+				failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+					got = f
+					return nil
+				})
+			}
+			e.stub()
+			row := promoStale(t, e, nil)
+
+			out, err := e.svc.RepairStale(context.Background(), row)
+
+			require.NoError(t, err)
+			assert.Equal(t, port.StaleReleased, out)
+			assert.NotContains(t, e.keys.rows, "stale")
+			assert.Empty(t, e.entries)
+			if tc.records {
+				assert.Equal(t, "library_promotion", got.Operation)
+				assert.Equal(t, e.tenant, got.TenantID)
+				assert.Equal(t, &e.tender.ID, got.TenderID)
+				assert.Equal(t, &e.version.ID, got.SubjectID)
+				assert.Equal(t, 1, got.Attempts)
+				assert.Equal(t, "INTERNAL_ERROR", got.ErrorCode)
+			}
+		})
+	}
+}
+
+func TestPromotionRepairLeavesTheRowWhenAReadOrTheCallFails(t *testing.T) {
+	t.Parallel()
+	down := errors.New("down")
+	cases := map[string]func(e *promoEnv){
+		"the stored request cannot be decrypted": func(e *promoEnv) {
+			e.crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Any()).Return(nil, down)
+		},
+		"the content version cannot be read": func(e *promoEnv) {
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+			e.reads.EXPECT().ContentVersion(gomock.Any(), e.tenant, e.section.ID, e.version.ID).Return(authoring.ContentVersion{}, down)
+		},
+		"the Company Records call fails": func(e *promoEnv) {
+			e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+			e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+			e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).Return(portauth.LibraryItem{}, down)
+		},
+	}
+	for name, fail := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPromoEnv(t)
+			fail(e)
+			e.stub()
+			row := promoStale(t, e, nil)
+
+			out, err := e.svc.RepairStale(context.Background(), row)
+
+			require.Error(t, err)
+			assert.Equal(t, port.StaleLeft, out)
+			assert.Empty(t, e.entries, "no entry is written")
+			assert.Nil(t, e.keys.rows["stale"].Result, "the next sweep takes the row again")
+		})
+	}
 }

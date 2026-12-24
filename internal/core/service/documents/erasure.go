@@ -80,6 +80,9 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 		if err != nil {
 			return err
 		}
+		if purged.Encrypted() && !v.Encrypted() {
+			return errEncryptedMeanwhile
+		}
 		if err := e.append(ctx, purged, chain, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
 			return err
 		}
@@ -91,6 +94,10 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 			Type: documents.EventDocumentPurged, TenantID: tenantID, OrderingKey: chain, Subject: chain.String(), Payload: documents.PurgedEvent(purged),
 		})
 	})
+	// The row now names the encrypted object, so the version is taken up again to remove that one.
+	if errors.Is(err, errEncryptedMeanwhile) {
+		return e.EraseVersion(ctx, tenantID, versionID)
+	}
 	if errors.Is(err, errPurgeRefused) {
 		return false, e.purgeRefused(ctx, tenantID, versionID)
 	}

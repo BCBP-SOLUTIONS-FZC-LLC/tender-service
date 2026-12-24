@@ -159,7 +159,7 @@ func TestPackageListStartRefusesAPlanOfAnotherKind(t *testing.T) {
 	assert.Equal(t, "INTERNAL_ERROR", codeName(t, err))
 }
 
-func TestPackageOpenForAReplayedStageStart(t *testing.T) {
+func TestPackageTakesAReplayedStageStart(t *testing.T) {
 	e := newPlstEnv(t)
 	drafting, abandoned, selected := e.create(t, "Steelwork"), e.create(t, "Glazing"), e.create(t, "Landscaping")
 	require.NoError(t, e.tx.RunInTx(e.ctx, func(ctx context.Context) error { return e.pkgs.Abandon(ctx, e.tenant, abandoned.ID) }))
@@ -180,10 +180,15 @@ func TestPackageOpenForAReplayedStageStart(t *testing.T) {
 		{"no such Package", uuid.New(), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			open, err := e.list.PackageOpen(e.ctx, e.tenant, c.id)
+			err := e.tx.RunInTx(e.ctx, func(ctx context.Context) error {
+				return e.list.TakeStage(ctx, identity.Identity{TenantID: e.tenant}, e.tender, c.id, lifecycle.StageSubcontractorProcurement, true)
+			})
 
-			require.NoError(t, err)
-			assert.Equal(t, c.want, open)
+			if c.want {
+				assert.NoError(t, err)
+			} else {
+				assert.Equal(t, "PACKAGE_STATE_INVALID", codeName(t, err))
+			}
 		})
 	}
 }

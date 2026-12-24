@@ -27,10 +27,11 @@ type AuthoringHooks interface {
 
 // KeyDependents is the Authoring module's part of an extraction completion: whether Sections were written against a
 // Key Tender Information version (§7.2.13 step 1), and the gaps of the fields with no supporting evidence, raised and
-// closed in the completion's transaction (§7.2.14 step 10).
+// closed in the completion's transaction (§7.2.14 step 10). SealKeyGaps encrypts, so it runs before that transaction.
 type KeyDependents interface {
 	SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error)
-	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error
+	SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error)
+	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error
 }
 
 // OfferApply runs in the recording transaction, after the offer's version is inserted.

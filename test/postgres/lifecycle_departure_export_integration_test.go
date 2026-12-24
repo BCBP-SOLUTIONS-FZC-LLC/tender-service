@@ -235,11 +235,15 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 			id, tenant, tender, uuid.New(), objectKey, id.String(), duplicateOf)
 		require.NoError(t, err)
 	}
-	original, shared, own := uuid.New(), uuid.New(), uuid.New()
-	ownKey := fmt.Sprintf("tenants/%s/tenders/%s/documents/%s", tenant, tender, own)
-	insert(original, "k-"+original.String(), nil)
-	insert(shared, "k-"+shared.String(), &original)
-	insert(own, ownKey, &original)
+	original, shared, own, repointed := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	keyOf := func(row uuid.UUID) string {
+		return fmt.Sprintf("tenants/%s/tenders/%s/documents/%s", tenant, tender, row)
+	}
+	insert(original, keyOf(original), nil)
+	insert(shared, keyOf(original), &original)
+	insert(own, keyOf(own), &original)
+	// A restore recorded another original than the row whose object and key this duplicate holds.
+	insert(repointed, keyOf(original), &own)
 
 	docs, err := store.DocumentsPage(ctx, tenant, uuid.Nil, 10)
 	require.NoError(t, err)
@@ -250,7 +254,7 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 		assert.Equal(t, tender, *doc.TenderID)
 		assert.EqualValues(t, 7, doc.SizeBytes)
 	}
-	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own}, keyRow)
+	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own, repointed: original}, keyRow)
 }
 
 func TestLifecycleExportTendersCarryTheHeldState(t *testing.T) {
@@ -690,6 +694,57 @@ func TestLifecyclePurgeRefusesATenderAnotherTenantReissues(t *testing.T) {
 	_, _, err = store.PurgeTender(ctx, tenant, tender)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "purge tender")
+}
+
+// The erasure completes when a redaction finds no row left, so a row another transaction holds is waited for (§19.4).
+func TestRedactionWaitsForARowAnotherTransactionHolds(t *testing.T) {
+	for _, tc := range []struct{ table, author string }{
+		{lifecycle.TableDecision, "accountable_subject_id"}, {lifecycle.TableResponse, "recorded_by_subject_id"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			ctx := context.Background()
+			d := dxpSeed(t)
+			pool := tenantPool(t, postgres.RolePurge)
+			store, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
+			holder, err := admin(t).Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			held, err := holder.Exec(ctx, `SELECT 1 FROM `+tc.table+` WHERE tenant_id = $1 AND `+tc.author+` = $2 FOR UPDATE`, d.tenant, d.subject)
+			require.NoError(t, err)
+			require.Positive(t, held.RowsAffected(), "the seed holds a row of the subject")
+
+			type result struct {
+				n   int64
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				var r result
+				r.err = tx.RunInTenantTx(ctx, d.tenant, func(ctx context.Context) (err error) {
+					r.n, err = store.Redact(ctx, tc.table, d.tenant, d.subject, 100)
+					return err
+				})
+				done <- r
+			}()
+			monitor := admin(t)
+			require.Eventually(t, func() bool {
+				var waiting int
+				require.NoError(t, monitor.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE ' || $1 || ' SET protected%'`, tc.table).Scan(&waiting))
+				return waiting > 0 || len(done) > 0
+			}, 10*time.Second, 10*time.Millisecond)
+			assert.Empty(t, done, "the redaction waits for the held row and does not pass it by")
+			require.NoError(t, holder.Commit(ctx))
+
+			select {
+			case r := <-done:
+				require.NoError(t, r.err)
+				assert.Equal(t, held.RowsAffected(), r.n)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the redaction did not finish after the row was released")
+			}
+		})
+	}
 }
 
 func TestLifecyclePrivacyReadsFindAuthoredTextAndRefuseUnknownTables(t *testing.T) {

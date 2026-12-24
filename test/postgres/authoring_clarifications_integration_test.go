@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -242,6 +243,94 @@ func TestClarificationStoreFiltersItemsByStateRoundAndDirection(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{company.ID}, ids(portauth.ClarificationFilter{Round: &round, FromCounterparty: &fromUs}))
 	missing := company.Round + 10
 	assert.Empty(t, ids(portauth.ClarificationFilter{Round: &missing}), "no item is in that round")
+}
+
+func TestDiscardOfAnItemAClosedGapWaitedOnClearsTheLinkAndKeepsTheGapClosed(t *testing.T) {
+	e := newRegisterEnv(t)
+	item, err := e.svc.CreateClarification(e.ctx, e.preparator, &write.Key{Value: "c1", Fingerprint: "c1"}, e.tender,
+		svcauth.NewClarification{Question: "Are drawings coming?", DepartmentID: &engDept})
+	require.NoError(t, err)
+	g := e.insertGap(t, authoring.GapRequiredDocument, "drawings")
+	_, err = e.resolve(e.preparator, "w1", g, svcauth.GapResolution{Action: svcauth.ActionAwaiting, ItemID: &item.ID})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE gap SET state = 'closed', resolution = 're_extracted', closed_at = now() WHERE id = $1`, g.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, e.svc.DiscardClarification(e.ctx, e.preparator, e.tender, item.ID, item.RecordVersion),
+		"a gap that closed while it waited holds its item no longer (§7.3.20 step 13)")
+
+	after, err := e.store.Gap(e.ctx, e.id.TenantID, e.tender, g.ID)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.GapClosed, after.State)
+	assert.Nil(t, after.ClarificationItemID)
+	assert.Equal(t, 1, count(entryTypes(t, e.tender), "GapMoved"), "only the wait; a closed gap does not move")
+}
+
+func TestStaleRegisterAndGapWritesNameTheCurrentVersion(t *testing.T) {
+	e := newRegisterEnv(t)
+	names := func(t *testing.T, err error, current int64) {
+		t.Helper()
+		got, ok := errcode.As(err)
+		require.True(t, ok, "%v", err)
+		assert.Equal(t, errcode.OptimisticLockConflict, got.Code)
+		assert.Equal(t, current, got.Extensions["current_record_version"], "§10.3")
+	}
+	key := func(k string) *write.Key { return &write.Key{Value: k, Fingerprint: k} }
+
+	q := e.question(t, "q1", "Which rate applies?")
+	stale := q.RecordVersion + 7
+	text := "Which damages rate applies?"
+	_, err := e.svc.PatchClarification(e.ctx, e.preparator, e.tender, q.ID, svcauth.ClarificationPatch{RecordVersion: stale, Question: &text})
+	names(t, err, q.RecordVersion)
+	names(t, e.svc.DiscardClarification(e.ctx, e.preparator, e.tender, q.ID, stale), q.RecordVersion)
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", time.Now())
+	_, err = e.svc.IssueClarification(e.ctx, e.id, key("i-stale"), e.tender, q.ID, record, stale)
+	names(t, err, q.RecordVersion)
+	q, err = e.svc.IssueClarification(e.ctx, e.id, key("i1"), e.tender, q.ID, record, q.RecordVersion)
+	require.NoError(t, err)
+
+	_, err = e.svc.RespondClarification(e.ctx, e.id, key("r-stale"), e.tender, q.ID, svcauth.ClarificationResponse{Response: "8.7", RecordVersion: stale})
+	names(t, err, q.RecordVersion)
+	q, err = e.svc.RespondClarification(e.ctx, e.id, key("r1"), e.tender, q.ID, svcauth.ClarificationResponse{Response: "8.7", RecordVersion: q.RecordVersion})
+	require.NoError(t, err)
+
+	_, err = e.svc.AcceptClarification(e.ctx, e.id, key("a-stale"), e.tender, q.ID, nil, stale)
+	names(t, err, q.RecordVersion)
+	_, _, err = e.svc.FollowUpClarification(e.ctx, e.id, key("f-stale"), e.tender, q.ID,
+		svcauth.FollowUp{Question: "Capped?", DepartmentID: engDept, RecordVersion: stale})
+	names(t, err, q.RecordVersion)
+
+	g := e.insertGap(t, authoring.GapRequiredDocument, "drawings")
+	missed := g
+	missed.RecordVersion += 7
+	_, err = e.resolve(e.preparator, "g-stale", missed, svcauth.GapResolution{Action: svcauth.ActionAwaiting, ItemID: &q.ID})
+	names(t, err, g.RecordVersion)
+	_, err = e.resolve(e.preparator, "s-stale", missed, svcauth.GapResolution{Action: svcauth.ActionSupplied})
+	names(t, err, g.RecordVersion)
+}
+
+func TestClarificationChainLeavesOutAConfidentialItemForAnOutsider(t *testing.T) {
+	e := newRegisterEnv(t)
+	first := e.question(t, "q1", "Which damages rate applies?")
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", time.Now())
+	first, err := e.svc.IssueClarification(e.ctx, e.id, &write.Key{Value: "i1", Fingerprint: "i1"}, e.tender, first.ID, record, first.RecordVersion)
+	require.NoError(t, err)
+	first, err = e.svc.RespondClarification(e.ctx, e.id, &write.Key{Value: "r1", Fingerprint: "r1"}, e.tender, first.ID,
+		svcauth.ClarificationResponse{Response: "8.7", RecordVersion: first.RecordVersion})
+	require.NoError(t, err)
+	secret := true
+	_, next, err := e.svc.FollowUpClarification(e.ctx, e.id, &write.Key{Value: "f1", Fingerprint: "f1"}, e.tender, first.ID,
+		svcauth.FollowUp{Question: "Can we cap it?", DepartmentID: engDept, Confidential: &secret, RecordVersion: first.RecordVersion})
+	require.NoError(t, err)
+	require.Len(t, next.Chain, 2)
+
+	seen, err := e.svc.Clarification(e.ctx, e.outsider, e.tender, first.ID)
+	require.NoError(t, err)
+	require.Len(t, seen.Chain, 1, "a confidential item is not listed for an outsider, in a chain either (§7.3.21 step 15)")
+	assert.Equal(t, first.ID, seen.Chain[0].ID)
+	seen, err = e.svc.Clarification(e.ctx, e.preparator, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.Len(t, seen.Chain, 2)
 }
 
 func TestCounterpartyItemsConfidentialityAndDiscard(t *testing.T) {
@@ -664,6 +753,12 @@ func TestListClarificationsRoute_CallerStanding_DecidesWhetherConfidentialItemsA
 				assert.NotEmpty(t, it["question"])
 			}
 			assert.Equal(t, tc.confidential, strings.Contains(string(got.Body), "Confidential question?"))
+			one := e.api.do(tc.caller(e, shared), http.MethodGet, e.path("clarifications", secret), nil)
+			if tc.confidential {
+				assert.Equal(t, "Confidential question?", one.ok(t, http.StatusOK).JSON(t)["question"])
+			} else {
+				one.refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+			}
 		})
 	}
 }
@@ -4120,4 +4215,238 @@ func TestFollowUpClarificationRoute_ReplayAfterTheCallerLostAccessToTheTender_Re
 
 	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 	assert.NotContains(t, string(resp.Body), "retention", "a refused replay names no item text")
+}
+
+// authoringLifeFacts are the facts of the ClarificationMoved entries of one item, in chain order.
+func authoringLifeFacts(t *testing.T, tender uuid.UUID, item string) []map[string]any {
+	t.Helper()
+	return authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ClarificationMoved'
+		AND payload ->> 'clarification_id' = $2 ORDER BY seq`, tender, item)
+}
+
+func TestClarificationRoutes_EachStepRecordsItsFactsAndEventAndARepeatedKeyWritesNothing(t *testing.T) {
+	e := newAuthHTTP(t)
+	pkg, vendor, stage := authoringPatchFixture(t, e)
+	writes := tenderWrites(t, e.tender)
+
+	create := map[string]any{"kind": "company_question", "question": "Which damages rate applies?", "raised_by_department_id": engDept,
+		"package_id": pkg, "vendor_id": vendor, "stage_id": stage}
+	createKey := uuid.NewString()
+	send := func() *apiResponse {
+		return e.api.do(e.preparator, http.MethodPost, e.path("clarifications"), create, "Idempotency-Key", createKey)
+	}
+	item := send().ok(t, http.StatusCreated).JSON(t)
+	id, author := item["id"].(string), e.preparator.UserID.String()
+	wrote := writes()
+	assert.Equal(t, id, send().ok(t, http.StatusCreated).JSON(t)["id"])
+	assert.Equal(t, wrote, writes(), "a repeated create writes nothing")
+
+	g := authoringDiscardGap(t, e, "drawings")
+	authoringDiscardAwait(t, e, g, id)
+
+	other := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Second works', now())`,
+		other, e.id.TenantID)
+	require.NoError(t, err)
+	issue := e.path("clarifications", id, "issue")
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+	issueBody := map[string]any{"submission_id": record, "record_version": item["record_version"]}
+	wrote = writes()
+	e.api.keyed(e.preparator, http.MethodPost, issue, issueBody).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	e.api.keyed(e.id, http.MethodPost, issue, map[string]any{"record_version": item["record_version"],
+		"submission_id": insertSubmission(t, e.id.TenantID, other, "clarification", harnessClock)}).
+		refused(t, http.StatusConflict, "SUBMISSION_RECORD_MISMATCH")
+	assert.Equal(t, wrote, writes())
+
+	issueKey := uuid.NewString()
+	issued := e.api.do(e.id, http.MethodPost, issue, issueBody, "Idempotency-Key", issueKey).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "issued", issued["state"])
+	assert.Equal(t, record.String(), issued["issued_in_submission_id"])
+	sent, err := time.Parse(time.RFC3339Nano, issued["issued_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, harnessClock, sent, time.Millisecond, "the item was issued when the record was sent")
+	wrote = writes()
+	again := e.api.do(e.id, http.MethodPost, issue, issueBody, "Idempotency-Key", issueKey).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, issued["record_version"], again["record_version"])
+	assert.Equal(t, wrote, writes(), "a repeated issue writes nothing")
+
+	events := authoringIssueEvents(t, e.tender)
+	require.Len(t, events, 1)
+	assert.Subset(t, events[0], map[string]any{"tender_id": e.tender.String(), "clarification_id": id, "direction": "company", "round": 1.0,
+		"package_id": pkg.String(), "vendor_id": vendor.String(), "submission_id": record.String(), "late": false, "confidential": false})
+	assert.NotEmpty(t, events[0]["occurred_at"])
+
+	// The waiting gap's term is now present, so the response closes it.
+	e.deps.Terms.(*fixedTerms).present = []uuid.UUID{g.ID}
+	response := e.path("clarifications", id, "response")
+	responseKey := uuid.NewString()
+	assessedIssued := e.api.keyed(e.id, http.MethodPatch, e.path("clarifications", id), map[string]any{"record_version": issued["record_version"],
+		"impact": "scope"}).ok(t, http.StatusOK).JSON(t)
+	responseBody := map[string]any{"response": "Clause 8.7 applies.", "record_version": assessedIssued["record_version"]}
+	before := time.Now().Add(-time.Second)
+	responded := e.api.do(e.id, http.MethodPost, response, responseBody, "Idempotency-Key", responseKey).ok(t, http.StatusOK).JSON(t)
+	at, err := time.Parse(time.RFC3339Nano, responded["responded_at"].(string))
+	require.NoError(t, err)
+	assert.WithinRange(t, at, before, time.Now().Add(time.Second), "an omitted responded_at is the service's time")
+	assert.Equal(t, "scope", responded["impact"], "an omitted impact keeps the item's")
+	wrote = writes()
+	e.api.do(e.id, http.MethodPost, response, responseBody, "Idempotency-Key", responseKey).ok(t, http.StatusOK)
+	assert.Equal(t, wrote, writes(), "a repeated response writes nothing")
+	closed := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GapClosed'
+		AND payload ->> 'gap_id' = $2`, e.tender, g.ID.String())
+	require.Len(t, closed, 1)
+	assert.Nil(t, closed[0]["closed_by"])
+	assert.Nil(t, closed[0]["assumption_hash"])
+	resolved := authoringIssueJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1
+		AND event_type = 'TenderGapResolved'`, e.tender.String())
+	require.Len(t, resolved, 1)
+	assert.Subset(t, resolved[0], map[string]any{"tender_id": e.tender.String(), "gap_id": g.ID.String(), "resolution": "re_extracted",
+		"subject_key": "drawings", "closed_by": nil})
+
+	e.api.keyed(e.id, http.MethodPatch, e.path("clarifications", id), map[string]any{"record_version": responded["record_version"],
+		"impact": "price", "reference": "CL-7"}).ok(t, http.StatusOK)
+	assessed := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Subset(t, assessed, map[string]any{"state": "responded", "impact": "price", "reference": "CL-7"})
+
+	// An item of the same Package in a later round: the follow-up's round follows the highest, not the parent's.
+	e.api.keyed(e.preparator, http.MethodPost, e.path("clarifications"), map[string]any{"kind": "company_question", "question": "Round three?",
+		"raised_by_department_id": engDept, "package_id": pkg, "round": 3}).ok(t, http.StatusCreated)
+	followUp := e.path("clarifications", id, "follow-up")
+	followKey := uuid.NewString()
+	followBody := map[string]any{"question": "Is the cap 10%?", "raised_by_department_id": engDept, "record_version": assessed["record_version"]}
+	pair := e.api.do(e.id, http.MethodPost, followUp, followBody, "Idempotency-Key", followKey).ok(t, http.StatusCreated).JSON(t)
+	next := pair["follow_up"].(map[string]any)
+	assert.Subset(t, next, map[string]any{"state": "drafted", "parent_item_id": id, "round": 4.0, "package_id": pkg.String(),
+		"vendor_id": vendor.String(), "stage_id": stage.String(), "from_counterparty": false, "raised_by_department_id": engDept.String(),
+		"impact": nil, "reference": nil})
+	var sealed string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM clarification_item WHERE id = $1`,
+		uuid.MustParse(next["id"].(string))).Scan(&sealed))
+	assert.NotContains(t, sealed, "cap 10%")
+	wrote = writes()
+	e.api.do(e.id, http.MethodPost, e.path("clarifications", next["id"].(string), "follow-up"), followBody, "Idempotency-Key", followKey).
+		refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	assert.Equal(t, wrote, writes())
+
+	bd := e.id.UserID.String()
+	facts := authoringLifeFacts(t, e.tender, id)
+	require.Len(t, facts, 4)
+	assert.Subset(t, facts[0], map[string]any{"from_state": nil, "to_state": "drafted", "actor_id": author, "parent_item_id": nil,
+		"impact": nil, "submission_id": nil, "package_id": pkg.String(), "vendor_id": vendor.String(), "from_counterparty": false})
+	assert.Subset(t, facts[1], map[string]any{"from_state": "drafted", "to_state": "issued", "actor_id": bd, "submission_id": record.String(),
+		"late": false, "impact": nil, "round": 1.0})
+	assert.Subset(t, facts[2], map[string]any{"from_state": "issued", "to_state": "responded", "actor_id": bd})
+	assert.Subset(t, facts[3], map[string]any{"from_state": "responded", "to_state": "followed_up", "actor_id": bd})
+	nextFacts := authoringLifeFacts(t, e.tender, next["id"].(string))
+	require.Len(t, nextFacts, 1)
+	assert.Subset(t, nextFacts[0], map[string]any{"from_state": nil, "to_state": "drafted", "actor_id": bd, "parent_item_id": id})
+}
+
+func TestClarificationRoutes_CounterpartyItemIsRecordedIssuedWithItsEvent(t *testing.T) {
+	e := newAuthHTTP(t)
+
+	item := e.api.keyed(e.id, http.MethodPost, e.path("clarifications"), map[string]any{"kind": "counterparty_item", "question": "Bulletin 1."}).
+		ok(t, http.StatusCreated).JSON(t)
+
+	assert.Equal(t, "issued", item["state"])
+	assert.NotEmpty(t, item["issued_at"])
+	events := authoringIssueEvents(t, e.tender)
+	require.Len(t, events, 1)
+	assert.Subset(t, events[0], map[string]any{"clarification_id": item["id"], "direction": "counterparty", "late": false,
+		"package_id": nil, "vendor_id": nil, "submission_id": nil})
+	facts := authoringLifeFacts(t, e.tender, item["id"].(string))
+	require.Len(t, facts, 1)
+	assert.Subset(t, facts[0], map[string]any{"from_state": nil, "to_state": "issued", "actor_id": e.id.UserID.String()})
+}
+
+// A gap that another writer changes between the response's read of it and its close rolls the whole response back.
+func TestRespondClarificationRoute_AWaitingGapChangedMeanwhileRollsTheResponseBack(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringRespondIssued(t, e, nil)
+	id := item["id"].(string)
+	g := authoringDiscardGap(t, e, "drawings")
+	authoringDiscardAwait(t, e, g, id)
+	e.deps.Terms.(*fixedTerms).present = []uuid.UUID{g.ID}
+	store := &authoringRacedGapStore{Store: e.deps.Store, t: t, admin: admin(t)}
+	api := authoringRespondAPI(t, e, func(d *svcauth.Deps) { d.Store = store })
+	before := authoringRespondRowOf(t, id)
+
+	api.keyed(e.id, http.MethodPost, e.path("clarifications", id, "response"), authoringRespondBody(item, nil)).
+		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+
+	require.True(t, store.raced.Load(), "the gap changed between the read and the close")
+	assert.Equal(t, before, authoringRespondRowOf(t, id))
+	assert.Empty(t, authoringRespondFacts(t, e.tender, id))
+	assert.Empty(t, authoringRespondEvents(t, e.tender))
+}
+
+// A completed key answers only a caller who may still read the confidential item it names (§10.3 rule 8).
+func TestClarificationReplaysByACallerNoLongerAmongTheInsiders_NameNoConfidentialItem(t *testing.T) {
+	cases := []struct {
+		name, action string
+		status       int
+		setUp        func(t *testing.T, e *authHTTP) (map[string]any, map[string]any)
+	}{
+		{"issue", "issue", http.StatusOK, func(t *testing.T, e *authHTTP) (map[string]any, map[string]any) {
+			item := authoringIssueDraft(t, e, map[string]any{"confidential": true})
+			record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+			return item, map[string]any{"submission_id": record, "record_version": item["record_version"]}
+		}},
+		{"follow-up", "follow-up", http.StatusCreated, func(t *testing.T, e *authHTTP) (map[string]any, map[string]any) {
+			item := authoringFollowUpResponded(t, e, map[string]any{"confidential": true})
+			return item, authoringFollowUpBody(item, nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item, body := tc.setUp(t, e)
+			bd := uuid.New()
+			insider := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(),
+				Departments: map[uuid.UUID]identity.Level{bd: identity.LevelPreparator, engDept: identity.LevelPreparator}}
+			outsider := insider
+			outsider.Departments = map[uuid.UUID]identity.Level{bd: identity.LevelPreparator}
+			ctrl := gomock.NewController(t)
+			depts := mocks.NewMockSystemDepartments(ctrl)
+			depts.EXPECT().Resolve(gomock.Any(), insider.TenantID).Return(access.SystemDepartments{TenderBD: bd}, nil).AnyTimes()
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			api := authoringIssueAPI(t, e, func(d *svcauth.Deps) {
+				d.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, pgevidence.NewLog(),
+					postgres.NewOutbox(), e.writes, openCrypto{}))
+			})
+			path := e.path("clarifications", item["id"].(string), tc.action)
+			key := uuid.NewString()
+			api.do(insider, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, tc.status)
+			api.do(insider, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, tc.status)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			api.do(outsider, http.MethodPost, path, body, "Idempotency-Key", key).refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+type authoringRacedGapStore struct {
+	portauth.Store
+	t     *testing.T
+	admin *pgx.Conn
+	raced atomic.Bool
+}
+
+func (s *authoringRacedGapStore) AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error) {
+	gaps, err := s.Store.AwaitingGapsOfItem(ctx, tenantID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	bounded, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, g := range gaps {
+		if _, err := s.admin.Exec(bounded, `UPDATE gap SET record_version = record_version + 1 WHERE id = $1`, g.ID); err != nil {
+			return nil, err
+		}
+		s.raced.Store(true)
+	}
+	return gaps, nil
 }

@@ -419,6 +419,21 @@ func (mr *MockInvitationEffectsMockRecorder) OfferArrived(ctx, actor, traceID, t
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OfferArrived", reflect.TypeOf((*MockInvitationEffects)(nil).OfferArrived), ctx, actor, traceID, tenantID, tenderID, packageID, vendorID, at)
 }
 
+// RecordVendors mocks base method.
+func (m *MockInvitationEffects) RecordVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordVendors", ctx, tenantID, tenderID, packageID, ids)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordVendors indicates an expected call of RecordVendors.
+func (mr *MockInvitationEffectsMockRecorder) RecordVendors(ctx, tenantID, tenderID, packageID, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordVendors", reflect.TypeOf((*MockInvitationEffects)(nil).RecordVendors), ctx, tenantID, tenderID, packageID, ids)
+}
+
 // RoundOffers mocks base method.
 func (m *MockInvitationEffects) RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
 	m.ctrl.T.Helper()

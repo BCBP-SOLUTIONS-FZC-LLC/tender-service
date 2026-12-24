@@ -105,10 +105,13 @@ func TestRegisterReadListsTheRowsApprovedOrDestroyedAfterTheTimeByIdAcrossPages(
 	documents := regRow(t, store, gone, lifecycle.KeyPurposeDocuments, cut.Add(time.Hour))
 	old := regRow(t, store, earlier, lifecycle.KeyPurposeRecords, cut.Add(-time.Hour))
 	regRow(t, store, earlier, lifecycle.KeyPurposeDocuments, cut.Add(-time.Hour))
+	edge := uuid.New()
+	t.Cleanup(func() { _, _ = admin(t).Exec(ctx, `DELETE FROM key_destruction WHERE departed_tenant_id = $1`, edge) })
+	regRow(t, store, edge, lifecycle.KeyPurposeRecords, cut)
 	require.NoError(t, store.RecordKeyAttempt(ctx, old, cut.Add(2*time.Hour), lifecycle.KeyResultConfirmed, ""))
 
-	items := regMine(t, regAPI(t), cut, 1, gone, earlier)
-	require.Len(t, items, 3, "the rows approved after the time and the row destroyed after it; the other is before it")
+	items := regMine(t, regAPI(t), cut, 1, gone, earlier, edge)
+	require.Len(t, items, 3, "the rows approved after the time and the row destroyed after it; the ones before and at it are left out")
 	ids := []string{items[0]["key_destruction_id"].(string), items[1]["key_destruction_id"].(string), items[2]["key_destruction_id"].(string)}
 	assert.ElementsMatch(t, []string{records.String(), documents.String(), old.String()}, ids)
 	assert.IsIncreasing(t, ids, "the rows are served by id across pages (§5.2.1.12.8)")

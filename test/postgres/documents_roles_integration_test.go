@@ -174,6 +174,23 @@ func TestRoleCorrectionRunsTheStageTriggerCheck(t *testing.T) {
 		{"bid_no_bid", "document_role", v.ID.String()}, {"bid_preparation", "document_role", v.ID.String()},
 		{"prequalification", "document_role", v.ID.String()},
 	}, triggerNotices(t, x.tender), "a role changed to another trigger adds its notices and keeps the earlier one")
+
+	// The correction writes its entry and event; a Tender past taking notice queues no further check result.
+	events := lifecycleEvents(t, x.tender.String(), "TenderDocumentRoleCorrected")
+	require.Len(t, events, 2)
+	assert.Equal(t, v.ID.String(), events[0]["document_version_id"])
+	assert.Equal(t, v.DocumentID.String(), events[0]["document_id"])
+	assert.Equal(t, "bill_of_quantities", events[0]["document_role"])
+	assert.Equal(t, x.id.UserID.String(), events[0]["corrected_by"])
+	entries := lifecycleEntries(t, x.tender.String(), "DocumentRoleChanged")
+	require.Len(t, entries, 2)
+	assert.Equal(t, v.ID.String(), entries[1]["document_version_id"])
+	assert.Equal(t, "drawings", entries[1]["document_role"])
+	closeTender(t, x.tender)
+	before := triggerNotices(t, x.tender)
+	_, err = x.roles.Correct(x.ctx, x.id, x.tender, v.DocumentID, v.ID, "bill_of_quantities", corrected.RoleVersion+1)
+	require.NoError(t, err)
+	assert.Equal(t, before, triggerNotices(t, x.tender))
 }
 
 func TestQuarantineRetryOfAVersionIngestionAlreadyMoved(t *testing.T) {
@@ -402,6 +419,36 @@ func TestRoleRefusalsAndStaleRepair(t *testing.T) {
 	f.arm(0)
 	assert.ErrorIs(t, err, f.err)
 	assert.Equal(t, port.StaleLeft, outcome, "a row that could not be released is left for the next sweep")
+}
+
+func TestQuarantineRetryRoute_EveryTenderStateOneKeyAndTheRole(t *testing.T) {
+	e := newDocsHTTP(t)
+	held := e.recordOver(t, "held.pdf", []byte("held sheet"), nil)
+	closed := e.recordOver(t, "closed.pdf", []byte("closed sheet"), nil)
+	other := e.recordOver(t, "other.pdf", []byte("other sheet"), nil)
+	for _, v := range []map[string]any{held, closed, other} {
+		documentsQuarantine(t, v["version_id"])
+	}
+	path := func(tender uuid.UUID, v map[string]any) string {
+		return documentsRetryPath(tender, v["document_id"], v["version_id"])
+	}
+
+	admins := e.id
+	admins.Roles = []string{identity.RoleTenantAdmin}
+	for _, tender := range []uuid.UUID{e.tender, uuid.New()} {
+		e.api.keyed(admins, http.MethodPost, path(tender, held), nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	}
+
+	lifecycleSetState(t, e.tender.String(), "on_hold")
+	key := uuid.NewString()
+	got := e.api.do(e.id, http.MethodPost, path(e.tender, held), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "received", got["ingest_state"], "a held Tender's version is retried")
+	e.api.do(e.id, http.MethodPost, path(e.tender, other), nil, "Idempotency-Key", key).
+		refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	lifecycleSetState(t, e.tender.String(), "received")
+	closeTender(t, e.tender)
+	got = e.api.keyed(e.id, http.MethodPost, path(e.tender, closed), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "received", got["ingest_state"], "and a closed Tender's")
 }
 
 func documentsQuarantine(t *testing.T, version any) {
@@ -763,12 +810,19 @@ func TestDocumentRoleCorrection_UnknownTenderOrVersion_Answers404(t *testing.T) 
 			}},
 		{name: "a version of another tenant", code: "DOCUMENT_VERSION_NOT_FOUND",
 			path: func(e, _ *docsHTTP, _, foreign map[string]any) string { return documentsRolePath(e.tender, foreign) }},
+		{name: "another document of the Tender", code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(e, _ *docsHTTP, v, _ map[string]any) string {
+				return documentsRolePath(e.tender, map[string]any{"document_id": uuid.New(), "version_id": v["version_id"]})
+			}},
+		{name: "a version of another Tender", code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(_, _ *docsHTTP, v, _ map[string]any) string { return documentsRolePath(v["second"].(uuid.UUID), v) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e, other := newDocsHTTP(t), newDocsHTTP(t)
 			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
 			foreign := other.recordOver(t, "other.pdf", []byte("other "+tc.name), nil)
+			v["second"] = e.versionsEnv.tender(t)
 			before, foreignBefore := tenantRows(t, e.id.TenantID), tenantRows(t, other.id.TenantID)
 
 			e.api.do(e.id, http.MethodPut, tc.path(e, other, v, foreign), documentsRoleBody("drawings", v["role_version"])).

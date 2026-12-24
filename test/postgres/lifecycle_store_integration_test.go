@@ -337,12 +337,46 @@ func TestLifecycleStoreAnswersADeadConnection(t *testing.T) {
 		"ClaimEngineCalls":        func() error { _, err := store.ClaimEngineCalls(ctx, 1, time.Minute); return err },
 		"Failure":                 func() error { _, err := store.Failure(ctx, id, other); return err },
 		"Failures":                func() error { _, err := store.Failures(ctx, id, lifecycle.FailureFilter{Limit: 1}); return err },
+		"PurgeStillDue":           func() error { _, err := store.PurgeStillDue(ctx, id, other); return err },
 		"Purge":                   func() error { _, _, err := store.Purge(ctx, id, other); return err },
 		"ObjectsOf":               func() error { _, err := store.ObjectsOf(ctx, id, other); return err },
 	}
 	for name, run := range checks {
 		t.Run(name, func(t *testing.T) {
 			assert.ErrorIs(t, run(), context.Canceled, "a call on a dead connection fails, never reads as an empty answer")
+		})
+	}
+}
+
+func TestTenderExistsIsLiveUntilTheTenderCloses(t *testing.T) {
+	tenant, db := uuid.New(), admin(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	read := func(t *testing.T, id uuid.UUID) bool {
+		exists, live, err := store.Exists(asTenant(tenant), tenant, id)
+		require.NoError(t, err)
+		assert.True(t, exists)
+		return live
+	}
+	for _, state := range []string{"received", "assessing", "active", "submitted", "won", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			assert.True(t, read(t, seedTender(t, db, tenant, state, nil)))
+		})
+	}
+	// The moves from received into each closed state.
+	closed := map[string][]string{
+		"rejected": {"rejected"}, "declined": {"assessing", "declined"}, "lapsed": {"assessing", "lapsed"}, "withdrawn": {"withdrawn"},
+		"lost": {"assessing", "active", "submitted", "lost"}, "contracted": {"assessing", "active", "submitted", "won", "contracted"},
+	}
+	for state, path := range closed {
+		t.Run(state, func(t *testing.T) {
+			id := seedTender(t, db, tenant, "received", nil)
+			for _, step := range path {
+				_, err := db.Exec(context.Background(), `UPDATE tender SET state = $2::text::tender_state,
+					terminal_at = CASE WHEN $2::text IN ('rejected','declined','contracted','lost','lapsed','withdrawn') THEN now() END,
+					contract_executed_on = CASE WHEN $2::text = 'contracted' THEN now()::date END WHERE id = $1`, id, step)
+				require.NoError(t, err)
+			}
+			assert.False(t, read(t, id))
 		})
 	}
 }

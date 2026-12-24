@@ -89,8 +89,11 @@ func (s *Invitations) Create(ctx context.Context, id identity.Identity, key *wri
 		if err != nil {
 			return commercial.Invitation{}, false, err
 		}
+		if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return commercial.Invitation{}, false, err
+		}
 		got, err := s.d.Store.GetInvitation(ctx, id.TenantID, tenderID, packageID, res.ID)
-		return got, true, err
+		return got, true, invitationMissing(err)
 	}
 	if err := s.writable(ctx, id, tenderID); err != nil {
 		return commercial.Invitation{}, false, err
@@ -222,6 +225,8 @@ func (s *Invitations) SetStatus(ctx context.Context, id identity.Identity, tende
 			return err
 		}
 		switch {
+		case inv.Round != p.Round:
+			return errcode.New(errcode.InvitationStateInvalid, "").With("status", string(inv.Status))
 		case inv.SelectedAt != nil:
 			return errcode.New(errcode.InvitationSelected, "")
 		case !commercial.UserMove(inv.Status, c.To), commercial.NeedsIssue(c.To) && inv.IssuedSubmissionID == nil:
@@ -272,7 +277,8 @@ func (s *Invitations) offerReceived(ctx context.Context, tenantID, tenderID, pac
 		}
 		return time.Time{}, err
 	}
-	if doc.PackageID == nil || *doc.PackageID != packageID || doc.VendorID == nil || *doc.VendorID != inv.VendorID {
+	if doc.DeletedAt != nil || doc.PurgedAt != nil || doc.PackageID == nil || *doc.PackageID != packageID || doc.VendorID == nil ||
+		*doc.VendorID != inv.VendorID {
 		return time.Time{}, invalid
 	}
 	return doc.ReceivedAt, nil

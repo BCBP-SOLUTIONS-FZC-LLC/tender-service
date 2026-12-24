@@ -316,6 +316,22 @@ func TestOcLapseConfirmationRecordsTheOutcome(t *testing.T) {
 	assert.True(t, got[held].ReleaseDue, "a lapse marks the bid bonds for release")
 }
 
+func TestOcLapseOfASubmittedTenderRecordsWhenTheOfferWasSent(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state_changed_at = '2026-01-01T00:00:00Z',
+		offer_valid_until = '2026-01-15T00:00:00Z', lapse_proposed_at = '2026-02-01T00:00:00Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	sent := time.Date(2025, 12, 20, 8, 0, 0, 0, time.UTC)
+	ocSubmission(t, e.tenant, e.tender, sent, nil)
+
+	_, _, err = e.tenders.ConfirmLapse(e.ctx, e.id, ocKey(), e.tender, svclc.Lapse{})
+	require.NoError(t, err)
+
+	row := ocMustRead(t, e.tender)
+	require.NotNil(t, row.SubmittedAt)
+	assert.True(t, row.SubmittedAt.Equal(sent), "the first main offer's sent time")
+}
+
 func TestOcLapseWithoutAReasonCategoryLeavesItNull(t *testing.T) {
 	e := newOcEnv(t, "active")
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state_changed_at = '2026-01-01T00:00:00Z',
@@ -396,6 +412,36 @@ func TestOcDeclineApprovedByTheLastApproverRecordsTheOutcome(t *testing.T) {
 	ocAssertAnnounced(t, d.tender, row)
 }
 
+func TestOcClosingDecisionsKeepTheirReasonCategory(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    sealing.DecisionKind
+		outcome string
+		stage   string
+		state   string
+	}{
+		{"a withdrawal", sealing.KindWithdraw, "withdraw", "", "withdrawn"},
+		{"a declined expression of interest", sealing.KindEOIResponse, "decline", "expression_of_interest", "declined"},
+		{"a declined prequalification", sealing.KindPrequalificationPursue, "decline", "prequalification", "declined"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := ocDecisions(t, "")
+			if tc.stage != "" {
+				insertStage(t, d.id.TenantID, d.tender, tc.stage, false)
+			}
+
+			_, _, err := d.take("oc-close", svcseal.TakeInput{Kind: tc.kind, Outcome: tc.outcome, ReasonCategory: new("no_capacity")})
+			require.NoError(t, err)
+
+			row := ocMustRead(t, d.tender)
+			assert.Equal(t, tc.state, row.FinalState)
+			require.NotNil(t, row.Reason)
+			assert.Equal(t, "no_capacity", *row.Reason)
+		})
+	}
+}
+
 // ocResponses is the response service over the same lifecycle service as the env, with the outcome corrections.
 func ocResponses(t *testing.T, e *ocEnv) *svcseal.Responses {
 	t.Helper()
@@ -444,6 +490,17 @@ func TestOcUnfavourableAwardRecordsALostOutcome(t *testing.T) {
 	got := ocSecurityStates(t, requested, held)
 	assert.Equal(t, "cancelled", got[requested].Status)
 	assert.True(t, got[held].ReleaseDue, "a loss marks the bid bonds for release")
+}
+
+func TestOcFavourableAwardOfATenderAlreadyWonWritesNoRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted", "won")
+	svc := ocResponses(t, e)
+
+	ocWon(t, e, svc, "AED")
+
+	_, written := ocRead(t, e.tender)
+	assert.False(t, written, "only the move to Won writes the record")
+	assert.Empty(t, ocEvents(t, e.tender))
 }
 
 func TestOcUnfavourableQualificationRecordsALostOutcome(t *testing.T) {
@@ -565,6 +622,12 @@ func TestOcWonRecordKeepsTheBidCostByCategory(t *testing.T) {
 
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender_outcome SET withdrawn_by = 'company' WHERE tender_id = $1`, e.tender)
 	assert.ErrorContains(t, err, "tender_outcome_withdrawn_by_check", "only a withdrawn record names a party")
+
+	_, _, err = e.tenders.RecordContractExecution(e.ctx, e.id, ocKey(), e.tender, svclc.ContractExecution{ExecutedOn: "2026-12-10"})
+	require.NoError(t, err)
+	got = ocAPI(t, e).do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "contracted", got["final_state"])
+	assert.Equal(t, want, got["bid_cost_by_category"], "the record keeps the amounts after the contract")
 }
 
 func TestOcMissingWonRecordIsInsertedWhenTheTenderIsContracted(t *testing.T) {
@@ -605,6 +668,189 @@ func TestOcSupersedingAwardUpdatesTheRecord(t *testing.T) {
 	assert.Equal(t, "2026-12-05", row.ClosedOn, "the close date follows the corrected award date of a Won record (rule 11)")
 	assert.EqualValues(t, won.Version+1, row.Version)
 	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+}
+
+// correctAward corrects an award, keeping its favourable flag and award kind.
+func (e *ocEnv) correctAward(t *testing.T, svc *svcseal.Responses, of svcseal.Response, value *string) svcseal.Response {
+	t.Helper()
+	in := svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: of.Favourable, AwardKind: of.AwardKind, AwardedOn: new("2026-12-08"),
+		ContractValue: value, ReceivedAt: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)}
+	if value != nil {
+		in.Currency = new("AED")
+	}
+	got, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, of.ID, svcseal.CorrectInput{ResponseInput: in})
+	require.NoError(t, err)
+	return got
+}
+
+// conditional records a conditional award, which leaves the Tender Submitted.
+func (e *ocEnv) conditional(t *testing.T, svc *svcseal.Responses) svcseal.Response {
+	t.Helper()
+	return e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("conditional_award"),
+		AwardedOn: new("2026-12-01"), Text: sealing.ResponseText{Notes: new("subject to a bond")}})
+}
+
+func TestOcCorrectionOfAnEarlierAwardLeavesTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	earlier := e.conditional(t, svc)
+	ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+	events := len(ocEvents(t, e.tender))
+	entries, _ := ocWritten(t, e.tender)
+
+	first := e.correctAward(t, svc, earlier, nil)
+	e.correctAward(t, svc, first, nil)
+
+	assert.Equal(t, won, ocMustRead(t, e.tender), "only a correction of the last award updates the record (§7.4.19 step 5)")
+	assert.Len(t, ocEvents(t, e.tender), events)
+	after, _ := ocWritten(t, e.tender)
+	assert.Equal(t, entries, after)
+	assert.Equal(t, earlier.ID, *first.SupersedesID, "the correction itself is recorded")
+}
+
+func TestOcRepeatedCorrectionsOfTheLastAwardUpdateTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	earlier := e.conditional(t, svc)
+	award := ocWon(t, e, svc, "AED")
+	e.correctAward(t, svc, earlier, nil)
+
+	first := e.correctAward(t, svc, award, new("2400000.00"))
+	assert.Equal(t, "2400000.00", *ocMustRead(t, e.tender).Awarded, "a correction of an earlier award recorded since does not make it the last")
+	e.correctAward(t, svc, first, new("2300000.00"))
+
+	assert.Equal(t, "2300000.00", *ocMustRead(t, e.tender).Awarded)
+}
+
+// intent records a letter of intent with a value, which moves a Submitted Tender to Won.
+func (e *ocEnv) intent(t *testing.T, svc *svcseal.Responses) svcseal.Response {
+	t.Helper()
+	return e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_intent"),
+		AwardedOn: new("2026-12-03"), ContractValue: new("2000000.00"), Currency: new("AED"), ReasonCategory: new("best_value"),
+		Competitors: ocCompetitors()})
+}
+
+func TestOcLetterOfAwardAfterALetterOfIntentUpdatesTheRecord(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	intent := e.intent(t, svc)
+	won := ocMustRead(t, e.tender)
+
+	e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20"), ContractValue: new("2500000.50"), Currency: new("USD"), ReasonCategory: new("technical_score"),
+		Competitors: []sealing.Competitor{{Name: "Gamma Co", Rank: new(2)}}})
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, won.ID, row.ID)
+	assert.Equal(t, "won", row.FinalState)
+	assert.Equal(t, "2500000.50", *row.Awarded)
+	assert.Equal(t, "USD", *row.Currency)
+	assert.Nil(t, row.Estimated, "the one-currency rule (rule 7)")
+	assert.Equal(t, "technical_score", *row.Reason)
+	assert.JSONEq(t, `[{"name":"Gamma Co","rank":2}]`, row.Competitors)
+	assert.Equal(t, "2026-12-20", row.ClosedOn)
+	assert.EqualValues(t, won.Version+1, row.Version)
+	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+
+	e.correctAward(t, svc, intent, new("1.00"))
+	assert.Equal(t, row, ocMustRead(t, e.tender), "the record rests on the letter of award, not the letter of intent (rule 6)")
+}
+
+func TestOcLetterOfAwardWithoutAValueKeepsWhatTheRecordHolds(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	e.intent(t, svc)
+	won := ocMustRead(t, e.tender)
+
+	e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20")})
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, won.Awarded, row.Awarded)
+	assert.Equal(t, won.Currency, row.Currency)
+	assert.Equal(t, won.Estimated, row.Estimated)
+	assert.Equal(t, won.Reason, row.Reason)
+	assert.JSONEq(t, ocCompetitorsJSON, row.Competitors)
+	assert.Equal(t, "2026-12-20", row.ClosedOn)
+	assert.Equal(t, 2, ocAssertAnnounced(t, e.tender, row))
+}
+
+func TestOcConditionalAwardOfAWonTenderIsNeverTheRecordsAward(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	award := ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+
+	conditional := e.conditional(t, svc)
+	assert.Equal(t, won, ocMustRead(t, e.tender))
+	e.correctAward(t, svc, award, new("2400000.00"))
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, "2400000.00", *row.Awarded, "a conditional award recorded since does not replace the letter of award")
+	e.correctAward(t, svc, conditional, new("1.00"))
+	assert.Equal(t, row, ocMustRead(t, e.tender))
+}
+
+func TestOcCorrectedAwardWithoutAValueKeepsTheLetterOfIntentsValue(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	e.intent(t, svc)
+	award := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20")})
+
+	e.correctAward(t, svc, award, nil)
+
+	row := ocMustRead(t, e.tender)
+	require.NotNil(t, row.Awarded, "a value the letter of award does not state comes from the letter of intent (rule 6)")
+	assert.Equal(t, "2000000.00", *row.Awarded)
+	assert.Equal(t, "best_value", *row.Reason)
+	assert.JSONEq(t, ocCompetitorsJSON, row.Competitors)
+	assert.Equal(t, "2026-12-08", row.ClosedOn, "the close date comes from the first award")
+}
+
+func TestOcLetterOfAwardCorrectedIntoAConditionalAwardFallsBackToTheNextAward(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e).WithConditions(condRegister(t))
+	e.intent(t, svc)
+	award := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"),
+		AwardedOn: new("2026-12-20"), ContractValue: new("2500000.50"), Currency: new("USD"), ReasonCategory: new("technical_score")})
+
+	_, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, award.ID, svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{
+		Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("conditional_award"), AwardedOn: new("2026-12-20"),
+		ContractValue: new("2500000.50"), Currency: new("USD"), ReceivedAt: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)}})
+	require.NoError(t, err)
+
+	row := ocMustRead(t, e.tender)
+	assert.Equal(t, "2000000.00", *row.Awarded, "a conditional award is never the record's award (rule 6)")
+	assert.Equal(t, "AED", *row.Currency)
+	assert.Equal(t, "100000.00", *row.Estimated)
+	assert.Equal(t, "best_value", *row.Reason)
+	assert.Equal(t, "2026-12-03", row.ClosedOn)
+	assert.Equal(t, 3, ocAssertAnnounced(t, e.tender, row))
+}
+
+func TestOcCorrectionThatChangesNoFactWritesNothing(t *testing.T) {
+	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
+	svc := ocResponses(t, e)
+	award := ocWon(t, e, svc, "AED")
+	won := ocMustRead(t, e.tender)
+
+	_, _, err := svc.Correct(e.ctx, e.id, ocKey(), e.tender, award.ID, svcseal.CorrectInput{ResponseInput: svcseal.ResponseInput{
+		Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_award"), AwardedOn: new("2026-12-03"),
+		ContractValue: new("2500000.50"), Currency: new("AED"), ReasonCategory: new("best_value"), Competitors: ocCompetitors(),
+		ReceivedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}})
+	require.NoError(t, err)
+
+	assert.Equal(t, won, ocMustRead(t, e.tender))
+	assert.Equal(t, 1, ocAssertAnnounced(t, e.tender, won), "no fact changed, so no OutcomeWritten (rule 11)")
 }
 
 func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
@@ -737,7 +983,12 @@ func TestOcOutcomeRoute(t *testing.T) {
 	assert.Equal(t, "100000.00", got["estimated_value"])
 	assert.Equal(t, "AED", got["currency"])
 	assert.Equal(t, "5000.25", got["bid_cost_amount"])
+	assert.Equal(t, "AED", got["bid_cost_currency"])
 	assert.EqualValues(t, 40.5, got["bid_cost_hours"])
+	for name, set := range map[string]string{"a withdrawn record with no party": "NULL", "an unknown party": "'neither'"} {
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender_outcome SET withdrawn_by = `+set+` WHERE tender_id = $1`, e.tender)
+		assert.ErrorContains(t, err, "tender_outcome_withdrawn_by_check", name)
+	}
 	assert.Equal(t, []any{}, got["competitors"])
 	assert.EqualValues(t, 1, got["record_version"])
 	for _, unset := range []string{"reason_category", "awarded_value", "submitted_at"} {
@@ -769,6 +1020,9 @@ func TestOcOutcomeRouteRefusesACallerWithoutStanding(t *testing.T) {
 	stranger := identity.Identity{TenantID: e.tenant, UserID: uuid.New()}
 
 	api.do(stranger, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	foreign := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	api.do(foreign, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
 // stxStore is the Commercial store under the application role, called without a service in front of it.

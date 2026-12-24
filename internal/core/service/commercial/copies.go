@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -112,21 +113,23 @@ func (r *Resync) RunOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	done := 0
+	// One tenant's failure leaves the other claimed tenants to be resynchronised; the run answers it at its end.
+	var errs []error
 	for _, c := range claims {
 		records, err := r.read(ctx, c.TenantID)
 		if err != nil {
 			r.d.Log.Warn("company copy records read failed", map[string]any{"tenant_id": c.TenantID, "error": err.Error()})
-			if err := r.postpone(ctx, c.TenantID); err != nil {
-				return done, err
-			}
+			errs = append(errs, r.postpone(ctx, c.TenantID, resyncFailureCode))
 			continue
 		}
 		if err := r.replace(ctx, c, records); err != nil {
-			return done, err
+			r.d.Log.Warn("company copy write failed", map[string]any{"tenant_id": c.TenantID, "error": err.Error()})
+			errs = append(errs, err, r.postpone(ctx, c.TenantID, errcode.InternalError.Name()))
+			continue
 		}
 		done++
 	}
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // read pages through the records read outside any transaction, extending the claim's lease after each page.
@@ -167,8 +170,9 @@ func (r *Resync) replace(ctx context.Context, c portcomm.ResyncClaim, records []
 	})
 }
 
-// postpone schedules the tenant's next attempt and records the terminal failure once, at the 24th failed read.
-func (r *Resync) postpone(ctx context.Context, tenantID uuid.UUID) error {
+// postpone schedules the tenant's next attempt and records the terminal failure once, at the 24th failed attempt, with
+// the code of that attempt's failure (§6.3.3, §15.2).
+func (r *Resync) postpone(ctx context.Context, tenantID uuid.UUID, code string) error {
 	return r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		attempts, err := r.d.Store.DeferResync(ctx, tenantID)
 		if err != nil || attempts != ResyncTerminalTry {
@@ -176,7 +180,7 @@ func (r *Resync) postpone(ctx context.Context, tenantID uuid.UUID) error {
 		}
 		return r.d.Failures.Record(ctx, portlc.TerminalFailure{
 			TenantID: tenantID, Operation: commercial.OperationCompanyCopyResync, Inputs: map[string]any{},
-			Attempts: attempts, ErrorCode: resyncFailureCode, At: time.Now(),
+			Attempts: attempts, ErrorCode: code, At: time.Now(),
 		})
 	})
 }

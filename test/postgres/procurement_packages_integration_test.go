@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -64,7 +65,25 @@ func (s *pkgsStages) EndPackageStages(context.Context, identity.Identity, uuid.U
 	return nil
 }
 
+// pkgsListHook runs after once, between the first read of the package list and what follows it.
+type pkgsListHook struct {
+	portproc.PackageStore
+	after func()
+}
+
+func (h *pkgsListHook) ApprovedPackageListCandidates(ctx context.Context, tenantID, tenderID uuid.UUID) (
+	[]portproc.PackageListDeliverable, error,
+) {
+	got, err := h.PackageStore.ApprovedPackageListCandidates(ctx, tenantID, tenderID)
+	if after := h.after; after != nil {
+		h.after = nil
+		after()
+	}
+	return got, err
+}
+
 type pkgsEnv struct {
+	list   *pkgsListHook
 	svc    *svcproc.Packages
 	stages *pkgsStages
 	tenant uuid.UUID
@@ -73,6 +92,7 @@ type pkgsEnv struct {
 	// proc is a Procurement member with standing on the Tender; bd is a Tender/BD member.
 	proc, bd identity.Identity
 	keys     int
+	deps     svcproc.PackageDeps
 }
 
 func newPkgsEnv(t *testing.T) *pkgsEnv {
@@ -94,11 +114,13 @@ func newPkgsEnv(t *testing.T) *pkgsEnv {
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
-	e := &pkgsEnv{stages: &pkgsStages{}, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
-	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
-		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
+	e := &pkgsEnv{stages: &pkgsStages{}, tenant: tenant, tender: tender, ctx: asTenant(tenant),
+		list: &pkgsListHook{PackageStore: pgproc.NewStore(pool)}}
+	e.deps = svcproc.PackageDeps{
+		Tx: tx, Store: e.list, Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
 		Departments: depts, Profiles: profiles, Stages: e.stages, Evidence: log, Writes: writes,
-	})
+	}
+	e.svc = svcproc.NewPackages(e.deps)
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{pkgsProcDept: identity.LevelPreparator}}
 	e.bd = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bdDept: identity.LevelPreparator}}
 	// The Procurement department has standing on the Tender through a Deliverable it owns (§7.1.0).
@@ -223,6 +245,23 @@ func TestPackagesCreateAfterThePackageListApprovalStartsThePackageWorkflow(t *te
 	assert.Equal(t, 1, e.stages.inserted, "the Stage is inserted in the creation transaction (§7.5.1 step 12)")
 }
 
+func TestPackagesCreateDuringThePackageListApprovalStartsThePackageWorkflow(t *testing.T) {
+	e := newPkgsEnv(t)
+	approved := false
+	e.list.after = func() {
+		e.approvePackageList(t, "pkg_list")
+		approved = true
+	}
+
+	p := e.create(t, "Steelwork")
+
+	require.True(t, approved, "the approval commits between the read and the creation transaction")
+	require.Len(t, e.stages.planned, 1, "the creation plans again (§7.5.1 step 12)")
+	assert.Equal(t, &p.ID, e.stages.planned[0].PackageID)
+	assert.Equal(t, 1, e.stages.inserted)
+	assert.Equal(t, 1, pkgsCount(t, `SELECT count(*) FROM package WHERE tender_id = $1`, e.tender))
+}
+
 func TestPackagesCreateAfterAnotherApprovedDeliverableStartsNoWorkflow(t *testing.T) {
 	e := newPkgsEnv(t)
 	e.approvePackageList(t, "scope_notes")
@@ -331,4 +370,102 @@ func TestPackagesListAndGet(t *testing.T) {
 	other := newPkgsEnv(t)
 	_, err = other.svc.Get(other.ctx, other.bd, other.tender, second.ID)
 	assert.Equal(t, "PACKAGE_NOT_FOUND", codeName(t, err), "another Tender's Package")
+}
+
+func TestPackagesOfATenderTheCallerHasNoStandingOnAreNotFound(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	other := insertOtherTender(t, e.tenant)
+
+	_, _, err := e.svc.List(e.ctx, e.proc, other, portproc.PackageFilter{Limit: 10})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "list")
+	_, err = e.svc.Get(e.ctx, e.proc, other, p.ID)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "read")
+	_, err = e.svc.Update(e.ctx, e.proc, other, p.ID, p.RecordVersion, procurement.Patch{})
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "update")
+}
+
+func TestPackagesUpdateOfAForeignReferenceOrNothing(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	foreign := uuid.New()
+
+	_, err := e.svc.Update(e.ctx, e.proc, e.tender, p.ID, p.RecordVersion, procurement.Patch{SectionID: &foreign})
+	got, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, "PACKAGE_REFERENCE_INVALID", got.Code.Name())
+	require.Len(t, got.Fields, 1)
+	assert.Equal(t, "section_id", got.Fields[0].Field)
+
+	_, err = e.svc.Update(e.ctx, e.proc, e.tender, uuid.New(), p.RecordVersion, procurement.Patch{})
+	assert.Equal(t, "PACKAGE_NOT_FOUND", codeName(t, err))
+
+	same, err := e.svc.Update(e.ctx, e.proc, e.tender, p.ID, p.RecordVersion, procurement.Patch{})
+	require.NoError(t, err)
+	assert.Equal(t, p, same, "record_version alone changes nothing (§5.2.5.1.4)")
+}
+
+func TestPackagesCreateWithAFailedEntryLeavesNoPackageAndNoKey(t *testing.T) {
+	e := newPkgsEnv(t)
+	deps := e.deps
+	deps.Evidence = lifecycleFailingEvidence{}
+
+	_, _, err := svcproc.NewPackages(deps).Create(e.ctx, e.proc, e.key(), e.tender,
+		procurement.NewPackage{Name: "Steelwork", OwningDepartmentID: pkgsOwningDept})
+
+	require.Error(t, err)
+	assert.Zero(t, pkgsCount(t, `SELECT count(*) FROM package WHERE tender_id = $1`, e.tender))
+	assert.Zero(t, pkgsCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.tenant))
+}
+
+func TestPackagesTwoCreationsAtOnceTakeTwoPositions(t *testing.T) {
+	e := newPkgsEnv(t)
+	got := make([]procurement.Package, 2)
+	calls := make([]func() error, 2)
+	for i := range calls {
+		key, name := e.key(), "Package "+strconv.Itoa(i)
+		calls[i] = func() error {
+			p, _, err := e.svc.Create(e.ctx, e.proc, key, e.tender, procurement.NewPackage{Name: name, OwningDepartmentID: pkgsOwningDept})
+			got[i] = p
+			return err
+		}
+	}
+
+	for _, err := range holdRow(t, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, e.tender, "", calls...) {
+		require.NoError(t, err)
+	}
+
+	assert.ElementsMatch(t, []int{1, 2}, []int{got[0].Ordinal, got[1].Ordinal})
+}
+
+func TestPackageStoreLiveStageIsTheUnendedOneOfTheTypeAndThereIsOnlyOne(t *testing.T) {
+	e := newPkgsEnv(t)
+	p := e.create(t, "Steelwork")
+	live := func() bool {
+		var got bool
+		require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+			var err error
+			got, err = e.list.HasLiveStage(ctx, e.tenant, p.ID, "vendor_bid_evaluation")
+			return err
+		}))
+		return got
+	}
+	insert := func(stageType string) error {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO stage (id, tenant_id, tender_id, package_id, stage_type, workflow_id,
+			workflow_version_id, started_by_subject_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			uuid.New(), e.tenant, e.tender, p.ID, stageType, uuid.New(), uuid.New(), uuid.New())
+		return err
+	}
+	require.NoError(t, insert("subcontractor_procurement"))
+	assert.False(t, live(), "a Stage of another type")
+
+	require.NoError(t, insert("vendor_bid_evaluation"))
+	assert.True(t, live())
+	var refused *pgconn.PgError
+	require.ErrorAs(t, insert("vendor_bid_evaluation"), &refused)
+	assert.Equal(t, "stage_live_package_uq", refused.ConstraintName)
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET ended_at = now() WHERE package_id = $1`, p.ID)
+	require.NoError(t, err)
+	assert.False(t, live(), "an ended Stage")
 }

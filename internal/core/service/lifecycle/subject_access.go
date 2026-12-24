@@ -407,20 +407,22 @@ func (j *SubjectAccess) withhold(ctx context.Context, req lifecycle.PrivacyReque
 	if err != nil || len(restricted) == 0 {
 		return doc, err
 	}
-	pairs := make([]port.GrantPair, len(restricted))
-	for i, t := range restricted {
-		pairs[i] = port.GrantPair{TenderID: t, UserID: req.RequestedBy}
-	}
-	grants, err := j.d.Grants.BatchCheck(ctx, req.TenantID, pairs)
-	if err != nil {
-		return doc, err
-	}
-	if len(grants) != len(pairs) {
-		return doc, fmt.Errorf("subject access: the grant check answered %d of %d Tenders", len(grants), len(pairs))
-	}
 	hidden := map[uuid.UUID]bool{}
-	for i, t := range restricted {
-		hidden[t] = !grants[i].Allows(access.LevelView, j.now())
+	for chunk := range slices.Chunk(restricted, maxGrantPairs) {
+		pairs := make([]port.GrantPair, len(chunk))
+		for i, t := range chunk {
+			pairs[i] = port.GrantPair{TenderID: t, UserID: req.RequestedBy}
+		}
+		grants, err := j.d.Grants.BatchCheck(ctx, req.TenantID, pairs)
+		if err != nil {
+			return doc, err
+		}
+		if len(grants) != len(pairs) {
+			return doc, fmt.Errorf("subject access: the grant check answered %d of %d Tenders", len(grants), len(pairs))
+		}
+		for i, t := range chunk {
+			hidden[t] = !grants[i].Allows(access.LevelView, j.now())
+		}
 	}
 	counts := map[uuid.UUID]map[string]int{}
 	count := func(tender uuid.UUID, kind string) {
@@ -568,13 +570,17 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 		return nil, errcode.New(errcode.ObjectStoreUnavailable, "")
 	}
 	if len(body) < 4 || int(binary.BigEndian.Uint32(body)) > len(body)-4 {
-		return nil, errors.New("subject access export: the object is not an export")
+		return nil, e.damaged(fmt.Errorf("the object is too short to hold its wrapped key: %w", envelope.ErrTampered))
 	}
 	n := int(binary.BigEndian.Uint32(body))
 	wrapped, sealed := string(body[4:4+n]), body[4+n:]
 	key, err := e.d.Keys.UnwrapDataKey(ctx, id.TenantID, exportKeyTable, requestID, wrapped)
 	if err != nil {
-		return nil, errcode.New(errcode.EncryptionUnavailable, "")
+		// The key port gives a refused call its own code, 500, which stands (§16.16 rule 5).
+		if _, coded := errcode.As(err); coded {
+			return nil, fmt.Errorf("subject access export: %w", err)
+		}
+		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
 	if req.ExportPlainSize == nil || req.ExportPlainHash == nil {
 		return nil, errors.New("subject access export: the request keeps no size or hash for its export")
@@ -586,8 +592,15 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 		}
 	}
 	if err != nil {
-		_ = port.CountTampered(e.d.Metrics, err)
-		return nil, fmt.Errorf("subject access export: %w", err)
+		return nil, e.damaged(err)
 	}
 	return plain, nil
+}
+
+// damaged answers a failed read of the export: a tampered object is counted and answers 503 (§16.16 rule 5).
+func (e *SubjectExports) damaged(err error) error {
+	if errors.Is(port.CountTampered(e.d.Metrics, err), envelope.ErrTampered) {
+		return errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	return fmt.Errorf("subject access export: %w", err)
 }

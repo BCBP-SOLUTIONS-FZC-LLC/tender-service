@@ -73,7 +73,7 @@ type BidCost struct {
 func (b *BidCost) Validate() error {
 	v := &validator{}
 	if b.Hours != nil && !hours.MatchString(*b.Hours) {
-		v.fail("hours", "is not a decimal with at most seven integer digits and two places")
+		v.fail("hours", "is not a decimal of zero or more with at most seven integer digits and two places")
 	}
 	if b.Currency != nil && !currency.MatchString(*b.Currency) {
 		v.fail("currency", "is not an ISO 4217 code")

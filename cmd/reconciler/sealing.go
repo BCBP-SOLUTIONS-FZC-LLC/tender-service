@@ -9,6 +9,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/rendering"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/companyrecords"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -20,7 +21,6 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -145,7 +145,9 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
 		Profiles: extraction.Profiles(cfg, cache, m), Objects: objects, Crypto: crypto, Promotions: authStore,
 		Promoter: companyrecords.New(peer.New("company-records", cr.BaseURL, nil, peer.WithMetrics(m)), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")),
-		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease,
+		Writes:   write.NewRunner(tx, pgidem.NewStore()), Lease: approvalLease, Failures: svclc.NewRecorder(lcStore, evidence, "approval_reconciler"),
+		// The repair of a Deliverable step reads the task as its actor and renders the artifact a submission renders.
+		Steps: client, Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence).WithTemplates(rendering.Templates(cfg, pool, cache, m)),
 	})
 	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Roles: handoff, Cited: pgdoc.NewStore(pool), Engine: client,
@@ -169,42 +171,9 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
 	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
-		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Repair(handoff, svcauth.ResultLibraryPromotion).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Repair(handoff, svcauth.ResultLibraryPromotion, svcauth.ResultStepCompletion, svcauth.ResultStepDeferral).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
 		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})
 	return res.Repaired + res.Released, err
-}
-
-// connectorRecords seals the Submission records of the connector send steps that the inbox handler left in an idempotency
-// row (§7.4.17 steps 7 to 9).
-func connectorRecords(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (*svcseal.ConnectorRecords, error) {
-	sealing, err := storage.Sealing(config.OSSource(), log)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := storage.Sealed(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	password, err := cfg.Cache.PasswordFile.Read()
-	if err != nil {
-		return nil, err
-	}
-	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
-	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	crypto, err := storage.Encryption(cfg, m, lcStore)
-	if err != nil {
-		return nil, err
-	}
-	tok := cfg.Peers["TOKEN_SERVICE"]
-	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Sealer: sealing.Records, KeyService: crypto, Sealed: sealed,
-		Evidence: evidence, Outbox: postgres.NewOutbox(), LockYears: int(cfg.Rules.ArtifactLockYears), Metrics: m, Log: log,
-	})
-	return svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{
-		Tx: tx, Claims: pgidem.NewClaims(pool), Idem: pgidem.NewStore(), Crypto: crypto, Submissions: submissions,
-		Principals: token.New(peer.New("token-service", tok.BaseURL, nil, peer.WithMetrics(m)), cache, tok.Timeout("")).WithMetrics(m),
-		Failures:   svclc.NewRecorder(lcStore, evidence, "decision_step"),
-	}), nil
 }

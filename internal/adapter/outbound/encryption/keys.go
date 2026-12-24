@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
+	library "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encryption"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/transit"
@@ -31,6 +32,9 @@ type Config struct {
 	// Timeout bounds one transit call and Retries counts its retries; zero takes the library's defaults (LLD §17.7).
 	Timeout time.Duration
 	Retries int
+	// ProbeTenant is Platform's probe tenant; the nil id skips the checks that read its keys (LLD §12.14 rule 9, §16.16
+	// rule 6).
+	ProbeTenant uuid.UUID
 }
 
 // WriteGate reports whether a tenant's departure has closed new encryption for it (LLD §3.10).
@@ -41,10 +45,11 @@ type WriteGate interface {
 // Keys encrypts and decrypts protected columns under the tenant's erasure key, and issues and unwraps the data keys of
 // document objects under its document key.
 type Keys struct {
-	tc        *transit.Client
-	templates map[keys.Purpose]string
-	gate      WriteGate
-	metrics   port.Metrics
+	tc          *transit.Client
+	templates   map[keys.Purpose]string
+	probeTenant uuid.UUID
+	gate        WriteGate
+	metrics     port.Metrics
 }
 
 // New builds the request-serving client. The library refuses at start-up a template without exactly one {tenant_id} or
@@ -58,7 +63,14 @@ func New(cfg Config, gate WriteGate, metrics port.Metrics) (*Keys, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Keys{tc: tc, templates: templates, gate: gate, metrics: metrics}, nil
+	return &Keys{tc: tc, templates: templates, probeTenant: cfg.ProbeTenant, gate: gate, metrics: metrics}, nil
+}
+
+// Probe is the library's check of key access: a round trip under each purpose against the probe tenant, and a decrypt
+// under the wrong row that must fail (LLD §12.14 rule 9).
+func (k *Keys) Probe(ctx context.Context) error {
+	_, err := library.Probe(ctx, library.ProbeTargets{Transit: k.tc, ProbeTenant: k.probeTenant, Mode: library.RoundTrip})
+	return err
 }
 
 // KeyName is the name of the tenant's key of the purpose; the templates were checked by New.
@@ -88,7 +100,9 @@ func (k *Keys) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, ro
 	if err := k.open(ctx, tenantID); err != nil {
 		return "", err
 	}
+	started := time.Now()
 	token, err := k.tc.Encrypt(ctx, b, plaintext)
+	k.record("encrypt", started, err)
 	if err != nil {
 		return "", answer(err)
 	}
@@ -109,7 +123,9 @@ func (k *Keys) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.Pro
 		}
 		batch[i] = keys.DecryptItem{Binding: b, Ciphertext: it.Ciphertext}
 	}
+	started := time.Now()
 	results, err := k.tc.DecryptBatch(ctx, batch)
+	k.record("decrypt", started, err)
 	if err != nil {
 		return nil, k.failed(err)
 	}
@@ -133,7 +149,9 @@ func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, ro
 	if err := k.open(ctx, tenantID); err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	key, err := envelope.NewDataKey(ctx, k.tc, b)
+	k.record("data_key", started, err)
 	if err != nil {
 		return nil, answer(err)
 	}
@@ -143,11 +161,23 @@ func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, ro
 // UnwrapDataKey opens the wrapped data key of the object of the row it was wrapped for. Decryption stays allowed for a
 // departing tenant (LLD §3.10).
 func (k *Keys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	return k.unwrap(ctx, envelope.Unwrap, tenantID, table, rowID, wrapped)
+}
+
+func (k *Keys) UnwrapDataKeyForResume(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	return k.unwrap(ctx, envelope.UnwrapForResume, tenantID, table, rowID, wrapped)
+}
+
+type unwrapper func(context.Context, keys.Decrypter, keys.Binding, keys.WrappedKey) (*envelope.DataKey, error)
+
+func (k *Keys) unwrap(ctx context.Context, open unwrapper, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
 	b, err := keys.NewBinding(tenantID, keys.PurposeDocuments, table, rowID)
 	if err != nil {
 		return nil, answer(err)
 	}
-	key, err := envelope.Unwrap(ctx, k.tc, b, keys.WrappedKey(wrapped))
+	started := time.Now()
+	key, err := open(ctx, k.tc, b, keys.WrappedKey(wrapped))
+	k.record("unwrap", started, err)
 	if err != nil {
 		return nil, k.failed(err)
 	}
@@ -171,11 +201,32 @@ func (k *Keys) Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string,
 	if err := k.open(ctx, tenantID); err != nil {
 		return "", 0, err
 	}
+	started := time.Now()
 	moved, version, err := envelope.Rebind(ctx, k.tc, from, to, keys.WrappedKey(wrapped))
+	k.record("rebind", started, err)
 	if err != nil {
 		return "", 0, k.failed(err)
 	}
 	return string(moved), version, nil
+}
+
+// record puts one transit call on the dependency metric (LLD §13.1): an error when the engine gave no answer, a failure
+// when it refused.
+func (k *Keys) record(operation string, started time.Time, err error) {
+	r, ok := k.metrics.(interface {
+		DependencyRequest(dependency, operation, outcome string, d time.Duration)
+	})
+	if !ok {
+		return
+	}
+	outcome := "success"
+	switch {
+	case encerr.Retryable(err):
+		outcome = "error"
+	case err != nil:
+		outcome = "failure"
+	}
+	r.DependencyRequest("openbao", operation, outcome, time.Since(started))
 }
 
 // failed counts a failed decrypt or unwrap with the library's reason and gives its answer.

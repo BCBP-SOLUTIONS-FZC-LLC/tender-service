@@ -103,18 +103,18 @@ func (mr *MockSubmissionStoreMockRecorder) InsertSubmission(ctx, s any) *gomock.
 }
 
 // LatestRevisedOfferMake mocks base method.
-func (m *MockSubmissionStore) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error) {
+func (m *MockSubmissionStore) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID, before *time.Time) (*time.Time, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "LatestRevisedOfferMake", ctx, tenantID, tenderID)
+	ret := m.ctrl.Call(m, "LatestRevisedOfferMake", ctx, tenantID, tenderID, before)
 	ret0, _ := ret[0].(*time.Time)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // LatestRevisedOfferMake indicates an expected call of LatestRevisedOfferMake.
-func (mr *MockSubmissionStoreMockRecorder) LatestRevisedOfferMake(ctx, tenantID, tenderID any) *gomock.Call {
+func (mr *MockSubmissionStoreMockRecorder) LatestRevisedOfferMake(ctx, tenantID, tenderID, before any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestRevisedOfferMake", reflect.TypeOf((*MockSubmissionStore)(nil).LatestRevisedOfferMake), ctx, tenantID, tenderID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestRevisedOfferMake", reflect.TypeOf((*MockSubmissionStore)(nil).LatestRevisedOfferMake), ctx, tenantID, tenderID, before)
 }
 
 // ReturnablesHardStop mocks base method.

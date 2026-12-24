@@ -14,6 +14,12 @@ import (
 // ErrRefused marks a generation refusal that is definitive for a run's start (§7.3.17 step 9).
 var ErrRefused = errors.New("generation: refused")
 
+// ErrRunUnknown marks the generation subsystem's own answer that it has no such run, on the run read and on cancel.
+var ErrRunUnknown = errors.New("generation: no such run")
+
+// ErrRunEnded marks a cancel refused because the generation subsystem's run has already ended (§7.3.26 item 6).
+var ErrRunEnded = errors.New("generation: the run has ended")
+
 // Caller is the identity a generation call carries: the acting person's own, the starter's stored on an Automation
 // run, or the tenant's automation principal (§7.3.17 step 12, §16.10 rule 2).
 type Caller struct {

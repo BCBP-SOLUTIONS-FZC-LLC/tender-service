@@ -49,6 +49,9 @@ func TestForceRouteRefusals(t *testing.T) {
 		[]refusal{
 			invalid("an abandon with no reason", http.MethodPost, d+"/abandon", "", `{"record_version":1}`, "reason", jsonKey...),
 			invalid("a reopen with no record version", http.MethodPost, d+"/reopen", "", `{"reason":"x"}`, "record_version", jsonKey...),
+			invalid("a reopen with a field the request does not have", http.MethodPost, d+"/reopen", "",
+				`{"reason":"x","record_version":1,"note":"y"}`, "note", jsonKey...),
+			invalid("a reopen with a body that is no JSON", http.MethodPost, d+"/reopen", "", `{"reason":`, "VALIDATION_FAILED", jsonKey...),
 			invalid("a force-back with no reason and no record version", http.MethodPost, d+"/force-back", "", `{}`,
 				`"validationErrors":[{"field":"reason","message":"is required"},{"field":"record_version","message":"is required"}]`, jsonKey...),
 			invalid("a force-back with a reason that is too long", http.MethodPost, d+"/force-back", "",

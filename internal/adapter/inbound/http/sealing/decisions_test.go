@@ -58,6 +58,7 @@ func TestDecisionRouteRefusals(t *testing.T) {
 		{"take with an unknown kind", call(h.take, http.MethodPost, "", `{"kind":"maybe","outcome":"bid","rationale":"r"}`, true, tender), "VALIDATION_FAILED"},
 		{"take without an outcome", call(h.take, http.MethodPost, "", `{"kind":"bid","rationale":"r"}`, true, tender), "VALIDATION_FAILED"},
 		{"take without a rationale", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid"}`, true, tender), "VALIDATION_FAILED"},
+		{"take with a blank rationale", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid","rationale":" \t "}`, true, tender), "VALIDATION_FAILED"},
 		{"take with a rationale over 10000", call(h.take, http.MethodPost, "", `{"kind":"bid","outcome":"bid","rationale":"`+long+`"}`, true, tender), "VALIDATION_FAILED"},
 		{"take on a malformed Tender", call(h.take, http.MethodPost, "", `{}`, true, gin.Param{Key: "tender_id", Value: "x"}), "TENDER_NOT_FOUND"},
 		{"cancel without a version", call(h.cancel, http.MethodPost, "", `{}`, true, tender, decision), "VALIDATION_FAILED"},
@@ -187,6 +188,24 @@ func TestDecisionWaiting_BadCursorAndZeroLimit_AnswersInvalidCursorWithoutFieldL
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
 			assert.Equal(t, "INVALID_CURSOR", problem["errorCode"])
 			assert.NotContains(t, problem, "validationErrors", "the cursor refusal wins and carries no field list")
+		})
+	}
+}
+
+func TestDecisionWaiting_BadLimit_NamesTheRangeOfTheRouteOnce(t *testing.T) {
+	h := &decisionHandlers{}
+	for _, limit := range []string{"0", "abc", "51", "101"} {
+		t.Run(limit, func(t *testing.T) {
+			w := call(h.waiting, http.MethodGet, "?limit="+limit, "", false)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ValidationErrors []struct{ Field, Message string } `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			require.Len(t, problem.ValidationErrors, 1)
+			assert.Equal(t, "limit", problem.ValidationErrors[0].Field)
+			assert.Equal(t, "is not between 1 and 50", problem.ValidationErrors[0].Message)
 		})
 	}
 }

@@ -4,6 +4,7 @@
 package http
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -33,6 +34,8 @@ type Config struct {
 	AppEnv          string
 	DeployedPhase   int
 	RequestDeadline time.Duration
+	// SealingDeadline bounds the routes marked Sealing (§12.10). Zero leaves them the request deadline.
+	SealingDeadline time.Duration
 	DB              Pinger
 	// Schema fails readiness while the applied schema version is not one the image supports (§17.2 rule 6). Nil skips it.
 	Schema          Pinger
@@ -103,6 +106,9 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		if rt.FreshAuth {
 			chain = append(chain, FreshAuthentication(cfg.FreshAuthMaxAge, now))
 		}
+		if rt.Sealing && cfg.SealingDeadline > 0 {
+			chain = append([]gin.HandlerFunc{deadline(cfg.SealingDeadline)}, chain...)
+		}
 		return append(chain, rt.Handlers...)
 	}
 	if err := register(r.Group(InternalPrefix), ops, cfg.DeployedPhase, cfg.Routes.Internal, internalChain); err != nil {
@@ -131,6 +137,16 @@ func securityEvents(m port.Metrics) gin.HandlerFunc {
 				m.SecurityEvent(event)
 			}
 		}
+	}
+}
+
+// deadline shortens the request context; the peer call that runs out answers as its peer does (§12.10).
+func deadline(d time.Duration) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), d)
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
 	}
 }
 

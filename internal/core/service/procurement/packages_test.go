@@ -73,6 +73,8 @@ type pkRig struct {
 	getErr     error
 	vendorErr  error
 	inserted   []portlc.ServicePlan
+	// listMoves makes every read of the package list find one more candidate than the last.
+	listMoves bool
 }
 
 func newPkRig(t *testing.T) *pkRig {
@@ -272,6 +274,9 @@ func (i *pkInv) WithdrawSelected(context.Context, evidence.Actor, string, uuid.U
 func (i *pkInv) IssueVendors(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, int, []uuid.UUID) ([]uuid.UUID, error) {
 	return i.r.vendors, i.r.step()
 }
+func (i *pkInv) RecordVendors(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+	return i.r.vendors, i.r.step()
+}
 func (i *pkInv) MarkIssued(context.Context, uuid.UUID, uuid.UUID, int, []uuid.UUID, uuid.UUID) error {
 	return i.r.step()
 }
@@ -361,6 +366,9 @@ func (s *pkStore) SectionOfTender(context.Context, uuid.UUID, uuid.UUID, uuid.UU
 	return s.r.sectionOK, s.r.step()
 }
 func (s *pkStore) ApprovedPackageListCandidates(context.Context, uuid.UUID, uuid.UUID) ([]portproc.PackageListDeliverable, error) {
+	if s.r.listMoves {
+		s.r.candidates = append(s.r.candidates[:len(s.r.candidates):len(s.r.candidates)], portproc.PackageListDeliverable{})
+	}
 	return s.r.candidates, s.r.step()
 }
 func (s *pkStore) Abandon(context.Context, uuid.UUID, uuid.UUID) error { return s.r.step() }
@@ -477,6 +485,18 @@ func TestPackagesCreateRetriesAnOrdinalAConcurrentCreationTookAndGivesUpAfterThr
 		require.ErrorIs(t, err, procurement.ErrOrdinalTaken, "§7.5.1 step 4 the retries are bounded")
 		assert.Equal(t, 3, r.inserts)
 	})
+}
+
+func TestPackagesCreateGivesUpWhenThePackageListKeepsMoving(t *testing.T) {
+	r := newPkRig(t)
+	r.listMoves = true
+
+	_, _, err := r.svc.Create(context.Background(), r.id, pkKey(), r.tender.ID, procurement.NewPackage{Name: "Steel", OwningDepartmentID: r.dept})
+
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.OptimisticLockConflict, e.Code, "the plans made again are bounded (§7.5.1 step 12)")
+	assert.Zero(t, r.inserts)
 }
 
 func TestPackagesWritesRefuseATenderThatClosedUnderTheRowLock(t *testing.T) {

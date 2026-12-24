@@ -124,11 +124,11 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	if err != nil {
 		return 0, err
 	}
+	audit := auditlog.New(peer.New("audit-log", auditPeer.BaseURL, nil, peer.WithMetrics(m)), auditPeer.Timeout(""))
 	objects := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
 		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: crypto,
-		Evidence: pgevidence.NewLog().WithMetrics(m), Metrics: m,
+		Evidence: pgevidence.NewLog().WithMetrics(m), Audit: audit, Metrics: m,
 	})
-	audit := auditlog.New(peer.New("audit-log", auditPeer.BaseURL, nil, peer.WithMetrics(m)), auditPeer.Timeout(""))
 	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{
 		Store: pgcomm.NewStore(pool), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
 	})

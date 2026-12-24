@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,10 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
@@ -33,7 +36,7 @@ func TestWorkItems_OwnStoreFailsAfterTheEngineAnswered_ReturnsTheErrorWithoutThe
 	t.Parallel()
 	engine, store, _, r := workPrepare(t)
 	tenant, instance := uuid.New(), uuid.New()
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "Eng/Prep"}}, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "Eng/Prep"}}, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return(nil, assert.AnError)
 
 	_, err := r.WorkItems(context.Background(), identity.Identity{TenantID: tenant, UserID: uuid.New()}, 0, uuid.Nil, 50)
@@ -54,7 +57,7 @@ func TestWorkItems_TwoReadyTasksOfOneDeliverable_ListThatDeliverableOnceAcrossPa
 		{ID: uuid.New(), InstanceID: instance, NodeKey: prepare},
 		{ID: uuid.New(), InstanceID: instanceB, NodeKey: prepare},
 	}
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil).Times(3)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil).Times(3)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance, instanceB}).Return([]portauth.WorkCandidate{
 		{Deliverable: workDeliverable(first, authoring.DeliverableInPreparation, nodes), InstanceID: &instance},
 		{Deliverable: workDeliverable(second, authoring.DeliverableInPreparation, nodes), InstanceID: &instanceB},
@@ -105,7 +108,7 @@ func TestWorkItems_ApproveStep_CarriesTheRenderedArtifactAndOtherTiersCarryNone(
 		candidates = append(candidates, portauth.WorkCandidate{Deliverable: d, InstanceID: &inst})
 		order = append(order, inst)
 	}
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, order).Return(candidates, nil)
 	store.EXPECT().Sections(gomock.Any(), tenant, gomock.Any(), 0, sectionReadLimit).Return(nil, nil).AnyTimes()
 	rendered := portauth.ArtifactSummary{ID: uuid.New(), State: "rendered", RenderedHash: "abc", RenderedAt: time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)}
@@ -128,7 +131,7 @@ func TestWorkItems_ArtifactReadFails_ReturnsTheError(t *testing.T) {
 	tenant, instance := uuid.New(), uuid.New()
 	approve := "Eng/Approve"
 	d := workDeliverable(uuid.New(), authoring.DeliverableAwaitingApproval, authoring.NodeKeys{Approve: &approve})
-	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: approve}}, true, nil)
+	engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: approve}}, true, nil)
 	store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return([]portauth.WorkCandidate{{Deliverable: d, InstanceID: &instance}}, nil)
 	store.EXPECT().Sections(gomock.Any(), tenant, gomock.Any(), 0, sectionReadLimit).Return(nil, nil).AnyTimes()
 	artifacts.EXPECT().Live(gomock.Any(), tenant, []uuid.UUID{d.ID}).Return(nil, assert.AnError)
@@ -156,6 +159,43 @@ func TestDropUngrantedKeepsEveryGrantedRestrictedItem(t *testing.T) {
 	assert.Equal(t, []int{50, 50, 21}, g.sizes, "one pair per distinct restricted Tender, in batches the peer takes")
 }
 
+// A restricted item stays only with a live grant at the level of its step; a failed grant check leaves the items of
+// ordinary Tenders.
+func TestDropUngranted_RestrictedItemNeedsALiveGrantAtTheStepsLevel(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name  string
+		step  authoring.Tier
+		grant access.Grant
+		fail  error
+		kept  bool
+	}{
+		{name: "no grant", step: authoring.TierPrepare},
+		{name: "a view grant on a prepare step", step: authoring.TierPrepare, grant: access.Grant{Level: access.LevelView}},
+		{name: "an edit grant on a prepare step", step: authoring.TierPrepare, grant: access.Grant{Level: access.LevelEdit}, kept: true},
+		{name: "an edit grant on an approve step", step: authoring.TierApprove, grant: access.Grant{Level: access.LevelEdit}},
+		{name: "an expired grant", step: authoring.TierReview, grant: access.Grant{Level: access.LevelApprove, ExpiresAt: &past}},
+		{name: "a failed grant check", step: authoring.TierReview, grant: access.Grant{Level: access.LevelApprove}, fail: errors.New("peer down")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := mocks.NewMockGrants(gomock.NewController(t))
+			g.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Len(1)).Return([]access.Grant{tc.grant}, tc.fail)
+			open := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, Step: tc.step}
+			closed := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, Step: tc.step, restricted: true}
+			want := []WorkItem{open}
+			if tc.kept {
+				want = []WorkItem{closed, open}
+			}
+			r := &Reads{d: ReadsDeps{Grants: g}, now: time.Now}
+
+			got := r.dropUngranted(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, []WorkItem{closed, open})
+
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
 func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyDepartmentList(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -175,7 +215,7 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 				for i := range steps {
 					steps[i].InstanceID = instance
 				}
-				engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
+				engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(steps, true, nil)
 				store.EXPECT().AwaitingByInstances(gomock.Any(), tenant, []uuid.UUID{instance}).Return([]portauth.WorkCandidate{
 					{Deliverable: d, InstanceID: &instance, TenderTitle: "Tender"},
 				}, nil)
@@ -186,7 +226,7 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 		{
 			name: "a caller with no departments, when the engine cannot be read, gets an empty department list",
 			wire: func(engine *lifecyclemocks.MockWorkflowEngine, store *authoringmocks.MockReadStore, tenant, _ uuid.UUID, _ authoring.Deliverable, _ []portlc.Step) {
-				engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, false, assert.AnError)
+				engine.EXPECT().WorkListSteps(gomock.Any(), gomock.Any()).Return(nil, false, assert.AnError)
 				store.EXPECT().AwaitingByDepartments(gomock.Any(), tenant, []uuid.UUID{}, workListLimit).Return(nil, nil)
 			},
 			wantSource: WorkSourceDepartment,
@@ -223,6 +263,23 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 			assert.Nil(t, page.Next)
 		})
 	}
+}
+
+func TestNeedingAction_OptionalSectionNobodySubmitted_IsNotCountedForAReviewer(t *testing.T) {
+	_, store, _, r := workPrepare(t)
+	tenant := uuid.New()
+	w := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New()}, Step: authoring.TierReview}
+	tiers := []authoring.Tier{authoring.TierPrepare, authoring.TierReview}
+	store.EXPECT().Sections(gomock.Any(), tenant, w.Deliverable.ID, 0, sectionReadLimit).Return([]authoring.Section{
+		{ID: uuid.New(), State: authoring.SectionDrafting, Tiers: tiers},
+		{ID: uuid.New(), State: authoring.SectionNotStarted, Tiers: tiers},
+		{ID: uuid.New(), State: authoring.SectionInReview, Tiers: tiers, TierReached: authoring.TierPrepare},
+	}, nil)
+
+	n, err := r.needingAction(context.Background(), tenant, w)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an optional Section counts only once submitted (§2.9.3)")
 }
 
 func TestNeedingAction_UnsubmittedSectionOnASecondPage_IsCounted(t *testing.T) {

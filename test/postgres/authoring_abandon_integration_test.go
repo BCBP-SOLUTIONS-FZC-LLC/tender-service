@@ -65,6 +65,56 @@ func TestAbandonFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	assert.Contains(t, failed, "Reads.Deliverable")
 }
 
+// Abandoning moves every Section that is not abandoned already, keeps the tier each reached, deletes the drafts and
+// records the move once (§7.3.13 steps 6 to 9).
+func TestAbandonMovesTheSectionsDeletesTheDraftsAndRecordsTheMove(t *testing.T) {
+	e := newReviewEnv(t)
+	e.withCatalog(t, "Eng/Prep", "Eng/Review", "Ops/Next")
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Ops/Next", e.reviewer.UserID)}
+	gone := uuid.New()
+	authoringAbandonExec(t, `INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, tiers)
+		VALUES ($1, $2, $3, $4, 90, 'Extra', '{1}')`, gone, e.id.TenantID, e.deliverable, e.tender)
+	authoringAbandonExec(t, `UPDATE section SET state = 'abandoned' WHERE id = $1`, gone)
+	authoringAbandonExec(t, `INSERT INTO section_draft (tenant_id, section_id, saved_by_subject_id, protected) VALUES ($1, $2, $3, 'sealed')
+		ON CONFLICT (section_id) DO NOTHING`, e.id.TenantID, e.section(t, "scope"), e.preparator.UserID)
+	sections := func(where string) int {
+		return authoringAbandonCount(t, `SELECT count(*) FROM section WHERE deliverable_id = $1 AND `+where, e.deliverable)
+	}
+	others := sections(`state <> 'abandoned'`)
+	require.Positive(t, others)
+	reached := sections(`tier_reached > 0`)
+	require.Positive(t, reached)
+	version := authoringAbandonRV(t, e)
+
+	authoringAbandonAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringAbandonPath(e.tender, e.deliverable), authoringAbandonBody(version)).
+		ok(t, http.StatusOK)
+
+	assert.Zero(t, sections(`state <> 'abandoned'`))
+	assert.Equal(t, reached, sections(`tier_reached > 0`), "the tier reached is kept")
+	assert.Zero(t, authoringAbandonCount(t, `SELECT count(*) FROM section_draft d JOIN section s ON s.id = d.section_id WHERE s.deliverable_id = $1`, e.deliverable))
+	assert.Equal(t, "abandoned", authoringAbandonState(t, e))
+	assert.Greater(t, authoringAbandonRV(t, e), version)
+	var seq float64
+	moved := authoringIssueJSONRows(t, `SELECT (payload || jsonb_build_object('seq', seq))::text FROM evidence_log WHERE chain_key = $1
+		AND entry_type = 'DeliverableMoved' AND payload ->> 'cause' = 'abandoned'`, e.tender)
+	require.Len(t, moved, 1)
+	seq, _ = moved[0]["seq"].(float64)
+	assert.Len(t, moved[0]["section_ids"], others)
+	events := func(kind string) []map[string]any {
+		return authoringIssueJSONRows(t, `SELECT (payload::jsonb -> 'data')::text FROM outbox_events WHERE ordering_key = $1
+			AND event_type = $2 ORDER BY ordering_seq`, e.tender.String(), kind)
+	}
+	abandoned := events("TenderDeliverableAbandoned")
+	require.Len(t, abandoned, 1)
+	assert.Subset(t, abandoned[0], map[string]any{"deliverable_id": e.deliverable.String(), "abandoned_by": e.id.UserID.String(),
+		"section_count": float64(others), "artifact_voided": false, "cause": "by_user", "chain_seq": seq,
+		"reason_hash": moved[0]["reason_hash"]})
+	changed := events("TenderDeliverableChanged")
+	assert.Equal(t, "abandoned", changed[len(changed)-1]["state"])
+	assert.NotEmpty(t, events("TenderDepartmentsChanged"))
+}
+
 func TestAbandonOfADeliverableWithNoLiveNodeForcesNothing(t *testing.T) {
 	e := newReviewEnv(t)
 	e.withCatalog(t, "Eng/Prep", "Eng/Review")

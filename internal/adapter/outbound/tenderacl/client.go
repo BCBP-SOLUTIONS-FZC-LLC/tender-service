@@ -47,7 +47,7 @@ func (c *Client) Check(ctx context.Context, tenantID, tenderID, userID uuid.UUID
 	}
 	var a answer
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System,
+		Operation: "check", Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.System,
 		Timeout: c.check, Retries: 1, Response: &a,
 	})
 	if err != nil {
@@ -77,7 +77,7 @@ func (c *Client) BatchCheck(ctx context.Context, tenantID uuid.UUID, pairs []por
 		Results []answer `json:"results"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: fmt.Sprintf("/internal/tenants/%s/acl/batch-check", tenantID),
+		Operation: "batch_check", Method: http.MethodPost, Path: fmt.Sprintf("/internal/tenants/%s/acl/batch-check", tenantID),
 		Tenant: tenantID, Caller: peer.System, Body: req, Timeout: c.check, Retries: 1, Response: &resp,
 	})
 	if err != nil {

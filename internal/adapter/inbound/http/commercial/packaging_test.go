@@ -147,6 +147,8 @@ func TestPackagingRefusalsBeforeAnyService(t *testing.T) {
 		{name: "request with another kind", method: http.MethodPost, path: base, body: `{"kind":"correction","artifact_ids":["` + uuid.NewString() + `"]}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "kind"},
 		{name: "request with another envelope", method: http.MethodPost, path: base, body: `{"kind":"main_offer","envelope":"x","artifact_ids":["` + uuid.NewString() + `"]}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "envelope"},
 		{name: "request without artifacts", method: http.MethodPost, path: base, body: `{"kind":"revised_offer"}`, headers: key, status: 400, code: "VALIDATION_FAILED", field: "artifact_ids"},
+		{name: "request with a body that does not parse", method: http.MethodPost, path: base, body: `{"kind":`, headers: key, status: 400, code: "VALIDATION_FAILED"},
+		{name: "request with an artifact id that is no id", method: http.MethodPost, path: base, body: `{"kind":"main_offer","artifact_ids":["x"]}`, headers: key, status: 400, code: "VALIDATION_FAILED"},
 		{name: "list with a bad limit", method: http.MethodGet, path: base + "?limit=0", status: 400, code: "VALIDATION_FAILED", field: "limit"},
 		{name: "list with a bad cursor", method: http.MethodGet, path: base + "?cursor=%25", status: 400, code: "INVALID_CURSOR"},
 	})
@@ -230,6 +232,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 		return p, nil
 	})
 	stored := pkghPackage(h.tender, commercial.PackageAssembling)
+	stored.Envelope = new("technical")
 	h.store.EXPECT().Get(gomock.Any(), h.tenant, h.tender, gomock.Any()).Return(stored, nil)
 
 	w := h.do(http.MethodPost, h.base(), `{"kind":"main_offer","artifact_ids":["`+art.String()+`","`+art.String()+`"]}`, "Idempotency-Key", "k1")
@@ -238,6 +241,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 	got := decodeBody(t, w)
 	assert.Equal(t, stored.ID.String(), got["id"])
 	assert.Equal(t, "assembling", got["state"])
+	assert.Equal(t, "technical", got["envelope"])
 	assert.NotContains(t, got, "manifest")
 	assert.NotContains(t, got, "checks")
 }
@@ -336,6 +340,9 @@ func TestPackageJSONOptionalFields(t *testing.T) {
 	failed := full
 	failed.State = commercial.PackageFailed
 	assert.NotContains(t, keys(packageJSON(failed, true)), "manifest", "only an assembled package shows its manifest")
+	assert.NotContains(t, keys(packageJSON(failed, true)), "checks")
+	assert.Equal(t, "failed", packageJSON(failed, true)["state"])
+	assert.Equal(t, &reason, packageJSON(failed, true)["failure_reason"])
 	assert.Equal(t, []uuid.UUID{}, packageJSON(base, true)["artifact_ids"])
 }
 

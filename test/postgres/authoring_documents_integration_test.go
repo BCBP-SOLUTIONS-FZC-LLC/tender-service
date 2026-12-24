@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -162,6 +163,41 @@ func TestSectionSourceNoticeMakesItsPeerCallsOutsideTheTransaction(t *testing.T)
 	assert.NotContains(t, recipients, "department")
 }
 
+// failingPeers is a workflow engine and a grant check that answer nothing but an error.
+type failingPeers struct{ portlc.WorkflowEngine }
+
+func (failingPeers) OpenSteps(context.Context, identity.Identity, *uuid.UUID, *uuid.UUID) ([]portlc.Step, error) {
+	return nil, errors.New("engine down")
+}
+
+func (failingPeers) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: access.LevelView}, nil
+}
+
+func (failingPeers) BatchCheck(context.Context, uuid.UUID, []port.GrantPair) ([]access.Grant, error) {
+	return nil, errors.New("grants down")
+}
+
+func TestSectionSourceNoticeWithThePeersDownNamesNoHolderOfARestrictedTender(t *testing.T) {
+	e := newReviewEnv(t)
+	got, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "s1")
+	require.NoError(t, err)
+	removed := uuid.New()
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	deps := e.deps
+	deps.Engine, deps.Grants = failingPeers{e.engine}, failingPeers{}
+
+	notice, err := svcauth.New(deps).RemovalNotice(e.ctx, e.id, e.tender, true, removed)
+
+	require.NoError(t, err, "the removal goes on")
+	require.Len(t, notice, 1)
+	for _, recipients := range notice {
+		assert.Empty(t, recipients)
+	}
+}
+
 func TestSectionSourceNoticeOfATenderRestrictedSinceItWasReadNamesNoHolder(t *testing.T) {
 	e := newReviewEnv(t)
 	got, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "s1")
@@ -186,17 +222,24 @@ func TestKeyFieldGapsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	tenant := e.id.TenantID
 	f := newArmedFaults(t)
 	svc := e.failing(f)
-	extracted := func(missing, present []string) func(int) error {
+	var sealed []profile.SealedKeyGap
+	seal := func(int) (err error) {
+		sealed, err = svc.SealKeyGaps(e.ctx, tenant, []string{"bid_bond"})
+		return err
+	}
+	assert.Contains(t, sweepInSubtest(t, "seal", f, tenant, seal), "Crypto.Encrypt")
+	extracted := func(missing []profile.SealedKeyGap, present []string) func(int) error {
 		return func(int) error {
 			return e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
 				return svc.KeyFieldsExtracted(ctx, tenant, e.tender, missing, present)
 			})
 		}
 	}
-	failed := sweepInSubtest(t, "raise", f, tenant, extracted([]string{"bid_bond"}, nil))
-	for _, call := range []string{"Crypto.Encrypt", "Evidence.Append", "Store.Gaps"} {
+	failed := sweepInSubtest(t, "raise", f, tenant, extracted(sealed, nil))
+	for _, call := range []string{"Evidence.Append", "Store.Gaps"} {
 		assert.Contains(t, failed, call)
 	}
+	assert.NotContains(t, failed, "Crypto.Encrypt", "the gap text is sealed before the completion's transaction takes the Tender lock")
 	assert.Equal(t, []string{"open"}, keyGapStates(t, e.tender, "bid_bond"))
 
 	failed = sweepInSubtest(t, "close", f, tenant, extracted(nil, []string{"bid_bond"}))

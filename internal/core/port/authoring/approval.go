@@ -19,6 +19,8 @@ type ApprovalHandoff interface {
 	// RenderSource reads the current content version of each Section in position order, or the file version of a
 	// native-file Deliverable.
 	RenderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (RenderSource, error)
+	// SourceVersions are the ids RenderSource would use now, read without the text behind them (§7.3.10 step 2).
+	SourceVersions(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]uuid.UUID, error)
 	// ContentVersions reads content versions by id; a version of no Section of the tenant is left out.
 	ContentVersions(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]authoring.ContentVersion, error)
 	// TwoPersonViolation reports whether the approver authored a content version or acted at a lower tier on a

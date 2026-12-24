@@ -119,6 +119,18 @@ func (s *Store) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, e
 	return recorded, err
 }
 
+func (s *Store) StandingAwards(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.Response, error) {
+	var out []sealing.Response
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.StandingAwards(ctx, sqlcgen.StandingAwardsParams{TenantID: tenantID, TenderID: tenderID})
+		for _, row := range rows {
+			out = append(out, response(sqlcgen.ListResponsesWithTextRow(row)))
+		}
+		return err
+	})
+	return out, err
+}
+
 func (s *Store) LiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	var live bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

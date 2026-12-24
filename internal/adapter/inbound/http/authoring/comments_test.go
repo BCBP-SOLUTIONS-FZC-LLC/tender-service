@@ -164,6 +164,7 @@ func TestCommentPatch_StoredPassagePosition_AnswersTheStoredValueOrNull(t *testi
 			tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelEdit, true).Return(lifecycle.Tender{ID: tender, State: lifecycle.StateActive}, nil)
 			reads.EXPECT().Section(gomock.Any(), tenant, tender, section.ID).Return(section, nil)
 			reads.EXPECT().Deliverable(gomock.Any(), tenant, tender, deliverable.ID).Return(deliverable, nil)
+			tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{ID: tender, State: lifecycle.StateActive}, nil)
 			store.EXPECT().Comment(gomock.Any(), tenant, section.ID, comment.ID).Return(comment, nil)
 			crypto.EXPECT().Decrypt(gomock.Any(), tenant, gomock.Any()).Return([][]byte{[]byte(tc.payload)}, nil)
 			store.EXPECT().ResolveComment(gomock.Any(), gomock.Any(), author).Return(resolved, nil)

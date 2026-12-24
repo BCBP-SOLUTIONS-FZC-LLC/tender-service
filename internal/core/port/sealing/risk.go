@@ -20,6 +20,8 @@ type RiskTender struct {
 type RiskStore interface {
 	LatestRisk(ctx context.Context, tenantID, tenderID uuid.UUID) (sealing.RiskProfile, error)
 	RiskByVersion(ctx context.Context, tenantID, tenderID uuid.UUID, versionNo int) (sealing.RiskProfile, error)
+	// RiskProfile is the reference of the version with the id.
+	RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error)
 	// RiskVersions reads versions newest first, those below before when it is set.
 	RiskVersions(ctx context.Context, tenantID, tenderID uuid.UUID, before *int, limit int) ([]sealing.RiskVersion, error)
 	// InsertRisk inserts the version as the next of its Tender, which the caller has locked.

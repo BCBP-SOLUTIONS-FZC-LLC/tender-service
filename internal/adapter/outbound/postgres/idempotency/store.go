@@ -32,21 +32,34 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 		return nil, postgres.ErrNoTx
 	}
 	q := sqlcgen.New(tx)
-	_, err := q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
-		TenantID: tenantID, IdempotencyKey: key, Fingerprint: fingerprint,
-		LeaseUntil: timestamp(leaseUntil), ExpiresAt: s.now().Add(idempotency.TTL),
-	})
-	if err == nil {
-		return nil, nil
+	// The row an insert met can be expired, or released or pruned before the locking read: the insert then runs again.
+	for {
+		_, err := q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
+			TenantID: tenantID, IdempotencyKey: key, Fingerprint: fingerprint,
+			LeaseUntil: timestamp(leaseUntil), ExpiresAt: s.now().Add(idempotency.TTL),
+		})
+		if err == nil {
+			return nil, nil
+		}
+		if !errors.Is(err, pgcommon.ErrNoRows) {
+			return nil, fmt.Errorf("insert idempotency key: %w", err)
+		}
+		expired, err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{TenantID: tenantID, IdempotencyKey: key})
+		if err != nil {
+			return nil, fmt.Errorf("delete expired idempotency key: %w", err)
+		}
+		if expired > 0 {
+			continue
+		}
+		row, err := q.GetIdempotencyKeyForUpdate(ctx, sqlcgen.GetIdempotencyKeyForUpdateParams{TenantID: tenantID, IdempotencyKey: key})
+		if errors.Is(err, pgcommon.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read idempotency key: %w", err)
+		}
+		return record(sqlcgen.GetIdempotencyKeyRow(row)), nil
 	}
-	if !errors.Is(err, pgcommon.ErrNoRows) {
-		return nil, fmt.Errorf("insert idempotency key: %w", err)
-	}
-	row, err := q.GetIdempotencyKeyForUpdate(ctx, sqlcgen.GetIdempotencyKeyForUpdateParams{TenantID: tenantID, IdempotencyKey: key})
-	if err != nil {
-		return nil, fmt.Errorf("read idempotency key: %w", err)
-	}
-	return record(sqlcgen.GetIdempotencyKeyRow(row)), nil
 }
 
 // Lookup reads a key without claiming it; a missing key is nil.
@@ -140,6 +153,21 @@ func (s *Store) SetPending(ctx context.Context, tenantID uuid.UUID, key, resultT
 		return fmt.Errorf("name idempotency key row: %w", err)
 	}
 	return nil
+}
+
+// PendingFor reports whether a request that named the row has no response yet, in the caller's transaction.
+func (s *Store) PendingFor(ctx context.Context, tenantID uuid.UUID, resultType string, resultID uuid.UUID) (bool, error) {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return false, postgres.ErrNoTx
+	}
+	found, err := sqlcgen.New(tx).PendingIdempotencyKeyExists(ctx, sqlcgen.PendingIdempotencyKeyExistsParams{
+		TenantID: tenantID, ResultType: resultType, ResultID: resultID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("read pending idempotency key: %w", err)
+	}
+	return found, nil
 }
 
 // SetPendingRequest stores the request a repair needs, in the caller's transaction.

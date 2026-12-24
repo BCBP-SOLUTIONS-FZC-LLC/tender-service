@@ -254,9 +254,12 @@ func (q *Queries) ClaimStageEngineCalls(ctx context.Context, arg ClaimStageEngin
 }
 
 const claimStageStart = `-- name: ClaimStageStart :many
-UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int)
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int),
+  engine_start_sent_at = COALESCE(engine_start_sent_at, now())
 WHERE tenant_id = $2 AND id = $3 AND workflow_instance_id IS NULL
   AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled' AND engine_next_attempt_at <= now()
+  -- A start never sent waits for the resume of a paused Stage (§7.1.20 step 5).
+  AND NOT (engine_wanted = 'paused' AND engine_start_sent_at IS NULL)
 RETURNING id
 `
 
@@ -267,6 +270,8 @@ type ClaimStageStartParams struct {
 }
 
 // A person's start is sent inline after its commit, under the lease the Stage retry job also honours (§7.1.21 step 13).
+// The send is recorded as claim_stage_engine_calls records it, so a later cancel stops a start the engine took
+// (§7.1.20 step 1).
 func (q *Queries) ClaimStageStart(ctx context.Context, arg ClaimStageStartParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, claimStageStart, arg.LeaseSeconds, arg.TenantID, arg.ID)
 	if err != nil {
@@ -2861,6 +2866,23 @@ type ParkEngineCallParams struct {
 // Sets the next attempt to infinity. Used after a terminal failure and when the engine reports a pause held by someone else.
 func (q *Queries) ParkEngineCall(ctx context.Context, arg ParkEngineCallParams) error {
 	_, err := q.db.Exec(ctx, parkEngineCall, arg.TenantID, arg.ID)
+	return err
+}
+
+const postponeTerminalFailure = `-- name: PostponeTerminalFailure :exec
+UPDATE terminal_failure SET job_lease_until = now() + make_interval(secs => $1::int)
+WHERE tenant_id = $2 AND id = $3 AND resolved_at IS NULL
+`
+
+type PostponeTerminalFailureParams struct {
+	Seconds  int32     `db:"seconds"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// A record the authoring runs job cannot resolve now is left out of its claim for a while (§7.3.26 item 8).
+func (q *Queries) PostponeTerminalFailure(ctx context.Context, arg PostponeTerminalFailureParams) error {
+	_, err := q.db.Exec(ctx, postponeTerminalFailure, arg.Seconds, arg.TenantID, arg.ID)
 	return err
 }
 

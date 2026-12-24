@@ -199,15 +199,16 @@ func (nopLog) Info(string, map[string]any)  {}
 func (nopLog) Warn(string, map[string]any)  {}
 func (nopLog) Error(string, map[string]any) {}
 
-// unreachableSecrets is a configuration whose two database secrets name files that do not exist, so a job fails at the
+// unreachableSecrets is a configuration whose database secrets name files that do not exist, so a job fails at the
 // first pool it opens, before any peer or object store, and the error names the pool and the file it read.
 func unreachableSecrets(t *testing.T) *config.Config {
 	t.Helper()
 	dir := t.TempDir()
 	return &config.Config{Database: config.Database{
-		LoopURLFile:  config.SecretFile(filepath.Join(dir, "loop-url")),
-		PurgeURLFile: config.SecretFile(filepath.Join(dir, "purge-url")),
-		MaxConns:     1,
+		LoopURLFile:   config.SecretFile(filepath.Join(dir, "loop-url")),
+		PurgeURLFile:  config.SecretFile(filepath.Join(dir, "purge-url")),
+		SystemURLFile: config.SecretFile(filepath.Join(dir, "system-url")),
+		MaxConns:      1,
 		// the default of RECONCILER_SHARD_COUNT
 		ReconcilerShards: 24,
 	}}
@@ -254,6 +255,7 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 		{"chain_verification_full", "loop"},
 		{"tenant_checkpoint", "loop"},
 		{"partition_maintenance", "loop"},
+		{"destruction_reconciler", "system"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.job, func(t *testing.T) {
@@ -268,12 +270,15 @@ func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOw
 			n, err := job.Run(context.Background(), cfg, nil, nopLog{})
 			require.Error(t, err, "a job whose database secret cannot be read fails and does not run")
 			assert.Zero(t, n)
-			read, other := string(cfg.Database.LoopURLFile), string(cfg.Database.PurgeURLFile)
-			if tc.pool == "purge" {
-				read, other = other, read
+			files := map[string]string{
+				"loop": string(cfg.Database.LoopURLFile), "purge": string(cfg.Database.PurgeURLFile), "system": string(cfg.Database.SystemURLFile),
 			}
-			assert.ErrorContains(t, err, tc.pool+" pool: read secret file "+read, "the job opens the %s pool from its own secret", tc.pool)
-			assert.NotContains(t, err.Error(), other)
+			assert.ErrorContains(t, err, tc.pool+" pool: read secret file "+files[tc.pool], "the job opens the %s pool from its own secret", tc.pool)
+			for pool, file := range files {
+				if pool != tc.pool {
+					assert.NotContains(t, err.Error(), file)
+				}
+			}
 		})
 	}
 }

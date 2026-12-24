@@ -104,7 +104,7 @@ func ConnectorRecordFromOutputs(connectorType string, kind SubmissionKind, outpu
 		return refuse(ConnectorOutputsInvalid, "attachments")
 	}
 	for _, a := range *in.Attachments {
-		if a.Name == "" || len(a.Name) > maxExternalInputName || !sha256Hex.MatchString(a.SHA256) {
+		if a.Name == "" || len([]rune(a.Name)) > maxExternalInputName || !sha256Hex.MatchString(a.SHA256) {
 			return refuse(ConnectorOutputsInvalid, "attachments")
 		}
 	}

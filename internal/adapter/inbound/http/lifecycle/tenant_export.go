@@ -88,6 +88,15 @@ func (h *tenantExportHandlers) byLink(c *gin.Context) {
 
 // stream writes the part, honouring Range. A call that serves bytes records its range first (§19.6 export step 9).
 func (h *tenantExportHandlers) stream(c *gin.Context, content svclc.PartContent, channel string) {
+	// The route gives no ETag and no Last-Modified, so no condition can match. http.ServeContent would still act on the
+	// conditional headers and serve other bytes than the ones recorded.
+	header := c.Request.Header
+	if header.Get("If-Range") != "" {
+		header.Del("Range")
+	}
+	for _, name := range []string{"If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+		header.Del(name)
+	}
 	if start, end, ok := lifecycle.ServedRange(c.GetHeader("Range"), content.Size); ok {
 		if err := h.Exports.Downloaded(c.Request.Context(), content, channel, start, end); err != nil {
 			web.AbortWithError(c, err)

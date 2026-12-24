@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,38 @@ import (
 )
 
 // record records an outcome with the given service and key, reading the Section's current record version first.
+// authoringTwoPersonStore answers one outcome insert as the database's two-person rule does, as when another outcome
+// of the same person lands after the check.
+type authoringTwoPersonStore struct {
+	portauth.Store
+	refused *atomic.Bool
+}
+
+func (s authoringTwoPersonStore) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error) {
+	if s.refused.CompareAndSwap(false, true) {
+		return o, authoring.ErrTwoPersonRule
+	}
+	return s.Store.InsertOutcome(ctx, o)
+}
+
+// The approve here is not the last one, so no step is completed before the refusal.
+func TestReviewOutcomeRefusedByTheTwoPersonRuleKeepsNoKey(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _, version, _ := e.twoReviewed(t)
+	deps := e.deps
+	refused := &atomic.Bool{}
+	deps.Store = authoringTwoPersonStore{Store: deps.Store, refused: refused}
+	svc := svcauth.New(deps)
+
+	_, _, err := e.record(t, svc, e.reviewer, "two-person", scope, version, authoring.TierReview, true)
+
+	assert.Equal(t, "TWO_PERSON_RULE_VIOLATION", codeName(t, err))
+	require.True(t, refused.Load())
+	_, replayed, err := e.record(t, svc, e.reviewer, "two-person", scope, version, authoring.TierReview, true)
+	require.NoError(t, err, "the refused request left no key behind")
+	assert.False(t, replayed)
+}
+
 func (e *reviewEnv) record(t *testing.T, svc *svcauth.Authoring, id identity.Identity, key string, section, version uuid.UUID, tier authoring.Tier, approve bool,
 	more ...svcauth.ReturnedSection,
 ) (svcauth.OutcomeResult, bool, error) {
@@ -56,6 +89,24 @@ func (e *reviewEnv) twoReviewed(t *testing.T) (scope, method, scopeVersion, meth
 	method = e.section(t, "method")
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT current_content_version_id FROM section WHERE id = $1`, method).Scan(&methodVersion))
 	return scope, method, scopeVersion, methodVersion
+}
+
+// leaveOptional makes the method Section an optional one that was never submitted.
+func leaveOptional(t *testing.T, deliverable uuid.UUID, tiers string) {
+	t.Helper()
+	authoringExec(t, `UPDATE section SET mandatory = false, state = 'drafting', tier_reached = 0, tiers = $2
+		WHERE deliverable_id = $1 AND skeleton_entry_key = 'method'`, deliverable, tiers)
+}
+
+func TestRecordOutcome_OptionalSectionNobodySubmitted_DoesNotHoldTheReviewBack(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _, scopeVersion, _ := e.twoReviewed(t)
+	leaveOptional(t, e.deliverable, "{1,2}")
+
+	res, _, err := e.record(t, e.svc, e.reviewer, "scope-approve", scope, scopeVersion, authoring.TierReview, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.StepCompleted, res.StepAction, "the review step is complete (§2.9.3)")
 }
 
 func TestApprovalsFailWholeOnAnyDependencyFailure(t *testing.T) {
@@ -134,6 +185,13 @@ func TestApproveNodeOutcomesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	svc := e.failing(f)
 
 	// The last review approve renders the artifact before the step completes and records it with the move.
+	read := newArmedFaults(t)
+	svcRead := e.failing(read)
+	err := failNamedCall(t, read, "Objects.Get", func() error {
+		_, _, err := e.record(t, svcRead, e.reviewer, uuid.NewString(), scope, version, authoring.TierReview, true)
+		return err
+	})
+	assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err))
 	var res svcauth.OutcomeResult
 	failed := e.failEveryStepCall(t, f, "review", func(attempt int) error {
 		var err error
@@ -324,9 +382,14 @@ type authoringOutcomeSteps struct {
 	reasons     []string
 	viewErr     error
 	beforeDefer func()
+	// deferErr answers a deferral that never reaches the engine.
+	deferErr error
 }
 
 func (s *authoringOutcomeSteps) DeferTask(ctx context.Context, caller identity.Identity, task portlc.Task, reason, key string) error {
+	if s.deferErr != nil {
+		return s.deferErr
+	}
 	if s.beforeDefer != nil {
 		s.beforeDefer()
 	}
@@ -651,6 +714,54 @@ func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_Defe
 	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
 	assert.Len(t, steps.deferrals(), 1, "the retry only checks the alignment and does not defer again (§7.3.9 step 16)")
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
+}
+
+func TestRecordOutcome_ReturnRetriedAfterTheDeferralNeverReachedTheEngine_DefersAndRecords(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	prepare := e.step("Eng/Prep", e.preparator.UserID)
+	e.engine.afterDefer = []portlc.Step{prepare}
+	steps := &authoringOutcomeSteps{StepActions: e.engine, deferErr: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}}
+	d := e.deps
+	d.Steps = steps
+	svc := svcauth.New(d)
+	key := &write.Key{Value: "unsent-key", Fingerprint: "unsent"}
+	in := svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+		Comments: []svcauth.CommentInput{{Body: "Add the programme."}},
+	}
+	_, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+	require.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+	steps.deferErr = nil
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'unsent-key'`, e.id.TenantID)
+
+	res, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+
+	require.NoError(t, err, "a task still open and held by the caller is deferred again (§7.3.1 rule 9)")
+	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
+	assert.Len(t, steps.deferrals(), 1)
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope))
+}
+
+func TestRecordOutcome_ReturnThatNamesASectionTwice_IsRefusedBeforeTheEngine(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	steps := &authoringOutcomeSteps{StepActions: e.engine}
+	d := e.deps
+	d.Steps = steps
+	comments := []svcauth.CommentInput{{Body: "Add the programme."}}
+
+	_, _, err := svcauth.New(d).RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "twice", Fingerprint: "twice"}, e.tender, scope, svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope), Comments: comments,
+		AdditionalReturns: []svcauth.ReturnedSection{{SectionID: scope, ContentVersionID: version, Comments: comments}},
+	})
+
+	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err))
+	refusal, ok := errcode.As(err)
+	require.True(t, ok)
+	require.Len(t, refusal.Fields, 1)
+	assert.Equal(t, "additional_returns", refusal.Fields[0].Field)
+	assert.Empty(t, steps.deferrals(), "the engine takes no step back")
 }
 
 func TestRecordOutcome_LastApproveRetriedAfterTheLeaseExpiredWithTheTaskCompleted_TakesOverAndRecordsTheMove(t *testing.T) {

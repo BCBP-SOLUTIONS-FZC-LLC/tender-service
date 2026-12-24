@@ -159,6 +159,8 @@ type WorkflowEngine interface {
 	// MyOpenSteps reads the caller's READY and IN_PROGRESS tasks, at most 100 of
 	// each, on the dashboard timeout. complete is false when a page was full (§7.1.4 step 7).
 	MyOpenSteps(ctx context.Context, caller identity.Identity) (steps []Step, complete bool, err error)
+	// WorkListSteps is MyOpenSteps for the work list, on the ordinary read timeout (§16.2.1).
+	WorkListSteps(ctx context.Context, caller identity.Identity) (steps []Step, complete bool, err error)
 	Start(ctx context.Context, tenantID uuid.UUID, req StartRequest) (Instance, error)
 	Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (Instance, error)
 	// SystemTask reads one task with every assignment as the system caller, for a read whose caller holds no role at
@@ -210,6 +212,9 @@ type EngineStore interface {
 	SetStatus(ctx context.Context, tenantID, stageID uuid.UUID, status string, at time.Time) error
 	RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error
 	CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error
+	// LockLiveStages and MoveStage complete a Stage row whose last package workflow a refused start cancelled.
+	LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error)
+	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 	InsertTerminalFailure(ctx context.Context, f TerminalFailure) error
 }
 

@@ -167,6 +167,23 @@ func TestFailureDismiss_RestrictedTender_NeedsOnlyAViewGrant(t *testing.T) {
 	}
 }
 
+func TestFailureReadWhosePeerMessageCannotBeDecryptedAnswersEncryptionUnavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, crypto := lifecyclemocks.NewMockFailureStore(ctrl), mocks.NewMockEncrypter(ctrl)
+	id := admin()
+	protected := "vault:v1:x"
+	failure := lifecycle.Failure{ID: uuid.New(), TenantID: id.TenantID, Operation: "stage_start", Protected: &protected}
+	store.EXPECT().Failure(gomock.Any(), id.TenantID, failure.ID).Return(failure, nil)
+	store.EXPECT().RestrictedTenders(gomock.Any(), id.TenantID, gomock.Len(0)).Return(nil, nil)
+	crypto.EXPECT().Decrypt(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+	svc := NewFailures(NewAccess(nil, nil, nil), store, nil, nil, crypto)
+
+	got, err := svc.Get(context.Background(), id, failure.ID)
+
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+	assert.Equal(t, FailureDetail{}, got, "no part of the record is answered")
+}
+
 func TestFailureGaugesKeepTheirValueWhenTheReadFails(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	store, gauge := lifecyclemocks.NewMockFailureGaugeStore(ctrl), lifecyclemocks.NewMockFailureGaugeMetrics(ctrl)

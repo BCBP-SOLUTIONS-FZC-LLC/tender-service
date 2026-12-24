@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,6 +26,21 @@ func awaitingApproval(t *testing.T) (*reviewEnv, authoring.Deliverable) {
 	require.NoError(t, err)
 	require.Equal(t, authoring.DeliverableAwaitingApproval, d.State)
 	return e, d.Deliverable
+}
+
+func TestApproval_OptionalSectionNobodySubmitted_DoesNotBlockIt(t *testing.T) {
+	e, d := awaitingApproval(t)
+	leaveOptional(t, e.deliverable, "{1,3}")
+
+	var moved []uuid.UUID
+	err := e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		var err error
+		moved, err = e.svc.Approved(ctx, e.approver, d)
+		return err
+	})
+
+	require.NoError(t, err, "an optional Section never holds the Deliverable back (§7.3.8)")
+	assert.Len(t, moved, 1, "only the submitted Section moves")
 }
 
 func TestApprovalHooksFailWholeOnAnyDependencyFailure(t *testing.T) {

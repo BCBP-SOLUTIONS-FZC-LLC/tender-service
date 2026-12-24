@@ -533,6 +533,11 @@ UPDATE terminal_failure SET resolved_at = now(), resolution = sqlc.arg(resolutio
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL
 RETURNING *;
 
+-- name: PostponeTerminalFailure :exec
+-- A record the authoring runs job cannot resolve now is left out of its claim for a while (§7.3.26 item 8).
+UPDATE terminal_failure SET job_lease_until = now() + make_interval(secs => sqlc.arg(seconds)::int)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL;
+
 -- name: ListRestrictedTenderIds :many
 SELECT id FROM tender
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;
@@ -586,9 +591,14 @@ RETURNING id;
 
 -- name: ClaimStageStart :many
 -- A person's start is sent inline after its commit, under the lease the Stage retry job also honours (§7.1.21 step 13).
-UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::int)
+-- The send is recorded as claim_stage_engine_calls records it, so a later cancel stops a start the engine took
+-- (§7.1.20 step 1).
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::int),
+  engine_start_sent_at = COALESCE(engine_start_sent_at, now())
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_instance_id IS NULL
   AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled' AND engine_next_attempt_at <= now()
+  -- A start never sent waits for the resume of a paused Stage (§7.1.20 step 5).
+  AND NOT (engine_wanted = 'paused' AND engine_start_sent_at IS NULL)
 RETURNING id;
 
 -- name: IsLiveDocumentVersionOfTender :one

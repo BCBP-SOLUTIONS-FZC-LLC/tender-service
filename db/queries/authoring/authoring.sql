@@ -245,11 +245,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_
 ORDER BY position;
 
 -- name: CountPendingReviewSections :one
--- Sections that declare tier 2 and have not reached it. Zero means the review step is complete.
+-- Sections that declare tier 2 and have not reached it. Zero means the review step is complete. An optional Section
+-- nobody submitted is left out (§2.9.3).
 SELECT count(*)::int AS pending
 FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id)
   AND state <> 'abandoned' AND 2 = ANY (tiers) AND tier_reached < 2
+  AND (mandatory OR state NOT IN ('not_started', 'drafting'))
   AND id <> sqlc.arg(except_section_id);
 
 -- name: ListStaleSections :many
@@ -360,11 +362,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id
 
 -- name: InsertReviewOutcome :one
 -- The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
+-- A row re-created from its entry brings its creation time and keeps the waiver the entry records (§7.3.26 item 1).
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
                             two_person_rule_waiver_id, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.arg(tier), sqlc.arg(approved),
         sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key),
-        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
+        CASE WHEN sqlc.narg(created_at)::timestamptz IS NULL
+             THEN (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id))
+             ELSE sqlc.narg(waiver_id)::uuid END,
         COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 RETURNING *;
 
@@ -616,6 +621,12 @@ SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'
 RETURNING *;
 
+-- name: UnlinkClosedGapsOfItem :execrows
+-- A closed gap lets go of the item it waited on, so a discard of the item is not held by it (§7.3.20 step 13).
+UPDATE gap
+SET clarification_item_id = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'closed';
+
 -- name: ListAwaitingGapsOfItem :many
 SELECT * FROM gap
 WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'
@@ -628,12 +639,13 @@ WITH RECURSIVE up AS (
   UNION ALL
   SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = sqlc.arg(tenant_id)
 ), down AS (
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN up ON c.id = up.id
   WHERE c.tenant_id = sqlc.arg(tenant_id) AND up.parent_item_id IS NULL
   UNION ALL
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = sqlc.arg(tenant_id)
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN down ON c.parent_item_id = down.id
+  WHERE c.tenant_id = sqlc.arg(tenant_id)
 )
-SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id;
+SELECT down.id, down.state, down.round, down.confidential FROM down ORDER BY down.round, down.id;
 
 -- name: GetSubmissionRecord :one
 SELECT id, tender_id, kind, sent_at FROM submission_record

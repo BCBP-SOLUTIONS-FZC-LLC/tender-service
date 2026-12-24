@@ -167,6 +167,33 @@ func (failingReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
 func TestReaderSourceError(t *testing.T) {
 	_, err := io.ReadAll(NewDecryptReader(datakey.New(t), 0, failingReader{}))
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
+
+	key := datakey.New(t)
+	sealed := sealAll(t, key, make([]byte, PartSize+1))
+	got, err := io.ReadAll(NewDecryptReader(key, PartSize+1, io.MultiReader(bytes.NewReader(sealed[:PartSize+16]), failingReader{})))
+	assert.ErrorIs(t, err, io.ErrClosedPipe, "a source that fails after a part never reads as ended")
+	assert.Len(t, got, PartSize)
+}
+
+// cutReader is a storage body whose connection is lost after its bytes, which net/http reports as io.ErrUnexpectedEOF.
+type cutReader struct{}
+
+func (cutReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestAConnectionCutMidObjectIsNotTampering(t *testing.T) {
+	key := datakey.New(t)
+	plain := make([]byte, PartSize+7)
+	sealed := sealAll(t, key, plain)
+	whole := PartSize + tagSize
+
+	for name, got := range map[string]int{
+		"before the first byte": 0, "inside the first part": 100, "between two parts": whole, "inside the last part": whole + 3,
+	} {
+		_, err := io.ReadAll(NewDecryptReader(key, int64(len(plain)), io.MultiReader(bytes.NewReader(sealed[:got]), cutReader{})))
+
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF, name)
+		assert.NotErrorIs(t, err, ErrTampered, name)
+	}
 }
 
 func TestReaderSmallReads(t *testing.T) {
@@ -216,6 +243,12 @@ func TestReaderAt(t *testing.T) {
 	n, err := ra.ReadAt(got, int64(len(plain))-100)
 	assert.ErrorIs(t, err, io.EOF)
 	assert.Equal(t, 100, n, "a read past the end returns what is there")
+
+	n, err = ra.ReadAt(got, int64(len(plain)))
+	assert.ErrorIs(t, err, io.EOF)
+	assert.Zero(t, n, "a read at the end holds nothing")
+	_, err = NewReaderAt(key, int64(len(plain)), func(int64, int64) ([]byte, error) { return nil, io.ErrClosedPipe }).ReadAt(got, 0)
+	assert.ErrorIs(t, err, io.ErrClosedPipe, "a failed range read is passed on")
 
 	before := reads
 	_, err = ra.ReadAt(make([]byte, 10), 2*PartSize+20)

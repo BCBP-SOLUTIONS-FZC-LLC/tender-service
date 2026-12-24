@@ -328,17 +328,20 @@ func (s *Failures) planStageStart(ctx context.Context, id identity.Identity, f l
 	return &p, nil
 }
 
-// replayStageStart inserts the Stage, or records the fault again, in the replay's transaction. A Package abandoned
-// or selected since the failure takes no Stage, and the record stays open. A package list approval that found no
-// Package only checks its binding again: a Package created since started its own Stage.
+// replayStageStart inserts the Stage, or records the fault again, in the replay's transaction. A Tender closed, or a
+// Package abandoned or selected, since the failure takes no Stage, and the record stays open. A package list approval
+// that found no Package only checks its binding again: a Package created since started its own Stage.
 func (s *Failures) replayStageStart(ctx context.Context, id identity.Identity, tenderID uuid.UUID, p portlc.ServicePlan) error {
+	t, err := s.access.store.GetForUpdate(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	if t.State.Closed() {
+		return errcode.New(errcode.TenderClosed, "")
+	}
 	if pkg := p.Start.PackageID; pkg != nil {
-		open, err := s.packages.PackageOpen(ctx, id.TenantID, *pkg)
-		if err != nil {
+		if err := s.packages.TakeStage(ctx, id, tenderID, *pkg, p.Start.StageType, p.Fault == ""); err != nil {
 			return err
-		}
-		if !open {
-			return errcode.New(errcode.PackageStateInvalid, "")
 		}
 	} else if p.Start.PerPackage && p.Fault == "" {
 		return nil

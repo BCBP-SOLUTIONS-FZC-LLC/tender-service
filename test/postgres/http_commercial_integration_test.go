@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	commercialhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
 // complianceHTTP is the Compliance service behind the real router.
@@ -122,6 +124,53 @@ func TestComplianceRoutesRefuseWhatTheRoleOrTheFieldsForbid(t *testing.T) {
 	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusConflict, "TENDER_CLOSED")
 }
 
+func TestComplianceRoutesAnswerOnlyTheCallersTenderAndTenant(t *testing.T) {
+	e, other := newComplianceHTTP(t), newComplianceHTTP(t)
+	matrix := map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
+	mine := e.post(t, matrix, false)
+	id := mine["id"].(string)
+	sibling := insertOtherTender(t, e.tenant)
+	byID := []struct {
+		method, part string
+		body         map[string]any
+	}{
+		{method: http.MethodGet},
+		{method: http.MethodPatch, body: map[string]any{"record_version": 1, "requirement": "changed"}},
+		{method: http.MethodPost, part: "withdraw", body: map[string]any{"record_version": 1}},
+		{method: http.MethodPost, part: "restore", body: map[string]any{"record_version": 1}},
+	}
+	for _, c := range byID {
+		parts := []string{id}
+		if c.part != "" {
+			parts = append(parts, c.part)
+		}
+		// The item of one Tender under another Tender of the tenant, then the whole path from another tenant.
+		underSibling := "/api/v1/tenders/" + sibling.String() + "/compliance-items/" + id
+		if c.part != "" {
+			underSibling += "/" + c.part
+		}
+		e.api.do(e.admin, c.method, underSibling, c.body).refused(t, http.StatusNotFound, "COMPLIANCE_ITEM_NOT_FOUND")
+		e.api.do(other.admin, c.method, e.path(parts...), c.body).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+	e.api.keyed(other.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	items := e.api.do(e.admin, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, items, 1)
+	assert.Equal(t, mine, items[0], "nothing changed the item")
+}
+
+func TestComplianceRoutesOnARestrictedTenderNeedAGrant(t *testing.T) {
+	e := newComplianceHTTP(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	matrix := map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
+
+	e.api.do(e.admin, http.MethodGet, e.path(), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.grant = access.Grant{Level: access.LevelView}
+	assert.Empty(t, e.api.do(e.admin, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t))
+	e.api.keyed(e.admin, http.MethodPost, e.path(), matrix).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+}
+
 func TestComplianceRoutesUpdateWithdrawAndRestore(t *testing.T) {
 	e := newComplianceHTTP(t)
 	pkg, section, clarification := uuid.New(), uuid.New(), uuid.New()
@@ -167,6 +216,12 @@ func TestComplianceRoutesUpdateWithdrawAndRestore(t *testing.T) {
 	assert.Nil(t, back["withdrawn_by_user_id"])
 	e.api.do(e.contracts, http.MethodPost, e.path(id, "restore"), map[string]any{"record_version": back["record_version"]}).
 		refused(t, http.StatusConflict, "COMPLIANCE_ITEM_STATE_INVALID")
+
+	matrix := e.post(t, map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}, false)
+	byAdmin := e.api.do(e.admin, http.MethodPatch, e.path(matrix["id"].(string)), map[string]any{
+		"record_version": matrix["record_version"], "requirement": "Warranty of twelve years",
+	}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "Warranty of twelve years", byAdmin["requirement"], "a Tender Admin updates a matrix item")
 }
 
 // settingsHTTP is the Settings service behind the real router.
@@ -445,6 +500,18 @@ func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.
 	}
 }
 
+func TestSettingsRoutesOfATenantWithNoContractsDepartment(t *testing.T) {
+	e := newSettingsHTTP(t)
+	e.noContracts = true
+	for _, path := range []string{"/api/v1/tenant-settings", "/api/v1/company-positions"} {
+		e.api.do(e.approver, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	}
+	body := map[string]any{"record_version": 1, "positions": []any{}}
+	for _, caller := range []identity.Identity{e.approver, e.tenderAdmin} {
+		e.api.do(caller, http.MethodPut, "/api/v1/company-positions", body).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	}
+}
+
 func TestContractPositionRoutes(t *testing.T) {
 	e := newSettingsHTTP(t)
 	const path = "/api/v1/company-positions"
@@ -481,4 +548,47 @@ func TestContractPositionRoutes(t *testing.T) {
 	for _, field := range []string{"positions[0].field_key", "positions[0].direction", "positions[0].accepted_bound"} {
 		assert.Contains(t, string(missing.Body), field)
 	}
+}
+
+func TestApprovalLimitsBodyIsJudgedBeforeTheRole(t *testing.T) {
+	e := newSettingsHTTP(t)
+	e.api.do(e.approver, http.MethodPut, "/api/v1/approval-limits", map[string]any{"record_version": 1}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+}
+
+func TestComplianceRoutesRefuseFieldsOfTheOtherKindAndBodiesBeforeRoles(t *testing.T) {
+	e := newComplianceHTTP(t)
+	section, clarification := uuid.New(), uuid.New()
+	commOwn(t, e.tenant, e.tender, uuid.New(), section, clarification)
+	matrix := e.post(t, map[string]any{"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}, false)
+	deviation := e.post(t, map[string]any{
+		"from_contract_review": true, "statement": "deviates", "requirement": "Liability is capped",
+		"section_id": section, "handling": "clarify", "clarification_item_id": clarification,
+		"position_result": "beyond", "qualification_wording": "Cap at the contract value", "company_statement": "We accept 150%",
+	}, true)
+	matrixID, deviationID := matrix["id"].(string), deviation["id"].(string)
+	cases := []struct {
+		name, id, pointer string
+		patch             map[string]any
+	}{
+		{name: "a position result on a matrix item", id: matrixID, pointer: "position_result", patch: map[string]any{"position_result": "beyond"}},
+		{name: "a handling on a matrix item", id: matrixID, pointer: "handling", patch: map[string]any{"handling": "accept"}},
+		{name: "a clarification item kept past clarify", id: deviationID, pointer: "clarification_item_id",
+			patch: map[string]any{"handling": "accept"}},
+	}
+	for _, c := range cases {
+		c.patch["record_version"] = 1
+		got := e.api.do(e.admin, http.MethodPatch, e.path(c.id), c.patch)
+		got.refused(t, http.StatusUnprocessableEntity, "COMPLIANCE_FIELDS_INVALID")
+		assert.Contains(t, string(got.Body), `"field":"`+c.pointer+`"`, c.name)
+	}
+
+	// The Tender/BD user may not write a contract-review item; a bad body still answers first (§12.4 order 3).
+	e.api.do(e.bd, http.MethodPatch, e.path(deviationID), map[string]any{"record_version": 1, "statement": "maybe"}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.do(e.bd, http.MethodPost, e.path(deviationID, "withdraw"), map[string]any{}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	same := e.api.do(e.admin, http.MethodPatch, e.path(matrixID), map[string]any{"record_version": 1, "statement": "complies"}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "complies", same["statement"], "a value equal to the stored one is accepted")
 }

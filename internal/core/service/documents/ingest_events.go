@@ -210,6 +210,10 @@ func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUI
 	if err != nil {
 		return err
 	}
+	// Read again: another writer can have moved the version while the lock was waited for.
+	if v, ok, err = s.version(ctx, tenantID, versionID, "DocumentIndexed"); err != nil || !ok {
+		return err
+	}
 	if v.IngestState != documents.IngestIndexed {
 		if t, v, ok, err = s.applyMove(ctx, t, v, "DocumentIndexed", portdoc.IngestMove{To: documents.IngestIndexed}); err != nil || !ok {
 			return err
@@ -272,6 +276,10 @@ func (s *IngestEvents) move(ctx context.Context, tenantID, versionID uuid.UUID, 
 	}
 	t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
 	if err != nil {
+		return t, v, false, err
+	}
+	// Read again, as in Indexed: applyMove moves from the state the version has under the lock.
+	if v, ok, err = s.version(ctx, tenantID, versionID, eventType); err != nil || !ok {
 		return t, v, false, err
 	}
 	return s.applyMove(ctx, t, v, eventType, m)

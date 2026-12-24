@@ -3,6 +3,7 @@ package sealing
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -115,8 +116,7 @@ func (r *Risk) RecomputeByUser(ctx context.Context, id identity.Identity, key *w
 		if err != nil {
 			return RiskResult{}, false, err
 		}
-		p, err := r.Get(ctx, id, tenderID, nil)
-		return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
+		return r.answered(ctx, id, tenderID, res)
 	}
 	if err := r.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return RiskResult{}, false, err
@@ -154,12 +154,24 @@ func (r *Risk) RecomputeByUser(ctx context.Context, id identity.Identity, key *w
 			return RiskResult{}, false, err
 		}
 		if replayed {
-			p, err := r.Get(ctx, id, tenderID, nil)
-			return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
+			return r.answered(ctx, id, tenderID, res)
 		}
 		return out, false, nil
 	}
 	return RiskResult{}, false, errcode.New(errcode.OptimisticLockConflict, "")
+}
+
+// answered is the replay of a recompute: the version the first call answered, which the stored result names.
+func (r *Risk) answered(ctx context.Context, id identity.Identity, tenderID uuid.UUID, res idempotency.Result) (RiskResult, bool, error) {
+	ref, err := r.d.Store.RiskProfile(ctx, id.TenantID, tenderID, res.ID)
+	if errors.Is(err, sealing.ErrNotFound) {
+		err = errcode.New(errcode.RiskProfileNotFound, "")
+	}
+	if err != nil {
+		return RiskResult{}, true, err
+	}
+	p, err := r.Get(ctx, id, tenderID, &ref.Version)
+	return RiskResult{Profile: p, Recomputed: res.Type == resultRiskInserted}, true, err
 }
 
 // RiskRecompute is the automatic computation, which the step that stores a Key Tender Information version and every
@@ -223,17 +235,24 @@ func (r *Risk) RiskPass(ctx context.Context, batch int, lease time.Duration) (in
 
 // riskRead is what a computation read before its transaction (§7.4.20 steps 3 to 7).
 type riskRead struct {
-	tenantID uuid.UUID
-	kti      documents.KeyVersion
-	values   map[string]any
-	rules    profile.RiskRules
-	record   sealing.RiskInputsRecord
-	score    sealing.RiskScore
+	tenantID      uuid.UUID
+	kti           documents.KeyVersion
+	values        map[string]any
+	notApplicable []string
+	rules         profile.RiskRules
+	record        sealing.RiskInputsRecord
+	score         sealing.RiskScore
+	latestID      uuid.UUID
 }
 
 // read makes the reads of steps 3 and 4 and the scoring of steps 5 to 8, before the transaction: the key service, the
 // Domain Profile and a scorer may be peers.
 func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead, error) {
+	// Read before the field values, so that a version stored after them shows in apply (LLD §7.4.20 steps 2 and 12).
+	before, err := r.d.Store.LatestRisk(ctx, tenantID, tenderID)
+	if err != nil && !errors.Is(err, sealing.ErrNotFound) {
+		return riskRead{}, err
+	}
 	v, info, err := r.d.Keys.LatestKeyInformation(ctx, tenantID, tenderID)
 	if errors.Is(err, documents.ErrNotFound) {
 		return riskRead{}, errcode.New(errcode.NoKeyInformation, "")
@@ -249,22 +268,24 @@ func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead
 	if !ok {
 		return riskRead{}, errcode.New(errcode.ProfileUnresolvable, "")
 	}
-	values := keyValues(info)
-	record, err := r.inputs(ctx, tenantID, tenderID, v.ID, rules.RuleVersion, values)
+	values, notApplicable := keyValues(info)
+	record, err := r.inputs(ctx, tenantID, tenderID, v.ID, rules.RuleVersion, values, notApplicable)
 	if err != nil {
 		return riskRead{}, err
 	}
-	score, err := r.d.Scorer.Score(ctx, sealing.RiskInputs{Rules: rules, Values: values, Positions: record.Positions, Deviations: record.Deviations})
+	score, err := r.d.Scorer.Score(ctx, sealing.RiskInputs{Rules: rules, Values: values, NotApplicable: notApplicable,
+		Positions: record.Positions, Deviations: record.Deviations})
 	if err != nil {
 		return riskRead{}, err
 	}
-	return riskRead{tenantID: tenantID, kti: v, values: values, rules: rules, record: record, score: score}, nil
+	return riskRead{tenantID: tenantID, latestID: before.ID, kti: v, values: values, notApplicable: notApplicable, rules: rules, record: record, score: score}, nil
 }
 
 // inputs reads the positions, the active deviations and the earlier outcomes and signs them with the version, the field
 // values and the rule version (§7.4.20 steps 3 and 5). The transaction cannot read the fields again, so it signs the
 // values read before it; a field edited after that read is computed by the recompute that edit triggers (§7.4.20 step 12). The outcomes of restricted Tenders are left out by the store.
-func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, ruleVersion string, values map[string]any) (sealing.RiskInputsRecord, error) {
+func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, ruleVersion string, values map[string]any, notApplicable []string,
+) (sealing.RiskInputsRecord, error) {
 	var rec sealing.RiskInputsRecord
 	t, err := r.d.Store.RiskTender(ctx, tenantID, tenderID)
 	if err != nil {
@@ -281,22 +302,27 @@ func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, 
 			return rec, err
 		}
 	}
-	rec.Signature, err = sealing.RiskSignature(ktiID, ruleVersion, values, rec)
+	rec.Signature, err = sealing.RiskSignature(ktiID, ruleVersion, values, notApplicable, rec)
 	return rec, err
 }
 
-// keyValues are the values of the fields with evidence, by field key.
-func keyValues(info documents.KeyInformation) map[string]any {
+// keyValues are the values of the fields with evidence, by field key, and the sorted keys of the fields that do not
+// apply to the Tender.
+func keyValues(info documents.KeyInformation) (map[string]any, []string) {
 	out := map[string]any{}
+	var notApplicable []string
 	for _, f := range info.Fields {
-		if f.Outcome != documents.OutcomeFound {
-			continue
-		}
-		if v, ok := f.Interpretation["value"]; ok {
-			out[f.Key] = v
+		switch f.Outcome {
+		case documents.OutcomeFound:
+			if v, ok := f.Interpretation["value"]; ok {
+				out[f.Key] = v
+			}
+		case documents.OutcomeNotApplicable:
+			notApplicable = append(notApplicable, f.Key)
 		}
 	}
-	return out
+	slices.Sort(notApplicable)
+	return out, notApplicable
 }
 
 // apply is the transaction of steps 2 and 6 to 10: it locks the Tender, confirms the inputs are those that were read,
@@ -317,7 +343,7 @@ func (r *Risk) apply(ctx context.Context, tenderID uuid.UUID, in riskRead, actor
 	if err != nil {
 		return sealing.RiskProfile{}, false, err
 	}
-	now, err := r.inputs(ctx, in.tenantID, tenderID, in.kti.ID, in.rules.RuleVersion, in.values)
+	now, err := r.inputs(ctx, in.tenantID, tenderID, in.kti.ID, in.rules.RuleVersion, in.values, in.notApplicable)
 	if err != nil {
 		return sealing.RiskProfile{}, false, err
 	}
@@ -330,6 +356,10 @@ func (r *Risk) apply(ctx context.Context, tenderID uuid.UUID, in riskRead, actor
 	}
 	if err == nil && latest.Inputs.Signature == in.record.Signature {
 		return latest, false, nil
+	}
+	// A version stored since the field values were read may come from newer ones, which these must not replace.
+	if err == nil && latest.ID != in.latestID {
+		return sealing.RiskProfile{}, false, errInputsMoved
 	}
 	p, err := r.d.Store.InsertRisk(ctx, sealing.RiskProfile{
 		ID: r.newID(), TenantID: in.tenantID, TenderID: tenderID, KTIVersionID: in.kti.ID, RuleVersion: in.rules.RuleVersion,

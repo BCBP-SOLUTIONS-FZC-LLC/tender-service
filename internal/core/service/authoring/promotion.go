@@ -16,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -70,10 +71,13 @@ func (a *Authoring) PromoteToLibrary(ctx context.Context, id identity.Identity, 
 		if err != nil {
 			return Promotion{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return Promotion{}, false, err
+		}
 		p, err := a.promoted(ctx, id.TenantID, tenderID, versionID)
 		return p, res.Status == 201, err
 	}
-	tender, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+	tender, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, true)
 	if err != nil {
 		return Promotion{}, false, err
 	}
@@ -246,12 +250,20 @@ func (a *Authoring) openPromotion(ctx context.Context, tenantID uuid.UUID, versi
 	return r, json.Unmarshal(plain[0], &r)
 }
 
-// RepairStale finishes the second transaction of a promotion whose request stopped after the call: it repeats the call
-// with the same key, which answers the item it made, and records the promotion (§8.6, §7.6.9 step 9).
+// RepairStale repairs the stale rows of this module: a Deliverable step, and a library promotion (§8.6).
 func (a *Authoring) RepairStale(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
-	if row.ResultType != ResultLibraryPromotion {
-		return port.StaleLeft, nil
+	switch row.ResultType {
+	case ResultStepCompletion, ResultStepDeferral:
+		return a.repairStep(ctx, row)
+	case ResultLibraryPromotion:
+		return a.repairPromotion(ctx, row)
 	}
+	return port.StaleLeft, nil
+}
+
+// repairPromotion finishes the second transaction of a promotion whose request stopped after the call: it repeats the
+// call with the same key, which answers the item it made, and records the promotion (§7.6.9 step 9).
+func (a *Authoring) repairPromotion(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
 	rec, err := a.d.Writes.Pending(ctx, row.TenantID, row.Key)
 	if err != nil || rec == nil || rec.Result != nil || rec.Pending == "" {
 		return port.StaleLeft, err
@@ -283,6 +295,9 @@ func (a *Authoring) RepairStale(ctx context.Context, row port.StaleRow) (port.St
 		return port.StaleReleased, nil
 	}
 	item, err := a.createLibraryItem(ctx, row.TenantID, cv, req)
+	if errors.Is(err, portauth.ErrLibraryRefused) {
+		return a.dropPromotion(ctx, row, rec.Fingerprint, req, err)
+	}
 	if err != nil {
 		return port.StaleLeft, err
 	}
@@ -295,4 +310,30 @@ func (a *Authoring) RepairStale(ctx context.Context, row port.StaleRow) (port.St
 		return port.StaleLeft, err
 	}
 	return port.StaleRepaired, nil
+}
+
+// dropPromotion deletes the row of a promotion Company Records refuses. A 422 is refused for good, so a terminal-failure
+// record is written with the deletion (§7.4.14 step 8).
+func (a *Authoring) dropPromotion(ctx context.Context, row port.StaleRow, fingerprint string, req promotionRequest, refusal error) (port.StaleOutcome, error) {
+	done, err := a.d.Writes.Repair(ctx, row.TenantID, row.Key, fingerprint, func(ctx context.Context) (*idempotency.Result, error) {
+		if !errors.Is(refusal, portauth.ErrLibraryUnprocessable) {
+			return nil, nil
+		}
+		if _, err := a.d.Tenders.Lock(ctx, row.TenantID, req.TenderID); err != nil {
+			return nil, err
+		}
+		code := errcode.InternalError
+		if e, ok := errcode.As(refusal); ok {
+			code = e.Code
+		}
+		return nil, a.d.Failures.Record(ctx, portlc.TerminalFailure{
+			ID: a.newID(), TenantID: row.TenantID, TenderID: &req.TenderID, Operation: ResultLibraryPromotion, SubjectID: &row.ResultID,
+			Inputs: map[string]any{"content_version_id": row.ResultID, "section_id": req.SectionID}, Attempts: 1,
+			ErrorCode: code.Name(), At: a.now(),
+		})
+	})
+	if err != nil || !done {
+		return port.StaleLeft, err
+	}
+	return port.StaleReleased, nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/enctest"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
@@ -44,6 +45,42 @@ type failures struct {
 
 func (f *failures) DecryptFailure(reason string) { f.reasons = append(f.reasons, reason) }
 
+// calls records the dependency metric's labels beside the failed decrypts.
+type calls struct {
+	failures
+	seen []string
+}
+
+func (c *calls) DependencyRequest(dependency, operation, outcome string, _ time.Duration) {
+	c.seen = append(c.seen, dependency+" "+operation+" "+outcome)
+}
+
+func TestEveryEngineCallIsRecordedOnTheDependencyMetric(t *testing.T) {
+	r := newRig(t)
+	m := &calls{}
+	r.keys.metrics = m
+	ctx, row := context.Background(), uuid.New()
+
+	token, err := r.keys.Encrypt(ctx, r.tenant, "tender", row, []byte("x"))
+	require.NoError(t, err)
+	_, err = r.keys.Decrypt(ctx, r.tenant, []port.Protected{{Table: "tender", RowID: row, Ciphertext: token}})
+	require.NoError(t, err)
+	key, err := r.keys.DataKey(ctx, r.tenant, "document_version", row)
+	require.NoError(t, err)
+	_, _, err = r.keys.Rebind(ctx, r.tenant, "document_version", row, "document_version", uuid.New(), string(key.Wrapped()))
+	require.NoError(t, err)
+	_, err = r.keys.UnwrapDataKey(ctx, r.tenant, "document_version", row, string(key.Wrapped()))
+	require.NoError(t, err)
+	r.fake.Inject(enctest.FaultOutage, 5, "encrypt")
+	_, err = r.keys.Encrypt(ctx, r.tenant, "tender", row, []byte("x"))
+	require.Error(t, err)
+
+	assert.Equal(t, []string{
+		"openbao encrypt success", "openbao decrypt success", "openbao data_key success", "openbao rebind success",
+		"openbao unwrap success", "openbao encrypt error",
+	}, m.seen)
+}
+
 type rig struct {
 	fake    *enctest.Transit
 	keys    *Keys
@@ -68,6 +105,30 @@ func newRig(t *testing.T) *rig {
 	require.NoError(t, err)
 	r.keys = k
 	return r
+}
+
+func TestProbeChecksBothPurposesAgainstTheProbeTenant(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	build := func(probe uuid.UUID) *Keys {
+		token := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(token, []byte("test-token"), 0o600))
+		k, err := New(Config{
+			Addr: r.fake.URL(), CAFile: r.fake.CAFile(), Mount: r.fake.Mount(), ErasureKeyTemplate: erasureTemplate,
+			DocumentKeyTemplate: documentTemplate, TokenFile: token, Environment: "local", ProbeTenant: probe,
+		}, r.gate, r.metrics)
+		require.NoError(t, err)
+		return k
+	}
+
+	require.NoError(t, build(uuid.Nil).Probe(ctx))
+	assert.Empty(t, r.fake.Requests(), "with no probe tenant the key checks are skipped")
+
+	require.NoError(t, build(r.tenant).Probe(ctx))
+	assert.Equal(t, 2, r.fake.Count("encrypt"), "one round trip under each purpose")
+
+	require.Error(t, build(uuid.New()).Probe(ctx), "the probe tenant's keys are missing")
+	assert.Zero(t, r.gate.asked, "the probe is no tenant's write")
 }
 
 func TestEncryptAndDecryptARowsProtectedColumn(t *testing.T) {
@@ -192,6 +253,35 @@ func TestADataKeyIsIssuedUnderTheDocumentKeyAndUnwrapsForItsRowOnly(t *testing.T
 	_, err = r.keys.UnwrapDataKey(context.Background(), r.tenant, "document_version", uuid.New(), string(key.Wrapped()))
 	requireCode(t, err, errcode.EncryptionUnavailable)
 	assert.Equal(t, []string{"tampered"}, r.metrics.reasons, "a wrapped key is bound to its row (§7.2.19 binding)")
+}
+
+func TestOnlyAKeyUnwrappedForResumeSeals(t *testing.T) {
+	r := newRig(t)
+	ctx, row := context.Background(), uuid.New()
+	key, err := r.keys.DataKey(ctx, r.tenant, "document_version", row)
+	require.NoError(t, err)
+	wrapped := string(key.Wrapped())
+	key.Close()
+
+	read, err := r.keys.UnwrapDataKey(ctx, r.tenant, "document_version", row, wrapped)
+	require.NoError(t, err)
+	defer read.Close()
+	_, err = envelope.SealPart(read, 1, []byte("part one"))
+	require.Error(t, err, "a key unwrapped to read seals nothing (§7.2.19 step 4)")
+
+	resumed, err := r.keys.UnwrapDataKeyForResume(ctx, r.tenant, "document_version", row, wrapped)
+	require.NoError(t, err)
+	defer resumed.Close()
+	sealed, err := envelope.SealPart(resumed, 1, []byte("part one"))
+	require.NoError(t, err)
+	plain, err := envelope.OpenPart(read, 1, sealed)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("part one"), plain)
+
+	_, err = r.keys.UnwrapDataKeyForResume(ctx, r.tenant, "document_version", uuid.New(), wrapped)
+	requireCode(t, err, errcode.EncryptionUnavailable)
+	_, err = r.keys.UnwrapDataKeyForResume(ctx, uuid.Nil, "document_version", row, wrapped)
+	requireCode(t, err, errcode.InternalError)
 }
 
 func TestTheWriteGateRefusesANewDataKeyForADepartingTenant(t *testing.T) {

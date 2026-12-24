@@ -208,6 +208,10 @@ func (c *ConnectorRecords) write(ctx context.Context, row port.ConnectorRow, ten
 	if err != nil {
 		return false, err
 	}
+	// The reads of the record run outside a transaction, and row-level security answers none of them without the tenant.
+	if scoper, ok := c.d.Tx.(port.TenantScoper); ok {
+		ctx = scoper.Scope(ctx, row.TenantID)
+	}
 	var rec *idempotency.Record
 	err = c.d.Tx.RunInTenantTx(ctx, row.TenantID, func(ctx context.Context) error {
 		var e error
@@ -322,7 +326,7 @@ func (s *Submissions) connectorRecord(ctx context.Context, who identity.Identity
 		"tenant_id": who.TenantID, "tender_id": p.TenderID, "submission_id": id, "kind": string(p.Kind), "channel": p.Channel,
 		"sent_at": micro(p.SentAt).UTC(), "issuer_id": who.UserID, "source": sealing.SourceConnector, "task_id": p.TaskID,
 		"node_key": p.NodeKey, "recipients": p.Recipients, "attachments": p.Attachments, "artifacts": []any{}, "external_inputs": []any{},
-		"open_gaps": []any{}, "unresolved_register_items": []any{}, "invitations": []uuid.UUID{}, "register_items": []uuid.UUID{},
+		"invitations": []uuid.UUID{}, "register_items": []uuid.UUID{},
 	}
 	if p.MessageID != "" {
 		rec["message_id"] = p.MessageID
@@ -330,16 +334,5 @@ func (s *Submissions) connectorRecord(ctx context.Context, who identity.Identity
 	if p.CompletedBy != nil {
 		rec["completed_by_user_id"] = *p.CompletedBy
 	}
-	if s.d.Partners != nil {
-		roles, err := s.d.Partners.PartnerRoles(ctx, who.TenantID, p.TenderID)
-		if err != nil {
-			return nil, err
-		}
-		partners := make([]map[string]any, len(roles))
-		for i, r := range roles {
-			partners[i] = map[string]any{"partner_id": r.ID, "role": r.Role}
-		}
-		rec["partners"] = partners
-	}
-	return rec, nil
+	return rec, s.sealStanding(ctx, who.TenantID, p.TenderID, rec)
 }

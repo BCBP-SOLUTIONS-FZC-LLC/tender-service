@@ -37,6 +37,8 @@ const (
 	resultDecision  = "decision"
 	roleTenderAdmin = "tender_admin"
 	rationaleMax    = 10000
+	// takeAttempts bounds the attempts of a decision whose settings change while it is taken (§7.4.2 step 18).
+	takeAttempts = 3
 	// inputKindDocumentVersion is the input_refs kind that names a document version.
 	inputKindDocumentVersion = "document_version"
 )
@@ -60,7 +62,9 @@ type DecisionDeps struct {
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
 	Profiles     port.ProfileSource
-	Selector     portseal.VendorSelector
+	// Rates answers the exchange rates; nil takes them from the tenant's own list.
+	Rates    portseal.RateSource
+	Selector portseal.VendorSelector
 	// Securities is the Commercial side of an accepted validity extension; nil asks for no bond extension.
 	Securities portcomm.SecurityEffects
 	// Pricing is set in release phase 2; without it a price decision records no hand-off.
@@ -146,6 +150,9 @@ func (s *Decisions) sealedTrigger(ctx context.Context, d sealing.Decision) {
 }
 
 func NewDecisions(d DecisionDeps) *Decisions {
+	if d.Rates == nil {
+		d.Rates = tenantRates{}
+	}
 	return &Decisions{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
@@ -201,6 +208,8 @@ type draft struct {
 	// value is the decision's own value (§2.12.2) and compared the same in the base currency, both recorded in the inputs.
 	value    *sealing.Money
 	compared *sealing.Converted
+	// settingsVersion is the version of the settings row the slots rest on, nil for a kind that consults no limits.
+	settingsVersion *int64
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
 	// roleHolders are the holders of the open slots' tenant roles, read before the transaction (§6.2.4.1).
@@ -213,23 +222,51 @@ type draft struct {
 // Take checks and takes a decision: sealed at once when no approval slot applies, otherwise awaiting approval. A
 // repeated key answers the first decision before any check (§7.4.2).
 func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in TakeInput) (Decision, bool, error) {
-	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
-		if err != nil {
-			return Decision{}, false, err
-		}
-		got, err := s.Get(ctx, id, tenderID, res.ID)
-		return got, true, err
+	res, replayed, err := s.attempt(ctx, id, key, tenderID, in)
+	// The approvers and the seal rest on the settings the checks read, so other settings need another attempt from the
+	// checks on. Any other failure, an unclear commit included, goes back to the caller.
+	for n := 1; n < takeAttempts && settingsChanged(err); n++ {
+		res, replayed, err = s.attempt(ctx, id, key, tenderID, in)
 	}
-	dr, err := s.check(ctx, id, tenderID, in)
 	if err != nil {
 		return Decision{}, false, err
 	}
+	got, err := s.Get(ctx, id, tenderID, res.ID)
+	if err == nil && !replayed {
+		s.sealedTrigger(ctx, got.Decision)
+	}
+	if err == nil && !replayed && s.completeStep(ctx, got.Decision) {
+		got, err = s.Get(ctx, id, tenderID, res.ID)
+	}
+	return got, replayed, err
+}
+
+// settingsChanged reports an attempt that can start again. A refusal joined with the failure to release its key cannot:
+// the next attempt would find its own key in flight.
+func settingsChanged(err error) bool {
+	if _, joined := err.(interface{ Unwrap() []error }); joined {
+		return false
+	}
+	e, ok := errcode.As(err)
+	return ok && e.Code == errcode.DecisionSettingsChanged
+}
+
+// attempt checks, seals and commits the decision once. It looks for a completed key first, because a request with the
+// same key can commit between two attempts.
+func (s *Decisions) attempt(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in TakeInput) (idempotency.Result, bool, error) {
+	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		return res, done, err
+	}
+	dr, err := s.check(ctx, id, tenderID, in)
+	if err != nil {
+		return idempotency.Result{}, false, err
+	}
 	sealed := len(dr.rec.Slots) == 0
 	var seal sealing.Seal
-	res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
+	return s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:        s.d.Lease,
 		Serializable: sealed && in.Kind == sealing.KindBid,
-		Release:      refusedInTx,
+		Release:      write.Refused,
 		Call: func(ctx context.Context, _ bool) error {
 			if !sealed {
 				return nil
@@ -248,17 +285,6 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 			return s.commit(ctx, id, rec, dr)
 		},
 	})
-	if err != nil {
-		return Decision{}, false, err
-	}
-	got, err := s.Get(ctx, id, tenderID, res.ID)
-	if err == nil && !replayed {
-		s.sealedTrigger(ctx, got.Decision)
-	}
-	if err == nil && !replayed && s.completeStep(ctx, got.Decision) {
-		got, err = s.Get(ctx, id, tenderID, res.ID)
-	}
-	return got, replayed, err
 }
 
 // Reject takes the intake rejection of a Received Tender as a sealed reject decision, through the procedure of Take;
@@ -273,15 +299,6 @@ func (s *Decisions) Reject(ctx context.Context, id identity.Identity, key *write
 		return errcode.New(errcode.AcceptanceNotReceived, "")
 	}
 	return err
-}
-
-// refusedInTx reports a refusal of the effect transaction, after which the key is released so a retry runs again
-// (§7.4.2 step 18, §7.4.4 step 6).
-func refusedInTx(err error) bool {
-	e, ok := errcode.As(err)
-	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.TenderOnHold, errcode.DecisionNotAllowedInState,
-		errcode.DecisionAlreadyTaken, errcode.TenderLimitReached, errcode.AcceptanceNotReceived, errcode.DecisionNotAwaitingApproval,
-		errcode.ApprovalSlotFilled, errcode.PackageStateInvalid, errcode.SelectedOfferMissing}, e.Code)
 }
 
 // check runs steps 1 to 16 of §7.4.2 before anything is sealed.
@@ -422,7 +439,7 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		if err := s.roledDeliverable(ctx, id, dr, in, "compiled_offer", "bid_preparation", false); err != nil {
 			return "", err
 		}
-		if in.PriceTerms == nil || !positive(in.PriceTerms.FinalPrice) {
+		if !validPriceTerms(in.PriceTerms) {
 			return "", errcode.New(errcode.PriceTermsInvalid, "")
 		}
 		makes, err := s.d.Store.SealedRevisedOfferMakes(ctx, id.TenantID, dr.t.ID)
@@ -609,8 +626,9 @@ func (s *Decisions) stepHeld(ctx context.Context, id identity.Identity, tenderID
 }
 
 // slots makes the approval slots: the profile's approvers for the kind, narrowed by the Stage type, then one per
-// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft
-// takes the value the limits compared.
+// different approver the applicable limits name, so a role crossed by its value and its risk limit approves once
+// (§7.4.2 step 14). provenance records what named each slot, for the inputs, and the draft takes the value the limits
+// compared.
 func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]sealing.Slot, []map[string]any, error) {
 	tenantID, kind := dr.rec.TenantID, dr.rec.Kind
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)
@@ -641,7 +659,8 @@ func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]s
 	if err != nil {
 		return nil, nil, err
 	}
-	compared, err := comparedValue(settings, kind, dr.value)
+	dr.settingsVersion = &settings.RecordVersion
+	compared, err := comparedValue(ctx, s.d.Rates, settings, kind, dr.value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -649,18 +668,25 @@ func (s *Decisions) slots(ctx context.Context, dr *draft, stageType string) ([]s
 	if err := riskProfileRequired(settings, kind, dr.risk); err != nil {
 		return nil, nil, err
 	}
+	fromProfile := len(slots)
 	for i, l := range settings.Limits {
 		if l.DecisionKind != kind || !limitApplies(l, compared, dr.risk) {
 			continue
 		}
-		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
-		slots = append(slots, slot)
 		c, err := platformseal.Canonical(l)
 		if err != nil {
 			return nil, nil, err
 		}
 		sum := sha256.Sum256(c)
-		provenance = append(provenance, map[string]any{"source": "approval_limit", "position": i, "limit_sha256": hex.EncodeToString(sum[:])})
+		named := map[string]any{"position": i, "limit_sha256": hex.EncodeToString(sum[:])}
+		at := slices.IndexFunc(slots[fromProfile:], func(sl sealing.Slot) bool { return limitNames(l, sl) })
+		if at < 0 {
+			slots = append(slots, sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel})
+			provenance = append(provenance, map[string]any{"source": "approval_limit", "limits": []map[string]any{named}})
+			continue
+		}
+		p := provenance[fromProfile+at]
+		p["limits"] = append(p["limits"].([]map[string]any), named)
 	}
 	return slots, provenance, nil
 }
@@ -671,6 +697,11 @@ func approvalProvenance(prof profile.Profile, kind sealing.DecisionKind, a profi
 		p["stage_type"] = a.StageType
 	}
 	return p
+}
+
+// validPriceTerms reports whether the three amounts follow the Money pattern and the final price is positive.
+func validPriceTerms(p *PriceTerms) bool {
+	return p != nil && sealing.IsMoney(p.Margin) && sealing.IsMoney(p.Contingency) && sealing.IsMoney(p.FinalPrice) && positive(p.FinalPrice)
 }
 
 func positive(amount string) bool {
@@ -760,6 +791,15 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 	}
 	if err := s.bidTaken(ctx, cur, rec.Kind); err != nil {
 		return idempotency.Result{}, err
+	}
+	if dr.settingsVersion != nil {
+		version, err := s.d.Store.ShareSettingsVersion(ctx, id.TenantID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if version != *dr.settingsVersion {
+			return idempotency.Result{}, errcode.New(errcode.DecisionSettingsChanged, "")
+		}
 	}
 	sealed := rec.State == sealing.DecisionSealed
 	if sealed && rec.Kind == sealing.KindBid && dr.limit != nil {
@@ -1053,7 +1093,7 @@ func (s *Decisions) Cancel(ctx context.Context, id identity.Identity, key *write
 		case d.State != sealing.DecisionAwaiting:
 			return idempotency.Result{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
 		case d.RecordVersion != recordVersion:
-			return idempotency.Result{}, errcode.New(errcode.OptimisticLockConflict, "")
+			return idempotency.Result{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 		}
 		if err := s.d.Store.CancelByAuthor(ctx, id.TenantID, decisionID, id.UserID, s.now()); err != nil {
 			return idempotency.Result{}, err

@@ -250,6 +250,10 @@ func TestExportBuilderWritesEncryptedPartsAManifestAndItsSeal(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, parts, 3, "one data part, the manifest and its seal")
+	require.NotEmpty(t, r.store.done)
+	for key := range r.store.done {
+		assert.True(t, strings.HasPrefix(key, "tenants/"+r.tenant.String()+"/export/"), "%s lies under the tenant's export", key)
+	}
 	assert.Equal(t, []string{"part-0001.zip", lifecycle.ManifestName, lifecycle.ManifestSealName}, []string{parts[0].PartName, parts[1].PartName, parts[2].PartName})
 	for _, p := range parts {
 		plain := r.object(t, p.PartName)
@@ -925,4 +929,39 @@ func TestExportBuilderStopsWhenAPartCannotBeUploadedWhileAFileIsWritten(t *testi
 	_, _, err = r.b.Build(context.Background(), r.tenant, r.export)
 	require.ErrorContains(t, err, "upload export part")
 	assert.Empty(t, r.store.open())
+}
+
+// ebSubmissions lists one Submission record beside what the rig lists, stored with no wrapped key.
+type ebSubmissions struct {
+	portlc.ExportReader
+	id uuid.UUID
+}
+
+func (r ebSubmissions) SealedPage(ctx context.Context, kind string, tenant, after uuid.UUID, limit int) ([]portlc.ExportSealed, error) {
+	if kind == lifecycle.SealedSubmission {
+		return []portlc.ExportSealed{{ID: r.id, ObjectKey: "sub-object"}}, nil
+	}
+	return r.ExportReader.SealedPage(ctx, kind, tenant, after, limit)
+}
+
+type ebPlainSealed struct{ port.SealedObjects }
+
+func (s ebPlainSealed) GetSealed(ctx context.Context, key string) ([]byte, map[string]string, error) {
+	if key == "sub-object" {
+		return []byte("submitted offer"), nil, nil
+	}
+	return s.SealedObjects.GetSealed(ctx, key)
+}
+
+func TestExportBuilderWritesASubmissionRecordAndAnUnwrappedObjectAsStored(t *testing.T) {
+	r := newEBRig(t, 0)
+	id := uuid.New()
+	r.b.d.Reader = ebSubmissions{ExportReader: r.b.d.Reader, id: id}
+	r.b.d.Sealed = ebPlainSealed{r.b.d.Sealed}
+
+	_, _, err := r.b.Build(context.Background(), r.tenant, r.export)
+
+	require.NoError(t, err)
+	files := unzipAll(t, r.object(t, "part-0001.zip"))
+	assert.Equal(t, "submitted offer", string(files["submissions/"+id.String()]))
 }

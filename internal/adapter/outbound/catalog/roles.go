@@ -61,7 +61,7 @@ func (r *Roles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]uuid.
 		} `json:"items"`
 	}
 	err := r.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/roles", Tenant: tenantID, Caller: peer.System,
+		Operation: "roles", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/roles", Tenant: tenantID, Caller: peer.System,
 		Timeout: r.timeout, Retries: 1, Response: &resp,
 	})
 	if err != nil {

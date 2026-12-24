@@ -175,6 +175,7 @@ func engineStage(r sqlcgen.Stage, err error) (lifecycle.EngineStage, error) {
 	}
 	s := lifecycle.EngineStage{
 		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Type: string(r.StageType), State: string(r.State), Ended: r.EndedAt.Valid,
+		PackageID:         pg.FromUUID(r.PackageID),
 		WorkflowVersionID: r.WorkflowVersionID, InstanceID: pg.FromUUID(r.WorkflowInstanceID),
 		Wanted: lifecycle.Posture(r.EngineWanted), StartSent: r.EngineStartSentAt.Valid,
 		BaseDate: pg.FromTimestamp(r.BaseDate), BaseDateApplied: pg.FromTimestamp(r.BaseDateApplied),

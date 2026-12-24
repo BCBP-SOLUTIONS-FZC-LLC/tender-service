@@ -153,10 +153,11 @@ func TestParticipationNoOnBehalfAndTheStepJob(t *testing.T) {
 	require.NoError(t, err, "a Tender Admin answers in the department's place (§7.3.29 step 10)")
 	assert.Equal(t, authoring.QuestionDeclined, got.State)
 	assert.Nil(t, got.DeliverableID)
-	var onBehalf bool
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload ->> 'on_behalf')::boolean FROM evidence_log
-		WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender).Scan(&onBehalf))
-	assert.True(t, onBehalf)
+	declined := authoringIssueJSONRows(t, `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender)
+	require.Len(t, declined, 1)
+	assert.Subset(t, declined[0], map[string]any{"question_id": e.question.ID.String(), "stage_id": e.question.StageID.String(), "package_id": nil,
+		"deliverable_key": e.question.DeliverableKey, "department_id": e.question.DepartmentID.String(), "answered_by": e.id.UserID.String(),
+		"on_behalf": true})
 	assert.Equal(t, []uuid.UUID{e.task}, e.engine.systemCompleted, "a Tender Admin who holds no assignment completes through the internal route (§7.3.29 step 12)")
 	assert.Equal(t, e.id.UserID, e.engine.completed[e.task], "recorded as the person who answered")
 
@@ -1046,6 +1047,11 @@ func TestAnswerQuestionRoute_AnsweredQuestion_CarriesNoOverdueKey(t *testing.T) 
 			assert.NotEqual(t, string(authoring.QuestionOpen), got["state"])
 			assert.NotContains(t, got, "overdue")
 			e.confirmSteps(t)
+			answered := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+			require.Len(t, answered, 1)
+			assert.Subset(t, answered[0], map[string]any{"task_id": nil, "due_at": nil, "answered_by_user_id": e.holder.UserID.String()})
+			assert.NotEmpty(t, answered[0]["answered_at"])
+			assert.NotContains(t, answered[0], "overdue")
 		})
 	}
 }

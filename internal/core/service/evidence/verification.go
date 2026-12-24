@@ -138,13 +138,22 @@ func (v *Verification) verifyChain(ctx context.Context, ref port.ChainRef) (brok
 		}
 	}
 	verdict := verifier.Done()
+	broken = verdict.Result == evidence.ResultBroken
 	err = v.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		recorded = false
+		// The pages were read after the head, each on its own, so a chain purged between them reads as broken.
+		if broken {
+			if _, found, err := v.store.ChainHead(ctx, ref.TenantID, ref.ChainKey); err != nil || !found {
+				return err
+			}
+		}
+		recorded = true
 		return v.store.RecordVerification(ctx, port.Verification{ChainRef: ref, StartedAt: started, FinishedAt: time.Now(), Verdict: verdict})
 	})
 	if err != nil {
 		return false, false, err
 	}
-	return verdict.Result == evidence.ResultBroken, true, nil
+	return broken && recorded, recorded, nil
 }
 
 func (v *Verification) readPage(ctx context.Context, tenantID, chainKey uuid.UUID, afterSeq int64) ([]evidence.Stored, error) {

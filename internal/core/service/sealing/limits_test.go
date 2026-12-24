@@ -1,13 +1,17 @@
 package sealing
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 )
 
 func money(amount, currency string) *sealing.Money {
@@ -90,7 +94,7 @@ func TestComparedValue_AValueLimitIsNeverSkipped(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := comparedValue(tc.s, tc.kind, tc.v)
+			got, err := comparedValue(context.Background(), tenantRates{}, tc.s, tc.kind, tc.v)
 			assert.Equal(t, tc.got, got)
 			if tc.want == nil {
 				assert.NoError(t, err)
@@ -102,6 +106,30 @@ func TestComparedValue_AValueLimitIsNeverSkipped(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComparedValue_RateSource(t *testing.T) {
+	aed, min, down := "AED", "1000", errors.New("rates down")
+	s := sealing.LimitSettings{BaseCurrency: &aed, Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: &min}}}
+	t.Run("a failed lookup is answered and never read as no rate", func(t *testing.T) {
+		rates := sealingmocks.NewMockRateSource(gomock.NewController(t))
+		rates.EXPECT().Rate(gomock.Any(), s, "INR").Return(nil, down)
+		got, err := comparedValue(context.Background(), rates, s, sealing.KindBid, money("5", "INR"))
+		assert.Nil(t, got)
+		assert.ErrorIs(t, err, down)
+	})
+	t.Run("a rate that is no number converts nothing", func(t *testing.T) {
+		rates := sealingmocks.NewMockRateSource(gomock.NewController(t))
+		rates.EXPECT().Rate(gomock.Any(), s, "INR").Return(&sealing.ExchangeRate{Currency: "INR", Rate: "par"}, nil)
+		_, err := comparedValue(context.Background(), rates, s, sealing.KindBid, money("5", "INR"))
+		assert.ErrorIs(t, err, errcode.New(errcode.CurrencyRateUnavailable, ""))
+	})
+	t.Run("a value in the base currency makes no lookup", func(t *testing.T) {
+		rates := sealingmocks.NewMockRateSource(gomock.NewController(t))
+		got, err := comparedValue(context.Background(), rates, s, sealing.KindBid, money("5", "AED"))
+		assert.NoError(t, err)
+		assert.Equal(t, &sealing.Converted{Amount: "5", Currency: "AED"}, got)
+	})
 }
 
 func TestRiskProfileRequired_ARiskScoreLimitIsNeverSkipped(t *testing.T) {

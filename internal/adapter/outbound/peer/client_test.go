@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,6 +118,108 @@ func TestFailures(t *testing.T) {
 	assert.ErrorContains(t, err, "encode request")
 }
 
+// answering serves status to every request and counts them.
+func answering(t *testing.T, status int, calls *atomic.Int32) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestOnlyAGatewayOrUnavailableAnswerIsRetriedAfterAJitteredWait(t *testing.T) {
+	for status, want := range map[int]int32{500: 1, 501: 1, 502: 2, 503: 2, 504: 2, 429: 1} {
+		var calls atomic.Int32
+		var waits []time.Duration
+		c := New("p", answering(t, status, &calls), nil, WithWait(func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return nil
+		}))
+
+		err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Retries: 1})
+
+		assert.Error(t, err, status)
+		assert.Equal(t, want, calls.Load(), "%d (§16.1.3 rule 3)", status)
+		assert.Len(t, waits, int(want-1), "%d", status)
+		for _, d := range waits {
+			assert.GreaterOrEqual(t, d, 100*time.Millisecond, "§16.1.3 rule 4")
+			assert.Less(t, d, 200*time.Millisecond)
+		}
+	}
+}
+
+func TestARetryNeedsTwiceTheTimeoutLeftInTheRequestBudget(t *testing.T) {
+	for timeout, want := range map[time.Duration]int32{time.Second: 2, 6 * time.Minute: 1} {
+		var calls atomic.Int32
+		c := New("p", answering(t, http.StatusServiceUnavailable, &calls), nil,
+			WithWait(func(context.Context, time.Duration) error { return nil }))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+
+		err := c.Do(ctx, Call{Method: http.MethodGet, Path: "/x", Timeout: timeout, Retries: 1})
+
+		assert.ErrorIs(t, err, ErrUnavailable)
+		assert.Equal(t, want, calls.Load(), "a timeout of %s (§16.1.3 rule 5)", timeout)
+	}
+}
+
+func TestTheWaitBeforeARetryEndsWithTheContext(t *testing.T) {
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	c := New("p", answering(t, http.StatusServiceUnavailable, &calls), nil,
+		WithWait(func(context.Context, time.Duration) error {
+			cancel()
+			return ctx.Err()
+		}))
+
+	err := c.Do(ctx, Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Retries: 1})
+
+	assert.ErrorIs(t, err, ErrUnavailable)
+	assert.Equal(t, int32(1), calls.Load())
+	done, stop := context.WithCancel(context.Background())
+	stop()
+	assert.ErrorIs(t, sleep(done, time.Hour), context.Canceled)
+	assert.NoError(t, sleep(context.Background(), 0))
+}
+
+func TestAnAnswerThatStopsWhileItIsReadCountsAsUnavailability(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/broken" {
+			w.Header().Set("Content-Length", "100")
+		}
+		_, _ = w.Write([]byte(`{"double":`))
+		_ = http.NewResponseController(w).Flush()
+		switch r.URL.Path {
+		case "/broken":
+			panic(http.ErrAbortHandler)
+		case "/slow":
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+	c := New("p", srv.URL, nil, WithWait(func(context.Context, time.Duration) error { return nil }))
+	var out struct{ Double int }
+
+	for path, timeout := range map[string]time.Duration{"/broken": 10 * time.Second, "/slow": 2 * time.Second} {
+		calls.Store(0)
+		err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: path, Timeout: timeout, Retries: 1, Response: &out})
+
+		assert.ErrorIs(t, err, ErrUnavailable, "%s (§16.1.2 rule 4)", path)
+		assert.Equal(t, int32(2), calls.Load(), path)
+	}
+
+	calls.Store(0)
+	err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/malformed", Timeout: 10 * time.Second, Retries: 1, Response: &out})
+
+	assert.ErrorContains(t, err, "decode answer")
+	assert.NotErrorIs(t, err, ErrUnavailable, "the peer answered what it meant to")
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 func TestUnmappedAnswersInternalErrorAndCountsTheCodeElseTheStatus(t *testing.T) {
 	tests := []struct {
 		name string
@@ -210,6 +317,141 @@ func TestNotModified(t *testing.T) {
 	var out map[string]any
 	err := New("profile", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Response: &out})
 	assert.ErrorIs(t, err, ErrNotModified, "a 304 has no body to decode (§16.12)")
+}
+
+// recorded is one attempt as the dependency metric gets it.
+type recorded struct{ dependency, operation, outcome string }
+
+// recorder keeps the attempts a client records. The tests call the client from one goroutine.
+type recorder struct{ calls []recorded }
+
+func (*recorder) PeerUnmapped(string, string) {}
+
+func (r *recorder) DependencyRequest(dependency, operation, outcome string, _ time.Duration) {
+	r.calls = append(r.calls, recorded{dependency, operation, outcome})
+}
+
+// Every attempt and every stream is recorded (LLD §13.1): a refusal is a failure, a missing or unreadable answer an
+// error, anything else a success.
+func TestEveryAttemptIsRecordedByItsOutcome(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/refused":
+			w.WriteHeader(http.StatusConflict)
+		case "/down":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/unchanged":
+			w.WriteHeader(http.StatusNotModified)
+		case "/garbled":
+			_, _ = w.Write([]byte("{"))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	m := &recorder{}
+	c := New("catalog", srv.URL, nil, WithMetrics(m))
+	call := func(path string, retries int) {
+		var out map[string]any
+		_ = c.Do(context.Background(), Call{Method: http.MethodGet, Path: path, Operation: "read", Retries: retries, Timeout: time.Second, Response: &out})
+	}
+	stream := func(path string) {
+		body, err := c.Stream(context.Background(), Call{Method: http.MethodPost, Path: path, Operation: "draft", Timeout: time.Second})
+		if err == nil {
+			require.NoError(t, body.Close())
+		}
+	}
+
+	call("/ok", 0)
+	call("/unchanged", 0)
+	call("/refused", 1)
+	call("/down", 1)
+	call("/garbled", 0)
+	stream("/ok")
+	stream("/refused")
+	stream("/down")
+
+	read := func(outcome string) recorded { return recorded{"catalog", "read", outcome} }
+	draft := func(outcome string) recorded { return recorded{"catalog", "draft", outcome} }
+	assert.Equal(t, []recorded{
+		read("success"), read("success"), read("failure"), read("error"), read("error"), read("error"),
+		draft("success"), draft("failure"), draft("error"),
+	}, m.calls)
+}
+
+// Every call an adapter builds names its operation, so the dependency metric tells the calls of one peer apart.
+func TestEveryPeerCallNamesItsOperation(t *testing.T) {
+	files, err := filepath.Glob("../*/*.go")
+	require.NoError(t, err)
+	seen := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			sel, ok := lit.Type.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Call" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "peer" {
+				return true
+			}
+			seen++
+			assert.True(t, slices.ContainsFunc(lit.Elts, func(e ast.Expr) bool {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					return false
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				return ok && key.Name == "Operation"
+			}), "%s names no Operation", fset.Position(lit.Pos()))
+			return true
+		})
+	}
+	assert.NotZero(t, seen, "the adapters' calls are found")
+}
+
+// Every client a binary builds is given the service's metrics, so its calls reach the dependency metric.
+func TestEveryPeerClientOfABinaryIsGivenMetrics(t *testing.T) {
+	var files []string
+	for _, pattern := range []string{"../../../../cmd/*/*.go", "../../../../cmd/internal/*/*.go"} {
+		found, err := filepath.Glob(pattern)
+		require.NoError(t, err)
+		files = append(files, found...)
+	}
+	seen := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "New" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "peer" {
+				return true
+			}
+			seen++
+			assert.Len(t, call.Args, 4, "%s builds a peer client without metrics", fset.Position(call.Pos()))
+			return true
+		})
+	}
+	assert.NotZero(t, seen, "the binaries' clients are found")
 }
 
 func TestProblemCode(t *testing.T) {
@@ -385,6 +627,24 @@ func TestServerError_AnswerBody_KeepsItsErrorCodeAndStaysUnavailable(t *testing.
 				assert.False(t, errors.As(a.err, &se), "%s: a 5xx stays an outage, not a refusal", a.name)
 				assert.Contains(t, a.err.Error(), "llm answered 503", a.name)
 			}
+		})
+	}
+}
+
+func TestRetryAfterOfARefusalIsReadInSeconds(t *testing.T) {
+	for header, want := range map[string]time.Duration{"7": 7 * time.Second, "0": 0, "soon": 0, "": 0} {
+		t.Run(header, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+
+			err := New("catalog", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second})
+
+			var se *StatusError
+			require.ErrorAs(t, err, &se)
+			assert.Equal(t, want, se.RetryAfter)
 		})
 	}
 }

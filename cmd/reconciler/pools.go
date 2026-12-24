@@ -12,6 +12,15 @@ func loopSpec(cfg *config.Config) postgres.PoolSpec {
 	}
 }
 
+// systemSpec is the read role that bypasses row-level security, for a job that reads across tenants and writes
+// nothing (LLD §3.2).
+func systemSpec(cfg *config.Config) postgres.PoolSpec {
+	return postgres.PoolSpec{
+		Name: "system", URLFile: cfg.Database.SystemURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleSystem,
+		StatementTimeout: cfg.Database.ReconcilerTimeout,
+	}
+}
+
 func purgeSpec(cfg *config.Config) postgres.PoolSpec {
 	return postgres.PoolSpec{
 		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,

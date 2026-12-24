@@ -10,7 +10,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/push"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -35,7 +34,7 @@ type Metrics struct {
 	quietRuns                                                                                      *gincommon.GaugeVec
 	stagingMismatches, resultStoreFailures, citationStoreFailures, moveCopyDeleteFailures          gincommon.Counter
 	securitiesExpired                                                                              gincommon.Counter
-	recorded                                                                                       *gincommon.HistogramVec
+	recorded, dependency                                                                           *gincommon.HistogramVec
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                           *gincommon.GaugeVec
 	interval, staleAfter                                                                           *gincommon.GaugeVec
 	loops                                                                                          bool
@@ -148,13 +147,42 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 		m.backlog, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_backlog", "1 when the latest pass left due items.", jobLabels...))
 		add(err)
 	}
+	m.dependency, err = gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds")
+	add(err)
 	m.integrityMetrics, err = newIntegrityMetrics(reg)
 	add(err)
 	if !m.loops {
 		m.durability, err = newDurabilityGauges(reg)
 		add(err)
 	}
-	return m, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return m, err
+	}
+	m.startAtZero()
+	return m, nil
+}
+
+// startAtZero creates the series of the fixed label values the alerts read. increase() sees nothing in a series that
+// first appears at 1, so the first event of each would raise no alert (LLD §13.3).
+func (m *Metrics) startAtZero() {
+	for _, event := range []string{
+		"tenancy_violation", "caller_not_admitted", "fresh_auth_refused", "grant_read_failed", "key_destroyed",
+		"erasure_applied", "export_download",
+	} {
+		m.securityEvents.WithLabelValues(event)
+	}
+	for _, reason := range []string{
+		"engine_unavailable", "timeout", "canceled", "access_denied", "protocol_error", "key_misconfigured", "key_missing",
+		"context_mismatch", "tampered",
+	} {
+		m.decryptFailures.WithLabelValues(reason)
+	}
+	for _, kind := range []string{"submission", "artifact"} {
+		for _, reason := range []string{"missing", "mismatch"} {
+			m.evidenceFailures.WithLabelValues(kind, reason)
+		}
+	}
+	m.cacheRequests.WithLabelValues("profile", port.CacheStale)
 }
 
 func (m *Metrics) StageEngineCall(call, result string) {
@@ -171,6 +199,11 @@ func (m *Metrics) StagingHashMismatch()              { m.stagingMismatches.Inc()
 func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValues(chain).Inc() }
 func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
 func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }
+
+// DependencyRequest records one call to a peer on platform_dependency_request_seconds (LLD §13.1).
+func (m *Metrics) DependencyRequest(dependency, operation, outcome string, d time.Duration) {
+	m.dependency.WithLabelValues(dependency, operation, outcome).Observe(d.Seconds())
+}
 
 func (m *Metrics) PeerUnmapped(dependency, code string) {
 	m.peerUnmapped.WithLabelValues(dependency, m.capped(m.codes, code)).Inc()
@@ -295,10 +328,12 @@ func (m *Metrics) JobRun(name string, r port.JobRun) {
 // pushJob is the Pushgateway job name of every CronJob run (§15.5).
 const pushJob = "tender-service-reconciler"
 
+const pushTimeout = 10 * time.Second
+
 // Push sends the registry's series to the Pushgateway, grouped by cronjob. POST semantics keep the series
 // a failed run does not set, so a last success survives it (§15.5).
 func Push(ctx context.Context, url, cronjob string, g gincommon.Gatherer) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return push.New(url, pushJob).Grouping(LabelCronJob, cronjob).Gatherer(g).AddContext(ctx)
+	return gincommon.PushAddMetrics(ctx, gincommon.PushConfig{
+		URL: url, Job: pushJob, Grouping: map[string]string{LabelCronJob: cronjob}, Timeout: pushTimeout, Gatherer: g,
+	})
 }

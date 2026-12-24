@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,10 +25,11 @@ const (
 	auditRestricted       = "tender.restricted"
 	auditErasureRequested = "tender.erasure.requested"
 	auditErasureApplied   = "tender.erasure.applied"
+	auditKeyAuthorized    = "tender.tenant_key.destruction_authorized"
 	auditKeyDestroyed     = "tender.tenant_key.destroyed"
 )
 
-var auditEntryTypes = []string{auditRestricted, auditErasureRequested, auditErasureApplied, auditKeyDestroyed}
+var auditEntryTypes = []string{auditRestricted, auditErasureRequested, auditErasureApplied, auditKeyAuthorized, auditKeyDestroyed}
 
 // ReplayFinding is an Audit Log entry the replay could not resolve: the request or Tender it names, else the entry's own
 // id, and the reason.
@@ -36,8 +38,8 @@ type ReplayFinding struct {
 	Reason string
 }
 
-// LostDeparture is a TenderTenantKeyDestroyed entry the Audit Log holds after the restore point. The operator runs the
-// destruction again (§20.4).
+// LostDeparture is a key destruction the Audit Log holds after the restore point, authorised or confirmed. The operator
+// runs the destruction again (§20.4).
 type LostDeparture struct {
 	EntryID    string
 	KeyName    string
@@ -323,17 +325,33 @@ func (r *Restore) checkAppliedErasures(ctx context.Context, rep *RestoreReport, 
 
 // listDepartures names the key destructions after the restore point. The operator runs each again (§20.4); the job
 // destroys no key.
+// A key is listed once, from its confirmation where the log holds one.
 func listDepartures(rep *RestoreReport, entries []portlc.AuditEntry) {
+	var lost []LostDeparture
+	byKey, confirmed := map[string]int{}, map[string]bool{}
 	for _, e := range entries {
-		if e.EntryType != auditKeyDestroyed {
+		if e.EntryType != auditKeyAuthorized && e.EntryType != auditKeyDestroyed {
 			continue
 		}
 		var p struct {
-			KeyName    string `json:"key_name"`
-			RecordedAt string `json:"recorded_at"`
+			KeyName     string `json:"key_name"`
+			ApprovedAt  string `json:"approved_at"`
+			DestroyedAt string `json:"destroyed_at"`
 		}
 		_ = json.Unmarshal(e.Metadata, &p)
+		d := LostDeparture{EntryID: e.ID, KeyName: p.KeyName,
+			RecordedAt: cmp.Or(p.DestroyedAt, p.ApprovedAt, e.OccurredAt.UTC().Format(time.RFC3339))}
+		i, known := byKey[p.KeyName]
+		if p.KeyName == "" || !known {
+			byKey[p.KeyName] = len(lost)
+			lost = append(lost, d)
+		} else if e.EntryType == auditKeyDestroyed && !confirmed[p.KeyName] {
+			lost[i] = d
+		}
+		confirmed[p.KeyName] = confirmed[p.KeyName] || e.EntryType == auditKeyDestroyed
+	}
+	for _, d := range lost {
 		rep.Departures++
-		listed(&rep.DeparturesListed, LostDeparture{EntryID: e.ID, KeyName: p.KeyName, RecordedAt: p.RecordedAt})
+		listed(&rep.DeparturesListed, d)
 	}
 }

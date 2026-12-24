@@ -3,6 +3,7 @@ package write
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -149,6 +150,27 @@ func TestLocal(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRefused(t *testing.T) {
+	refusal := errcode.New(errcode.IssueNotProposed, "")
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a coded refusal":                {refusal, true},
+		"a reference refusal":            {errcode.New(errcode.SubmissionReferenceInvalid, ""), true},
+		"a wrapped refusal":              {fmt.Errorf("apply: %w", refusal), true},
+		"a code of 500 and above":        {errcode.New(errcode.EncryptionUnavailable, ""), false},
+		"an unclear commit":              {errors.New("commit: connection reset"), false},
+		"a joined error":                 {errors.Join(refusal, errors.New("rollback failed")), false},
+		"a joined error under a wrapper": {fmt.Errorf("tx: %w", errors.Join(refusal, errors.New("x"))), false},
+		"no error":                       {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, c.want, Refused(c.err))
+		})
+	}
+}
 
 func TestLapsedActsOn(t *testing.T) {
 	t.Parallel()
@@ -503,6 +525,30 @@ func TestRemoteReleasesTheKeyOfACallerThatHasGone(t *testing.T) {
 	})
 
 	assert.Equal(t, limit, err, "the key is deleted although the request has ended, so a repeat runs at once")
+}
+
+func TestRemoteReleaseCall(t *testing.T) {
+	tenant := uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	missing := errcode.New(errcode.GrantNotFound, "")
+	op := Remote{
+		Lease:       time.Minute,
+		Call:        func(context.Context, bool) error { return missing },
+		ReleaseCall: Refused,
+	}
+
+	r, keys, _ := runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").Return(nil)
+	_, _, err := r.Remote(context.Background(), tenant, key, op)
+	assert.Equal(t, missing, err)
+
+	stale := time.Now().Add(-time.Minute)
+	r, keys, _ = runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: &stale}, nil)
+	keys.EXPECT().TakeOver(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+	_, _, err = r.Remote(context.Background(), tenant, key, op)
+	assert.Equal(t, missing, err, "a refused repeat keeps the key, whose first call may have taken effect")
 }
 
 func TestFinish(t *testing.T) {

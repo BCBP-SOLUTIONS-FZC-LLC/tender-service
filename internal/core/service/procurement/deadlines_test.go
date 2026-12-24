@@ -105,6 +105,22 @@ func TestDeadlinesCloseCountsTheStateThePackageReached(t *testing.T) {
 	}
 }
 
+func TestDeadlinesCloseStartsNoEvaluationWhenTheOffersAreGoneUnderTheLock(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageIssued
+	r.svc.d.Invitations = &pkOffersSeq{pkInv: r.svc.d.Invitations.(*pkInv), seq: []int{1, 0}}
+	d, _, _ := pkDeadlines(r, 10)
+	count := &pkClosedCount{}
+	d.WithMetrics(count)
+
+	closed, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+
+	require.NoError(t, err)
+	assert.True(t, closed)
+	assert.Zero(t, r.stageStarts, "§7.5.3 step 7 the offers are those counted under the lock")
+	assert.Equal(t, []string{"offers_received"}, count.results)
+}
+
 func TestDeadlinesCloseCountsNothingForAPackageItDoesNotMove(t *testing.T) {
 	t.Run("a Package that is no longer issued", func(t *testing.T) {
 		r := newPkRig(t)
@@ -275,7 +291,7 @@ func (i *pkOffersSeq) RoundOffers(context.Context, uuid.UUID, uuid.UUID, int) (i
 func TestDeadlinesCloseStartsTheEvaluationOfAnOfferThatArrivedAfterThePlan(t *testing.T) {
 	r := newPkRig(t)
 	r.pkg.State = procurement.PackageIssued
-	offers := &pkOffersSeq{pkInv: r.svc.d.Invitations.(*pkInv), seq: []int{0, 1, 1}}
+	offers := &pkOffersSeq{pkInv: r.svc.d.Invitations.(*pkInv), seq: []int{0, 1, 1, 1}}
 	r.svc.d.Invitations = offers
 	d, _, _ := pkDeadlines(r, 10)
 

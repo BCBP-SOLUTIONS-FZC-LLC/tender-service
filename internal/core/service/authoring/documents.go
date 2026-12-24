@@ -203,19 +203,28 @@ func namesDepartment(recipients []map[string]any) bool {
 	return slices.ContainsFunc(recipients, func(r map[string]any) bool { return r["kind"] == "department" })
 }
 
-// KeyFieldsExtracted raises a key-information gap for each field the extraction found no supporting evidence for, and
-// closes as re-extracted an open one whose field now has an outcome, in the completion's transaction (§7.2.14 step 10,
-// §7.3.20 step 11).
-func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error {
-	id := systemIdentity(tenantID, generationConsumer)
+// SealKeyGaps encrypts the gap text of each field with no supporting evidence, before the completion's transaction.
+func (a *Authoring) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
+	out := make([]profile.SealedKeyGap, 0, len(missing))
 	for _, key := range missing {
 		g, err := a.sealGap(ctx, tenantID, authoring.GapText{Description: "The extraction found no supporting evidence for " + key + "."})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		k := key
+		out = append(out, profile.SealedKeyGap{Key: key, ID: g.id, Protected: g.protected})
+	}
+	return out, nil
+}
+
+// KeyFieldsExtracted raises a key-information gap for each field the extraction found no supporting evidence for, and
+// closes as re-extracted an open one whose field now has an outcome, in the completion's transaction (§7.2.14 step 10,
+// §7.3.20 step 11).
+func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
+	id := systemIdentity(tenantID, generationConsumer)
+	for _, g := range missing {
+		k := g.Key
 		if err := a.raiseGap(ctx, id, tenderID, nil, authoring.NewGap{
-			ID: g.id, Source: authoring.GapKeyInformationField, SubjectKey: &k, Protected: g.protected,
+			ID: g.ID, Source: authoring.GapKeyInformationField, SubjectKey: &k, Protected: g.Protected,
 		}); err != nil {
 			return err
 		}

@@ -77,6 +77,15 @@ func (a *Authoring) raiseGap(ctx context.Context, id identity.Identity, tenderID
 	})
 }
 
+// staleGap is the conflict of a write that matched no row: it names the version the gap holds now (§10.3).
+func (a *Authoring) staleGap(ctx context.Context, g authoring.Gap) error {
+	now, err := a.d.Store.Gap(ctx, g.TenantID, g.TenderID, g.ID)
+	if err != nil {
+		return err
+	}
+	return staleAt(now.RecordVersion)
+}
+
 // closeReExtracted closes a gap whose term is now present, with no closing person (§7.3.20 step 11).
 func (a *Authoring) closeReExtracted(ctx context.Context, id identity.Identity, g authoring.Gap) error {
 	return a.closeGap(ctx, id, g, authoring.ResolutionReExtracted, nil, nil, nil)
@@ -89,7 +98,7 @@ func (a *Authoring) closeGap(ctx context.Context, id identity.Identity, g author
 ) error {
 	closed, err := a.d.Store.CloseGap(ctx, g, res, by, protected)
 	if errors.Is(err, authoring.ErrNotFound) {
-		return errcode.New(errcode.OptimisticLockConflict, "")
+		return a.staleGap(ctx, g)
 	}
 	if err != nil {
 		return err
@@ -246,10 +255,6 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 	}
 	g := cur.Gap
 	g.RecordVersion = in.RecordVersion
-	apply, err := a.supply(ctx, id, tenderID, g, in)
-	if err != nil {
-		return GapView{}, err
-	}
 	var protected, assumptionHash *string
 	if in.Action == ActionAccepted || in.Note != nil {
 		text := cur.GapText
@@ -275,14 +280,29 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 			return GapView{}, err
 		}
 	}
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-		if apply != nil {
-			if err := apply(ctx); err != nil {
+	settle := func() error {
+		apply, err := a.supply(ctx, id, tenderID, g, in)
+		if err != nil {
+			return err
+		}
+		_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+			if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
 				return idempotency.Result{}, err
 			}
-		}
-		return idempotency.Result{Status: 200, Type: resultGap, ID: gapID}, a.resolve(ctx, id, g, in, protected, assumptionHash)
-	})
+			if apply != nil {
+				if err := apply(ctx); err != nil {
+					return idempotency.Result{}, err
+				}
+			}
+			return idempotency.Result{Status: 200, Type: resultGap, ID: gapID}, a.resolve(ctx, id, g, in, protected, assumptionHash)
+		})
+		return err
+	}
+	err = settle()
+	// An extraction finished between the value's preparation and the transaction: it is prepared again on the newer version.
+	if e, ok := errcode.As(err); ok && e.Code == errcode.KeyVersionSuperseded {
+		err = settle()
+	}
 	if err != nil {
 		return GapView{}, err
 	}
@@ -304,7 +324,7 @@ func (a *Authoring) resolve(ctx context.Context, id identity.Identity, g authori
 		case errors.Is(err, authoring.ErrItemLinked):
 			return errcode.New(errcode.GapStateConflict, "the Register item serves another gap")
 		case errors.Is(err, authoring.ErrNotFound):
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return a.staleGap(ctx, g)
 		case err != nil:
 			return err
 		}

@@ -86,6 +86,10 @@ func TestEncryptReaderFailures(t *testing.T) {
 	_, err = io.ReadAll(NewEncryptReader(key, iotest.ErrReader(boom)))
 	assert.ErrorIs(t, err, boom, "a source error is passed on")
 
+	sealed, err := io.ReadAll(NewEncryptReader(datakey.New(t), io.MultiReader(bytes.NewReader(make([]byte, PartSize)), iotest.ErrReader(boom))))
+	assert.ErrorIs(t, err, boom, "a source that fails after a part")
+	assert.Len(t, sealed, PartSize+16, "and no byte follows the parts already sealed")
+
 	got, err := io.ReadAll(iotest.OneByteReader(NewEncryptReader(key, bytes.NewReader([]byte("abc")))))
 	require.NoError(t, err)
 	plain, err := io.ReadAll(NewDecryptReader(key, 3, bytes.NewReader(got)))

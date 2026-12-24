@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,7 +60,7 @@ func newAuthHTTP(t *testing.T) *authHTTP {
 	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
 		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
 	plan := []portlc.Node{{Key: "Eng/Prep", Successors: []string{"Eng/Review"}}, {Key: "Eng/Review", Successors: []string{"Ops/Next"}}, {Key: "Ops/Next"}}
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Catalog: planCatalog{nodes: plan}, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"),
 		Grants: e.grants, Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
@@ -68,7 +69,8 @@ func newAuthHTTP(t *testing.T) *authHTTP {
 		Generation: e.gen, Principals: fixedPrincipal{id: e.principal}, Entitlements: &fixedEntitlements{state: "active"},
 		Limiter: ratelimit.New(nil), GenerationLimit: ratelimit.Limit{PerUser: 10, PerTenant: 120},
 		Keys: keys, Terms: &fixedTerms{},
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 	api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: e.svc}))
 	return &authHTTP{automationEnv: e, api: api}
 }
@@ -2442,4 +2444,282 @@ func TestDeliverableRoute_OnlyAVoidedArtifact_AnswersNullArtifact(t *testing.T) 
 
 	require.Contains(t, body, "artifact")
 	assert.Nil(t, body["artifact"])
+}
+
+// authoringAccessAPI is the whole router with the Tender restricted and every grant check answered with grant.
+func (e *authHTTP) authoringAccessAPI(t *testing.T, grant access.Grant) *httpAPI {
+	t.Helper()
+	authoringAbandonExec(t, `UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = $1`, e.tender)
+	ctrl := gomock.NewController(t)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(grant, nil).AnyTimes()
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	gate := svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+	reads, deps := e.readsEnv.deps, e.deps
+	reads.Tenders, deps.Tenders = gate, gate
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(reads), Authoring: svcauth.New(deps)}))
+}
+
+type authoringRoute struct {
+	name, method, path string
+	body               any
+	// writes marks a route that loads the Tender above view level.
+	writes bool
+}
+
+// authoringTenderRoutes is every Authoring route under one Tender, addressed to the given children.
+func authoringTenderRoutes(tender, deliverable, section uuid.UUID) []authoringRoute {
+	base := "/api/v1/tenders/" + tender.String()
+	d := base + "/deliverables/" + deliverable.String()
+	s := base + "/sections/" + section.String()
+	item := base + "/clarifications/" + uuid.NewString()
+	rv := map[string]any{"record_version": 1}
+	reason := map[string]any{"reason": "Changed.", "record_version": 1}
+	return []authoringRoute{
+		{"list deliverables", http.MethodGet, base + "/deliverables", nil, false},
+		{"read a deliverable", http.MethodGet, d, nil, false},
+		{"read a generation", http.MethodGet, base + "/generations/g-" + uuid.NewString(), nil, false},
+		{"list participation questions", http.MethodGet, base + "/participation-questions", nil, false},
+		{"list gaps", http.MethodGet, base + "/gaps", nil, false},
+		{"generate", http.MethodPost, s + "/generations", map[string]any{"user_prompt": "Write."}, true},
+		{"start an automation run", http.MethodPost, d + "/automation-runs", map[string]any{"auto_release_outline": true}, true},
+		{"release an outline", http.MethodPost, d + "/outline-release", map[string]any{"outline_version": 1}, true},
+		{"read the draft", http.MethodGet, s + "/draft", nil, true},
+		{"save the draft", http.MethodPut, s + "/draft", map[string]any{"text": "x", "record_version": 0}, true},
+		{"discard the draft", http.MethodDelete, s + "/draft?record_version=1", nil, true},
+		{"comment", http.MethodPost, s + "/comments", map[string]any{"body": "A comment."}, true},
+		{"resolve a comment", http.MethodPatch, s + "/comments/" + uuid.NewString(), map[string]any{"resolved": true, "record_version": 1}, true},
+		{"ask for a file upload", http.MethodPost, d + "/file-upload-urls",
+			map[string]any{"file_name": "a.pdf", "media_type": "application/pdf", "size_bytes": 1, "sha256": hexSum([]byte("x"))}, true},
+		{"reopen", http.MethodPost, d + "/reopen", reason, true},
+		{"force back", http.MethodPost, d + "/force-back", reason, true},
+		{"submit for review", http.MethodPost, d + "/review-submission", rv, true},
+		{"respond to a clarification", http.MethodPost, item + "/response", map[string]any{"response": "R", "record_version": 1}, true},
+		{"accept a clarification", http.MethodPost, item + "/acceptance", rv, true},
+		{"raise a clarification", http.MethodPost, base + "/clarifications",
+			map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept}, true},
+		{"promote to the library", http.MethodPost, s + "/versions/" + uuid.NewString() + "/library-promotion",
+			map[string]any{"title": "Safety", "owning_department_id": engDept, "valid_until": "2027-01-31"}, false},
+	}
+}
+
+func TestAuthoringRoutesRefuseACallerWithoutTheTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	section := e.section(t, "scope")
+	routes := authoringTenderRoutes(e.tender, e.deliverable, section)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+	refused := func(t *testing.T, api *httpAPI, id identity.Identity, list []authoringRoute, status int, code string) {
+		t.Helper()
+		for _, r := range list {
+			t.Run(r.name, func(t *testing.T) { api.keyed(id, r.method, r.path, r.body).refused(t, status, code) })
+		}
+	}
+	var writing []authoringRoute
+	for _, r := range routes {
+		if r.writes {
+			writing = append(writing, r)
+		}
+	}
+
+	t.Run("a caller of another tenant", func(t *testing.T) {
+		other := e.id
+		other.TenantID = uuid.New()
+		refused(t, e.api, other, routes, http.StatusNotFound, "TENDER_NOT_FOUND")
+	})
+	t.Run("a Tender that does not exist", func(t *testing.T) {
+		refused(t, e.api, e.id, authoringTenderRoutes(uuid.New(), e.deliverable, section), http.StatusNotFound, "TENDER_NOT_FOUND")
+	})
+	t.Run("a caller whose only link is a shared department", func(t *testing.T) {
+		dept := uuid.New()
+		authoringAbandonExec(t, `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, e.tender, dept)
+		shared := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dept: identity.LevelApprover}}
+		// Reopening and forcing back refuse a caller who is no Tender Admin before the Tender is read.
+		standing := slices.DeleteFunc(slices.Clone(writing), func(r authoringRoute) bool { return r.name == "reopen" || r.name == "force back" })
+		refused(t, e.api, shared, standing, http.StatusNotFound, "TENDER_NOT_FOUND")
+	})
+	t.Run("a restricted Tender with no grant", func(t *testing.T) {
+		refused(t, e.authoringAccessAPI(t, access.Grant{}), e.id, routes, http.StatusNotFound, "TENDER_NOT_FOUND")
+	})
+	t.Run("a restricted Tender with a view grant only", func(t *testing.T) {
+		refused(t, e.authoringAccessAPI(t, access.Grant{Level: access.LevelView}), e.id, writing, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+	})
+
+	assert.Equal(t, before, writes(), "no refused request leaves an entry or an event")
+	assert.Zero(t, e.gen.starts+e.gen.approvals)
+}
+
+// A child id that belongs to another Tender or tenant answers as a child that does not exist.
+func TestAuthoringRoutesAnswerAChildOfAnotherTenderAsNotFound(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.section(t, "scope")
+	e.submitOver(t, scope, "Scope.")
+	version := e.api.do(e.id, http.MethodGet, e.path("sections", scope.String(), "versions"), nil).ok(t, http.StatusOK).Items(t)[0]["id"].(string)
+	gid := "g-" + uuid.NewString()
+	e.gen.frames = "event: verdict\ndata: {\"generation_id\":\"" + gid + "\",\"artefact_id\":\"a-1\",\"version_no\":1}\n\n"
+	e.api.keyed(e.preparator, http.MethodPost, e.path("sections", scope.String(), "generations"), map[string]any{"user_prompt": "Write."}).ok(t, http.StatusOK)
+	run, _, err := e.start(e.preparator, "child")
+	require.NoError(t, err)
+	item := e.api.keyed(e.preparator, http.MethodPost, e.path("clarifications"), map[string]any{
+		"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept,
+	}).ok(t, http.StatusCreated).JSON(t)["id"].(string)
+	var second uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+		VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&second))
+	foreign := newReadsEnv(t)
+	foreignScope := foreign.section(t, "scope")
+	under := "/api/v1/tenders/" + second.String()
+
+	cases := []struct {
+		name, method, path string
+		body               any
+		code               string
+	}{
+		{"a generation of a run of another Tender", http.MethodGet, under + "/generations/" + *run.GenerationID, nil, "GENERATION_NOT_FOUND"},
+		{"a cited generation of another Tender", http.MethodGet, under + "/generations/" + gid, nil, "GENERATION_NOT_FOUND"},
+		{"a Deliverable of another tenant", http.MethodGet, e.path("deliverables", foreign.deliverable.String()), nil, "DELIVERABLE_NOT_FOUND"},
+		{"a run on a Deliverable of another Tender", http.MethodPost, under + "/deliverables/" + e.deliverable.String() + "/automation-runs",
+			map[string]any{"auto_release_outline": true}, "DELIVERABLE_NOT_FOUND"},
+		{"a run on an unknown Deliverable", http.MethodPost, e.path("deliverables", uuid.NewString(), "automation-runs"),
+			map[string]any{"auto_release_outline": true}, "DELIVERABLE_NOT_FOUND"},
+		{"a file upload for an unknown Deliverable", http.MethodPost, e.path("deliverables", uuid.NewString(), "file-upload-urls"),
+			map[string]any{"file_name": "a.pdf", "media_type": "application/pdf", "size_bytes": 1, "sha256": hexSum([]byte("x"))}, "DELIVERABLE_NOT_FOUND"},
+		{"a force-back of a Deliverable of another Tender", http.MethodPost, under + "/deliverables/" + e.deliverable.String() + "/force-back",
+			map[string]any{"reason": "Changed.", "record_version": 1}, "DELIVERABLE_NOT_FOUND"},
+		{"a force-back of an unknown Deliverable", http.MethodPost, e.path("deliverables", uuid.NewString(), "force-back"),
+			map[string]any{"reason": "Changed.", "record_version": 1}, "DELIVERABLE_NOT_FOUND"},
+		{"a comment on a Section of another tenant", http.MethodPost, e.path("sections", foreignScope.String(), "comments"),
+			map[string]any{"body": "A comment."}, "SECTION_NOT_FOUND"},
+		{"a draft read of a Section of another tenant", http.MethodGet, e.path("sections", foreignScope.String(), "draft"), nil, "SECTION_NOT_FOUND"},
+		{"a draft save of a Section of another tenant", http.MethodPut, e.path("sections", foreignScope.String(), "draft"),
+			map[string]any{"text": "x", "record_version": 0}, "SECTION_NOT_FOUND"},
+		{"a version of another Section", http.MethodGet, e.path("sections", e.section(t, "method").String(), "versions", version), nil,
+			"CONTENT_VERSION_NOT_FOUND"},
+		{"an acceptance of an item of another Tender", http.MethodPost, under + "/clarifications/" + item + "/acceptance",
+			map[string]any{"record_version": 1}, "CLARIFICATION_NOT_FOUND"},
+		{"an acceptance of an absent item", http.MethodPost, e.path("clarifications", uuid.NewString(), "acceptance"),
+			map[string]any{"record_version": 1}, "CLARIFICATION_NOT_FOUND"},
+	}
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.keyed(e.id, tc.method, tc.path, tc.body).refused(t, http.StatusNotFound, tc.code)
+		})
+	}
+	assert.Equal(t, before, writes())
+}
+
+func TestDraftingPreferenceRoutes_ACallerWithNoRole_SeesAndSetsOnlyTheCallersOwn(t *testing.T) {
+	e := newAuthHTTP(t)
+	other := newAuthHTTP(t)
+	other.api.do(other.id, http.MethodPut, "/api/v1/drafting-preferences/offer_db", map[string]any{"automation": true}).ok(t, http.StatusOK)
+	nobody := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}
+	mine := func(t *testing.T, id identity.Identity) []map[string]any {
+		t.Helper()
+		return e.api.do(id, http.MethodGet, "/api/v1/drafting-preferences", nil).ok(t, http.StatusOK).Items(t)
+	}
+
+	assert.Empty(t, mine(t, nobody))
+	e.api.do(nobody, http.MethodPut, "/api/v1/drafting-preferences/no-such-skeleton", map[string]any{"automation": true}).ok(t, http.StatusOK)
+
+	require.Len(t, mine(t, nobody), 1)
+	assert.Equal(t, "no-such-skeleton", mine(t, nobody)[0]["capability"])
+	assert.Empty(t, mine(t, identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}), "a preference of another user is not listed")
+	sameUser := other.id
+	sameUser.TenantID = e.id.TenantID
+	assert.Empty(t, mine(t, sameUser), "a preference of another tenant is not listed")
+	e.api.do(sameUser, http.MethodDelete, "/api/v1/drafting-preferences/offer_db", nil).refused(t, http.StatusNotFound, "PREFERENCE_NOT_FOUND")
+}
+
+// A completed key answers only a caller who still has the Tender (§10.3 rule 8).
+func TestAuthoringRoutesReplayOnlyForACallerWhoStillHasTheTender(t *testing.T) {
+	type call struct {
+		id     identity.Identity
+		path   string
+		body   map[string]any
+		status int
+	}
+	upload := func(t *testing.T, e *authHTTP) call {
+		scope := e.section(t, "scope")
+		draft := e.api.do(e.preparator, http.MethodPut, e.path("sections", scope.String(), "draft"), map[string]any{"text": "Scope.", "record_version": 0}).
+			ok(t, http.StatusOK).JSON(t)
+		return call{e.preparator, e.path("sections", scope.String(), "versions"), map[string]any{
+			"source": "draft", "section_record_version": e.sectionRV(t, scope), "draft_record_version": draft["record_version"],
+		}, http.StatusCreated}
+	}
+	// prepared leaves the Deliverable in review with the review step held by the reviewer.
+	prepared := func(t *testing.T, e *authHTTP) (uuid.UUID, string) {
+		scope, version := e.prepared(t)
+		return scope, version.String()
+	}
+	cases := []struct {
+		name  string
+		first func(t *testing.T, e *authHTTP) call
+	}{
+		{"submit a version", upload},
+		{"submit for review", func(t *testing.T, e *authHTTP) call {
+			for i, entry := range []string{"scope", "method"} {
+				_, _, err := e.submitDraft(t, e.section(t, entry), "Text.", "s"+strconv.Itoa(i))
+				require.NoError(t, err)
+			}
+			e.engine.afterComplete = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+			return call{e.preparator, e.path("deliverables", e.deliverable.String(), "review-submission"),
+				map[string]any{"record_version": e.deliverableRV(t)}, http.StatusOK}
+		}},
+		{"record a review outcome", func(t *testing.T, e *authHTTP) call {
+			scope, version := prepared(t, e)
+			return call{e.reviewer, e.path("sections", scope.String(), "reviews"), map[string]any{
+				"tier": 2, "outcome": "approve", "content_version_id": version, "section_record_version": e.sectionRV(t, scope),
+			}, http.StatusOK}
+		}},
+		{"force back", func(t *testing.T, e *authHTTP) call {
+			prepared(t, e)
+			e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			return call{e.id, e.path("deliverables", e.deliverable.String(), "force-back"),
+				map[string]any{"reason": "The scope changed.", "record_version": e.deliverableRV(t)}, http.StatusOK}
+		}},
+		{"cancel a run", func(t *testing.T, e *authHTTP) call {
+			run, _, err := e.start(e.preparator, "cancel")
+			require.NoError(t, err)
+			return call{e.preparator, e.path("automation-runs", run.ID.String(), "cancel"),
+				map[string]any{"record_version": run.RecordVersion}, http.StatusOK}
+		}},
+		{"issue a clarification", func(t *testing.T, e *authHTTP) call {
+			item := authoringAcceptRaise(t, e, false, nil)
+			sub := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+			return call{e.id, e.path("clarifications", item["id"].(string), "issue"),
+				map[string]any{"submission_id": sub, "record_version": item["record_version"]}, http.StatusOK}
+		}},
+		{"accept a clarification", func(t *testing.T, e *authHTTP) call {
+			item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+			return call{e.id, e.path("clarifications", item["id"].(string), "acceptance"),
+				map[string]any{"record_version": item["record_version"]}, http.StatusOK}
+		}},
+		{"follow a clarification up", func(t *testing.T, e *authHTTP) call {
+			item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+			return call{e.id, e.path("clarifications", item["id"].(string), "follow-up"), map[string]any{
+				"question": "And the dates?", "raised_by_department_id": engDept, "record_version": item["record_version"],
+			}, http.StatusCreated}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			c := tc.first(t, e)
+			key := uuid.NewString()
+			e.api.do(c.id, http.MethodPost, c.path, c.body, "Idempotency-Key", key).ok(t, c.status)
+			e.api.do(c.id, http.MethodPost, c.path, c.body, "Idempotency-Key", key).ok(t, c.status)
+			writes, cancels := tenderWrites(t, e.tender), e.gen.cancels
+			before := writes()
+
+			e.authoringAccessAPI(t, access.Grant{}).do(c.id, http.MethodPost, c.path, c.body, "Idempotency-Key", key).
+				refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+			assert.Equal(t, before, writes())
+			assert.Equal(t, cancels, e.gen.cancels)
+		})
+	}
 }

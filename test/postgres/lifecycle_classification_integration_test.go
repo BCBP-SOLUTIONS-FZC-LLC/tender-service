@@ -239,6 +239,25 @@ func TestClassificationRoute_RegimeAndStructureWithNote_RecordsOneEntryPerAxisWi
 	assert.Equal(t, map[string]any{"axis": "structure", "previous": nil, "value": "design_build", "kind": "correction"}, entries[1], "the second entry carries no hash")
 	assert.Equal(t, map[string]any{"axis": "regime", "previous": "public", "value": "private", "kind": "correction"}, entries[2], "a call with no note hashes nothing")
 	assert.Equal(t, map[string]any{"axis": "structure", "previous": "design_build", "value": "design_build", "kind": "confirmation"}, entries[3])
+
+	events := lifecycleEvents(t, tender, "TenderClassified")
+	require.Len(t, events, 2, "a call that confirms one axis still publishes")
+	assert.Equal(t, "public", events[0]["regime"])
+	assert.Equal(t, "private", events[1]["regime"])
+	assert.Equal(t, "design_build", events[1]["structure"])
+	assert.Equal(t, tender, events[1]["tender_id"])
+	var sealed int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM evidence_entry_text WHERE tenant_id = $1`, e.admin.TenantID).Scan(&sealed))
+	assert.Equal(t, 1, sealed, "the note is stored encrypted beside its entry")
+
+	one := e.create(t, "Regime only")
+	got := e.api.do(e.admin, http.MethodPut, lifecycleClassifyPath(one), map[string]any{"regime": "public"}).ok(t, http.StatusOK).JSON(t)
+	assert.Nil(t, got["structure"])
+	events = lifecycleEvents(t, one, "TenderClassified")
+	require.Len(t, events, 1)
+	assert.Contains(t, events[0], "structure")
+	assert.Nil(t, events[0]["structure"])
 }
 
 func TestClassificationRoute_TwoCallsOnOneTender_SerializeOnTheTenderRow(t *testing.T) {

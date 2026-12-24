@@ -94,6 +94,7 @@ FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
 WHERE d.tenant_id = $1 AND d.tender_id = $2 AND d.state = 'approved'
   AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement'
+ORDER BY d.deliverable_key, d.profile_version
 `
 
 type ApprovedPackageListCandidatesParams struct {

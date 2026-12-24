@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
 
@@ -229,6 +231,141 @@ func TestMigrationsRoundTrip(t *testing.T) {
 	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}), "the schema comes back after a full down")
 }
 
+// plainSchemaOwner creates a database owned by a migration role with only what the design gives it: it is no
+// superuser and bypasses nothing. It may act as the system role, which owns the claim functions (LLD §3.2).
+func plainSchemaOwner(t *testing.T) (ownerDSN, db string) {
+	t.Helper()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	role, db := "migrate_"+suffix, "owned_"+suffix
+	conn := admin(t)
+	for _, stmt := range []string{
+		"CREATE ROLE " + role + " LOGIN NOSUPERUSER NOCREATEROLE NOBYPASSRLS PASSWORD '" + rolePassword + "'",
+		"GRANT " + postgres.RoleSystem + " TO " + role + " WITH INHERIT FALSE, SET TRUE",
+		"CREATE DATABASE " + db + " OWNER " + role,
+	} {
+		_, err := conn.Exec(context.Background(), stmt)
+		require.NoError(t, err)
+	}
+	return roleDSN(role, db), db
+}
+
+func superuser(t *testing.T, db string) *pgx.Conn {
+	t.Helper()
+	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/%s?sslmode=disable", suite.host, suite.port, db)
+	conn, err := pgx.Connect(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func TestMigrationsApplyAsAPlainSchemaOwner(t *testing.T) {
+	ctx := context.Background()
+	dsn, db := plainSchemaOwner(t)
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}))
+
+	conn := superuser(t, db)
+	var claims, otherOwner, wrongGrant int
+	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*),
+		count(*) FILTER (WHERE pg_get_userbyid(proowner) <> 'tender_system'),
+		count(*) FILTER (WHERE NOT has_function_privilege('tender_loop', oid, 'EXECUTE')
+		                    OR has_function_privilege('tender_app', oid, 'EXECUTE'))
+		FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND starts_with(proname, 'claim_')`).
+		Scan(&claims, &otherOwner, &wrongGrant))
+	assert.Positive(t, claims)
+	assert.Zero(t, otherOwner, "the system role owns every claim function (§3.2)")
+	assert.Zero(t, wrongGrant, "the loop login, and not the application, runs every claim function (§3.2)")
+	var purgeClaims, systemCreates bool
+	require.NoError(t, conn.QueryRow(ctx, `SELECT
+		has_function_privilege('tender_purge', 'claim_privacy_requests(privacy_request_kind, int, interval)', 'EXECUTE'),
+		has_schema_privilege('tender_system', 'public', 'CREATE')`).Scan(&purgeClaims, &systemCreates))
+	assert.True(t, purgeClaims, "the erasure job claims under the retention purge role (§19.4 step 2)")
+	assert.False(t, systemCreates, "the system role keeps no right to create in the schema")
+
+	down, err := downRunner(dsn)
+	require.NoError(t, err)
+	require.NoError(t, down(ctx))
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}), "the schema comes back after a full down")
+}
+
+// A migration role that is no superuser is subject to the forced row-level security of chain_head, and chain_append
+// runs as it, so every job's append must carry the chain's tenant.
+func TestAppendsUnderASchemaOwnerThatBypassesNothing(t *testing.T) {
+	ctx := context.Background()
+	dsn, db := plainSchemaOwner(t)
+	require.NoError(t, postgres.Migrate(ctx, dsn, migrations.FS, nopLog{}))
+
+	dir := t.TempDir()
+	cfg := config.Database{StatementTimeout: 5 * time.Second, LockTimeout: 2 * time.Second, PGBouncerMode: true}
+	open := func(role string, tenantScoped bool) *pgcommon.Pool {
+		file := filepath.Join(dir, role)
+		require.NoError(t, os.WriteFile(file, []byte(roleDSN(role, db)), 0o600))
+		pool, err := postgres.Open(ctx, postgres.PoolSpec{
+			Name: role, URLFile: config.SecretFile(file), MaxConns: 2, Role: role, TenantScoped: tenantScoped,
+		}, cfg, nopLog{})
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	purge, loop, app := open(postgres.RolePurge, false), open(postgres.RoleLoop, true), open(postgres.RoleApp, true)
+
+	tenant := uuid.New()
+	log := pgevidence.NewLog()
+	old := time.Date(2000, time.June, 1, 0, 0, 0, 0, time.UTC)
+	// The purge role starts the chain and then meets the head another login advanced.
+	for i, pool := range []*pgcommon.Pool{purge, loop, purge} {
+		draft := gapDraft(tenant, tenant)
+		draft.OccurredAt = old
+		var seq int64
+		require.NoError(t, postgres.NewTransactor(pool).RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+			e, err := log.Append(ctx, draft)
+			seq = e.Seq
+			return err
+		}), "append %d", i+1)
+		assert.Equal(t, int64(i+1), seq)
+	}
+
+	// One transaction of the document purge appends to several tenants' chains and carries none of them (§7.2.9).
+	other := uuid.New()
+	require.NoError(t, postgres.NewTransactor(purge).RunInTx(ctx, func(ctx context.Context) error {
+		for _, id := range []uuid.UUID{tenant, other} {
+			draft := gapDraft(id, id)
+			draft.OccurredAt = old
+			if _, err := log.Append(ctx, draft); err != nil {
+				return err
+			}
+		}
+		tx, _ := postgres.TxFrom(ctx)
+		var left string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(current_setting('app.tenant_id', true), '')`).Scan(&left); err != nil {
+			return err
+		}
+		assert.Empty(t, left, "the append leaves the caller's tenant as it found it")
+		return nil
+	}))
+	// The append gives a tenant-scoped caller no way into another tenant's chain.
+	err := postgres.NewTransactor(app).RunInTenantTx(ctx, other, func(ctx context.Context) error {
+		draft := gapDraft(tenant, tenant)
+		draft.ChainKey = uuid.New()
+		draft.OccurredAt = old
+		_, err := log.Append(ctx, draft)
+		return err
+	})
+	require.ErrorContains(t, err, "row-level security")
+
+	// The other functions that run as the migration role.
+	var partitions, inDefault int
+	require.NoError(t, loop.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, `SELECT create_evidence_partitions(6), evidence_default_partition_rows()`).Scan(&partitions, &inDefault)
+	}))
+	assert.Positive(t, partitions)
+	assert.Equal(t, 5, inDefault, "the count reads past row-level security")
+	var version int64
+	require.NoError(t, app.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, `SELECT version FROM schema_version()`).Scan(&version)
+	}))
+	assert.Positive(t, version)
+}
+
 func TestPoolsRefuseTheWrongRole(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -274,6 +411,7 @@ func TestRoleGrantsFollowTheTableClasses(t *testing.T) {
 		{postgres.RoleApp, "state_transition", "S", "the move table is reference data the move triggers read"},
 		{postgres.RoleApp, "tenant_departure", "S,I,U", "INSERT, SELECT and UPDATE on tenant_departure (§3.2)"},
 		{postgres.RoleApp, "key_destruction", "", "no rights on key_destruction (§3.2)"},
+		{postgres.RoleSystem, "key_destruction", "S", "the destruction reconciler reads the register and writes nothing (§15.2)"},
 		{postgres.RoleSystem, "tender", "S", "the system role inserts and deletes nothing (§3.2)"},
 		{postgres.RolePurge, "evidence_log", "S,I,U,D", "the purge role deletes under retention (§3.11)"},
 		{postgres.RolePurge, "tenant_departure", "S,I,U", "departure rows outlive the tenant's deletion (§3.2)"},
@@ -321,7 +459,7 @@ func TestOneLivePackagePerKindAndEnvelope(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT pg_get_indexdef('submission_package_live_uq'::regclass)`).Scan(&def))
 	assert.Contains(t, def, "(tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT")
-	assert.Contains(t, def, "WHERE (state = ANY", "only an assembling or assembled package is live (§3.6)")
+	assert.Contains(t, def, "WHERE (state = 'assembling'::", "a package a record names stays assembled beside a later one (§3.6)")
 }
 
 func TestIndexesKeepTheirLLDShape(t *testing.T) {
@@ -796,4 +934,15 @@ func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
 	var seq int64
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, chain).Scan(&seq))
 	assert.Equal(t, int64(1), seq)
+}
+
+func TestExpiredExportClaimsAreASystemFunctionOfTheLoopAlone(t *testing.T) {
+	var app, loop, purge, definer bool
+	var owner string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT
+		has_function_privilege('tender_app', oid, 'EXECUTE'), has_function_privilege('tender_loop', oid, 'EXECUTE'),
+		has_function_privilege('tender_purge', oid, 'EXECUTE'), prosecdef, proowner::regrole::text
+		FROM pg_proc WHERE proname = 'claim_expired_privacy_exports'`).Scan(&app, &loop, &purge, &definer, &owner))
+	assert.Equal(t, []bool{false, true, false, true}, []bool{app, loop, purge, definer})
+	assert.Equal(t, "tender_system", owner)
 }

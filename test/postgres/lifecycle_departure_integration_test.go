@@ -119,9 +119,37 @@ func TestDepartureStateMachine(t *testing.T) {
 
 	parts := []lifecycle.ExportPart{{PartName: "part-0001.zip", SizeBytes: 3, SHA256: "ab"}}
 	ready := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET export_ready_at = now() WHERE departing_tenant_id = $1`, tenant)
+	require.ErrorContains(t, err, "tenant_departure_export_parts_check", "ready without parts and a manifest hash")
+	ok, err = store.MarkExportReady(ctx, tenant, uuid.New(), ready, parts, "manifest")
+	require.NoError(t, err)
+	assert.False(t, ok, "another export than the started one")
 	ok, err = store.MarkExportReady(ctx, tenant, exportID, ready, parts, "manifest")
 	require.NoError(t, err)
 	assert.True(t, ok)
+	ok, err = store.MarkExportReady(ctx, tenant, exportID, ready, parts, "manifest")
+	require.NoError(t, err)
+	assert.False(t, ok, "a ready export is not made ready again")
+	other := uuid.New()
+	require.NoError(t, store.InsertDeparture(ctx, other, lifecycle.DepartureWindowOpen, times))
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET export_id = $2 WHERE departing_tenant_id = $1`, other, exportID)
+	require.ErrorContains(t, err, "tenant_departure_export_idx", "one record holds an export id")
+	require.NoError(t, store.InsertDeparture(ctx, uuid.New(), lifecycle.DepartureWindowOpen, times), "any number of records hold no export id")
+	version := func() (v int64, updated time.Time) {
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT record_version, updated_at FROM tenant_departure WHERE departing_tenant_id = $1`,
+			other).Scan(&v, &updated))
+		return v, updated
+	}
+	before, beforeAt := version()
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET last_attempt_at = now() WHERE departing_tenant_id = $1`, other)
+	require.NoError(t, err)
+	after, afterAt := version()
+	assert.Equal(t, before, after, "an attempt alone is no new version")
+	assert.True(t, beforeAt.Equal(afterAt))
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET last_attempt_at = now(), protected = 'c' WHERE departing_tenant_id = $1`, other)
+	require.NoError(t, err)
+	after, _ = version()
+	assert.Equal(t, before+1, after, "any other change is one")
 	d := departureWork(t, store, tenant)
 	assert.Equal(t, lifecycle.DepartureExportReady, d.State)
 	require.NotNil(t, d.ExportID)
@@ -132,9 +160,17 @@ func TestDepartureStateMachine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tenant, by.TenantID)
 
+	ok, err = store.SetExportToken(ctx, tenant, uuid.New(), "token-sha", "")
+	require.NoError(t, err)
+	assert.False(t, ok, "a token for another export")
+	ok, err = store.SetExportToken(ctx, tenant, exportID, "keyed-sha", "link-cipher")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, "link-cipher", departureWork(t, store, tenant).ExportLinkProtected)
 	ok, err = store.SetExportToken(ctx, tenant, exportID, "token-sha", "")
 	require.NoError(t, err)
 	assert.True(t, ok)
+	assert.Empty(t, departureWork(t, store, tenant).ExportLinkProtected, "an unkeyed mint clears the replayable link")
 
 	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureExportReady, lifecycle.DepartureClosed, times)
 	require.NoError(t, err)
@@ -142,10 +178,16 @@ func TestDepartureStateMachine(t *testing.T) {
 	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureExportReady, lifecycle.DepartureClosed, times)
 	require.NoError(t, err)
 	assert.False(t, ok, "a move from a state the row has left changes nothing")
+	ok, err = store.SetExportToken(ctx, tenant, exportID, "late-sha", "")
+	require.NoError(t, err)
+	assert.False(t, ok, "a token only while the export is ready")
 
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET protected = 'former-owner' WHERE departing_tenant_id = $1`, tenant)
+	require.NoError(t, err)
 	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureWindowOpen, portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at})
 	require.NoError(t, err)
 	assert.True(t, ok)
+	assert.Empty(t, departureWork(t, store, tenant).Protected, "the owner the closed window wrote to may no longer be the owner (LLD §19.6)")
 	reopened := departureWork(t, store, tenant)
 	assert.Equal(t, lifecycle.DepartureWindowOpen, reopened.State)
 	assert.Nil(t, reopened.ExportID, "a reopened window offers no export of the closed one (LLD §19.6)")
@@ -158,16 +200,29 @@ func TestDepartureStateMachine(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 
+	_, err = admin(t).Exec(ctx, `UPDATE tenant_departure SET export_id = $2, export_token_sha256 = 'sha', export_link_protected = 'link',
+		export_ready_at = now(), export_parts = '[]', export_manifest_sha256 = 'manifest' WHERE departing_tenant_id = $1`,
+		tenant, uuid.New())
+	require.NoError(t, err)
 	ok, err = store.ClearExport(ctx, tenant)
 	require.NoError(t, err)
 	assert.True(t, ok)
-	assert.Nil(t, departureWork(t, store, tenant).ExportID)
+	cleared := departureWork(t, store, tenant)
+	assert.Nil(t, cleared.ExportID)
+	assert.Empty(t, cleared.ExportTokenSHA256, "the link goes with its export")
+	assert.Empty(t, cleared.ExportLinkProtected)
 
 	purged := uuid.Must(uuid.NewV7())
 	ok, err = store.MoveDeparture(ctx, tenant, lifecycle.DepartureClosed, lifecycle.DepartureDestroying,
 		portlc.DepartureTimes{ChangedAt: &at, DestructionStartedAt: &at, PurgedEventID: &purged})
 	require.NoError(t, err, "closed to destroying is a listed transition")
 	assert.True(t, ok)
+	ok, err = store.SetDestructionStep(ctx, tenant, 3)
+	require.NoError(t, err)
+	assert.False(t, ok, "a step is taken only after the one before it")
+	ok, err = store.MarkDestroyed(ctx, tenant, at)
+	require.NoError(t, err)
+	assert.False(t, ok, "destroyed only after step 7")
 	require.NotNil(t, departureWork(t, store, tenant).PurgedEventID)
 	assert.Equal(t, purged, *departureWork(t, store, tenant).PurgedEventID, "the purge that authorises the destruction is kept (§19.6 step 1)")
 	for step := 1; step <= 7; step++ {
@@ -622,6 +677,56 @@ func TestDepartureEventsDoNotLoseAMoveToAConcurrentEvent(t *testing.T) {
 	assert.Equal(t, 2, moves, "each move left its evidence entry")
 }
 
+// TestDepartureEventsIgnoreACancellationDeliveredAfterALaterStatus delivers a cancellation and the reactivation that followed it
+// in the wrong order to a tenant with no departure row. No window opens, and a cancellation later than both opens one (§19.6 rule 2).
+func TestDepartureEventsIgnoreACancellationDeliveredAfterALaterStatus(t *testing.T) {
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	store := pglc.NewStore(pool)
+	events := svclc.NewDepartureEvents(store, pgevidence.NewLog())
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	deliver := func(tenant uuid.UUID, status string, changedAt time.Time) lifecycle.Departure {
+		t.Helper()
+		var row lifecycle.Departure
+		require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+			if err := events.StateChanged(ctx, tenant, status, changedAt); err != nil {
+				return err
+			}
+			var err error
+			row, err = store.LockDeparture(ctx, tenant)
+			return err
+		}))
+		return row
+	}
+	entries := func(tenant uuid.UUID) (n int) {
+		t.Helper()
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND entry_type = $2`,
+			tenant, lifecycle.EntryTenantDepartureMoved).Scan(&n))
+		return n
+	}
+	for _, status := range []string{lifecycle.TenantActive, lifecycle.TenantTrial, "suspended"} {
+		t.Run(status, func(t *testing.T) {
+			tenant := uuid.New()
+			row := deliver(tenant, status, at.Add(time.Hour))
+			assert.Equal(t, lifecycle.DepartureClosed, row.State)
+			assert.Nil(t, row.WindowOpenedAt)
+
+			row = deliver(tenant, lifecycle.TenantCancelled, at)
+			assert.Equal(t, lifecycle.DepartureClosed, row.State, "the cancellation is older than the status the tenant has")
+			require.NotNil(t, row.LastStateChangedAt)
+			assert.True(t, row.LastStateChangedAt.Equal(at.Add(time.Hour)))
+			assert.Zero(t, entries(tenant), "no departure moved")
+
+			row = deliver(tenant, lifecycle.TenantCancelled, at.Add(2*time.Hour))
+			assert.Equal(t, lifecycle.DepartureWindowOpen, row.State)
+			require.NotNil(t, row.WindowOpenedAt)
+			assert.True(t, row.WindowOpenedAt.Equal(at.Add(2*time.Hour)))
+			assert.Equal(t, 1, entries(tenant))
+		})
+	}
+}
+
 // TestEveryDepartureMoveIsATransitionOfTheTable walks every move the two state functions make and finds each one a row of
 // state_transition, the table the enforce_move trigger checks (§19.6 states).
 func TestEveryDepartureMoveIsATransitionOfTheTable(t *testing.T) {
@@ -651,4 +756,45 @@ func TestEveryDepartureMoveIsATransitionOfTheTable(t *testing.T) {
 			from, m.to).Scan(&listed))
 		assert.True(t, listed, "%s to %s", from, m.to)
 	}
+}
+
+func TestDepartureWorkListsDestructionsFirstThenTheLeastRecentlyAttempted(t *testing.T) {
+	ctx := context.Background()
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	times := portlc.DepartureTimes{ChangedAt: &at, WindowOpenedAt: &at}
+	recent, older, never, destroying, idle := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, tenant := range []uuid.UUID{recent, older, never, destroying, idle} {
+		require.NoError(t, store.InsertDeparture(ctx, tenant, lifecycle.DepartureWindowOpen, times))
+	}
+	for tenant, attempted := range map[uuid.UUID]string{recent: "2027-01-03", older: "2027-01-02"} {
+		_, err := admin(t).Exec(ctx, `UPDATE tenant_departure SET last_attempt_at = $2::timestamptz WHERE departing_tenant_id = $1`, tenant, attempted)
+		require.NoError(t, err)
+	}
+	move := func(tenant uuid.UUID, from, to string) {
+		t.Helper()
+		moved := portlc.DepartureTimes{ChangedAt: &at}
+		if to == lifecycle.DepartureDestroying {
+			moved.DestructionStartedAt = &at
+		}
+		ok, err := store.MoveDeparture(ctx, tenant, from, to, moved)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	move(destroying, lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed)
+	move(destroying, lifecycle.DepartureClosed, lifecycle.DepartureDestroying)
+	// Closed with no export left: nothing to do for it.
+	move(idle, lifecycle.DepartureWindowOpen, lifecycle.DepartureClosed)
+
+	work, err := store.WithWork(ctx, 100000)
+	require.NoError(t, err)
+
+	own := map[uuid.UUID]bool{recent: true, older: true, never: true, destroying: true, idle: true}
+	var got []uuid.UUID
+	for _, w := range work {
+		if own[w.TenantID] {
+			got = append(got, w.TenantID)
+		}
+	}
+	assert.Equal(t, []uuid.UUID{destroying, never, older, recent}, got)
 }

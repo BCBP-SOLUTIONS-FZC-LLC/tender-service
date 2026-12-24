@@ -113,6 +113,9 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 		if err != nil {
 			return QuestionView{}, "", err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return QuestionView{}, "", err
+		}
 		return a.answered(ctx, id.TenantID, res.ID)
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
@@ -192,6 +195,11 @@ func (a *Authoring) answer(ctx context.Context, id identity.Identity, q authorin
 	}
 	out, err := a.d.Store.AnswerQuestion(ctx, q, authoring.QuestionYes, id.UserID, &d.ID)
 	return out, lockConflict(err)
+}
+
+// staleAt is the conflict of a write whose record version no longer matches: it names the current one (§10.3).
+func staleAt(current int64) error {
+	return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", current)
 }
 
 func lockConflict(err error) error {

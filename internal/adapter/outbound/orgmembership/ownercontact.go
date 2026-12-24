@@ -37,7 +37,7 @@ func (o *OwnerContacts) OwnerEmail(ctx context.Context, tenantID uuid.UUID) (str
 		OwnerUserIDs []uuid.UUID `json:"owner_user_ids"`
 	}
 	err := o.org.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/owner-contact", Tenant: tenantID,
+		Operation: "owner_contact", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/owner-contact", Tenant: tenantID,
 		Caller: peer.System, Timeout: o.timeout, Retries: 1, Response: &owners,
 	})
 	if err != nil {
@@ -54,7 +54,7 @@ func (o *OwnerContacts) OwnerEmail(ctx context.Context, tenantID uuid.UUID) (str
 		} `json:"users"`
 	}
 	err = o.profile.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/internal/users:notification-context", Tenant: tenantID, Caller: peer.System,
+		Operation: "notification_context", Method: http.MethodPost, Path: "/api/v1/internal/users:notification-context", Tenant: tenantID, Caller: peer.System,
 		Body:    map[string]any{"tenant_id": tenantID, "user_ids": owners.OwnerUserIDs},
 		Timeout: o.timeout, Retries: 1, Response: &users,
 	})

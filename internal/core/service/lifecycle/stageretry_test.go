@@ -243,6 +243,24 @@ func TestStageRetryPauseAtBoundKeepsRetrying(t *testing.T) {
 	f.run(t)
 }
 
+// A hold, resume or cancel that committed during the call re-armed the Stage, so the failed call is not counted and the
+// Stage is not parked: the job makes the new call (§7.1.0 terminal failure item 3).
+func TestStageRetryFailureOfAnOutdatedCallRecordsNothing(t *testing.T) {
+	f := newRetryFixture(t)
+	f.stage.Wanted = lifecycle.PosturePaused
+	inst := f.withInstance(lifecycle.InstanceRunning)
+	locked := f.stage
+	locked.Wanted = lifecycle.PostureCancelled
+	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), 10, 2*time.Minute).
+		Return([]portlc.StageRef{{TenantID: f.stage.TenantID, StageID: f.stage.ID}}, nil)
+	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
+	f.store.EXPECT().LockEngineStage(gomock.Any(), f.stage.TenantID, f.stage.TenderID, f.stage.ID).Return(locked, nil)
+	// A refusal of the service's own rights records and parks at the first attempt.
+	f.engine.EXPECT().Pause(gomock.Any(), f.stage.TenantID, inst).Return(engineErr(portlc.EngineForbidden, "FORBIDDEN"))
+
+	f.run(t)
+}
+
 func TestStageRetrySignals(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -390,6 +408,26 @@ func TestStageRetryFailedReadOfInstance(t *testing.T) {
 	f.engine.EXPECT().Instance(gomock.Any(), gomock.Any(), id).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, ""))
 	f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(1, nil)
 	f.run(t)
+}
+
+func TestStageRetryFailedBaseDateMoveIsRecordedAsSuch(t *testing.T) {
+	for _, posture := range []lifecycle.Posture{lifecycle.PostureRunning, lifecycle.PosturePaused} {
+		f := newRetryFixture(t)
+		base, old := f.now.Add(48*time.Hour), f.now.Add(24*time.Hour)
+		f.stage.BaseDate, f.stage.BaseDateApplied = &base, &old
+		id, applied := uuid.New(), posture
+		f.stage.InstanceID, f.stage.Wanted, f.stage.Applied = &id, posture, &applied
+		f.stage.Attempts = 23
+		f.claims()
+		f.engine.EXPECT().Instance(gomock.Any(), gomock.Any(), id).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+		f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(24, nil)
+		f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec portlc.TerminalFailure) error {
+			assert.Equal(t, OpStageBaseDate, rec.Operation, posture)
+			return nil
+		})
+		f.entries(t, lifecycle.EntryFailureRecord)
+		f.run(t)
+	}
 }
 
 func TestStageRetryLogsAFailedStageAndGoesOn(t *testing.T) {

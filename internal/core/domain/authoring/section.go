@@ -60,6 +60,11 @@ func (s Section) Highest() Tier {
 	return slices.Max(s.Tiers)
 }
 
+// Waived is an optional Section nobody has submitted: it never holds the Deliverable back (§2.9.3, §7.3.8).
+func (s Section) Waived() bool {
+	return !s.Mandatory && (s.State == SectionNotStarted || s.State == SectionDrafting)
+}
+
 // Unsubmitted is a mandatory Section that holds the Deliverable back from review (§7.3.8 step 3).
 func (s Section) Unsubmitted() bool {
 	return s.Mandatory && (s.State == SectionNotStarted || s.State == SectionDrafting)

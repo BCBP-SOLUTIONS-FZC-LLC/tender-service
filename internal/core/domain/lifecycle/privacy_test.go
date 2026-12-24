@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
 func TestErasureInputCheckNamesTheFieldsOfTheKind(t *testing.T) {
@@ -163,6 +164,33 @@ func TestPrivacyFactsAndEvents(t *testing.T) {
 	done := SubjectAccessCompletedFacts(r, time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), "abc")
 	assert.Equal(t, "abc", done["export_sha256"])
 	assert.Equal(t, "tenants/"+r.TenantID.String()+"/privacy/"+r.ID.String()+"/export.json", ExportObjectKeyOf(r.TenantID, r.ID))
+
+	tender := uuid.New()
+	ref := "court-1"
+	r.SubjectKind, r.SubjectUserID, r.ContactOwnerKind, r.ContactOwnerID, r.ContactEntryID = SubjectContact, nil, &kind, &owner, &entry
+	r.TenderID, r.LegalDeterminationRef = &tender, &ref
+	r.CreatedAt = time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	assert.Equal(t, map[string]any{"request_id": r.ID, "subject_kind": SubjectContact, "subject_id": entry, "basis": BasisDataSubject, "reference": "R",
+		"requested_by": user, "auth_time": "at", "owner_kind": kind, "owner_id": owner, "tender_id": tender}, ErasureRequestedFacts(r, "at"))
+	assert.Equal(t, map[string]any{"request_id": r.ID, "subject_kind": SubjectContact, "subject_id": entry, "reference": "R",
+		"requested_by_subject_id": user, "basis": BasisDataSubject, "requested_at": "2026-12-15T09:00:00Z", "owner_kind": kind, "owner_id": owner,
+		"entry_id": entry, "tender_id": tender, "legal_determination_ref": ref}, ErasureRequestedEvent(r))
+	assert.Equal(t, map[string]any{"request_id": r.ID, "subject_kind": SubjectContact, "counts": map[string]any{"comment": int64(2)}},
+		ErasureAppliedFacts(r, counts))
+	assert.Equal(t, map[string]any{"request_id": r.ID, "subject_id": entry, "reference": "R", "requested_by": user, "auth_time": "at"},
+		SubjectAccessRequestedFacts(r, "at"))
+	assert.Equal(t, map[string]any{"request_id": r.ID, "subject_id": entry, "export_expires_at": "2027-01-14T00:00:00.000000Z", "export_sha256": "abc"},
+		SubjectAccessCompletedFacts(r, time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC), "abc"))
+}
+
+func TestPrivacyEntriesRefuseAFieldOutsideTheirShape(t *testing.T) {
+	for _, entryType := range []string{EntryErasureRequested, EntryErasureApplied, EntrySubjectAccessRequested, EntrySubjectAccessCompleted} {
+		draft := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC),
+			EntryType: entryType, Actor: evidence.Actor{Kind: evidence.ActorSystem}, Payload: map[string]any{"request_id": uuid.New()}}
+		require.NoError(t, evidence.Validate(draft), entryType)
+		draft.Payload["email"] = "a@example.test"
+		require.ErrorIs(t, evidence.Validate(draft), evidence.ErrUnknownField, entryType)
+	}
 }
 
 func TestParseErasureRequestedRebuildsTheRequestOfEachSubjectKind(t *testing.T) {

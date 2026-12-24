@@ -60,18 +60,18 @@ func (mr *MockSubmissionHooksMockRecorder) IssueItems(ctx, id, tenderID, clarifi
 }
 
 // RegisterItems mocks base method.
-func (m *MockSubmissionHooks) RegisterItems(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]authoring0.RegisterItem, error) {
+func (m *MockSubmissionHooks) RegisterItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, ids []uuid.UUID) ([]authoring0.RegisterItem, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RegisterItems", ctx, tenantID, tenderID, ids)
+	ret := m.ctrl.Call(m, "RegisterItems", ctx, id, tenderID, ids)
 	ret0, _ := ret[0].([]authoring0.RegisterItem)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // RegisterItems indicates an expected call of RegisterItems.
-func (mr *MockSubmissionHooksMockRecorder) RegisterItems(ctx, tenantID, tenderID, ids any) *gomock.Call {
+func (mr *MockSubmissionHooksMockRecorder) RegisterItems(ctx, id, tenderID, ids any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegisterItems", reflect.TypeOf((*MockSubmissionHooks)(nil).RegisterItems), ctx, tenantID, tenderID, ids)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegisterItems", reflect.TypeOf((*MockSubmissionHooks)(nil).RegisterItems), ctx, id, tenderID, ids)
 }
 
 // SealedInputs mocks base method.

@@ -159,6 +159,21 @@ func (m *MockTenantStore) EXPECT() *MockTenantStoreMockRecorder {
 	return m.recorder
 }
 
+// GetForUpdate mocks base method.
+func (m *MockTenantStore) GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetForUpdate", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetForUpdate indicates an expected call of GetForUpdate.
+func (mr *MockTenantStoreMockRecorder) GetForUpdate(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockTenantStore)(nil).GetForUpdate), ctx, tenantID, versionID)
+}
+
 // InsertTenant mocks base method.
 func (m *MockTenantStore) InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
 	m.ctrl.T.Helper()

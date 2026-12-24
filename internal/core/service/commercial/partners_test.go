@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +46,8 @@ type partnerRig struct {
 	state   lifecycle.State
 	// unknownDeliverable makes the reference check refuse that Deliverable.
 	unknownDeliverable uuid.UUID
+	// encryptErr and decryptErr fail the key service.
+	encryptErr, decryptErr error
 }
 
 func newPartnerRig(t *testing.T) *partnerRig {
@@ -62,7 +65,7 @@ func newPartnerRig(t *testing.T) *partnerRig {
 	crypto.EXPECT().Encrypt(gomock.Any(), r.id.TenantID, commercial.TablePartners, r.tender, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, plain []byte) (string, error) {
 			r.sealed = append(r.sealed, string(plain))
-			return "sealed:" + string(plain), nil
+			return "sealed:" + string(plain), r.encryptErr
 		}).AnyTimes()
 	crypto.EXPECT().Decrypt(gomock.Any(), r.id.TenantID, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
@@ -72,7 +75,7 @@ func newPartnerRig(t *testing.T) *partnerRig {
 				assert.Equal(t, r.tender, it.RowID)
 				out[i] = []byte(it.Ciphertext[len("sealed:"):])
 			}
-			return out, nil
+			return out, r.decryptErr
 		}).AnyTimes()
 	r.store.EXPECT().Protected(gomock.Any(), r.id.TenantID, r.tender).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) (*string, error) { return r.held, nil }).AnyTimes()
@@ -230,6 +233,45 @@ func TestPartnersAdd_RepeatedKey_AnswersTheFirstPartnerBeforeAnyCheck(t *testing
 	assert.Equal(t, 1, r.replace, "nothing was written again")
 }
 
+func TestPartnersAdd_FirstRequestCommitsBeforeTheRetrysListRead_AnswersItsPartner(t *testing.T) {
+	for name, completed := range map[string]bool{"the key is completed": true, "the key is not completed": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newPartnerRig(t)
+			in := NewPartner{Organisation: "A", SharePct: share("60"), Lead: true}
+			first := r.add(t, in)
+			committed := r.held
+			r.held = nil
+			var record *idempotency.Record
+			if completed {
+				record = &idempotency.Record{Fingerprint: "f", Result: &idempotency.Result{Status: 201, Type: "partner", ID: first.ID}}
+			}
+			keys := mocks.NewMockIdempotencyStore(gomock.NewController(t))
+			gomock.InOrder(
+				// The first request commits after this lookup and before the list is read.
+				keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "same").DoAndReturn(
+					func(context.Context, uuid.UUID, string) (*idempotency.Record, error) {
+						r.held = committed
+						return nil, nil
+					}),
+				keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "same").Return(record, nil),
+			)
+			r.svc.d.Writes = write.NewRunner(r.svc.d.Tx, keys)
+
+			got, replayed, err := r.svc.Add(context.Background(), r.id, &write.Key{Value: "same", Fingerprint: "f"}, r.tender, in)
+
+			if !completed {
+				assertCode(t, err, errcode.PartnerRuleViolated)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, replayed)
+			assert.Equal(t, first, got)
+			assert.Len(t, r.list(t), 1, "exactly one entry is stored")
+			assert.Equal(t, 1, r.replace)
+		})
+	}
+}
+
 func TestPartnersAdd_KeyCompletedByAConcurrentRequest_AnswersThatRequestsPartner(t *testing.T) {
 	r := newPartnerRig(t)
 	first := r.add(t, NewPartner{Organisation: "A", SharePct: share("10")})
@@ -317,6 +359,14 @@ func TestPartnersUpdate(t *testing.T) {
 		require.NoError(t, err)
 		_, err = r.svc.Update(context.Background(), r.id, r.tender, p.ID, 1, commercial.PartnerPatch{Lead: new(false)})
 		assertCode(t, err, errcode.PartnerRemoved)
+	})
+	t.Run("a share that takes the total above 100", func(t *testing.T) {
+		r, p := setup(t)
+		r.add(t, NewPartner{Organisation: "B", SharePct: share("50")})
+		held := *r.held
+		_, err := r.svc.Update(context.Background(), r.id, r.tender, p.ID, 1, commercial.PartnerPatch{SharePct: new(share("50.01"))})
+		assertCode(t, err, errcode.PartnerRuleViolated)
+		assert.Equal(t, held, *r.held)
 	})
 	t.Run("a change that breaks a rule", func(t *testing.T) {
 		r, _ := setup(t)
@@ -414,6 +464,16 @@ func TestPartnersRolesAndActivity_NameOnlyTheEntriesThatAreNotRemoved(t *testing
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	}
+
+	// The partner list lives in the Tender's commercial row, so no row is no Tender.
+	rowless := newPartnerRig(t)
+	store := commercialmocks.NewMockPartnerStore(gomock.NewController(t))
+	store.EXPECT().Protected(gomock.Any(), rowless.id.TenantID, rowless.tender).Return(nil, commercial.ErrNotFound)
+	rowless.svc.d.Store = store
+	_, err = rowless.svc.IsActivePartner(context.Background(), rowless.id.TenantID, rowless.tender, lead.ID)
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderNotFound, e.Code)
 }
 
 func TestPartnersRoles_TenderWithNoPartner_GivesNone(t *testing.T) {
@@ -421,4 +481,62 @@ func TestPartnersRoles_TenderWithNoPartner_GivesNone(t *testing.T) {
 	roles, err := r.svc.PartnerRoles(context.Background(), r.id.TenantID, r.tender)
 	require.NoError(t, err)
 	assert.Empty(t, roles)
+}
+
+func TestPartnersWrites_KeyServiceDown_AnswerEncryptionUnavailableAndWriteNothing(t *testing.T) {
+	down := errcode.New(errcode.EncryptionUnavailable, "")
+	writes := map[string]func(r *partnerRig, p commercial.Partner) error{
+		"add": func(r *partnerRig, _ commercial.Partner) error {
+			_, _, err := r.svc.Add(context.Background(), r.id, &write.Key{Value: "k2", Fingerprint: "f2"}, r.tender,
+				NewPartner{Organisation: "B", SharePct: share("10")})
+			return err
+		},
+		"update": func(r *partnerRig, p commercial.Partner) error {
+			_, err := r.svc.Update(context.Background(), r.id, r.tender, p.ID, 1, commercial.PartnerPatch{Lead: new(false)})
+			return err
+		},
+		"remove": func(r *partnerRig, p commercial.Partner) error {
+			_, err := r.svc.Remove(context.Background(), r.id, r.tender, p.ID, 1)
+			return err
+		},
+	}
+	fails := map[string]func(r *partnerRig){
+		"decrypt": func(r *partnerRig) { r.decryptErr = down },
+		"encrypt": func(r *partnerRig) { r.encryptErr = down },
+	}
+	for name, run := range writes {
+		for op, fail := range fails {
+			t.Run(name+", "+op, func(t *testing.T) {
+				r := newPartnerRig(t)
+				p := r.add(t, NewPartner{Organisation: "A", SharePct: share("40"), Lead: true})
+				held, entries, replaced := *r.held, len(r.entries), r.replace
+				fail(r)
+
+				err := run(r, p)
+
+				assertCode(t, err, errcode.EncryptionUnavailable)
+				assert.Equal(t, held, *r.held)
+				assert.Equal(t, replaced, r.replace)
+				assert.Len(t, r.entries, entries)
+			})
+		}
+	}
+}
+
+func TestPartnersAdd_HundredEntriesRemovedOnesIncluded_AnswersPartnerRuleViolated(t *testing.T) {
+	r := newPartnerRig(t)
+	removed := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	list := make(commercial.Partners, 100)
+	for i := range list {
+		list[i] = commercial.Partner{ID: uuid.New(), Organisation: "Old", SharePct: share("1"), RemovedAt: &removed, EntryVersion: 2}
+	}
+	plain, err := json.Marshal(list)
+	require.NoError(t, err)
+	held := "sealed:" + string(plain)
+	r.held = &held
+
+	_, _, err = r.svc.Add(context.Background(), r.id, &write.Key{Value: "k", Fingerprint: "f"}, r.tender, NewPartner{Organisation: "A", SharePct: share("10")})
+
+	assertCode(t, err, errcode.PartnerRuleViolated)
+	assert.Equal(t, held, *r.held)
 }

@@ -26,6 +26,8 @@ type RetentionStore interface {
 	DueForPurge(ctx context.Context, limit int) ([]PurgeDue, error)
 	// ObjectsOf reads the keys the Tender's rows name, the documents of its handovers included.
 	ObjectsOf(ctx context.Context, tenantID, tenderID uuid.UUID) (PurgeObjects, error)
+	// PurgeStillDue reports whether the Tender is due for purge under the tenant's current settings, without locking it.
+	PurgeStillDue(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
 	// Purge locks the Tender when it is still due and not locked by another transaction, then deletes its rows,
 	// children first, in the caller's transaction. It returns the rows removed per table, and false when the Tender
 	// is no longer due, is gone, or is locked.

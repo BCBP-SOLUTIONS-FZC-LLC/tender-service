@@ -42,6 +42,7 @@ type Client struct {
 	maxAnswer int64
 	timeout   time.Duration
 	metrics   peer.Metrics
+	recorder  peer.Recorder
 }
 
 // dependency is the converter's `dependency` value (LLD §13.1).
@@ -60,10 +61,32 @@ func New(base string, hc *http.Client, maxBytes int64, timeout time.Duration) *C
 	return &Client{base: strings.TrimRight(base, "/"), http: hc, maxBytes: maxBytes, maxAnswer: maxAnswer, timeout: timeout, metrics: nopMetrics{}}
 }
 
-// WithMetrics sets where the client counts the answers no mapping covers, under the converter dependency (LLD §13.1).
+// WithMetrics sets where the client counts the answers no mapping covers, under the converter dependency, and records
+// its calls when m is a peer.Recorder (LLD §13.1).
 func (c *Client) WithMetrics(m peer.Metrics) *Client {
 	c.metrics = m
+	c.recorder, _ = m.(peer.Recorder)
 	return c
+}
+
+// record puts one request on the dependency metric. A refusal of the file is a failure; a converter that did not answer,
+// or ran out of the file's time, is an error.
+func (c *Client) record(path string, started time.Time, err error) {
+	if c.recorder == nil {
+		return
+	}
+	outcome := "success"
+	switch {
+	case errors.Is(err, portcomm.ErrConversionFailed):
+		outcome = "failure"
+	case err != nil:
+		outcome = "error"
+	}
+	operation := "convert"
+	if path == validateRoute {
+		operation = "validate"
+	}
+	c.recorder.DependencyRequest(dependency, operation, outcome, time.Since(started))
 }
 
 var _ portcomm.Converter = (*Client)(nil)
@@ -132,7 +155,8 @@ func (c *Client) validate(ctx context.Context, pdf []byte) error {
 }
 
 // post sends one multipart request and answers the body and headers of a 200.
-func (c *Client) post(ctx context.Context, path, name string, body []byte, fields map[string]string) ([]byte, http.Header, error) {
+func (c *Client) post(ctx context.Context, path, name string, body []byte, fields map[string]string) (_ []byte, _ http.Header, err error) {
+	defer func(started time.Time) { c.record(path, started, err) }(time.Now())
 	payload, contentType := form(name, body, fields)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, payload)
 	if err != nil {

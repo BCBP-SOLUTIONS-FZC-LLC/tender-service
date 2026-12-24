@@ -333,19 +333,32 @@ func TestDiscardDraft_NonAdminBelowPreparatorInTheOwningDepartment_AnswersRoleIn
 
 func TestDraft_CallerIsNotTheStepHolder_AnswersNotStepHolderAndReadsNoDraft(t *testing.T) {
 	t.Parallel()
-	e := newAuthoringDiscardEnv(t)
-	caller := e.holder
-	caller.Departments = map[uuid.UUID]identity.Level{e.department: identity.LevelReviewer}
-	e.tenders.EXPECT().Load(gomock.Any(), caller, e.tender, access.LevelEdit, true).Return(e.tenderRow, nil)
-	e.readsTarget()
-	e.reads.EXPECT().StageInstance(gomock.Any(), e.tenant, e.deliverable.StageID).Return(&e.stageInstance, nil)
-	e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return(nil, false)
-	e.engine.EXPECT().OpenSteps(gomock.Any(), caller, &e.stageInstance, (*uuid.UUID)(nil)).Return(
-		[]portlc.Step{{NodeKey: authoringDiscardNode, Status: "READY", Holders: []uuid.UUID{uuid.New()}}}, nil)
+	cases := map[string]func(e *authoringDiscardEnv, caller identity.Identity){
+		"another user holds the step": func(e *authoringDiscardEnv, caller identity.Identity) {
+			e.reads.EXPECT().StageInstance(gomock.Any(), e.tenant, e.deliverable.StageID).Return(&e.stageInstance, nil)
+			e.engine.EXPECT().OpenSteps(gomock.Any(), caller, &e.stageInstance, (*uuid.UUID)(nil)).Return(
+				[]portlc.Step{{NodeKey: authoringDiscardNode, Status: "READY", Holders: []uuid.UUID{uuid.New()}}}, nil)
+		},
+		"the Stage has no instance": func(e *authoringDiscardEnv, _ identity.Identity) {
+			e.reads.EXPECT().StageInstance(gomock.Any(), e.tenant, e.deliverable.StageID).Return(nil, nil)
+		},
+	}
+	for name, arrange := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringDiscardEnv(t)
+			caller := e.holder
+			caller.Departments = map[uuid.UUID]identity.Level{e.department: identity.LevelReviewer}
+			e.tenders.EXPECT().Load(gomock.Any(), caller, e.tender, access.LevelEdit, true).Return(e.tenderRow, nil)
+			e.readsTarget()
+			e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return(nil, false)
+			arrange(e, caller)
 
-	_, err := e.svc.Draft(context.Background(), caller, e.tender, e.section.ID)
+			_, err := e.svc.Draft(context.Background(), caller, e.tender, e.section.ID)
 
-	assert.Equal(t, errcode.NotStepHolder, authoringDiscardCode(t, err), "a caller who shares the department sees no unsubmitted working text")
+			assert.Equal(t, errcode.NotStepHolder, authoringDiscardCode(t, err), "a caller who shares the department sees no unsubmitted working text")
+		})
+	}
 }
 
 func TestDraft_ViewGrantOnly_AnswersTheGrantRefusalAndReadsNothingElse(t *testing.T) {
@@ -369,6 +382,10 @@ func TestDraft_StepHolderOrTenderAdmin_ReachesTheDraftRead(t *testing.T) {
 			func(e *authoringDiscardEnv, caller identity.Identity) {
 				e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return(nil, false)
 				e.holds(caller)
+			}},
+		{"a holder answer that is cached, with no engine call", func(e *authoringDiscardEnv) identity.Identity { return e.holder },
+			func(e *authoringDiscardEnv, caller identity.Identity) {
+				e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return([]byte{byte(authoring.TierPrepare)}, true)
 			}},
 		{"a Tender Admin who holds no step", func(e *authoringDiscardEnv) identity.Identity { return e.admin }, func(*authoringDiscardEnv, identity.Identity) {}},
 	}
@@ -399,6 +416,7 @@ func TestDiscardDraft_DraftGoneBetweenTheReadAndTheDelete_AnswersLockConflictNot
 		{"another caller deletes it after the existence read", func(e *authoringDiscardEnv) {
 			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{SectionID: e.section.ID, RecordVersion: authoringDiscardVersion}, nil)
 			e.store.EXPECT().DeleteDraft(gomock.Any(), e.tenant, e.section.ID, gomock.Eq(authoringDiscardPtr())).Return(false, nil)
+			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{}, authoring.ErrNotFound)
 		}, errcode.OptimisticLockConflict},
 		{"a repeat after the winner has deleted it", func(e *authoringDiscardEnv) {
 			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{}, authoring.ErrNotFound)
@@ -619,6 +637,7 @@ func TestSaveDraft_VersionMatchesNoDraft_AnswersOptimisticLockConflict(t *testin
 			e.store.EXPECT().InsertDraft(gomock.Any(), row).Return(authoring.Draft{}, false, nil)
 		}},
 	}
+	const current = int64(3)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -628,10 +647,14 @@ func TestSaveDraft_VersionMatchesNoDraft_AnswersOptimisticLockConflict(t *testin
 			e.cachedHolder()
 			e.encrypts("text")
 			tc.store(e, authoring.Draft{TenantID: e.tenant, SectionID: e.section.ID, SavedBy: e.caller.UserID, Protected: "protected", RecordVersion: tc.version})
+			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{RecordVersion: current}, nil)
 
 			_, err := e.save("text", tc.version)
 
 			authoringSaveRefusal(t, err, errcode.OptimisticLockConflict, 409)
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, current, got.Extensions["current_record_version"], "§10.3")
 		})
 	}
 }

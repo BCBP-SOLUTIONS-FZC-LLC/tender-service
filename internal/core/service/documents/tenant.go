@@ -62,6 +62,10 @@ func (s *Documents) TenantRecord(ctx context.Context, id identity.Identity, key 
 		if err != nil {
 			return nil, false, err
 		}
+		// A tenant-level version has no Tender and no user read, so the writer check is the access to it.
+		if err := s.tenantWriter(ctx, id); err != nil {
+			return nil, false, err
+		}
 		recorded, err := s.stored(ctx, id.TenantID, items)
 		return recorded, true, err
 	}
@@ -107,7 +111,7 @@ func (s *Documents) TenantRecord(ctx context.Context, id identity.Identity, key 
 		return nil, false, err
 	}
 	for _, k := range dupObjects {
-		_ = s.objects.Delete(ctx, k, "")
+		_ = s.objects.DeleteStaged(ctx, k)
 	}
 	if replayed {
 		recorded, err = s.stored(ctx, id.TenantID, items)
@@ -123,6 +127,17 @@ func (s *Documents) insertTenant(ctx context.Context, actor evidence.Actor, trac
 	if err == nil && orig.ID == v.ID {
 		// The upload id is already recorded: the insert below finds it and returns the version it made.
 		err = documents.ErrNotFound
+	}
+	if err == nil {
+		// A tenant file takes no Tender lock, so the original is read again under its row lock: an encryption that
+		// finished is inherited, and one still running waits and then copies to this duplicate (§7.2.19 step 5).
+		if orig, err = s.tenant.GetForUpdate(ctx, v.TenantID, orig.ID); err != nil {
+			return v, false, err
+		}
+		// Deleted or purged while the lock was waited for: its object may already be gone (LLD §7.2.8).
+		if orig.DeletedAt != nil || orig.PurgedAt != nil {
+			err = documents.ErrNotFound
+		}
 	}
 	dup := err == nil
 	switch {

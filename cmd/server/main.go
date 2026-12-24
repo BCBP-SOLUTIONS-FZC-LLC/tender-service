@@ -16,6 +16,7 @@ import (
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -69,7 +70,12 @@ func build(ctx context.Context, cfg *config.Config, src config.Source, log port.
 		return nil, err
 	}
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
-	table, err := routes(ctx, cfg, pool, cache, m, log, sealing)
+	crypto, err := storage.Encryption(cfg, m, pglc.NewStore(pool))
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	table, err := routes(ctx, cfg, pool, cache, m, log, sealing, crypto)
 	if err != nil {
 		pool.Close()
 		return nil, err
@@ -79,13 +85,12 @@ func build(ctx context.Context, cfg *config.Config, src config.Source, log port.
 		AppEnv:          cfg.Process.AppEnv,
 		DeployedPhase:   config.DeployedPhase,
 		RequestDeadline: cfg.Process.RequestDeadline,
+		SealingDeadline: cfg.Process.SealingRequestDeadline,
 		DB:              pool,
 		Schema:          postgres.NewSchemaGate(pool, postgres.SchemaRange(migrations.Supported()), log),
 		ShuttingDown:    proc.Draining,
-		Info: []httpadapter.Dependency{
-			{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)},
-			{Name: "sealing", Ping: httpadapter.PingFunc(func(ctx context.Context) error { return sealing.Probe(ctx, uuid.Nil) })},
-		},
+		Info: readinessInfo(cache.Ping,
+			func(ctx context.Context) error { return sealing.Probe(ctx, uuid.Nil) }, crypto),
 		Routes:          table,
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 		RestoreHold:     cfg.Process.RestoreHold,
@@ -104,4 +109,13 @@ func build(ctx context.Context, cfg *config.Config, src config.Source, log port.
 		pool.DrainAndClose, func(context.Context) error { return rdb.Close() }, func(context.Context) error { flush(); return nil },
 	}
 	return proc, nil
+}
+
+// readinessInfo is what /readyz reports as information, which never gates (LLD §12.14 rule 9, §15.3).
+func readinessInfo(cache, sealing func(context.Context) error, keys interface{ Probe(context.Context) error }) []httpadapter.Dependency {
+	return []httpadapter.Dependency{
+		{Name: "cache", Ping: httpadapter.PingFunc(cache)},
+		{Name: "sealing", Ping: httpadapter.PingFunc(sealing)},
+		{Name: "encryption", Ping: httpadapter.PingFunc(keys.Probe)},
+	}
 }

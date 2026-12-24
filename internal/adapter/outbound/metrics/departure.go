@@ -26,7 +26,12 @@ func NewDeparture(reg gincommon.Registerer) (*Departure, error) {
 	}
 	found, err := reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_destroyed_keys_found_total",
 		"Erasure keys the destruction reconciler found present after their destruction."))
-	return &Departure{stepAge: age, found: found}, err
+	if err != nil {
+		return nil, err
+	}
+	// At 0 from the start, so increase() sees the first key found (LLD §13.3).
+	found.WithLabelValues()
+	return &Departure{stepAge: age, found: found}, nil
 }
 
 func (d *Departure) DepartureStepAge(step string, age time.Duration) {

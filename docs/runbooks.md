@@ -327,7 +327,7 @@ Anchor `restore-and-reconciliation`.
 | :--- | :--- |
 | `TenderRestoreHoldOn` | ticket |
 
-Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3). The `restore_reconciliation` Job needs `AUDIT_LOG_BASE_URL` and runs under the ServiceAccount `tender-worker`. Before the hold clears, the operator runs again the key destructions and the unresolved erasures its report lists (LLD §20.4, §20.6).
+Procedure covers: Restore, post-restore reconciliation report, clearing `RESTORE_HOLD` (LLD §20.3). The `restore_reconciliation` Job needs `AUDIT_LOG_BASE_URL` and runs under the ServiceAccount `tender-worker`. Before the hold clears, the operator runs again the key destructions and the unresolved erasures its report lists (LLD §20.4, §20.6). A Submission object the Job lists because the Audit Log holds no issue of it was refused after sealing, or was issued just before the loss. Run the Job again after the Audit Log has caught up; what is still listed was refused or is a correction, and a correction is recorded again by a person.
 
 ## Projection rebuild
 

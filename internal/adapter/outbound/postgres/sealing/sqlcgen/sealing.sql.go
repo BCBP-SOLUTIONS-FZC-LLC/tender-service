@@ -202,6 +202,16 @@ func (q *Queries) CountSealedRevisedOfferMakes(ctx context.Context, arg CountSea
 	return makes, err
 }
 
+const ensureDecisionSettings = `-- name: EnsureDecisionSettings :exec
+INSERT INTO tenant_settings (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING
+`
+
+// A tenant with no settings row gets one with the defaults, so a decision has a row to lock (§7.6.14 step 1).
+func (q *Queries) EnsureDecisionSettings(ctx context.Context, tenantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, ensureDecisionSettings, tenantID)
+	return err
+}
+
 const fillDecisionApproval = `-- name: FillDecisionApproval :one
 UPDATE decision_approval
 SET approved_by_subject_id = $1, approved_at = $2, auth_time = $3,
@@ -691,7 +701,8 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 
 const getLimitSettings = `-- name: GetLimitSettings :one
 SELECT COALESCE(ts.approval_limits, default_approval_limits())::jsonb AS approval_limits, ts.base_currency,
-  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver
+  COALESCE(ts.exchange_rates, '[]')::jsonb AS exchange_rates, COALESCE(ts.single_senior_approver, false)::boolean AS single_senior_approver,
+  COALESCE(ts.record_version, 1)::bigint AS record_version
 FROM (SELECT $1::uuid AS tenant_id) t LEFT JOIN tenant_settings ts ON ts.tenant_id = t.tenant_id
 `
 
@@ -700,11 +711,13 @@ type GetLimitSettingsRow struct {
 	BaseCurrency         pgtype.Text     `db:"base_currency"`
 	ExchangeRates        json.RawMessage `db:"exchange_rates"`
 	SingleSeniorApprover bool            `db:"single_senior_approver"`
+	RecordVersion        int64           `db:"record_version"`
 }
 
 // The tenant's approval limits, their base currency, the rates into it and whether one person may fill several slots,
 // read with a decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has the default limits, no base
-// currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1).
+// currency, no rates and the setting off, as its first settings read would create them (§7.6.14 step 1). The
+// record version of a missing row is the one a new row starts with.
 func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
 	var i GetLimitSettingsRow
@@ -713,6 +726,7 @@ func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (Get
 		&i.BaseCurrency,
 		&i.ExchangeRates,
 		&i.SingleSeniorApprover,
+		&i.RecordVersion,
 	)
 	return i, err
 }
@@ -967,12 +981,14 @@ const insertCounterpartyResponse = `-- name: InsertCounterpartyResponse :one
 INSERT INTO counterparty_response (
   id, tenant_id, tender_id, kind, submission_id, document_version_id, received_at, recorded_by_subject_id, favourable,
   award_kind, awarded_on, contract_value, currency, reason_category, competitors, requested_valid_until,
-  supersedes_response_id, protected
+  supersedes_response_id, protected, created_at
 ) VALUES (
   $1, $2, $3, $4, $5,
   $6, $7, $8, $9,
   $10, $11, $12, $13, $14,
-  $15::jsonb, $16, $17, $18
+  $15::jsonb, $16, $17, $18,
+  -- The insert follows the Tender lock, so this orders responses as recorded; now() is when the transaction began.
+  clock_timestamp()
 ) RETURNING id, created_at
 `
 
@@ -2314,17 +2330,19 @@ func (q *Queries) ListVendorIssuesForPackage(ctx context.Context, arg ListVendor
 const markArtifactUnattached = `-- name: MarkArtifactUnattached :one
 UPDATE artifact
 SET state = 'unattached', sealed_object_key = $1, sealed_hash = $2,
-    embedded_file_hash = $3, approver_subject_id = $4,
-    approver_department_id = $5, signature_image_hash = $6,
-    auth_time = $7, sealing_key_version = $8, tsa_profile = $9,
-    sealed_at = $10, protected = $11
-WHERE tenant_id = $12 AND id = $13 AND state = 'rendered'
+    two_person_rule_waiver_id = (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $3),
+    embedded_file_hash = $4, approver_subject_id = $5,
+    approver_department_id = $6, signature_image_hash = $7,
+    auth_time = $8, sealing_key_version = $9, tsa_profile = $10,
+    sealed_at = $11, protected = $12
+WHERE tenant_id = $3 AND id = $13 AND state = 'rendered'
 RETURNING id, record_version
 `
 
 type MarkArtifactUnattachedParams struct {
 	SealedObjectKey      pgtype.Text        `db:"sealed_object_key"`
 	SealedHash           pgtype.Text        `db:"sealed_hash"`
+	TenantID             uuid.UUID          `db:"tenant_id"`
 	EmbeddedFileHash     pgtype.Text        `db:"embedded_file_hash"`
 	ApproverSubjectID    pgtype.UUID        `db:"approver_subject_id"`
 	ApproverDepartmentID pgtype.UUID        `db:"approver_department_id"`
@@ -2334,7 +2352,6 @@ type MarkArtifactUnattachedParams struct {
 	TsaProfile           string             `db:"tsa_profile"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	Protected            pgtype.Text        `db:"protected"`
-	TenantID             uuid.UUID          `db:"tenant_id"`
 	ID                   uuid.UUID          `db:"id"`
 }
 
@@ -2348,6 +2365,7 @@ func (q *Queries) MarkArtifactUnattached(ctx context.Context, arg MarkArtifactUn
 	row := q.db.QueryRow(ctx, markArtifactUnattached,
 		arg.SealedObjectKey,
 		arg.SealedHash,
+		arg.TenantID,
 		arg.EmbeddedFileHash,
 		arg.ApproverSubjectID,
 		arg.ApproverDepartmentID,
@@ -2357,7 +2375,6 @@ func (q *Queries) MarkArtifactUnattached(ctx context.Context, arg MarkArtifactUn
 		arg.TsaProfile,
 		arg.SealedAt,
 		arg.Protected,
-		arg.TenantID,
 		arg.ID,
 	)
 	var i MarkArtifactUnattachedRow
@@ -2520,6 +2537,18 @@ func (q *Queries) SetDecisionStepTask(ctx context.Context, arg SetDecisionStepTa
 	return err
 }
 
+const shareSettingsVersion = `-- name: ShareSettingsVersion :one
+SELECT record_version FROM tenant_settings WHERE tenant_id = $1 FOR SHARE
+`
+
+// The settings row stays as it is until the decision commits: a settings write waits for the lock (§7.4.2 step 18).
+func (q *Queries) ShareSettingsVersion(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, shareSettingsVersion, tenantID)
+	var record_version int64
+	err := row.Scan(&record_version)
+	return record_version, err
+}
+
 const stageStepHasDecision = `-- name: StageStepHasDecision :one
 SELECT EXISTS (
   SELECT 1 FROM decision_record
@@ -2546,6 +2575,106 @@ func (q *Queries) StageStepHasDecision(ctx context.Context, arg StageStepHasDeci
 	var decided bool
 	err := row.Scan(&decided)
 	return decided, err
+}
+
+const standingAwards = `-- name: StandingAwards :many
+WITH RECURSIVE chain AS (
+  SELECT f.id AS first_id, f.created_at AS first_at, f.id AS award_id, 0 AS correction, f.favourable, f.award_kind
+  FROM counterparty_response f
+  WHERE f.tenant_id = $1 AND f.tender_id = $2 AND f.kind = 'award'
+    AND f.supersedes_response_id IS NULL
+  UNION ALL
+  SELECT l.first_id, l.first_at, c.id, l.correction + 1, c.favourable, c.award_kind
+  FROM counterparty_response c
+  JOIN chain l ON c.supersedes_response_id = l.award_id
+  WHERE c.tenant_id = $1
+), ranked AS (
+  SELECT h.first_id, h.first_at, h.award_id,
+    CASE WHEN h.favourable AND h.award_kind = 'letter_of_award' THEN 0 WHEN h.favourable THEN 1 ELSE 2 END AS place
+  FROM chain h
+  WHERE NOT EXISTS (SELECT 1 FROM chain n WHERE n.first_id = h.first_id AND n.correction > h.correction)
+    AND h.award_kind IS DISTINCT FROM 'conditional_award'
+), standing AS (
+  SELECT DISTINCT ON (place) place, award_id FROM ranked ORDER BY place, first_at DESC, first_id DESC
+)
+SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, r.workflow_completion, false AS superseded FROM standing s
+JOIN counterparty_response r ON r.id = s.award_id
+WHERE r.tenant_id = $1
+ORDER BY s.place
+`
+
+type StandingAwardsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type StandingAwardsRow struct {
+	ID                   uuid.UUID       `db:"id"`
+	TenantID             uuid.UUID       `db:"tenant_id"`
+	TenderID             uuid.UUID       `db:"tender_id"`
+	Kind                 ResponseKind    `db:"kind"`
+	SubmissionID         pgtype.UUID     `db:"submission_id"`
+	DocumentVersionID    pgtype.UUID     `db:"document_version_id"`
+	ReceivedAt           time.Time       `db:"received_at"`
+	RecordedBySubjectID  uuid.UUID       `db:"recorded_by_subject_id"`
+	Favourable           pgtype.Bool     `db:"favourable"`
+	AwardKind            NullAwardKind   `db:"award_kind"`
+	AwardedOn            pgtype.Date     `db:"awarded_on"`
+	ContractValue        pgtype.Numeric  `db:"contract_value"`
+	Currency             pgtype.Text     `db:"currency"`
+	ReasonCategory       pgtype.Text     `db:"reason_category"`
+	Competitors          json.RawMessage `db:"competitors"`
+	RequestedValidUntil  pgtype.Date     `db:"requested_valid_until"`
+	SupersedesResponseID pgtype.UUID     `db:"supersedes_response_id"`
+	Protected            pgtype.Text     `db:"protected"`
+	CreatedAt            time.Time       `db:"created_at"`
+	WorkflowCompletion   pgtype.Text     `db:"workflow_completion"`
+	Superseded           bool            `db:"superseded"`
+}
+
+// The awards the outcome record is read from, in rank order: the last favourable letter of award, the last favourable
+// letter of intent and the unfavourable award, each as its latest correction states it and in the order of the first
+// responses. A conditional award never is (LLD §7.6.12 rule 6).
+func (q *Queries) StandingAwards(ctx context.Context, arg StandingAwardsParams) ([]StandingAwardsRow, error) {
+	rows, err := q.db.Query(ctx, standingAwards, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StandingAwardsRow{}
+	for rows.Next() {
+		var i StandingAwardsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.Kind,
+			&i.SubmissionID,
+			&i.DocumentVersionID,
+			&i.ReceivedAt,
+			&i.RecordedBySubjectID,
+			&i.Favourable,
+			&i.AwardKind,
+			&i.AwardedOn,
+			&i.ContractValue,
+			&i.Currency,
+			&i.ReasonCategory,
+			&i.Competitors,
+			&i.RequestedValidUntil,
+			&i.SupersedesResponseID,
+			&i.Protected,
+			&i.CreatedAt,
+			&i.WorkflowCompletion,
+			&i.Superseded,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one

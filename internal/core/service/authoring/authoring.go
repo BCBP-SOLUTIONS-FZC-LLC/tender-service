@@ -127,6 +127,32 @@ func open(t lifecycle.Tender) error {
 	return nil
 }
 
+// lockOpen locks the Tender row, the first lock of a write transaction, and refuses on it a Tender closed since the
+// unlocked check (§7.3.1 rules 4 and 12).
+func (a *Authoring) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	t, err := a.d.Tenders.Lock(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	return open(t)
+}
+
+// lockWorkable is lockOpen for a route that acts on a workflow, which also refuses a Tender put On hold since the
+// unlocked check (§7.3.1 rule 4).
+func (a *Authoring) lockWorkable(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	t, err := a.d.Tenders.Lock(ctx, tenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	if err := open(t); err != nil {
+		return err
+	}
+	if t.State == lifecycle.StateOnHold {
+		return errcode.New(errcode.TenderOnHold, "")
+	}
+	return nil
+}
+
 // engineReadError maps a failed read of the Workflow Engine: a refusal of the service's rights and an answer the
 // service does not map are INTERNAL_ERROR; a transport failure, a timeout and a 5xx are WORKFLOW_ENGINE_UNAVAILABLE
 // (§16.1.5 rule 4).
@@ -299,10 +325,16 @@ func (a *Authoring) StepHolderKeys(ctx context.Context, tenantID, stageID uuid.U
 	return keys, nil
 }
 
-// person is the actor of an entry: the caller, or the job or consumer a system identity names in its trace.
+// person is the actor of an entry: the caller, or the job or consumer that a system identity or one with no user
+// names in its trace.
 func person(id identity.Identity) evidence.Actor {
-	if id.System {
-		return evidence.JobActor(id.RequestID)
+	if id.System || id.UserID == uuid.Nil {
+		// A system identity names a subject only when it records for a run's automation principal (§7.3.27).
+		a := evidence.JobActor(id.RequestID)
+		if id.System {
+			a.SubjectID = id.UserID
+		}
+		return a
 	}
 	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
 }

@@ -27,9 +27,14 @@ const (
 	erasureLease    = 15 * time.Minute
 	// partnerSwapAttempts is how many times the partner list is read again after another write changed it (§7.6.11 step 2).
 	partnerSwapAttempts = 3
+	// erasureRowAttempts is how many times a page is read again while another write changes a row of it (§19.4 step 3).
+	erasureRowAttempts = 3
 )
 
-var errPartnerListMoved = errors.New("the partner list changed since it was read")
+var (
+	errPartnerListMoved = errors.New("the partner list changed since it was read")
+	errRowsMoved        = errors.New("rows kept changing while they were erased")
+)
 
 type ErasureDeps struct {
 	Tx       port.Transactor
@@ -144,14 +149,16 @@ func (e *Erasure) eraseUser(ctx context.Context, req lifecycle.PrivacyRequest, c
 			}
 		}
 	}
+	var preferences int64
 	err := e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
-		n, err := e.d.Store.DeletePreferences(ctx, req.TenantID, user)
-		counts[lifecycle.TablePreference] += n
+		var err error
+		preferences, err = e.d.Store.DeletePreferences(ctx, req.TenantID, user)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", lifecycle.TablePreference, err)
 	}
+	counts[lifecycle.TablePreference] += preferences
 	for {
 		var n int64
 		err := e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
@@ -182,23 +189,44 @@ func (e *Erasure) tombstoneTable(ctx context.Context, req lifecycle.PrivacyReque
 		if len(page) == 0 {
 			return nil
 		}
+		if err := e.tombstonePage(ctx, req, user, table, after, page, counts); err != nil {
+			return err
+		}
 		after = page[len(page)-1].ID
+		if len(page) < erasureRows {
+			return nil
+		}
+	}
+}
+
+// tombstonePage replaces the values of one page. A row another write changed since its read is passed over by the
+// replace, so the page is read again; a row by then empty or a tombstone is done (§19.4 steps 3 and 7).
+func (e *Erasure) tombstonePage(ctx context.Context, req lifecycle.PrivacyRequest, user uuid.UUID, table string, after uuid.UUID,
+	page []lifecycle.AuthoredRow, counts map[string]int64,
+) error {
+	for attempt := 1; ; attempt++ {
 		changes, err := e.tombstones(ctx, req, table, page)
+		if err != nil || len(changes) == 0 {
+			return err
+		}
+		var n int64
+		err = e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
+			var err error
+			n, err = e.d.Store.ReplaceProtected(ctx, table, req.TenantID, changes)
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		if len(changes) > 0 {
-			err = e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
-				n, err := e.d.Store.ReplaceProtected(ctx, table, req.TenantID, changes)
-				counts[table] += n
-				return err
-			})
-			if err != nil {
-				return err
-			}
-		}
-		if len(page) < erasureRows {
+		counts[table] += n
+		if n == int64(len(changes)) {
 			return nil
+		}
+		if attempt == erasureRowAttempts {
+			return errRowsMoved
+		}
+		if page, err = e.d.Store.AuthoredPage(ctx, table, req.TenantID, user, after, erasureRows); err != nil {
+			return err
 		}
 	}
 }

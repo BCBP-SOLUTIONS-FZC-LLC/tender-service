@@ -436,6 +436,15 @@ func TestBidCostRoute_TenantCategories_AreCheckedListedAndRenamedAcrossEveryTend
 	r = put(map[string]any{"legal": "1"})
 	r.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 	assert.Equal(t, []string{"categories.legal"}, bciFields(t, r), "and an amount for it is refused again")
+
+	bciTenantSettings(t, e.admin.TenantID, bciLegalAndOld)
+	put(map[string]any{"legal": "1"}).ok(t, http.StatusOK)
+	bciTenantSettings(t, e.admin.TenantID, `[{"key":"legal","label":"Law","active":false}]`)
+	withdrawn := e.api.keyed(e.admin, http.MethodPost, lifecycleWithdrawalPath(id), map[string]any{"party": "Client", "reason": "budget cut"}).
+		ok(t, http.StatusOK).JSON(t)
+	offered = bciOffered(t, withdrawn["tender"].(map[string]any))
+	require.Len(t, offered, 8, "the answer of a move lists the categories as a read does")
+	assert.Equal(t, map[string]any{"key": "legal", "label": "Law", "standard": false, "required": false, "active": false}, offered[7])
 }
 
 func TestBidCostRoute_TenantCategories_OfAnotherTenantAreUnknown(t *testing.T) {

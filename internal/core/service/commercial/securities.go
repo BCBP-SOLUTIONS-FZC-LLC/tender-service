@@ -107,7 +107,7 @@ func (s *Securities) Create(ctx context.Context, id identity.Identity, key *writ
 		if err != nil {
 			return commercial.Security{}, false, err
 		}
-		got, err := s.read(ctx, id.TenantID, tenderID, res.ID)
+		got, err := s.Get(ctx, id, tenderID, res.ID)
 		return got, true, err
 	}
 	if _, err := s.writable(ctx, id, tenderID); err != nil {

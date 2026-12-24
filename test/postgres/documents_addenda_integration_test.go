@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -147,6 +148,27 @@ func TestRequiredDocumentCheckFollowsTheVersions(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE tender_id = $1 AND subject_key = 'drawings'
 		AND resolution = 're_extracted'`, e.tender).Scan(&reExtracted))
 	assert.Equal(t, 2, reExtracted)
+
+	// A version recorded while no check runs leaves its gap open until a change of Regime reads the documents again.
+	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), e.tender, v.DocumentID, v.ID, "")
+	require.NoError(t, err)
+	e.docs.WithAuthoring(nil)
+	e.record(t, e.tender, "drawings-2.pdf", []byte("%PDF-1.7 drawings again"))
+	require.Equal(t, 1, e.openGaps(t, "drawings"))
+	resolved := len(lifecycleEvents(t, e.tender.String(), "TenderGapResolved"))
+	private := "private"
+	_, err = e.tenders.Classify(e.ctx, e.id, e.tender, svclc.Classification{Regime: &private})
+	require.NoError(t, err)
+	assert.Equal(t, 0, e.openGaps(t, "drawings"))
+	assert.Greater(t, len(lifecycleEvents(t, e.tender.String(), "TenderGapResolved")), resolved)
+
+	// A gap already open for a role that is still missing is not raised twice.
+	_, err = e.tenders.Classify(e.ctx, e.id, e.tender, svclc.Classification{Regime: &public})
+	require.NoError(t, err)
+	var specification int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM gap WHERE tender_id = $1 AND subject_key = 'specification' AND state <> 'closed'`, e.tender).Scan(&specification))
+	assert.Equal(t, 1, specification)
 }
 
 func TestClassificationChangeFlagsTheLatestVersion(t *testing.T) {
@@ -380,6 +402,10 @@ func TestAddendumDecisionReplayAndRaces(t *testing.T) {
 	require.NotNil(t, first.StageID)
 	assert.Equal(t, first.StageID, again.StageID, "the same key answers the stored decision")
 	assert.Equal(t, 1, plain.generic.starts, "a replay starts nothing")
+	lost := plain.id
+	lost.Roles = nil
+	_, _, err = plain.add.Decide(plain.ctx, lost, key, plain.tender, plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a caller who lost access does not get the stored decision")
 	_, _, err = plain.add.Decide(plain.ctx, plain.id, &write.Key{Value: key.Value, Fingerprint: "another body"}, plain.tender,
 		plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
 	assert.Equal(t, "IDEMPOTENCY_KEY_REUSED", codeName(t, err), "a key used with another body is refused")
@@ -564,6 +590,13 @@ func TestAddendumDecisionRefusals(t *testing.T) {
 			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
 				return x.api, x.id, x.path(x.tender, x.flagged(t, x.versionsEnv.tender(t), "elsewhere.pdf"))
 			}},
+		{name: "a flagged version that was deleted", status: http.StatusConflict, code: "ADDENDUM_NOT_PENDING",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+					purge_due_at = now() + interval '1 day' WHERE id = $1`, v.ID)
+				require.NoError(t, err)
+				return x.api, x.id, x.path(x.tender, v)
+			}},
 		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
 			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
 				closeTender(t, x.tender)
@@ -589,6 +622,34 @@ func TestAddendumDecisionRefusals(t *testing.T) {
 			x.untouched(t, v)
 		})
 	}
+}
+
+// unplannableGeneric cannot plan the generic Stage, as when the workflow or the domain profile cannot be read.
+type unplannableGeneric struct {
+	portlc.GenericStages
+	err error
+}
+
+func (g unplannableGeneric) PlanGeneric(context.Context, identity.Identity, lifecycle.Tender, *uuid.UUID) (portlc.GenericPlan, error) {
+	return portlc.GenericPlan{}, g.err
+}
+
+func TestAddendumConfirmationWhoseStageCannotBePlannedAnswersThePeerErrorAndClaimsNoKey(t *testing.T) {
+	x := newDocumentsAddendum(t)
+	v := x.flagged(t, x.tender, "addendum.pdf")
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	add := svcdoc.NewAddenda(svclc.NewGate(x.plan.tenders), store, store, store, unplannableGeneric{err: errcode.New(errcode.WorkflowEngineUnavailable, "")},
+		svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()), pgevidence.NewLog(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	api := newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Addenda: add}))
+	key := uuid.NewString()
+
+	api.do(x.id, http.MethodPost, x.path(x.tender, v), map[string]any{"material": true}, "Idempotency-Key", key).
+		refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+
+	x.untouched(t, v)
+	rows, _, _ := documentsKeyState(t, x.id.TenantID, key)
+	assert.Zero(t, rows)
 }
 
 func TestAddendumDecisionDismissal(t *testing.T) {

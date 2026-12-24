@@ -61,6 +61,9 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return OutcomeResult{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return OutcomeResult{}, false, err
+		}
 		d, err := a.sectionDeliverable(ctx, id.TenantID, tenderID, sectionID)
 		if err != nil {
 			return OutcomeResult{}, true, err
@@ -93,7 +96,11 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 	if err != nil {
 		return OutcomeResult{}, false, err
 	}
-	step, held, err := a.heldStep(ctx, id, key, d, in.Tier, steps)
+	claimed := ResultStepCompletion
+	if !in.Approve {
+		claimed = ResultStepDeferral
+	}
+	step, held, err := a.heldStep(ctx, id, key, d, in.Tier, steps, claimed)
 	if err != nil {
 		return OutcomeResult{}, false, err
 	}
@@ -142,7 +149,12 @@ func (a *Authoring) reviewed(ctx context.Context, id identity.Identity, tg targe
 		return nil, err
 	}
 	out := make([]reviewed, 0, len(all))
+	named := map[uuid.UUID]bool{}
 	for _, r := range all {
+		if named[r.SectionID] {
+			return nil, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "additional_returns", Message: "names a Section once"})
+		}
+		named[r.SectionID] = true
 		s := tg.section
 		if r.SectionID != s.ID {
 			s, err = a.d.Reads.Section(ctx, id.TenantID, tg.tender.ID, r.SectionID)
@@ -315,11 +327,15 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 			return OutcomeResult{}, false, err
 		}
 	}
+	claim, err := a.claimOf(ctx, ResultStepCompletion, id, key, d, step, planOf(nodeOfLanding(d, target), recipients, r))
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
 	var out OutcomeResult
 	called := false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   a.d.Lease,
-		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
 			err := a.completeStep(ctx, id, step, "reviewed", repeat)
 			called = err == nil
@@ -358,21 +374,31 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 	if instance == nil {
 		return OutcomeResult{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
+	claim, err := a.claimOf(ctx, ResultStepDeferral, id, key, d, step, planOf(node, recipients, targets...))
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
 	var out OutcomeResult
 	misaligned, called := false, false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   a.d.Lease,
-		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
+		Pending: claim,
 		Call: func(ctx context.Context, repeat bool) error {
-			if !repeat {
-				task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
+			task, send := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}, true
+			if repeat {
+				var err error
+				if task, send, err = a.takenOver(ctx, id, step, portlc.Task.DeferredBy); err != nil {
+					return err
+				}
+			}
+			if send {
 				if err := a.d.Steps.DeferTask(ctx, id, task, firstLine(in.Comments), "defer-"+step.ID.String()+"-"+id.UserID.String()); err != nil {
 					return stepError(err)
 				}
 			}
 			view, err := a.movedView(ctx, id, *instance, portlc.InstanceView{LiveNodes: []string{step.NodeKey}}, func(v portlc.InstanceView) bool {
 				return slices.Contains(v.LiveNodes, node)
-			}, repeat)
+			}, !send)
 			if err != nil {
 				return err
 			}

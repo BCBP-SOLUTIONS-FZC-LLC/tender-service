@@ -128,7 +128,7 @@ func (m *MockKeyDependents) EXPECT() *MockKeyDependentsMockRecorder {
 }
 
 // KeyFieldsExtracted mocks base method.
-func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error {
+func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing []profile.SealedKeyGap, present []string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "KeyFieldsExtracted", ctx, tenantID, tenderID, missing, present)
 	ret0, _ := ret[0].(error)
@@ -139,6 +139,21 @@ func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, te
 func (mr *MockKeyDependentsMockRecorder) KeyFieldsExtracted(ctx, tenantID, tenderID, missing, present any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KeyFieldsExtracted", reflect.TypeOf((*MockKeyDependents)(nil).KeyFieldsExtracted), ctx, tenantID, tenderID, missing, present)
+}
+
+// SealKeyGaps mocks base method.
+func (m *MockKeyDependents) SealKeyGaps(ctx context.Context, tenantID uuid.UUID, missing []string) ([]profile.SealedKeyGap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealKeyGaps", ctx, tenantID, missing)
+	ret0, _ := ret[0].([]profile.SealedKeyGap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SealKeyGaps indicates an expected call of SealKeyGaps.
+func (mr *MockKeyDependentsMockRecorder) SealKeyGaps(ctx, tenantID, missing any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealKeyGaps", reflect.TypeOf((*MockKeyDependents)(nil).SealKeyGaps), ctx, tenantID, missing)
 }
 
 // SectionsDependOn mocks base method.

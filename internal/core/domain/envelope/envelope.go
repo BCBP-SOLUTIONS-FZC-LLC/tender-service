@@ -101,11 +101,27 @@ func (d *decryptReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// readPart fills buf, or answers the source's own error. io.ReadFull answers io.ErrUnexpectedEOF for a short last part,
+// which is also what a lost storage connection answers, so the two could not be told apart.
+func readPart(r io.Reader, buf []byte) (n int, err error) {
+	for n < len(buf) && err == nil {
+		var k int
+		k, err = r.Read(buf[n:])
+		n += k
+	}
+	if n == len(buf) && errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return n, err
+}
+
+// fill opens the next part. Only an object that ended is judged by its parts and size; a source that failed, a lost
+// connection included, is a storage error and never ErrTampered (LLD §16.16 rule 5).
 func (d *decryptReader) fill() {
-	n, err := io.ReadFull(d.r, d.buf)
+	n, err := readPart(d.r, d.buf)
 	switch {
 	case err == nil:
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case errors.Is(err, io.EOF):
 		d.done = true
 	default:
 		d.err = err

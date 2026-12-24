@@ -120,10 +120,10 @@ func (s *Store) CurrentOfferRecords(ctx context.Context, tenantID, tenderID uuid
 	return out, err
 }
 
-func (s *Store) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error) {
+func (s *Store) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID, before *time.Time) (*time.Time, error) {
 	var out *time.Time
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
-		at, err := q.GetLatestRevisedOfferMakeSealedAt(ctx, sqlcgen.GetLatestRevisedOfferMakeSealedAtParams{TenantID: tenantID, TenderID: tenderID})
+		at, err := q.GetLatestRevisedOfferMakeSealedAt(ctx, sqlcgen.GetLatestRevisedOfferMakeSealedAtParams{TenantID: tenantID, TenderID: tenderID, Before: pg.Timestamp(before)})
 		if err == nil && at.Valid {
 			out = &at.Time
 		}
@@ -197,12 +197,14 @@ func (s *Store) MissingSubmissionReferences(ctx context.Context, r sealing.Submi
 		row, e = q.SubmissionReferencesMissing(ctx, sqlcgen.SubmissionReferencesMissingParams{
 			TenantID: r.TenantID, TenderID: r.TenderID, ProofDocumentVersionID: pg.UUID(r.ProofDocumentVersionID),
 			AboutDocumentVersionID: pg.UUID(r.AboutDocumentVersionID), CorrectsSubmissionID: pg.UUID(r.CorrectsID),
+			SubmissionPackageID: pg.UUID(r.SubmissionPackageID),
 		})
 		return e
 	})
 	var missing []string
 	for name, absent := range map[string]bool{"tender": row.TenderMissing, "proof_document_version": row.ProofMissing,
-		"about_document_version": row.AboutMissing, "corrected_submission": row.CorrectsMissing} {
+		"about_document_version": row.AboutMissing, "corrected_submission": row.CorrectsMissing,
+		"submission_package": row.PackageMissing} {
 		if absent {
 			missing = append(missing, name)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,11 +118,14 @@ func (s *Outcomes) insert(ctx context.Context, actor evidence.Actor, traceID str
 	})
 }
 
-// CorrectAward updates the record from a superseding award response (§7.6.12 rule 11). The close date follows the award
-// only while the record is Won or Contracted, because a closed state keeps the date of its move (rule 4).
-func (s *Outcomes) CorrectAward(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, a lifecycle.AwardFacts,
-	reasonCategory *string,
+// ReadAwards updates the record from the standing awards in rank order (§7.6.12 rules 6 and 11). The close date follows
+// the first award only while the record is Won or Contracted, because a closed state keeps the date of its move (rule 4).
+func (s *Outcomes) ReadAwards(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID,
+	awards []lifecycle.AwardFacts,
 ) error {
+	if len(awards) == 0 {
+		return nil
+	}
 	o, err := s.d.Store.Outcome(ctx, tenantID, tenderID)
 	if errors.Is(err, commercial.ErrNotFound) {
 		return nil
@@ -133,17 +137,51 @@ func (s *Outcomes) CorrectAward(ctx context.Context, actor evidence.Actor, trace
 	if err != nil {
 		return err
 	}
-	upd := commercial.OutcomeAward{ReasonCategory: reasonCategory}
-	upd.EstimatedValue, upd.AwardedValue, upd.Currency = commercial.Values(estimate, estimateCurrency, a.Value, a.Currency)
-	if upd.Competitors, err = json.Marshal(orEmpty(a.Competitors)); err != nil {
+	facts := firstStated(awards)
+	upd := commercial.OutcomeAward{ReasonCategory: facts.ReasonCategory}
+	upd.EstimatedValue, upd.AwardedValue, upd.Currency = commercial.Values(estimate, estimateCurrency, facts.Value, facts.Currency)
+	if upd.Competitors, err = json.Marshal(orEmpty(facts.Competitors)); err != nil {
 		return err
 	}
 	if o.FinalState == string(lifecycle.StateWon) || o.FinalState == string(lifecycle.StateContracted) {
-		upd.ClosedOn = &a.AwardedOn
+		upd.ClosedOn = &facts.AwardedOn
+	}
+	recorded := []lifecycle.Competitor{}
+	if len(o.Competitors) > 0 {
+		if err := json.Unmarshal(o.Competitors, &recorded); err != nil {
+			return err
+		}
+	}
+	// With no awarded value the currency is the estimate's, which no award states.
+	if same(upd.AwardedValue, o.AwardedValue) && (upd.AwardedValue == nil || same(upd.Currency, o.Currency)) &&
+		same(upd.ReasonCategory, o.ReasonCategory) && reflect.DeepEqual(orEmpty(recorded), orEmpty(facts.Competitors)) &&
+		(upd.ClosedOn == nil || *upd.ClosedOn == o.ClosedOn) {
+		return nil
 	}
 	return s.write(ctx, actor, traceID, tenantID, tenderID, o.FinalState, func(seq int64) error {
 		return s.d.Store.UpdateOutcomeAward(ctx, tenantID, tenderID, upd, seq)
 	})
+}
+
+// firstStated takes each fact from the first award that states it, and the date from the first award.
+func firstStated(awards []lifecycle.AwardFacts) lifecycle.AwardFacts {
+	out := awards[0]
+	for _, a := range awards[1:] {
+		if out.Value == nil {
+			out.Value, out.Currency = a.Value, a.Currency
+		}
+		if out.ReasonCategory == nil {
+			out.ReasonCategory = a.ReasonCategory
+		}
+		if len(out.Competitors) == 0 {
+			out.Competitors = a.Competitors
+		}
+	}
+	return out
+}
+
+func same(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // OnTenderRestricted marks the record of a Tender that has one, with the sequence of the restriction's own entry, and

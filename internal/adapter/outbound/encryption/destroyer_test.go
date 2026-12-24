@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/enctest"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/erasure"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
@@ -109,6 +111,98 @@ func TestDestroyerReappliesTheRowsAndMapsTheKeyFoundPresent(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.True(t, got[0].FoundPresent)
 	assert.Equal(t, rows[0].ID, got[0].RowID)
+}
+
+// probeRig is a destroyer over the fake key store, with the keys of the tenants named and the rows that destroy tenant.
+func probeRig(t *testing.T, probe uuid.UUID, withKeys ...uuid.UUID) (*enctest.Transit, *Destroyer) {
+	t.Helper()
+	fake := enctest.NewTransit(t)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("test-token"), 0o600))
+	fake.AllowStaticToken("test-token", "tender-service")
+	for _, tenant := range withKeys {
+		fake.CreateKey(strings.ReplaceAll(erasureTemplate, "{tenant_id}", tenant.String()), true)
+		fake.CreateKey(strings.ReplaceAll(documentTemplate, "{tenant_id}", tenant.String()), true)
+	}
+	d, err := NewDestroyer(Config{
+		Addr: fake.URL(), CAFile: fake.CAFile(), Mount: fake.Mount(), ErasureKeyTemplate: erasureTemplate,
+		DocumentKeyTemplate: documentTemplate, TokenFile: token, Environment: "local", ProbeTenant: probe,
+	})
+	require.NoError(t, err)
+	return fake, d
+}
+
+func departureRows(d *Destroyer, tenant uuid.UUID) []lifecycle.KeyDestruction {
+	rows := destroyerRows(tenant)
+	names := d.KeyNames(tenant)
+	for i := range rows {
+		rows[i].KeyName, rows[i].DestroyedAt = names[rows[i].Purpose], nil
+		rows[i].ApprovedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return rows
+}
+
+// keysRead names the keys the store was asked about, in order.
+func keysRead(fake *enctest.Transit) []string {
+	var out []string
+	for _, r := range fake.Requests() {
+		if r.Key != "" {
+			out = append(out, r.Key)
+		}
+	}
+	return out
+}
+
+func TestAnAbsentKeyCountsAsDestroyedOnlyAfterTheProbeTenantsKeyWasRead(t *testing.T) {
+	probe, tenant := uuid.New(), uuid.New()
+	fake, d := probeRig(t, probe, probe)
+	got, err := d.Destroy(context.Background(), tenant, departureRows(d, tenant))
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	for _, o := range got {
+		assert.True(t, o.AlreadyAbsent)
+		assert.False(t, o.ConfirmedAt.IsZero())
+	}
+	own, other := d.KeyNames(tenant), d.KeyNames(probe)
+	assert.Equal(t, []string{
+		own[lifecycle.KeyPurposeRecords], other[lifecycle.KeyPurposeRecords],
+		own[lifecycle.KeyPurposeDocuments], other[lifecycle.KeyPurposeDocuments],
+	}, keysRead(fake))
+}
+
+func TestAnAbsentKeyStaysUnconfirmedWhenTheProbeTenantsKeyIsMissingToo(t *testing.T) {
+	probe, tenant := uuid.New(), uuid.New()
+	_, d := probeRig(t, probe)
+	got, err := d.Destroy(context.Background(), tenant, departureRows(d, tenant))
+	require.Error(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, string(encerr.ReasonKeyMisconfigured), got[0].ErrClass)
+	for _, o := range got {
+		assert.False(t, o.AlreadyAbsent)
+		assert.True(t, o.ConfirmedAt.IsZero())
+	}
+}
+
+func TestTheProbeTenantIsNeverDestroyed(t *testing.T) {
+	probe := uuid.New()
+	fake, d := probeRig(t, probe, probe)
+	_, err := d.Destroy(context.Background(), probe, departureRows(d, probe))
+	require.Error(t, err)
+	assert.Equal(t, encerr.ReasonInvalidInput, encerr.ReasonOf(err))
+	for _, name := range d.KeyNames(probe) {
+		assert.True(t, fake.KeyExists(name), name)
+	}
+}
+
+func TestWithNoProbeTenantAnAbsentKeyCountsAsDestroyed(t *testing.T) {
+	tenant := uuid.New()
+	fake, d := probeRig(t, uuid.Nil)
+	got, err := d.Destroy(context.Background(), tenant, departureRows(d, tenant))
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.True(t, got[0].AlreadyAbsent)
+	own := d.KeyNames(tenant)
+	assert.Equal(t, []string{own[lifecycle.KeyPurposeRecords], own[lifecycle.KeyPurposeDocuments]}, keysRead(fake), "no other key is read")
 }
 
 func TestNewDestroyerBuildsFromAKeyStoreSettingsAndRefusesABadOne(t *testing.T) {

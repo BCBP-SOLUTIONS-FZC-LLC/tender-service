@@ -93,9 +93,9 @@ func departure(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 }
 
 // destructionReconciler checks every destroyed key of the register and deletes it again when the key store holds it
-// (§20.4 rule 6). It writes nothing to the database.
+// (§20.4 rule 6). It writes nothing to the database and runs under the system role (§15.2).
 func destructionReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
+	pool, err := postgres.Open(ctx, systemSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}

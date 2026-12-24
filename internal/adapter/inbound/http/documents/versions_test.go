@@ -74,6 +74,7 @@ func TestVersionRouteRefusals(t *testing.T) {
 			status: 400, code: "VALIDATION_FAILED", field: "reason", headers: key},
 		{name: "a restore of a malformed version", method: http.MethodPost, path: "/api/v1/tenders/x/documents/" + doc + "/versions/" + ver + "/restore",
 			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a deletion without a key", method: http.MethodDelete, path: version, status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
 		{name: "a restore without a key", method: http.MethodPost, path: version + "/restore", status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
 		{name: "a move of a malformed version", method: http.MethodPost, path: "/api/v1/tenders/x/documents/" + doc + "/versions/" + ver + "/move",
 			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},

@@ -457,6 +457,50 @@ func TestMyOpenSteps(t *testing.T) {
 	assert.False(t, complete, "a full page marks the list incomplete (§7.1.4 step 8)")
 }
 
+// openStepsServer fails the first read of each status as unavailable and answers the second with no task.
+func openStepsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		status := r.URL.Query().Get("status")
+		seen[status]++
+		if seen[status] == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A second attempt would take the dashboard over its share of 500 ms (LLD §14.2 dashboard batch).
+func TestOpenStepsOfTheCallerAreReadOnceForTheDashboard(t *testing.T) {
+	srv := openStepsServer(t)
+	e := NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Minute, time.Minute, time.Minute)
+
+	_, complete, err := e.MyOpenSteps(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()})
+
+	kind, ok := portlc.EngineErrorKindOf(err)
+	require.True(t, ok, "the first failed attempt is the answer")
+	assert.Equal(t, portlc.EngineUnavailable, kind)
+	assert.False(t, complete)
+}
+
+// The work list is no dashboard: it has the read timeout. A dashboard timeout of one nanosecond has always expired.
+func TestWorkListStepsReadWithTheReadTimeoutAndOneRetry(t *testing.T) {
+	srv := openStepsServer(t)
+	e := NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Minute, time.Minute, time.Nanosecond)
+
+	_, complete, err := e.WorkListSteps(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()})
+
+	require.NoError(t, err)
+	assert.True(t, complete)
+}
+
 func TestStepActions(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
 	task, inst := uuid.New(), uuid.New()
@@ -772,16 +816,17 @@ func TestCompleteTaskAsMapsTheAnswersOfTheInternalRoute(t *testing.T) {
 func TestOverrideAssignee(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
 	inst, prev, next := uuid.New(), uuid.New(), uuid.New()
-	var path string
+	var path, key string
 	var body map[string]any
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.EscapedPath()
+		path, key = r.URL.EscapedPath(), r.Header.Get("Idempotency-Key")
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		_, _ = w.Write([]byte(`{"previous_user_id":"` + prev.String() + `"}`))
 	})
 	got, err := e.OverrideAssignee(context.Background(), caller, portlc.Task{InstanceID: inst, NodeKey: "Ops/Check one", RecordVersion: 3}, next, "on leave", "k")
 	require.NoError(t, err)
 	assert.Equal(t, &prev, got)
+	assert.Equal(t, "k", key, "the engine gets the caller's key")
 	assert.Equal(t, "/api/v1/instances/"+inst.String()+"/nodes/Ops%2FCheck%20one/override", path, "the node key is one escaped segment")
 	assert.Equal(t, map[string]any{"new_user_id": next.String(), "reason": "on leave", "record_version": float64(3)}, body)
 }
@@ -849,4 +894,15 @@ func TestStepActionRefusalsTheMappingDoesNotNameAreUnmapped(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestACallTheEngineNeverAnswersIsUnavailable(t *testing.T) {
+	e := NewExecution(peer.New("workflow_execution", "http://127.0.0.1:1", nil), time.Second, time.Second, time.Second)
+
+	err := e.Cancel(context.Background(), uuid.New(), portlc.Instance{ID: uuid.New(), RecordVersion: 1})
+
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, portlc.EngineUnavailable, ee.Kind)
+	assert.Equal(t, "UNAVAILABLE", ee.Code)
 }

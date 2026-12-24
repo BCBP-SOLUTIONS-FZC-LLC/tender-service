@@ -215,6 +215,54 @@ func TestResyncLaterFailuresRecordNoFurtherTerminalFailure(t *testing.T) {
 	require.NoError(t, err, "the job keeps retrying at the cap and records the failure once")
 }
 
+func TestResyncFailedWriteDefersTheTenantGoesOnAndFailsTheRun(t *testing.T) {
+	r := newResyncRig(t)
+	failing, next := uuid.New(), uuid.New()
+	boom := errors.New("duplicate key")
+	r.store.EXPECT().ClaimResyncs(gomock.Any(), ResyncBatch, ResyncLease).Return(
+		[]portcomm.ResyncClaim{{TenantID: failing, TargetEpoch: 2}, {TenantID: next, TargetEpoch: 5}}, nil)
+	for _, tenant := range []uuid.UUID{failing, next} {
+		r.records.EXPECT().RecordsPage(gomock.Any(), tenant, "").Return(portcomm.RecordsPage{}, nil)
+		r.store.EXPECT().ExtendResyncLease(gomock.Any(), tenant, ResyncLease).Return(nil)
+	}
+	r.store.EXPECT().LockState(gomock.Any(), failing).Return(commercial.CopyState{}, boom)
+	r.store.EXPECT().DeferResync(gomock.Any(), failing).Return(ResyncTerminalTry, nil)
+	var got portlc.TerminalFailure
+	r.failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+		got = f
+		return nil
+	})
+	r.store.EXPECT().LockState(gomock.Any(), next).Return(commercial.CopyState{WantedEpoch: 5}, nil)
+	r.store.EXPECT().RetireBefore(gomock.Any(), next, 5).Return(nil)
+	r.store.EXPECT().CompleteResync(gomock.Any(), next, 5, time.Time{}).Return(nil)
+
+	n, err := r.svc.RunOnce(context.Background())
+
+	require.ErrorIs(t, err, boom, "the job shows the failed write")
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "INTERNAL_ERROR", got.ErrorCode, "a failed write is not Company Records being unavailable")
+}
+
+func TestResyncFailedPostponeDoesNotStopTheOtherTenants(t *testing.T) {
+	r := newResyncRig(t)
+	failing, next := uuid.New(), uuid.New()
+	boom := errors.New("connection refused")
+	r.store.EXPECT().ClaimResyncs(gomock.Any(), ResyncBatch, ResyncLease).Return(
+		[]portcomm.ResyncClaim{{TenantID: failing, TargetEpoch: 2}, {TenantID: next, TargetEpoch: 5}}, nil)
+	r.records.EXPECT().RecordsPage(gomock.Any(), failing, "").Return(portcomm.RecordsPage{}, errors.New("503"))
+	r.store.EXPECT().DeferResync(gomock.Any(), failing).Return(0, boom)
+	r.records.EXPECT().RecordsPage(gomock.Any(), next, "").Return(portcomm.RecordsPage{}, nil)
+	r.store.EXPECT().ExtendResyncLease(gomock.Any(), next, ResyncLease).Return(nil)
+	r.store.EXPECT().LockState(gomock.Any(), next).Return(commercial.CopyState{WantedEpoch: 5}, nil)
+	r.store.EXPECT().RetireBefore(gomock.Any(), next, 5).Return(nil)
+	r.store.EXPECT().CompleteResync(gomock.Any(), next, 5, time.Time{}).Return(nil)
+
+	n, err := r.svc.RunOnce(context.Background())
+
+	require.ErrorIs(t, err, boom)
+	assert.Equal(t, 1, n)
+}
+
 func TestResyncClaimErrorStopsTheRun(t *testing.T) {
 	r := newResyncRig(t)
 	boom := errors.New("connection refused")

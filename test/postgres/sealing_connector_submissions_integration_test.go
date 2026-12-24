@@ -17,12 +17,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
@@ -61,10 +64,52 @@ func newConnectorEnv(t *testing.T) *connectorEnv {
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: tx, Store: pgseal.NewStore(app), Tenders: e.lock, Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: c.keys, Sealed: e.sealed,
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), LockYears: 10,
+		Authoring: svcauth.New(svcauth.Deps{Store: pgauth.NewStore(app), Reads: pgauth.NewStore(app)}),
 	})
 	c.records = svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{Tx: tx, Claims: pgidem.NewClaims(loop), Idem: pgidem.NewStore(), Crypto: openCrypto{},
 		Principals: fixedPrincipal{id: c.principal}, Submissions: submissions, Failures: recorder})
 	return c
+}
+
+type fixedPartners []commercial.PartnerRole
+
+func (p fixedPartners) PartnerRoles(context.Context, uuid.UUID, uuid.UUID) ([]commercial.PartnerRole, error) {
+	return p, nil
+}
+
+// The job's records run on the loop role, which row-level security answers only with the item's tenant.
+func TestConnectorRecordSealsTheOpenGapsItemsAndPartners(t *testing.T) {
+	c := newConnectorEnv(t)
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	partner, gap, item := uuid.New(), uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, protected)
+		VALUES ($1, $2, $3, 'required_document', 'bond', 'p')`, gap, c.id.TenantID, c.tender)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO clarification_item (id, tenant_id, tender_id, round, raised_by_department_id,
+		protected) VALUES ($1, $2, $3, 1, $4, 'p')`, item, c.id.TenantID, c.tender, engDept)
+	require.NoError(t, err)
+	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: postgres.NewTransactor(loop), Store: pgseal.NewStore(loop), Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
+		Authoring: svcauth.New(svcauth.Deps{Store: store, Reads: store}), Partners: fixedPartners{{ID: partner, Role: "consortium_member"}},
+		Sealer: newRecordSealer(c.stamps, decisionStamps{}), KeyService: c.keys, Sealed: c.sealed, Evidence: pgevidence.NewLog(),
+		Outbox: postgres.NewOutbox(), LockYears: 10,
+	})
+	records := svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{Tx: postgres.NewTransactor(loop), Claims: pgidem.NewClaims(loop),
+		Idem: pgidem.NewStore(), Crypto: openCrypto{}, Principals: fixedPrincipal{id: c.principal}, Submissions: submissions,
+		Failures: svclc.NewRecorder(pglc.NewStore(loop), pgevidence.NewLog(), "test")})
+	st := c.step("SendMail", sendOutputs)
+	c.deliver(t, st)
+
+	_, err = records.Pass(context.Background(), 10, 0)
+
+	require.NoError(t, err)
+	got := c.records_(t)
+	require.Len(t, got, 1)
+	sealed := c.open(t, got[0])
+	assert.Equal(t, []any{map[string]any{"gap_id": gap.String(), "source": "required_document", "subject_key": "bond"}}, sealed["open_gaps"])
+	assert.Equal(t, []any{map[string]any{"item_id": item.String(), "state": "drafted", "round": float64(1)}}, sealed["unresolved_register_items"])
+	assert.Equal(t, []any{map[string]any{"partner_id": partner.String(), "role": "consortium_member"}}, sealed["partners"])
 }
 
 func (c *connectorEnv) step(node string, outputs string) svcseal.ConnectorStep {

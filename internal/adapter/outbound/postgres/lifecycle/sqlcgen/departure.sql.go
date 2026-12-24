@@ -184,6 +184,19 @@ func (q *Queries) DeleteTenantSettings(ctx context.Context, tenantID uuid.UUID) 
 	return result.RowsAffected(), nil
 }
 
+const deleteTenantTenderOutcomes = `-- name: DeleteTenantTenderOutcomes :execrows
+DELETE FROM tender_outcome WHERE tenant_id = $1
+`
+
+// The retention purge keeps the outcome records, so they leave with the tenant (§2.18.7, §19.6 destruction step 6).
+func (q *Queries) DeleteTenantTenderOutcomes(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTenantTenderOutcomes, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTenantTerminalFailures = `-- name: DeleteTenantTerminalFailures :execrows
 DELETE FROM terminal_failure WHERE tenant_id = $1
 `
@@ -694,6 +707,7 @@ SET export_id = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'win
     export_link_protected = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_link_protected END,
     export_parts = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_parts END,
     export_manifest_sha256 = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE export_manifest_sha256 END,
+    protected = CASE WHEN state = 'closed' AND $1::tenant_departure_state = 'window_open' THEN NULL ELSE protected END,
     state = $1,
     last_state_changed_at = COALESCE($2, last_state_changed_at),
     window_opened_at = COALESCE($3, window_opened_at),
@@ -713,7 +727,7 @@ type MoveTenantDepartureParams struct {
 }
 
 // The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice. A closed window that
-// reopens forgets the export it had, whether or not the job has cleared it yet (§19.6).
+// reopens forgets the export it had and whom it wrote to, whether or not the job has cleared it yet (§19.6).
 func (q *Queries) MoveTenantDeparture(ctx context.Context, arg MoveTenantDepartureParams) (int64, error) {
 	result, err := q.db.Exec(ctx, moveTenantDeparture,
 		arg.ToState,

@@ -48,6 +48,9 @@ func (a *Authoring) SubmitDraft(ctx context.Context, id identity.Identity, key *
 		if err != nil {
 			return Submitted{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return Submitted{}, false, err
+		}
 		return a.submitted(ctx, id, tenderID, sectionID, res.ID)
 	}
 	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
@@ -162,6 +165,9 @@ func (a *Authoring) SubmitGeneration(ctx context.Context, id identity.Identity, 
 		if err != nil {
 			return Submitted{}, false, err
 		}
+		if err := a.replayVisible(ctx, id, tenderID); err != nil {
+			return Submitted{}, false, err
+		}
 		return a.submitted(ctx, id, tenderID, sectionID, res.ID)
 	}
 	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
@@ -267,7 +273,7 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 	p prepared, draftVersion *int64,
 ) (Submitted, error) {
 	v := p.version
-	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
+	if err := a.lockOpen(ctx, id.TenantID, tenderID); err != nil {
 		return Submitted{}, err
 	}
 	d, err := a.d.Store.LockDeliverable(ctx, id.TenantID, tenderID, deliverableID)

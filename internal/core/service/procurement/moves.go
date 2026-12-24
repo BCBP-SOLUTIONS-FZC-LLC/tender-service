@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -134,13 +135,28 @@ func (s *Packages) Retender(ctx context.Context, id identity.Identity, key *writ
 	if err := s.retenderFields(cur, in); err != nil {
 		return procurement.Package{}, false, err
 	}
-	start, err := s.packageStage(ctx, id, t, packageID, procurement.CausePackageRetendered)
+	var replayed bool
+	err = s.planned(ctx, id, t, packageID, procurement.CausePackageRetendered, func(start *portlc.ServicePlan, listUnmoved listCheck) error {
+		replayed, err = s.retender(ctx, id, key, tenderID, packageID, in, start, listUnmoved)
+		return err
+	})
 	if err != nil {
 		return procurement.Package{}, false, err
 	}
+	got, err := s.read(ctx, id.TenantID, tenderID, packageID)
+	return got, replayed, err
+}
+
+// retender is the transaction of a re-tender (§7.5.4).
+func (s *Packages) retender(ctx context.Context, id identity.Identity, key *write.Key, tenderID, packageID uuid.UUID, in procurement.Retender,
+	start *portlc.ServicePlan, listUnmoved listCheck,
+) (bool, error) {
 	_, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		row, err := s.lockOpen(ctx, id.TenantID, tenderID, packageID)
 		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := listUnmoved(ctx); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := retenderable(row, in.RecordVersion); err != nil {
@@ -172,11 +188,7 @@ func (s *Packages) Retender(ctx context.Context, id identity.Identity, key *writ
 		}
 		return idempotency.Result{Status: 200, Type: resultPackage, ID: packageID}, nil
 	})
-	if err != nil {
-		return procurement.Package{}, false, err
-	}
-	got, err := s.read(ctx, id.TenantID, tenderID, packageID)
-	return got, replayed, err
+	return replayed, err
 }
 
 // retenderedStages is the state a re-tender ends an evaluated Package's live evaluation Stage in (§7.5.4 step 8).

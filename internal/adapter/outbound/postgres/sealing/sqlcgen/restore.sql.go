@@ -38,7 +38,9 @@ SELECT
   COALESCE(($4::uuid IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM document_version WHERE document_version.tenant_id = $1 AND document_version.id = $4::uuid)), false)::boolean AS about_missing,
   COALESCE(($5::uuid IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM submission_record WHERE submission_record.tenant_id = $1 AND submission_record.id = $5::uuid)), false)::boolean AS corrects_missing
+    SELECT 1 FROM submission_record WHERE submission_record.tenant_id = $1 AND submission_record.id = $5::uuid)), false)::boolean AS corrects_missing,
+  COALESCE(($6::uuid IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM submission_package WHERE submission_package.tenant_id = $1 AND submission_package.id = $6::uuid)), false)::boolean AS package_missing
 `
 
 type SubmissionReferencesMissingParams struct {
@@ -47,6 +49,7 @@ type SubmissionReferencesMissingParams struct {
 	ProofDocumentVersionID pgtype.UUID `db:"proof_document_version_id"`
 	AboutDocumentVersionID pgtype.UUID `db:"about_document_version_id"`
 	CorrectsSubmissionID   pgtype.UUID `db:"corrects_submission_id"`
+	SubmissionPackageID    pgtype.UUID `db:"submission_package_id"`
 }
 
 type SubmissionReferencesMissingRow struct {
@@ -54,10 +57,11 @@ type SubmissionReferencesMissingRow struct {
 	ProofMissing    bool `db:"proof_missing"`
 	AboutMissing    bool `db:"about_missing"`
 	CorrectsMissing bool `db:"corrects_missing"`
+	PackageMissing  bool `db:"package_missing"`
 }
 
 // What a Submission record names that the database no longer holds: its Tender, the document versions of its proof and of
-// the document it is about, and the record it corrects.
+// the document it is about, the record it corrects and its submission package.
 func (q *Queries) SubmissionReferencesMissing(ctx context.Context, arg SubmissionReferencesMissingParams) (SubmissionReferencesMissingRow, error) {
 	row := q.db.QueryRow(ctx, submissionReferencesMissing,
 		arg.TenantID,
@@ -65,6 +69,7 @@ func (q *Queries) SubmissionReferencesMissing(ctx context.Context, arg Submissio
 		arg.ProofDocumentVersionID,
 		arg.AboutDocumentVersionID,
 		arg.CorrectsSubmissionID,
+		arg.SubmissionPackageID,
 	)
 	var i SubmissionReferencesMissingRow
 	err := row.Scan(
@@ -72,6 +77,7 @@ func (q *Queries) SubmissionReferencesMissing(ctx context.Context, arg Submissio
 		&i.ProofMissing,
 		&i.AboutMissing,
 		&i.CorrectsMissing,
+		&i.PackageMissing,
 	)
 	return i, err
 }

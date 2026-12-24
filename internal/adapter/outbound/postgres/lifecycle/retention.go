@@ -25,7 +25,8 @@ type purgeStep struct {
 }
 
 // purgeSteps delete a Tender's rows, children first (LLD §19.2 step 5). The foreign keys that form cycles are
-// deferred to the commit, and every other key is restrict, so a table comes after every table that names it.
+// deferred to the commit, and every other key is restrict, so a table comes after every table that names it. The
+// outcome record stays for the client history and the reporting export, until the tenant departs (§2.18.7).
 var purgeSteps = []purgeStep{
 	{"compliance_item", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeComplianceItemRows(ctx, sqlcgen.PurgeComplianceItemRowsParams{TenantID: tenant, TenderID: tender})
@@ -41,9 +42,6 @@ var purgeSteps = []purgeStep{
 	}},
 	{"security_record", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeSecurityRecordRows(ctx, sqlcgen.PurgeSecurityRecordRowsParams{TenantID: tenant, TenderID: tender})
-	}},
-	{"tender_outcome", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
-		return q.PurgeTenderOutcomeRows(ctx, sqlcgen.PurgeTenderOutcomeRowsParams{TenantID: tenant, TenderID: tender})
 	}},
 	{"decision_approval", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeDecisionApprovalRows(ctx, sqlcgen.PurgeDecisionApprovalRowsParams{TenantID: tenant, TenderID: tender})
@@ -179,6 +177,16 @@ func (s *Store) ObjectsOf(ctx context.Context, tenantID, tenderID uuid.UUID) (po
 		return e
 	})
 	return out, err
+}
+
+func (s *Store) PurgeStillDue(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	due := false
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		due, e = q.IsTenderDueForPurge(ctx, sqlcgen.IsTenderDueForPurgeParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return due, err
 }
 
 func (s *Store) Purge(ctx context.Context, tenantID, tenderID uuid.UUID) (map[string]int64, bool, error) {

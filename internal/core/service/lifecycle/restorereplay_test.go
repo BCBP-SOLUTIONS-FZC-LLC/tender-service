@@ -59,7 +59,8 @@ func newReplayRig(t *testing.T) *replayRig {
 	return r
 }
 
-var auditTypes = []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied", "tender.tenant_key.destroyed"}
+var auditTypes = []string{"tender.restricted", "tender.erasure.requested", "tender.erasure.applied",
+	"tender.tenant_key.destruction_authorized", "tender.tenant_key.destroyed"}
 
 // entries expects the read of the tenant's four entry types from five minutes before the restore point.
 func (r *replayRig) entries(es ...portlc.AuditEntry) {
@@ -166,15 +167,16 @@ func TestReplayListsARestrictionWithNoTenderIdAndGoesOn(t *testing.T) {
 	r := newReplayRig(t)
 	tender := uuid.New()
 	r.entries(auditEntry("bad-1", "tender.restricted", map[string]any{"chain_seq": 1}), auditEntry("bad-2", "tender.restricted", "x"),
-		restrictedEntry("e1", tender))
+		restrictedEntry("bad-3", uuid.Nil), restrictedEntry("e1", tender))
 	r.rs.EXPECT().GetForUpdate(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender}, nil)
 	r.rs.EXPECT().Restrict(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender, Restricted: true}, true, nil)
 	r.rs.EXPECT().WorkingDepartments(gomock.Any(), r.tenant, tender).Return(nil, nil)
 	rep, err := r.run(t)
 	require.NoError(t, err)
 	assert.Equal(t, 1, rep.RestrictionsReplayed)
-	assert.Equal(t, 2, rep.RestrictionsNotReplayed)
-	assert.Equal(t, []ReplayFinding{{ID: "bad-1", Reason: "the payload has no tender_id"}, {ID: "bad-2", Reason: "the payload has no tender_id"}}, rep.RestrictionsListed)
+	assert.Equal(t, 3, rep.RestrictionsNotReplayed)
+	assert.Equal(t, []ReplayFinding{{ID: "bad-1", Reason: "the payload has no tender_id"}, {ID: "bad-2", Reason: "the payload has no tender_id"},
+		{ID: "bad-3", Reason: "the payload has no tender_id"}}, rep.RestrictionsListed)
 }
 
 func TestReplayRestrictionThatFailsLeavesTheTenantForAnotherRunAndTheOthersDone(t *testing.T) {
@@ -381,14 +383,35 @@ func TestReplayAppliedErasureLookupThatFailsLeavesTheTenantForAnotherRun(t *test
 func TestReplayOnlyListsTheDeparturesTheAuditLogHolds(t *testing.T) {
 	r := newReplayRig(t)
 	r.entries(
-		auditEntry("d1", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-1", "reason": "tenant_departure", "recorded_at": "2026-12-03T08:02:00Z"}),
+		auditEntry("d1", "tender.tenant_key.destroyed", map[string]any{"key_name": "tender-tenant-1", "reason": "tenant_departure", "destroyed_at": "2026-12-03T08:02:00Z"}),
 		auditEntry("d2", "tender.tenant_key.destroyed", "not an object"))
 	rep, err := r.run(t)
 	require.NoError(t, err)
 	assert.Equal(t, 2, rep.Departures)
-	assert.Equal(t, []LostDeparture{{EntryID: "d1", KeyName: "tender-tenant-1", RecordedAt: "2026-12-03T08:02:00Z"}, {EntryID: "d2"}}, rep.DeparturesListed)
+	assert.Equal(t, []LostDeparture{
+		{EntryID: "d1", KeyName: "tender-tenant-1", RecordedAt: "2026-12-03T08:02:00Z"},
+		{EntryID: "d2", RecordedAt: "2026-12-03T08:01:00Z"},
+	}, rep.DeparturesListed, "an entry that states no time is listed at its own")
 	assert.Empty(t, r.drafts)
 	assert.Empty(t, r.events)
+}
+
+func TestReplayListsEachKeyOfAnAuthorisedDestructionOnce(t *testing.T) {
+	r := newReplayRig(t)
+	const authorized, destroyed = "tender.tenant_key.destruction_authorized", "tender.tenant_key.destroyed"
+	r.entries(
+		auditEntry("a1", authorized, map[string]any{"key_name": "records", "approved_at": "2026-12-03T07:00:00Z"}),
+		auditEntry("a2", authorized, map[string]any{"key_name": "documents", "approved_at": "2026-12-03T07:00:00Z"}),
+		auditEntry("d1", destroyed, map[string]any{"key_name": "records", "destroyed_at": "2026-12-03T08:00:00Z"}))
+
+	rep, err := r.run(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, rep.Departures)
+	assert.Equal(t, []LostDeparture{
+		{EntryID: "d1", KeyName: "records", RecordedAt: "2026-12-03T08:00:00Z"},
+		{EntryID: "a2", KeyName: "documents", RecordedAt: "2026-12-03T07:00:00Z"},
+	}, rep.DeparturesListed, "a destruction stopped before its key was confirmed gone is listed from its authorisation")
 }
 
 func TestReplayNamesAtMostFiftyOfEachFinding(t *testing.T) {
@@ -397,7 +420,7 @@ func TestReplayNamesAtMostFiftyOfEachFinding(t *testing.T) {
 	for i := range replayListed + 7 {
 		tender := uuid.New()
 		es = append(es, restrictedEntry(fmt.Sprintf("r%d", i), tender),
-			auditEntry(fmt.Sprintf("d%d", i), "tender.tenant_key.destroyed", map[string]any{"key_name": "k"}))
+			auditEntry(fmt.Sprintf("d%d", i), "tender.tenant_key.destroyed", map[string]any{"key_name": fmt.Sprintf("k%d", i)}))
 		r.rs.EXPECT().GetForUpdate(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
 	}
 	r.entries(es...)
@@ -479,4 +502,20 @@ func TestRestoreNotCoveredNoLongerNamesTheAuditLogReads(t *testing.T) {
 		assert.NotContains(t, line, "no tenant entry read")
 	}
 	assert.Contains(t, notCovered[len(notCovered)-1], "destruction")
+}
+
+func TestRestoreReturnsBothTheReplayAndTheChainFailure(t *testing.T) {
+	r := newReplayRig(t)
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+	r.noEngineGaps()
+	replay, chains := errors.New("audit log answered 503"), errors.New("chain read failed")
+	r.audit.EXPECT().TenantEntries(gomock.Any(), r.tenant, gomock.Any(), gomock.Any()).Return(nil, replay)
+	var calls []string
+	r.job.WithChains(chainsOf{err: chains, calls: &calls})
+
+	_, err := r.job.tenant(context.Background(), r.tenant, r.point)
+
+	require.ErrorIs(t, err, replay)
+	require.ErrorIs(t, err, chains)
 }

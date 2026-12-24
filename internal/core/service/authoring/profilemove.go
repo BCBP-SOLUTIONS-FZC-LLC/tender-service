@@ -42,6 +42,9 @@ type profileTarget struct {
 // MoveProfile moves a Deliverable to a newer profile version and applies the Section moves (§7.3.14).
 func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, version, reason string, recordVersion int64) (Forced, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		return a.forcedReplay(ctx, id, tenderID, res, err)
 	}
 	if !id.HasRole(identity.RoleTenderAdmin) {
@@ -100,14 +103,15 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 			if !pt.returns {
 				return nil
 			}
-			if !repeat {
+			send := !repeat || stepUnmoved(d, liveTier(d, view.LiveNodes))
+			if send {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "profile-move-"+view.ID.String()+"-"+key.Value); err != nil {
 					return stepError(err)
 				}
 			}
 			after, err := a.movedView(ctx, id, view.ID, view, func(v portlc.InstanceView) bool {
 				return slices.Contains(v.LiveNodes, *d.Nodes.Prepare)
-			}, repeat)
+			}, !send)
 			if err != nil {
 				return err
 			}
@@ -205,8 +209,16 @@ func eligibilityIn(p profile.Profile, d authoring.Deliverable) authoring.Eligibi
 func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, version string,
 	pt profileTarget, entryID uuid.UUID, text *evidence.Text,
 ) (Forced, error) {
-	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+	// The Tender may have closed or gone On hold while the engine was called (§7.3.14 step 1).
+	t, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID)
+	if err != nil {
 		return Forced{}, err
+	}
+	if err := open(t); err != nil {
+		return Forced{}, err
+	}
+	if pt.returns && t.State == lifecycle.StateOnHold {
+		return Forced{}, errcode.New(errcode.TenderOnHold, "")
 	}
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
 	if err != nil {
@@ -221,7 +233,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 		}
 		aligned = true
 	}
-	from := locked.ProfileVersion
+	from, current := locked.ProfileVersion, locked.RecordVersion
 	if locked, err = a.d.Store.SetProfileVersion(ctx, locked, version, pt.eligibility); err != nil {
 		return Forced{}, err
 	}
@@ -230,7 +242,8 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 		return Forced{}, err
 	}
 	if pt.seen != nil && !sectionsUnchanged(sections, pt.seen, aligned) {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "")
+		// The transaction rolls back, so the Deliverable keeps the version it was locked at.
+		return Forced{}, staleAt(current)
 	}
 	moves := pt.plan.Moves
 	maxPos := 0

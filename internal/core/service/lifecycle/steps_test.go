@@ -112,6 +112,10 @@ func TestStepFailureAnswersTheEngineAnswers(t *testing.T) {
 		{name: "a receive-step refusal on a step action", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "NOT_WAITING"}, want: errcode.InternalError},
 		{name: "a refusal the step actions do not map", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "VERSION_NOT_FOUND"}, want: errcode.InternalError},
 		{name: "an outage", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, want: errcode.WorkflowEngineUnavailable},
+		{name: "a caller who is not the assignee", err: &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "NOT_ASSIGNEE"}, want: errcode.NotStepHolder},
+		{name: "a task the engine does not know", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}, want: errcode.StepNotFound},
+		{name: "an instance the engine does not know", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "INSTANCE_NOT_FOUND"}, want: errcode.StepNotFound},
+		{name: "an ineligible assignee", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}, want: errcode.AssigneeIneligible},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -124,7 +124,8 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return UploadURL{}, err
 		}
-		t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+		// The answer is a new upload permission, so view access is not enough (§10.3 rule 8).
+		t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
 		if err != nil {
 			return UploadURL{}, err
 		}

@@ -15,51 +15,40 @@ import (
 
 var _ portauth.SubmissionHooks = (*Authoring)(nil)
 
-// submissionPage is the page size of the reads that gather every open gap and item of a Tender.
-const submissionPage = 200
-
 // SealedInputs reads the open gaps and the unresolved Register items of the Tender, for the sealed record of a Submission
-// (§7.4.15 step 13).
+// (§7.4.15 step 13). Work of an abandoned Deliverable or Package is not part of it (§2.11.1, §2.11.2).
 func (a *Authoring) SealedInputs(ctx context.Context, tenantID, tenderID uuid.UUID) (portauth.SubmissionInputs, error) {
-	var out portauth.SubmissionInputs
-	for after := uuid.Nil; ; {
-		page, err := a.d.Store.Gaps(ctx, tenantID, tenderID, portauth.GapFilter{OpenOnly: true, After: after, Limit: submissionPage})
-		if err != nil {
-			return out, err
-		}
-		for _, g := range page {
-			out.Gaps = append(out.Gaps, portauth.OpenGap{ID: g.ID, Source: g.Source, SubjectKey: g.SubjectKey})
-		}
-		if len(page) < submissionPage {
-			break
-		}
-		after = page[len(page)-1].ID
+	gaps, err := a.d.Store.SubmissionGaps(ctx, tenantID, tenderID)
+	if err != nil {
+		return portauth.SubmissionInputs{}, err
 	}
-	for after := uuid.Nil; ; {
-		page, err := a.d.Store.Clarifications(ctx, tenantID, tenderID, portauth.ClarificationFilter{OpenOnly: true, After: after, Limit: submissionPage})
-		if err != nil {
-			return out, err
-		}
-		for _, c := range page {
-			out.Items = append(out.Items, portauth.RegisterItem{ID: c.ID, State: c.State, Round: c.Round})
-		}
-		if len(page) < submissionPage {
-			return out, nil
-		}
-		after = page[len(page)-1].ID
-	}
+	items, err := a.d.Store.SubmissionItems(ctx, tenantID, tenderID)
+	return portauth.SubmissionInputs{Gaps: gaps, Items: items}, err
 }
 
 // RegisterItems reads the named Register items of the Tender; an item that is not the Tender's is left out.
-func (a *Authoring) RegisterItems(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]portauth.RegisterItem, error) {
+func (a *Authoring) RegisterItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, ids []uuid.UUID) ([]portauth.RegisterItem, error) {
 	out := make([]portauth.RegisterItem, 0, len(ids))
-	for _, id := range ids {
-		c, err := a.d.Store.Clarification(ctx, tenantID, tenderID, id)
+	var insider *bool
+	for _, itemID := range ids {
+		c, err := a.d.Store.Clarification(ctx, id.TenantID, tenderID, itemID)
 		if errors.Is(err, authoring.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		if c.Confidential {
+			if insider == nil {
+				in, err := a.insider(ctx, id, tenderID)
+				if err != nil {
+					return nil, err
+				}
+				insider = &in
+			}
+			if !*insider {
+				continue
+			}
 		}
 		out = append(out, portauth.RegisterItem{ID: c.ID, State: c.State, Round: c.Round})
 	}

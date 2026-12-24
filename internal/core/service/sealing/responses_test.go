@@ -13,6 +13,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
@@ -137,6 +138,37 @@ func TestResponsesAwardSecurities(t *testing.T) {
 		e.store.EXPECT().LetterOfAwardRecorded(gomock.Any(), e.caller.TenantID, e.rec.TenderID, e.rec.ID).Return(false, nil)
 		e.effects.EXPECT().AwardSecurities(gomock.Any(), actor(e), "req-1", e.caller.TenantID, e.rec.TenderID, "2026-12-03", reqs).Return(down)
 		require.ErrorIs(t, e.svc.awardSecurities(context.Background(), e.caller, e.rec, reqs), down)
+	})
+}
+
+func TestResponsesReadOutcome(t *testing.T) {
+	t.Run("the standing awards are handed to the record in their order", func(t *testing.T) {
+		e := newAwardEnv(t, awardCases()[0], false)
+		outcomes := commercialmocks.NewMockOutcomeEffects(gomock.NewController(t))
+		e.svc.WithOutcomes(outcomes)
+		on, earlier := "2026-12-20", "2026-12-03"
+		e.store.EXPECT().StandingAwards(gomock.Any(), e.caller.TenantID, e.rec.TenderID).Return([]sealing.Response{
+			{Kind: sealing.ResponseAward, AwardedOn: &on},
+			{Kind: sealing.ResponseAward, AwardedOn: &earlier, ReasonCategory: new("price")},
+		}, nil)
+		outcomes.EXPECT().ReadAwards(gomock.Any(), evidence.Actor{Kind: evidence.ActorPerson, SubjectID: e.caller.UserID}, e.caller.RequestID,
+			e.caller.TenantID, e.rec.TenderID, []lifecycle.AwardFacts{{AwardedOn: on}, {AwardedOn: earlier, ReasonCategory: new("price")}})
+
+		require.NoError(t, e.svc.readOutcome(context.Background(), e.caller, e.rec))
+	})
+	t.Run("a failed read of the awards is answered", func(t *testing.T) {
+		down := errors.New("database down")
+		e := newAwardEnv(t, awardCases()[0], false)
+		e.svc.WithOutcomes(commercialmocks.NewMockOutcomeEffects(gomock.NewController(t)))
+		e.store.EXPECT().StandingAwards(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, down)
+
+		require.ErrorIs(t, e.svc.readOutcome(context.Background(), e.caller, e.rec), down)
+	})
+	t.Run("another kind reads nothing", func(t *testing.T) {
+		e := newAwardEnv(t, awardCases()[4], false)
+		e.svc.WithOutcomes(commercialmocks.NewMockOutcomeEffects(gomock.NewController(t)))
+
+		require.NoError(t, e.svc.readOutcome(context.Background(), e.caller, e.rec))
 	})
 }
 

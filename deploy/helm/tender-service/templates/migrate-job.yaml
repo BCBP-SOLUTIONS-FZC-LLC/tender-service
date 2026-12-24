@@ -30,7 +30,8 @@ spec:
         app.kubernetes.io/component: migrate
     spec:
       restartPolicy: Never
-      serviceAccountName: {{ .Values.serviceAccounts.api.name }}
+      serviceAccountName: {{ .Values.serviceAccounts.migrate.name }}
+      automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

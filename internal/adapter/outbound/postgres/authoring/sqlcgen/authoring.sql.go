@@ -611,12 +611,13 @@ WITH RECURSIVE up AS (
   UNION ALL
   SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = $1
 ), down AS (
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN up ON c.id = up.id
   WHERE c.tenant_id = $1 AND up.parent_item_id IS NULL
   UNION ALL
-  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = $1
+  SELECT c.id, c.state, c.round, c.confidential FROM clarification_item c JOIN down ON c.parent_item_id = down.id
+  WHERE c.tenant_id = $1
 )
-SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id
+SELECT down.id, down.state, down.round, down.confidential FROM down ORDER BY down.round, down.id
 `
 
 type ClarificationChainParams struct {
@@ -625,9 +626,10 @@ type ClarificationChainParams struct {
 }
 
 type ClarificationChainRow struct {
-	ID    uuid.UUID          `db:"id"`
-	State ClarificationState `db:"state"`
-	Round int32              `db:"round"`
+	ID           uuid.UUID          `db:"id"`
+	State        ClarificationState `db:"state"`
+	Round        int32              `db:"round"`
+	Confidential bool               `db:"confidential"`
 }
 
 // The chain an item belongs to, from its first item through every follow-up.
@@ -640,7 +642,12 @@ func (q *Queries) ClarificationChain(ctx context.Context, arg ClarificationChain
 	items := []ClarificationChainRow{}
 	for rows.Next() {
 		var i ClarificationChainRow
-		if err := rows.Scan(&i.ID, &i.State, &i.Round); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Round,
+			&i.Confidential,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -951,6 +958,7 @@ SELECT count(*)::int AS pending
 FROM section
 WHERE tenant_id = $1 AND deliverable_id = $2
   AND state <> 'abandoned' AND 2 = ANY (tiers) AND tier_reached < 2
+  AND (mandatory OR state NOT IN ('not_started', 'drafting'))
   AND id <> $3
 `
 
@@ -960,7 +968,8 @@ type CountPendingReviewSectionsParams struct {
 	ExceptSectionID uuid.UUID `db:"except_section_id"`
 }
 
-// Sections that declare tier 2 and have not reached it. Zero means the review step is complete.
+// Sections that declare tier 2 and have not reached it. Zero means the review step is complete. An optional Section
+// nobody submitted is left out (§2.9.3).
 func (q *Queries) CountPendingReviewSections(ctx context.Context, arg CountPendingReviewSectionsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countPendingReviewSections, arg.TenantID, arg.DeliverableID, arg.ExceptSectionID)
 	var pending int32
@@ -2938,7 +2947,9 @@ INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier,
                             two_person_rule_waiver_id, created_at)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8,
-        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $2),
+        CASE WHEN $9::timestamptz IS NULL
+             THEN (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $2)
+             ELSE $10::uuid END,
         COALESCE($9::timestamptz, now()))
 RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, two_person_rule_waiver_id, created_at
 `
@@ -2953,12 +2964,14 @@ type InsertReviewOutcomeParams struct {
 	ActorSubjectID      uuid.UUID          `db:"actor_subject_id"`
 	ReturnTargetNodeKey pgtype.Text        `db:"return_target_node_key"`
 	CreatedAt           pgtype.Timestamptz `db:"created_at"`
+	WaiverID            pgtype.UUID        `db:"waiver_id"`
 }
 
 // ----------------------------------------------------------------------------------------------
 // Review outcomes
 // ----------------------------------------------------------------------------------------------
 // The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
+// A row re-created from its entry brings its creation time and keeps the waiver the entry records (§7.3.26 item 1).
 func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutcomeParams) (ReviewOutcome, error) {
 	row := q.db.QueryRow(ctx, insertReviewOutcome,
 		arg.ID,
@@ -2970,6 +2983,7 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 		arg.ActorSubjectID,
 		arg.ReturnTargetNodeKey,
 		arg.CreatedAt,
+		arg.WaiverID,
 	)
 	var i ReviewOutcome
 	err := row.Scan(
@@ -6056,6 +6070,26 @@ func (q *Queries) StartingRunOfTender(ctx context.Context, arg StartingRunOfTend
 	var starting bool
 	err := row.Scan(&starting)
 	return starting, err
+}
+
+const unlinkClosedGapsOfItem = `-- name: UnlinkClosedGapsOfItem :execrows
+UPDATE gap
+SET clarification_item_id = NULL
+WHERE tenant_id = $1 AND clarification_item_id = $2 AND state = 'closed'
+`
+
+type UnlinkClosedGapsOfItemParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ItemID   pgtype.UUID `db:"item_id"`
+}
+
+// A closed gap lets go of the item it waited on, so a discard of the item is not held by it (§7.3.20 step 13).
+func (q *Queries) UnlinkClosedGapsOfItem(ctx context.Context, arg UnlinkClosedGapsOfItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unlinkClosedGapsOfItem, arg.TenantID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateSectionDraft = `-- name: UpdateSectionDraft :one

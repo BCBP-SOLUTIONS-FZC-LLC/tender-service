@@ -17,19 +17,21 @@ const getLatestRevisedOfferMakeSealedAt = `-- name: GetLatestRevisedOfferMakeSea
 SELECT sealed_at
 FROM decision_record
 WHERE tenant_id = $1 AND tender_id = $2 AND kind = 'revised_offer'
-  AND outcome = 'make' AND state = 'sealed'
+  AND outcome = 'make' AND state = 'sealed' AND ($3::timestamptz IS NULL OR sealed_at < $3::timestamptz)
 ORDER BY sealed_at DESC
 LIMIT 1
 `
 
 type GetLatestRevisedOfferMakeSealedAtParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	TenderID uuid.UUID `db:"tender_id"`
+	TenantID uuid.UUID          `db:"tenant_id"`
+	TenderID uuid.UUID          `db:"tender_id"`
+	Before   pgtype.Timestamptz `db:"before"`
 }
 
-// When the Tender's latest sealed revised-offer decision with outcome make was sealed; no row when there is none.
+// When the Tender's latest sealed revised-offer decision with outcome make was sealed, of those sealed before the time
+// given; no row when there is none.
 func (q *Queries) GetLatestRevisedOfferMakeSealedAt(ctx context.Context, arg GetLatestRevisedOfferMakeSealedAtParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, getLatestRevisedOfferMakeSealedAt, arg.TenantID, arg.TenderID)
+	row := q.db.QueryRow(ctx, getLatestRevisedOfferMakeSealedAt, arg.TenantID, arg.TenderID, arg.Before)
 	var sealed_at pgtype.Timestamptz
 	err := row.Scan(&sealed_at)
 	return sealed_at, err

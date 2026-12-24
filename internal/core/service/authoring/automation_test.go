@@ -374,6 +374,20 @@ func TestCancelRun_RefusedOrFailed_AnswersTheCodeAndChangesNothing(t *testing.T)
 			want: &errcode.LlmUnavailable,
 		},
 		{
+			name:   "a run in Starting that another writer ends before the local end has ended",
+			caller: func(e *authoringCancelEnv) identity.Identity { return e.starter },
+			setup: func(e *authoringCancelEnv) {
+				e.run.GenerationID = nil
+				e.loadsTender()
+				e.readsRun(e.run, nil)
+				e.claims(1)
+				// No peer call and no evidence entry: the strict fakes would fail either.
+				e.store.EXPECT().EndStartingRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
+				e.store.EXPECT().Run(gomock.Any(), e.tenant, e.run.ID).Return(e.ended(e.run), nil)
+			},
+			want: &errcode.AutomationRunEnded,
+		},
+		{
 			name:   "a failed end-run update after the peer cancel leaves the run live with no evidence entry",
 			caller: func(e *authoringCancelEnv) identity.Identity { return e.starter },
 			setup: func(e *authoringCancelEnv) {
@@ -421,6 +435,7 @@ func TestCancelRun_StoredRefusalKey_RepeatsTheRefusal(t *testing.T) {
 		Fingerprint: "fp",
 		Result:      &idempotency.Result{Status: 409, Type: resultRefusal + errcode.ReopenNotPossible.Name(), ID: e.run.ID},
 	}, nil)
+	e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender, access.LevelView, false).Return(lifecycle.Tender{ID: e.tender}, nil)
 
 	_, err := e.cancel(e.starter, e.run.RecordVersion)
 
@@ -428,6 +443,38 @@ func TestCancelRun_StoredRefusalKey_RepeatsTheRefusal(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, errcode.ReopenNotPossible, got.Code, "the stored code answers, with no other read or write")
 	assert.Equal(t, 409, got.Code.Status())
+}
+
+func TestCancelRun_RunTheSubsystemNoLongerHas_EndsItAsCancelled(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCancelEnv(t)
+	after := e.ended(e.run)
+	e.freshKey()
+	e.loadsTender()
+	e.readsRun(e.run, &after)
+	e.claims(2)
+	e.gen.EXPECT().CancelRun(gomock.Any(), e.tenant, portauth.CallerOf(e.starter), e.generationID, authoringCancelKey).
+		Return(errors.Join(portauth.ErrRunUnknown, errcode.New(errcode.LlmUnavailable, "")))
+	e.store.EXPECT().EndRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(after, nil)
+	e.appends()
+	e.keys.EXPECT().Complete(gomock.Any(), e.tenant, authoringCancelKey, idempotency.Result{Status: 200, Type: resultRun, ID: e.run.ID}).Return(nil)
+
+	got, err := e.cancel(e.starter, e.run.RecordVersion)
+
+	require.NoError(t, err, "an accepted cancel")
+	assert.Equal(t, authoring.RunEnded, got.State())
+}
+
+func TestCancelStartingRuns_RunThatStartsBeforeItIsEnded_IsLeftToTheJob(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCancelEnv(t)
+	starting := e.run
+	starting.GenerationID = nil
+	e.store.EXPECT().LiveRun(gomock.Any(), e.tenant, e.deliverable.ID).Return(starting, nil)
+	e.store.EXPECT().EndStartingRun(gomock.Any(), starting, gomock.Any(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
+
+	require.NoError(t, e.svc.cancelStartingRuns(context.Background(), e.starter, e.deliverable))
+	assert.Empty(t, e.appended, "the started run is the job's to cancel (§7.3.13 step 6)")
 }
 
 func TestCancelRun_RunStartedAfterItWasRead_CancelsItAtTheGenerationSubsystem(t *testing.T) {
@@ -816,6 +863,60 @@ func TestStartRun_PeerCall_CarriesTheDeliverableAndTenderFieldsWhenSet(t *testin
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want(e), call)
+		})
+	}
+}
+
+func TestStartRun_RestrictedTender_SendsOnlyTheUsersWithAGrant(t *testing.T) {
+	t.Parallel()
+	allowed, denied := uuid.New(), uuid.New()
+	cases := []struct {
+		name  string
+		asked []authoring.Recipient
+		want  func(e *authoringStartEnv) []authoring.Recipient
+	}{
+		{
+			name:  "a user with no grant and a department are left out",
+			asked: []authoring.Recipient{{Kind: "user", ID: denied}, {Kind: "department", ID: uuid.New()}, {Kind: "user", ID: allowed}},
+			want: func(*authoringStartEnv) []authoring.Recipient {
+				return []authoring.Recipient{{Kind: "user", ID: allowed}}
+			},
+		},
+		{
+			name:  "with none left the starter alone",
+			asked: []authoring.Recipient{{Kind: "user", ID: denied}},
+			want: func(e *authoringStartEnv) []authoring.Recipient {
+				return []authoring.Recipient{{Kind: "user", ID: e.admin.UserID}}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringStartEnv(t)
+			e.tenderRow.Restricted = true
+			grants := mocks.NewMockGrants(gomock.NewController(t))
+			grants.EXPECT().BatchCheck(gomock.Any(), e.tenant, gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+					out := make([]access.Grant, len(pairs))
+					for i, p := range pairs {
+						if p.UserID == allowed {
+							out[i] = access.Grant{Level: access.LevelView}
+						}
+					}
+					return out, nil
+				})
+			e.svc.d.Grants = grants
+			e.checksPass(nil)
+			var call portauth.RunCall
+			e.peerAccepts(e.admin, &call)
+
+			_, _, err := e.svc.StartRun(context.Background(), e.admin, &write.Key{Value: authoringStartKey, Fingerprint: "fp"},
+				e.tender, e.deliverable.ID, RunStart{Recipients: tc.asked})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want(e), call.Recipients)
+			assert.Equal(t, tc.want(e), e.current.Recipients, "the stored run holds what was sent")
 		})
 	}
 }

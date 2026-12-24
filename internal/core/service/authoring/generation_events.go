@@ -59,6 +59,13 @@ func systemIdentity(tenantID uuid.UUID, trace string) identity.Identity {
 	return identity.Identity{TenantID: tenantID, System: true, RequestID: trace}
 }
 
+// runActor is the actor of an entry that a job or consumer records for a run: its automation principal (§7.3.27).
+func runActor(r authoring.Run, job string) evidence.Actor {
+	a := evidence.JobActor(job)
+	a.SubjectID = r.PrincipalID
+	return a
+}
+
 // PrepareGeneration finds the event's run and makes the calls the event needs before the transaction: the automatic
 // outline release of OutlineReady and the encryption of a SectionCompleted gap. A nil answer skips the event.
 func (a *Authoring) PrepareGeneration(ctx context.Context, ev GenerationEvent) (*PreparedGeneration, error) {
@@ -114,7 +121,8 @@ func (a *Authoring) ApplyGeneration(ctx context.Context, ev GenerationEvent, p *
 	}
 	r := p.run
 	id := systemIdentity(ev.TenantID, generationConsumer)
-	actor := evidence.JobActor(generationConsumer)
+	id.UserID = r.PrincipalID
+	actor := runActor(r, generationConsumer)
 	at := ev.At
 	if at.IsZero() {
 		at = a.now()
@@ -124,8 +132,7 @@ func (a *Authoring) ApplyGeneration(ctx context.Context, ev GenerationEvent, p *
 		a.progressed(ctx, r, ev)
 	case OutlineReady:
 		if p.release {
-			principal := evidence.Actor{Kind: evidence.ActorSystem, SubjectID: r.PrincipalID, SubAtTime: "tender-service/" + generationConsumer}
-			err := a.recordRelease(ctx, principal, ev.ID, p.tenderID, r, ev.OutlineVersion, r.StartedBy, true)
+			err := a.recordRelease(ctx, actor, ev.ID, p.tenderID, r, ev.OutlineVersion, r.StartedBy, true)
 			if e, ok := errcode.As(err); ok && e.Code == errcode.OutlineNotReady {
 				return nil
 			}

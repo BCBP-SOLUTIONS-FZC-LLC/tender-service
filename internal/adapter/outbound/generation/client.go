@@ -53,7 +53,7 @@ func (c *Client) StartExtraction(ctx context.Context, x portdoc.ExtractionCall) 
 	h.Set("x-plan", x.Plan)
 	h.Set("x-feature-flags", strings.Join(x.FeatureFlags, ","))
 	return c.refusal(c.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: "/api/v1/extractions/async", Tenant: x.TenantID, Caller: peer.System, Timeout: c.timeout,
+		Operation: "start_extraction", Method: http.MethodPost, Path: "/api/v1/extractions/async", Tenant: x.TenantID, Caller: peer.System, Timeout: c.timeout,
 		Header: h,
 		Body: map[string]any{
 			"tender_id": x.TenderID, "schema_ref": x.SchemaRef, "trigger_document_version_id": x.TriggerVersion,
@@ -140,7 +140,7 @@ func (c *Client) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefac
 		Fields       map[string]extractionField `json:"fields"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/artefacts/" + url.PathEscape(artefactID) + "/versions/" + url.PathEscape(artefactVersionID),
+		Operation: "read_extraction", Method: http.MethodGet, Path: "/api/v1/artefacts/" + url.PathEscape(artefactID) + "/versions/" + url.PathEscape(artefactVersionID),
 		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &body,
 	})
 	if err != nil {

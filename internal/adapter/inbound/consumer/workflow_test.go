@@ -62,6 +62,10 @@ func TestTaskEventsDropTheDashboardOfEveryNamedUser(t *testing.T) {
 		`{"assignee_user_ids":["`+a.String()+`"],"old_user_id":"`+b.String()+`","new_user_id":"`+c.String()+`"}`))
 	require.NoError(t, err)
 	assert.Equal(t, []string{svclc.DashboardKey(tenant, a), svclc.DashboardKey(tenant, b), svclc.DashboardKey(tenant, c)}, keys)
+
+	keys, err = applyOf(t, handlers["WorkflowTaskReassigned"][0], testEvent("WorkflowTaskReassigned", tenant, `{}`))
+	require.NoError(t, err)
+	assert.Empty(t, keys, "an event that names no user drops nothing")
 }
 
 func TestMembershipHandlerRefusesAnEventWithoutAUserOrTenant(t *testing.T) {

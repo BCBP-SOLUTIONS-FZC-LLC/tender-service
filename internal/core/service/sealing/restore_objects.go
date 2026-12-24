@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -27,6 +29,11 @@ const (
 	restoreJob = "restore_reconciliation"
 	// restoreListed bounds the objects one report names.
 	restoreListed = 50
+	// issueLookback starts the Audit Log read before the restore point, because an event's time is set before the
+	// transaction that writes it commits.
+	issueLookback = 5 * time.Minute
+
+	auditSubmissionIssued = "tender.submission.issued"
 )
 
 // RestoreDeps are what the reconciliation of sealed objects after a database restore uses (LLD §20.6).
@@ -38,13 +45,15 @@ type RestoreDeps struct {
 	Listing     port.SealedListing
 	Keys        port.KeyService
 	Evidence    port.EvidenceLog
+	// Audit confirms which Submission records were issued.
+	Audit portlc.AuditLog
 	// Metrics counts a tampered object read; nil counts nothing.
 	Metrics port.Metrics
 }
 
 // RestoreObjects finds the sealed objects of a tenant written after the restore point that have no row. It recreates a
-// Submission record from its sealed record. An artifact's object holds neither its Deliverable nor its rendered file, so
-// the artifact is listed.
+// Submission record from its sealed record when the Audit Log holds its issue: a Submission refused after sealing leaves
+// the same object. An artifact's object holds neither its Deliverable nor its rendered file, so the artifact is listed.
 type RestoreObjects struct {
 	d       RestoreDeps
 	now     func() time.Time
@@ -73,7 +82,11 @@ type restoredRecord struct {
 	Envelope     *string    `json:"envelope"`
 	GroupID      *uuid.UUID `json:"submission_group_id"`
 	Corrects     *uuid.UUID `json:"corrects_submission_id"`
-	Artifacts    []struct {
+	// Source is stated by a connector record only.
+	Source      string     `json:"source"`
+	PackageID   *uuid.UUID `json:"submission_package_id"`
+	PackageHash *string    `json:"submission_package_hash"`
+	Artifacts   []struct {
 		ID uuid.UUID `json:"artifact_id"`
 	} `json:"artifacts"`
 	Proof *struct {
@@ -118,6 +131,7 @@ func (r *RestoreObjects) RecoverSealed(ctx context.Context, tenantID uuid.UUID, 
 	if err != nil {
 		return out, err
 	}
+	var issued map[uuid.UUID]string
 	for _, c := range records {
 		known, err := r.rowExists(ctx, tenantID, sealing.TableSubmission, c.id)
 		if err != nil {
@@ -126,15 +140,53 @@ func (r *RestoreObjects) RecoverSealed(ctx context.Context, tenantID uuid.UUID, 
 		if known {
 			continue
 		}
-		recreated, reason, err := r.recreate(ctx, tenantID, c)
+		rec, reason, err := r.read(ctx, tenantID, c)
 		if err != nil {
 			return out, err
 		}
-		switch {
-		case reason != "":
+		if rec == nil {
+			if reason != "" {
+				found(c.key, reason)
+			}
+			continue
+		}
+		if issued == nil {
+			if issued, err = r.issued(ctx, tenantID, since); err != nil {
+				return out, err
+			}
+		}
+		if issued[rec.ID] != rec.SealedHash {
+			found(c.key, "the Audit Log holds no issue of the record, so the Submission was refused after sealing or its event has not arrived yet")
+			continue
+		}
+		reason, err = r.recreate(ctx, tenantID, *rec)
+		if err != nil {
+			return out, err
+		}
+		if reason != "" {
 			found(c.key, reason)
-		case recreated:
-			out.Recreated++
+			continue
+		}
+		out.Recreated++
+	}
+	return out, nil
+}
+
+// issued reads the sealed hash of every Submission the Audit Log holds as issued since the restore point. An entry that
+// cannot be read confirms nothing.
+func (r *RestoreObjects) issued(ctx context.Context, tenantID uuid.UUID, since time.Time) (map[uuid.UUID]string, error) {
+	entries, err := r.d.Audit.TenantEntries(ctx, tenantID, since.Add(-issueLookback), []string{auditSubmissionIssued})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]string, len(entries))
+	for _, e := range entries {
+		var p struct {
+			SubmissionID uuid.UUID `json:"submission_id"`
+			SealedHash   string    `json:"sealed_hash"`
+		}
+		if json.Unmarshal(e.Metadata, &p) == nil {
+			out[p.SubmissionID] = p.SealedHash
 		}
 	}
 	return out, nil
@@ -163,40 +215,43 @@ func (r *RestoreObjects) newerThan(ctx context.Context, tenantID uuid.UUID, sinc
 	return out, err
 }
 
-// recreate rebuilds one Submission record from its sealed object. A reason answers an object that is found and left.
-func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c candidate) (bool, string, error) {
+// read rebuilds the row of one sealed object. A reason answers an object that is found and left, and no row with no
+// reason an object that is gone since the listing.
+func (r *RestoreObjects) read(ctx context.Context, tenantID uuid.UUID, c candidate) (*sealing.Submission, string, error) {
 	body, meta, err := r.d.Sealed.GetSealed(ctx, c.key)
 	if errors.Is(err, port.ErrObjectMissing) {
-		return false, "", nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return false, "", err
+		return nil, "", err
 	}
-	plain, reason := r.open(ctx, tenantID, c.id, body, meta)
+	plain, reason, err := r.open(ctx, tenantID, c.id, body, meta)
+	if err != nil {
+		return nil, "", err
+	}
 	if reason != "" {
-		return false, reason, nil
+		return nil, reason, nil
 	}
 	rec, reason := restoredSubmission(tenantID, c, plain, meta)
 	if reason != "" {
-		return false, reason, nil
+		return nil, reason, nil
 	}
-	var missing []string
-	err = r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) (err error) {
-		missing, err = r.d.Store.MissingSubmissionReferences(ctx, rec)
-		return err
-	})
-	if err != nil {
-		return false, "", err
-	}
-	if len(missing) > 0 {
-		return false, "the record names rows the database no longer holds: " + strings.Join(missing, ", "), nil
-	}
+	return &rec, "", nil
+}
+
+// recreate writes the record with its evidence entry. A reason answers a record that names rows the restore lost.
+func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, rec sealing.Submission) (reason string, err error) {
 	err = r.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		reason = ""
-		if err := r.d.Submissions.InsertSubmission(ctx, rec); errors.Is(err, sealing.ErrAlreadyCorrected) {
-			reason = "another record already corrects the same Submission record"
+		missing, err := r.d.Store.MissingSubmissionReferences(ctx, rec)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			reason = "the record names rows the database no longer holds: " + strings.Join(missing, ", ")
 			return nil
-		} else if err != nil {
+		}
+		if err := r.d.Submissions.InsertSubmission(ctx, rec); err != nil {
 			return err
 		}
 		facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
@@ -204,31 +259,41 @@ func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, c can
 		if rec.Envelope != nil {
 			facts["envelope"], facts["submission_group_id"] = *rec.Envelope, *rec.GroupID
 		}
-		_, err := r.d.Evidence.Append(ctx, evidence.Draft{
+		_, err = r.d.Evidence.Append(ctx, evidence.Draft{
 			ID: r.newID(), TenantID: tenantID, ChainKey: rec.TenderID, OccurredAt: r.now(), EntryType: sealing.EntrySubmissionRecorded,
 			Actor: evidence.JobActor(restoreJob), Payload: facts,
 		})
 		return err
 	})
-	return reason == "" && err == nil, reason, err
+	return reason, err
 }
 
 // open decrypts the sealed record with the data key its metadata wraps and checks it against the hash the metadata keeps.
-func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body []byte, meta map[string]string) ([]byte, string) {
+// A reason answers a key or an object that is refused or damaged; a key service that cannot answer is an error.
+func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body []byte, meta map[string]string) ([]byte, string, error) {
 	key, err := r.d.Keys.UnwrapDataKey(ctx, tenantID, sealing.TableSubmission, id, meta[metaWrappedKey])
+	if keyRefused(err) {
+		return nil, "the data key of the object cannot be opened: " + err.Error(), nil
+	}
 	if err != nil {
-		return nil, "the data key of the object cannot be opened: " + err.Error()
+		return nil, "", err
 	}
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 	if err != nil {
 		_ = port.CountTampered(r.d.Metrics, err)
-		return nil, "the object cannot be decrypted: " + err.Error()
+		return nil, "the object cannot be decrypted: " + err.Error(), nil
 	}
 	sum := sha256.Sum256(plain)
 	if hex.EncodeToString(sum[:]) != meta[metaSealedHash] {
-		return nil, "the hash in the object's metadata does not match the object"
+		return nil, "the hash in the object's metadata does not match the object", nil
 	}
-	return plain, ""
+	return plain, "", nil
+}
+
+// keyRefused answers a failure that another run would meet again: it is about this wrapped key, not the key service.
+func keyRefused(err error) bool {
+	return errors.Is(err, encerr.ErrKeyMissing) || errors.Is(err, encerr.ErrContextMismatch) ||
+		errors.Is(err, encerr.ErrTampered) || errors.Is(err, encerr.ErrInvalidInput)
 }
 
 // restoredSubmission reads the row from the sealed record and the object's metadata. A reason answers a record that lacks
@@ -250,6 +315,8 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 	switch {
 	case !slices.Contains(sealing.SubmissionKinds, kind) || !slices.Contains(sealing.Channels, rec.Channel):
 		return sealing.Submission{}, "the sealed record names a kind or channel the service does not know"
+	case rec.Corrects != nil:
+		return sealing.Submission{}, "the record corrects another, and a correction publishes no event the Audit Log could confirm it by"
 	case kind == sealing.SubmissionRevisedOffer:
 		return sealing.Submission{}, "the sealed record does not name the record it revises"
 	case kind == sealing.SubmissionVendorPackage:
@@ -269,9 +336,12 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 	sealVersion, tsaProfile := sealFacts(meta)
 	out := sealing.Submission{
 		ID: rec.SubmissionID, TenantID: tenantID, TenderID: rec.TenderID, Kind: kind, Channel: rec.Channel, SentAt: rec.SentAt, IssuedBy: rec.IssuerID,
-		Envelope: rec.Envelope, GroupID: rec.GroupID, CorrectsID: rec.Corrects, IncludedArtifactIDs: []uuid.UUID{}, SealedObjectKey: c.key,
+		Envelope: rec.Envelope, GroupID: rec.GroupID, IncludedArtifactIDs: []uuid.UUID{}, SealedObjectKey: c.key,
 		SealedHash: meta[metaSealedHash], SealKeyVersion: version, SealVersion: sealVersion, TSAProfile: tsaProfile, SealedAt: sealedAt,
-		Source: sealing.SourceManual,
+		Source: sealing.SourceManual, SubmissionPackageID: rec.PackageID, SubmissionPackageHash: rec.PackageHash,
+	}
+	if rec.Source == sealing.SourceConnector {
+		out.Source = sealing.SourceConnector
 	}
 	for _, a := range rec.Artifacts {
 		out.IncludedArtifactIDs = append(out.IncludedArtifactIDs, a.ID)

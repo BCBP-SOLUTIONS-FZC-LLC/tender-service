@@ -4,6 +4,74 @@ rule_files:
 - tender_alerts.yaml
 evaluation_interval: 1m
 tests:
+# A series that first appears at 1, which increase() alone reads as no change.
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_peer_unmapped_errors_total{domain="tender_management", service="tender-service",
+      environment="prod", dependency="tender-acl", code="CALLER_NOT_ADMITTED"}
+    values: _x5 1x20
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf",
+      outcome="error", reason="cert_revoked"}
+    values: _x5 1x20
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        dependency: tender-acl
+        code: CALLER_NOT_ADMITTED
+        severity: page
+      exp_annotations:
+        summary: tender-acl answered an unmapped code CALLER_NOT_ADMITTED; the service may be sending the wrong identity
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-identity
+  - eval_time: 25m
+    alertname: TenderPeerIdentityRefused
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: TenderSealingRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        reason: cert_revoked
+        severity: ticket
+      exp_annotations:
+        summary: The sealing library refused a call with cert_revoked; a defect or a trust problem, not an outage
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
+# The containers the chart renders: api and worker (CronJob pods run reconciler and have their own alerts).
+- interval: 1m
+  input_series:
+  - series: kube_pod_container_status_restarts_total{namespace="tender-app", pod="tender-service-7d4f9c8b6-x2k9p", container="api"}
+    values: 0+1x40
+  - series: kube_pod_container_status_restarts_total{namespace="tender-app", pod="tender-worker-5b9d7f6c4-q8w2m", container="worker"}
+    values: 0+1x40
+  - series: kube_pod_container_status_restarts_total{namespace="tender-app", pod="tender-reporting-6c8d9f7b5-z1x2c", container="api"}
+    values: 0+1x40
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: TenderPodRestarting
+    exp_alerts:
+    - exp_labels:
+        namespace: tender-app
+        pod: tender-service-7d4f9c8b6-x2k9p
+        severity: ticket
+      exp_annotations:
+        summary: The Tender Service API or worker pod tender-service-7d4f9c8b6-x2k9p restarted its container more than 3 times in 30 minutes
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#pod-restarting
+    - exp_labels:
+        namespace: tender-app
+        pod: tender-worker-5b9d7f6c4-q8w2m
+        severity: ticket
+      exp_annotations:
+        summary: The Tender Service API or worker pod tender-worker-5b9d7f6c4-q8w2m restarted its container more than 3 times in 30 minutes
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#pod-restarting
 - interval: 1m
   input_series:
   - series: tender_management_tender_service_chain_verification_broken{domain="tender_management", service="tender-service",

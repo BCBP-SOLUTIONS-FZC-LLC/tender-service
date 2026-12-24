@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,7 +84,10 @@ func TestCompleteStepStillOpenAtTheBoundAnswersEngineUnavailable(t *testing.T) {
 	a := New(Deps{Steps: steps, Writes: noWait(t, &waits)})
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
 	step := portlc.Step{ID: uuid.New()}
-	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(portlc.Task{ID: step.ID, Status: "IN_PROGRESS"}, nil).AnyTimes()
+	held := portlc.Task{ID: step.ID, Status: "IN_PROGRESS", RecordVersion: 3, Assignments: []portlc.Assignment{{UserID: id.UserID, Active: true}}}
+	steps.EXPECT().Task(gomock.Any(), id, step.ID).Return(held, nil).AnyTimes()
+	steps.EXPECT().CompleteTask(gomock.Any(), id, portlc.Task{ID: step.ID, RecordVersion: 3}, gomock.Any(),
+		"step-"+step.ID.String()+"-"+id.UserID.String()).Return(nil)
 
 	err := a.completeStep(context.Background(), id, step, "prepared", true)
 
@@ -167,6 +172,36 @@ func TestUnappliedStepIsRecorded(t *testing.T) {
 	}
 }
 
+func TestUnappliedStepIsRecordedAfterTheRequestsDeadline(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	// The transaction refuses an ended context, as the database library does.
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			_, bounded := ctx.Deadline()
+			assert.True(t, bounded, "the record is written under a bound of its own")
+			return fn(ctx)
+		})
+	failures := lifecyclemocks.NewMockFailureRecorder(ctrl)
+	var recorded []portlc.TerminalFailure
+	failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+		recorded = append(recorded, f)
+		return nil
+	}).AnyTimes()
+	a := New(Deps{Tx: tx, Failures: failures})
+	ended, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancel()
+
+	err := a.unapplied(ended, identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, OpStepCompletionUnapplied, nil,
+		authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}, portlc.Step{ID: uuid.New()}, stepPlan{}, context.DeadlineExceeded)
+
+	assertCode(t, err, errcode.InternalError)
+	assert.Len(t, recorded, 1, "the deadline that failed the transaction does not stop its record (§8.6)")
+}
+
 func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	reads := authoringmocks.NewMockReadStore(ctrl)
@@ -193,6 +228,35 @@ func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, src.File, "a Section past the first page is part of the artifact")
 	assert.Equal(t, []uuid.UUID{versionID}, src.Versions)
+}
+
+func TestRenderSource_SectionContentThatCannotBeRead_AnswersObjectStoreUnavailable(t *testing.T) {
+	for name, get := range map[string]struct {
+		body io.ReadCloser
+		err  error
+	}{
+		"the store does not answer": {err: errors.New("store down")},
+		"the body breaks off":       {body: io.NopCloser(iotest.ErrReader(errors.New("connection reset")))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			reads, objects := authoringmocks.NewMockReadStore(ctrl), mocks.NewMockObjectStore(ctrl)
+			a := New(Deps{Reads: reads, Objects: objects})
+			tenant, version := uuid.New(), uuid.New()
+			d := authoring.Deliverable{ID: uuid.New()}
+			reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).
+				Return([]authoring.Section{{ID: uuid.New(), CurrentContentVersionID: &version}}, nil)
+			reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{version}).
+				Return(map[uuid.UUID]authoring.ContentVersion{version: {ID: version, ObjectKey: "content/1"}}, nil)
+			objects.EXPECT().Get(gomock.Any(), "content/1", "").Return(get.body, get.err)
+
+			_, err := a.renderSource(context.Background(), tenant, d)
+
+			e, ok := errcode.As(err)
+			require.True(t, ok, "want a coded error, got %v", err)
+			assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+		})
+	}
 }
 
 // numberedSections is count Sections at positions from, from+1 and so on.

@@ -89,13 +89,14 @@ type RiskInputsRecord struct {
 	OutcomeIDs []uuid.UUID        `json:"outcome_ids"`
 }
 
-// RiskInputs is what a scorer reads: the rule set, the values of the Key Tender Information fields found, the company
-// positions and the active deviations.
+// RiskInputs is what a scorer reads: the rule set, the values of the Key Tender Information fields found, the keys of
+// the fields that do not apply to the Tender, the company positions and the active deviations.
 type RiskInputs struct {
-	Rules      profile.RiskRules
-	Values     map[string]any
-	Positions  []ContractPosition
-	Deviations []Deviation
+	Rules         profile.RiskRules
+	Values        map[string]any
+	NotApplicable []string
+	Positions     []ContractPosition
+	Deviations    []Deviation
 }
 
 // RiskScore is a scorer's answer: the factors and the overall score from 0 to 100.
@@ -105,13 +106,13 @@ type RiskScore struct {
 }
 
 // RiskSignature is the SHA-256 of the canonical JSON of the Key Tender Information version, the values of its fields
-// found with evidence, the rule version, the positions, the active deviations and the outcome ids (§7.4.20 step 5). A
+// found with evidence, the sorted keys of those that do not apply, the rule version, the positions, the active deviations and the outcome ids (§7.4.20 step 5). A
 // field edited in place keeps the version id, so its value is part of the signature. The values are hashed and never
 // stored.
-func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, values map[string]any, in RiskInputsRecord) (string, error) {
+func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, values map[string]any, notApplicable []string, in RiskInputsRecord) (string, error) {
 	canonical, err := platformseal.Canonical(map[string]any{
-		"kti_version_id": ktiVersionID, "values": nonNilMap(values), "rule_version": ruleVersion, "positions": nonNil(in.Positions),
-		"deviations": nonNil(in.Deviations), "outcome_ids": nonNil(in.OutcomeIDs),
+		"kti_version_id": ktiVersionID, "values": nonNilMap(values), "not_applicable": nonNil(notApplicable), "rule_version": ruleVersion,
+		"positions": nonNil(in.Positions), "deviations": nonNil(in.Deviations), "outcome_ids": nonNil(in.OutcomeIDs),
 	})
 	if err != nil {
 		return "", err
@@ -149,7 +150,7 @@ const (
 
 // ScoreRisk applies the provisional rule: a field beyond both bounds of its position scores 100, beyond the accepted
 // bound and within the fallback 50, otherwise 0; a field the extraction did not find scores 50 and is noted, a missing
-// term being an unknown risk; a value that cannot be read as a number scores 0 and is noted; a factor scores as its
+// term being an unknown risk; a field that does not apply to the Tender scores 0 and is noted; a value that cannot be read as a number scores 0 and is noted; a factor scores as its
 // worst field; the score is the weighted mean of the factors, 0 to 100 (§7.4.20 steps 7 and 8).
 func ScoreRisk(in RiskInputs) RiskScore {
 	var weighted, weights float64
@@ -158,6 +159,10 @@ func ScoreRisk(in RiskInputs) RiskScore {
 		f := RiskFactor{Key: rf.Key, Weight: rf.Weight, FieldKeys: nonNil(rf.FieldKeys), DeviationIDs: []uuid.UUID{}}
 		for _, key := range rf.FieldKeys {
 			raw, found := in.Values[key]
+			if !found && slices.Contains(in.NotApplicable, key) {
+				f.Notes = append(f.Notes, key+" does not apply")
+				continue
+			}
 			if !found {
 				f.Notes = append(f.Notes, key+" was not found")
 				f.Score = math.Max(f.Score, scoreNotFound)
