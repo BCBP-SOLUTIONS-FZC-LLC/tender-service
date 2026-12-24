@@ -137,13 +137,12 @@ func (m *MockTenantRoles) EXPECT() *MockTenantRolesMockRecorder {
 }
 
 // Roles mocks base method.
-func (m *MockTenantRoles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]uuid.UUID, bool, error) {
+func (m *MockTenantRoles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]port.TenantRole, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Roles", ctx, tenantID)
-	ret0, _ := ret[0].(map[string]uuid.UUID)
-	ret1, _ := ret[1].(bool)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
+	ret0, _ := ret[0].(map[string]port.TenantRole)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Roles indicates an expected call of Roles.

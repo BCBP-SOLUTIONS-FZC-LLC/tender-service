@@ -932,7 +932,8 @@ func recordedRecipients(d sealing.Decision, restricted bool, holders, roleHolder
 }
 
 // roleHolders reads, before the transaction, the active holders of each open slot's tenant role on an ordinary Tender,
-// each once (§6.2.4.1). A failed or unserved read adds no one (§16.4 rule 3, §16.7 rule 8).
+// each once (§6.2.4.1). A failed read adds no one (§16.4 rule 3, §16.7 rule 8). A retired role the read holds is still
+// looked up: its holders are the people the open slot waits for.
 func (s *Decisions) roleHolders(ctx context.Context, tenantID uuid.UUID, restricted bool, slots []sealing.Slot) []uuid.UUID {
 	if restricted || s.d.TenantRoles == nil || s.d.RoleHolders == nil {
 		return nil
@@ -946,17 +947,17 @@ func (s *Decisions) roleHolders(ctx context.Context, tenantID uuid.UUID, restric
 	if len(codes) == 0 {
 		return nil
 	}
-	roles, served, err := s.d.TenantRoles.Roles(ctx, tenantID)
-	if err != nil || !served {
+	roles, err := s.d.TenantRoles.Roles(ctx, tenantID)
+	if err != nil {
 		return nil
 	}
 	var out []uuid.UUID
 	for _, code := range codes {
-		roleID, ok := roles[code]
+		role, ok := roles[code]
 		if !ok {
 			continue
 		}
-		users, err := s.d.RoleHolders.Holders(ctx, tenantID, roleID)
+		users, err := s.d.RoleHolders.Holders(ctx, tenantID, role.ID)
 		if err != nil {
 			continue
 		}

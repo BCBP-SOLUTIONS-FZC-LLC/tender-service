@@ -125,6 +125,8 @@ HTTP 200
 [Asserts]
 jsonpath "$.limits" count == 6
 jsonpath "$.record_version" == 2
+jsonpath "$.roles_checked" isBoolean
+jsonpath "$.role_warnings" count == 0
 
 GET {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
@@ -141,15 +143,17 @@ x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
 x-auth-time: {{newDate}}
 {"record_version": 2, "limits": [
-  {"decision_kind": "bid", "min_value": "5000000.50", "approver_role": "board-member_1"},
+  {"decision_kind": "bid", "min_value": "5000000.50", "approver_department_id": "{{dept_fin}}", "approver_role_level": "reviewer"},
   {"decision_kind": "price", "min_risk_score": 70.0, "approver_department_id": "{{dept_fin}}", "approver_role_level": "approver"}
 ]}
 HTTP 200
 [Asserts]
 jsonpath "$.limits" count == 2
-jsonpath "$.limits[0].approver_role" == "board-member_1"
+jsonpath "$.limits[0].approver_role_level" == "reviewer"
 jsonpath "$.limits[1].approver_department_id" == "{{dept_fin}}"
 jsonpath "$.record_version" == 3
+jsonpath "$.roles_checked" == true
+jsonpath "$.role_warnings" count == 0
 
 GET {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}

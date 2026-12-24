@@ -684,6 +684,17 @@ func (f *e2eFakes) catalogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/internal/departments", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, tf *e2eTenantFake) {
 		e2eWrite(w, http.StatusOK, map[string]any{"departments": []map[string]any{{"id": tf.tenderBD, "code": "TENDER_BD"}}})
 	}))
+	mux.HandleFunc("GET /api/v1/internal/roles", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, _ *e2eTenantFake) {
+		role := func(id, name string, active bool) map[string]any {
+			return map[string]any{"id": id, "name": name, "display_name": name, "tenant_id": nil, "requires_mfa": false,
+				"is_active": active, "is_assignable": true}
+		}
+		e2eWrite(w, http.StatusOK, map[string]any{"roles": []map[string]any{
+			role("0e2e0000-0000-4000-8000-00000000d1d1", "director", true),
+			role("0e2e0000-0000-4000-8000-00000000d2d2", "managing_director", true),
+			role("0e2e0000-0000-4000-8000-00000000d3d3", "former_head", false),
+		}})
+	}))
 }
 
 func (f *e2eFakes) orgRoutes(mux *http.ServeMux) {

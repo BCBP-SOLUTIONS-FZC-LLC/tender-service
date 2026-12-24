@@ -18,6 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
@@ -411,27 +412,25 @@ func TestDecisionsRoleHoldersAreReadForTheOpenTenantRoleSlots(t *testing.T) {
 	approved := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	slots := []sealing.Slot{{ApproverRole: new("director")}, {ApproverRole: new("director")},
 		{ApproverRole: new("managing_director"), ApprovedAt: &approved}, {ApproverRole: new("ceo")}}
-	served := map[string]uuid.UUID{"director": director, "managing_director": md}
+	// A retired role in the read is still looked up.
+	served := map[string]port.TenantRole{"director": {ID: director}, "managing_director": {ID: md, Active: true, Assignable: true}}
 
 	t.Run("each open role once, each holder once", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		roles, members := portmocks.NewMockTenantRoles(ctrl), portmocks.NewMockRoleHolders(ctrl)
-		roles.EXPECT().Roles(gomock.Any(), tenant).Return(served, true, nil)
+		roles.EXPECT().Roles(gomock.Any(), tenant).Return(served, nil)
 		// The approved managing director slot and the role the tenant does not hold read no holders.
 		members.EXPECT().Holders(gomock.Any(), tenant, director).Return([]uuid.UUID{a, b, a}, nil)
 		s := &Decisions{d: DecisionDeps{TenantRoles: roles, RoleHolders: members}}
 		assert.Equal(t, []uuid.UUID{a, b}, s.roleHolders(context.Background(), tenant, false, slots))
 	})
-	t.Run("a failed or unserved read adds no one", func(t *testing.T) {
+	t.Run("a failed read adds no one", func(t *testing.T) {
 		for name, wire := range map[string]func(*portmocks.MockTenantRoles, *portmocks.MockRoleHolders){
 			"roles down": func(r *portmocks.MockTenantRoles, _ *portmocks.MockRoleHolders) {
-				r.EXPECT().Roles(gomock.Any(), tenant).Return(nil, false, errors.New("down"))
-			},
-			"roles not served": func(r *portmocks.MockTenantRoles, _ *portmocks.MockRoleHolders) {
-				r.EXPECT().Roles(gomock.Any(), tenant).Return(nil, false, nil)
+				r.EXPECT().Roles(gomock.Any(), tenant).Return(nil, errors.New("down"))
 			},
 			"members down": func(r *portmocks.MockTenantRoles, m *portmocks.MockRoleHolders) {
-				r.EXPECT().Roles(gomock.Any(), tenant).Return(served, true, nil)
+				r.EXPECT().Roles(gomock.Any(), tenant).Return(served, nil)
 				m.EXPECT().Holders(gomock.Any(), tenant, director).Return(nil, errors.New("down"))
 			},
 		} {

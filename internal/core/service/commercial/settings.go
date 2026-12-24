@@ -96,12 +96,61 @@ func (s *Settings) withReason(ctx context.Context, id identity.Identity, row com
 	return row, err
 }
 
-// Limits reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.3).
-func (s *Settings) Limits(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
+// Limits reads the row for a Tenant Admin or a Tender Admin and compares the limits' tenant roles with the Catalog
+// (§5.2.6.7.3).
+func (s *Settings) Limits(ctx context.Context, id identity.Identity) (commercial.Settings, commercial.RoleCheck, error) {
+	row, err := s.adminRead(ctx, id)
+	if err != nil {
+		return commercial.Settings{}, commercial.RoleCheck{}, err
+	}
+	return row, s.roleCheck(ctx, id.TenantID, row.ApprovalLimits), nil
+}
+
+func (s *Settings) adminRead(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
 	if !id.IsTenantAdmin() && !id.HasRole(identity.RoleTenderAdmin) {
 		return commercial.Settings{}, errcode.New(errcode.RoleInsufficient, "")
 	}
 	return s.load(ctx, id.TenantID)
+}
+
+// roleCheck names, after the settings are read and outside any transaction, the roles that no longer qualify (§7.6.14
+// step 8a). A failed read leaves the limits unchecked and does not fail the route.
+func (s *Settings) roleCheck(ctx context.Context, tenantID uuid.UUID, limits []commercial.ApprovalLimit) commercial.RoleCheck {
+	var codes []string
+	for _, l := range limits {
+		if l.ApproverRole != nil {
+			codes = append(codes, *l.ApproverRole)
+		}
+	}
+	if len(codes) == 0 {
+		return commercial.RoleCheck{Checked: true}
+	}
+	roles, err := s.d.Roles.Roles(ctx, tenantID)
+	if err != nil {
+		return commercial.RoleCheck{}
+	}
+	slices.Sort(codes)
+	out := commercial.RoleCheck{Checked: true}
+	for _, code := range slices.Compact(codes) {
+		if reason := roleReason(roles, code); reason != "" {
+			out.Warnings = append(out.Warnings, commercial.RoleWarning{ApproverRole: code, Reason: reason})
+		}
+	}
+	return out
+}
+
+// roleReason is why the role cannot be named in a limit, the first that applies, or empty when it can.
+func roleReason(roles map[string]port.TenantRole, code string) string {
+	r, ok := roles[code]
+	switch {
+	case !ok:
+		return commercial.RoleNotFound
+	case !r.Active:
+		return commercial.RoleRetired
+	case !r.Assignable:
+		return commercial.RoleNotAssignable
+	}
+	return ""
 }
 
 // Positions reads the row for a Tender Admin, a Tenant Admin or a Contracts member (§5.2.6.7.5).
@@ -232,7 +281,7 @@ func (s *Settings) PutLimits(ctx context.Context, id identity.Identity, version 
 
 // Rates reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.7).
 func (s *Settings) Rates(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
-	return s.Limits(ctx, id)
+	return s.adminRead(ctx, id)
 }
 
 // PutRates replaces the exchange rates. They are judged against the locked row, because each converts into its base
@@ -315,24 +364,28 @@ func (s *Settings) unknownDepartments(ctx context.Context, tenantID uuid.UUID, l
 	return bad, nil
 }
 
-// unknownRoles names the limits whose tenant role is not a role of the tenant in the Catalog roles read. While the
-// Catalog does not serve the read a role is accepted on its form; an outage answers DEPARTMENTS_UNAVAILABLE (§7.6.14
-// step 8, §16.7 rule 8).
+// unknownRoles names the limits whose tenant role is not an active, assignable role of the tenant in the Catalog roles
+// read. A failed read refuses the list, so no role passes unchecked (§7.6.14 step 8, §16.7 rule 8).
 func (s *Settings) unknownRoles(ctx context.Context, tenantID uuid.UUID, limits []commercial.ApprovalLimit) ([]errcode.FieldError, error) {
 	if !slices.ContainsFunc(limits, func(l commercial.ApprovalLimit) bool { return l.ApproverRole != nil }) {
 		return nil, nil
 	}
-	roles, served, err := s.d.Roles.Roles(ctx, tenantID)
-	if err != nil || !served {
+	roles, err := s.d.Roles.Roles(ctx, tenantID)
+	if err != nil {
 		return nil, err
+	}
+	refusals := map[string]string{
+		commercial.RoleNotFound:      "is not a role of the tenant",
+		commercial.RoleRetired:       "is a retired role",
+		commercial.RoleNotAssignable: "is a role that cannot be assigned",
 	}
 	var bad []errcode.FieldError
 	for i, l := range limits {
 		if l.ApproverRole == nil {
 			continue
 		}
-		if _, ok := roles[*l.ApproverRole]; !ok {
-			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("limits", i, "approver_role"), Message: "is not a role of the tenant"})
+		if reason := roleReason(roles, *l.ApproverRole); reason != "" {
+			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("limits", i, "approver_role"), Message: refusals[reason]})
 		}
 	}
 	return bad, nil

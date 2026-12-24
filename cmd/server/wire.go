@@ -57,7 +57,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	withM := peer.WithMetrics(m)
 	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
-	roles := catalog.NewRoles(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout(""), logger)
+	roles := catalog.NewRoles(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout(""))
 
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
 	definition := workflow.NewDefinition(peer.New("workflow-definition", def.BaseURL, nil, withM), def.Timeout(""))

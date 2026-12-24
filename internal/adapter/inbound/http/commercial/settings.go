@@ -59,8 +59,8 @@ func (h *settingsHandlers) update(c *gin.Context) {
 }
 
 func (h *settingsHandlers) limits(c *gin.Context) {
-	s, err := h.svc.Limits(c.Request.Context(), web.Caller(c))
-	respond(c, s, err, limitsJSON)
+	s, check, err := h.svc.Limits(c.Request.Context(), web.Caller(c))
+	respond(c, s, err, limitsJSON(check))
 }
 
 type limitBody struct {
@@ -109,7 +109,8 @@ func (h *settingsHandlers) putLimits(c *gin.Context) {
 		return
 	}
 	s, err := h.svc.PutLimits(c.Request.Context(), web.Caller(c), *req.RecordVersion, limits)
-	respond(c, s, err, limitsJSON)
+	// The write refuses a role that does not qualify, so its answer is checked and holds no warning (§5.2.6.7.4).
+	respond(c, s, err, limitsJSON(commercial.RoleCheck{Checked: true}))
 }
 
 func (h *settingsHandlers) rates(c *gin.Context) {
@@ -239,8 +240,11 @@ func settingsJSON(s commercial.Settings) gin.H {
 	return out
 }
 
-func limitsJSON(s commercial.Settings) gin.H {
-	return gin.H{"limits": commercial.OrEmpty(s.ApprovalLimits), "record_version": s.RecordVersion}
+func limitsJSON(check commercial.RoleCheck) func(commercial.Settings) gin.H {
+	return func(s commercial.Settings) gin.H {
+		return gin.H{"limits": commercial.OrEmpty(s.ApprovalLimits), "record_version": s.RecordVersion,
+			"roles_checked": check.Checked, "role_warnings": commercial.OrEmpty(check.Warnings)}
+	}
 }
 
 func ratesJSON(s commercial.Settings) gin.H {
