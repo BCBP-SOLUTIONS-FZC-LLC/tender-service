@@ -573,9 +573,9 @@ tests:
   input_series:
   - series: tender_management_tender_service_document_scan_oldest_pending_age_seconds{domain="tender_management", service="tender-service", environment="prod"}
     values: 600 600 1860 1860
-  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="infected"}
+  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="infected", reason="malware_found"}
     values: 0 0 1 1
-  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="clean"}
+  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="clean", reason="none"}
     values: 0 1 2 3
   - series: tender_management_tender_service_document_scan_requests_refused_total{domain="tender_management", service="tender-service", environment="prod", status="403"}
     values: 0 0 1 1
