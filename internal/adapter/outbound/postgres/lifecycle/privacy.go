@@ -106,6 +106,14 @@ func (s *Store) TenderExists(ctx context.Context, tenantID, tenderID uuid.UUID) 
 	return exists, err
 }
 
+func (s *Store) HandoverExists(ctx context.Context, tenantID, handoverID uuid.UUID) (bool, error) {
+	_, err := s.GetHandover(ctx, tenantID, handoverID)
+	if errors.Is(err, lifecycle.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *Store) VersionCited(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (cited, found bool, err error) {
 	err = s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
@@ -366,7 +374,7 @@ func (s *Store) UploadedVersions(ctx context.Context, tenantID, actorID uuid.UUI
 	})
 	out := make([]portlc.UploadedVersion, len(rows))
 	for i, r := range rows {
-		out[i] = portlc.UploadedVersion{EntryID: r.EntryID, OccurredAt: r.OccurredAt, VersionID: r.VersionID, Name: pg.FromText(r.Name), TenderID: pg.FromUUID(r.TenderID)}
+		out[i] = portlc.UploadedVersion{EntryID: r.EntryID, Recorded: r.Recorded, OccurredAt: r.OccurredAt, VersionID: r.VersionID, Name: pg.FromText(r.Name), TenderID: pg.FromUUID(r.TenderID)}
 	}
 	return out, err
 }

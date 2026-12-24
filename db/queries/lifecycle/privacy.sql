@@ -159,13 +159,24 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND actor_subject_id = sqlc.arg(actor_id)
 ORDER BY occurred_at, id LIMIT sqlc.arg(page_limit);
 
 -- name: ListUploadedVersions :many
--- The versions the person recorded, read from the DocumentVersionReceived entries (LLD section 19.5 step 5).
-SELECT e.id AS entry_id, e.occurred_at, v.id AS version_id, v.name, v.tender_id
-FROM evidence_log e
-JOIN document_version v ON v.tenant_id = e.tenant_id AND v.id = (e.payload->>'document_version_id')::uuid
-WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.actor_subject_id = sqlc.arg(actor_id) AND e.entry_type = 'DocumentVersionReceived'
-  AND (e.occurred_at, e.id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
-ORDER BY e.occurred_at, e.id LIMIT sqlc.arg(page_limit);
+-- The versions the person recorded, read from the DocumentVersionReceived entries, and those uploaded against a mail
+-- link that no entry of theirs records, such as a file of a held handover (LLD section 19.5 step 5). The second kind
+-- pages by its version id and receipt time.
+SELECT u.entry_id, u.recorded, u.occurred_at, u.version_id, u.name, u.tender_id FROM (
+  SELECT e.id AS entry_id, true AS recorded, e.occurred_at, v.id AS version_id, v.name, v.tender_id
+  FROM evidence_log e
+  JOIN document_version v ON v.tenant_id = e.tenant_id AND v.id = (e.payload->>'document_version_id')::uuid
+  WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.actor_subject_id = sqlc.arg(actor_id) AND e.entry_type = 'DocumentVersionReceived'
+  UNION ALL
+  SELECT d.id, false, d.received_at, d.id, d.name, d.tender_id
+  FROM document_version d
+  WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.uploaded_by_subject_id = sqlc.arg(actor_id)
+    AND NOT EXISTS (SELECT 1 FROM evidence_log r
+      WHERE r.tenant_id = d.tenant_id AND r.actor_subject_id = d.uploaded_by_subject_id AND r.entry_type = 'DocumentVersionReceived'
+        AND r.payload->>'document_version_id' = d.id::text)
+) u
+WHERE (u.occurred_at, u.entry_id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
+ORDER BY u.occurred_at, u.entry_id LIMIT sqlc.arg(page_limit);
 
 -- name: ListDraftingPreferences :many
 SELECT capability, automation FROM drafting_preference

@@ -42,7 +42,7 @@ func erasure(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 	}
 	tx, evidenceLog, outbox := postgres.NewTransactor(pool), pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox()
 	n, err := svclc.NewErasure(svclc.ErasureDeps{
-		Tx: tx, Store: pglc.NewStore(pool), Partners: pgcomm.NewStore(pool), Crypto: crypto, Evidence: evidenceLog, Outbox: outbox,
+		Tx: tx, Store: pglc.NewStore(pool), Partners: pgcomm.NewStore(pool), Handovers: pglc.NewStore(pool), Crypto: crypto, Evidence: evidenceLog, Outbox: outbox,
 		Versions: svcdoc.NewErasure(tx, pgdoc.NewStore(pool), objects, evidenceLog, outbox), Log: log, Requests: int(cfg.Database.ReconcilerBatch),
 		Metrics: backlog,
 	}).RunOnce(ctx)

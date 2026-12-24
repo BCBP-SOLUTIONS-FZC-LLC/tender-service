@@ -126,7 +126,7 @@ func TestPrivacyRequestsAreFiledWithEvidenceAndEvent(t *testing.T) {
 		Basis: lifecycle.BasisDataSubject, Reference: "E-4"})
 	code, ok = errcode.As(err)
 	require.True(t, ok, "%v", err)
-	assert.Equal(t, errcode.ErasureSubjectUnknown, code.Code, "handovers are not built")
+	assert.Equal(t, errcode.ErasureSubjectUnknown, code.Code, "the tenant holds no handover of that id")
 	partner := lifecycle.OwnerTenderPartner
 	_, _, err = e.svc.RequestErasure(e.ctx, e.id, e.key(), lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectContact, OwnerKind: &partner, OwnerID: &e.tender, EntryID: &unknown,
 		Basis: lifecycle.BasisDataSubject, Reference: "E-5"})

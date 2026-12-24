@@ -310,7 +310,9 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	name := "bid.pdf"
 	r.uploads = []portlc.UploadedVersion{
 		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &hidden},
-		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &shown},
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &shown, Recorded: true},
+		// A file of a held handover has no entry and no Tender.
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name},
 	}
 	r.prefs = []portlc.Preference{{Capability: "summarise", Automation: true}}
 	r.restricted = []uuid.UUID{hidden, shown}
@@ -323,7 +325,10 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	doc := r.export(t)
 	assert.Equal(t, r.req.SubjectUserID.String(), doc["subject_id"])
 	assert.Len(t, doc["evidence_entries"], 1)
-	assert.Len(t, doc["uploaded_versions"], 1, "the version of the restricted Tender without a grant is withheld")
+	require.Len(t, doc["uploaded_versions"], 2, "the version of the restricted Tender without a grant is withheld")
+	uploaded := doc["uploaded_versions"].([]any)
+	assert.Contains(t, uploaded[0], "entry_id")
+	assert.NotContains(t, uploaded[1], "entry_id", "no entry records the held file")
 	assert.Len(t, doc["drafting_preferences"], 1)
 	var kinds []string
 	for _, x := range doc["texts"].([]any) {

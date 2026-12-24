@@ -144,7 +144,7 @@ type exportEntry struct {
 }
 
 type exportVersion struct {
-	EntryID    uuid.UUID  `json:"entry_id"`
+	EntryID    *uuid.UUID `json:"entry_id,omitempty"`
 	OccurredAt string     `json:"occurred_at"`
 	VersionID  uuid.UUID  `json:"document_version_id"`
 	Name       *string    `json:"name"`
@@ -365,9 +365,11 @@ func (j *SubjectAccess) versions(ctx context.Context, req lifecycle.PrivacyReque
 			return err
 		}
 		for _, v := range page {
-			doc.UploadedVersions = append(doc.UploadedVersions, exportVersion{
-				EntryID: v.EntryID, OccurredAt: v.OccurredAt.UTC().Format(evidence.OccurredAtLayout), VersionID: v.VersionID, Name: v.Name, TenderID: v.TenderID,
-			})
+			out := exportVersion{OccurredAt: v.OccurredAt.UTC().Format(evidence.OccurredAtLayout), VersionID: v.VersionID, Name: v.Name, TenderID: v.TenderID}
+			if v.Recorded {
+				out.EntryID = &v.EntryID
+			}
+			doc.UploadedVersions = append(doc.UploadedVersions, out)
 		}
 		if len(page) < subjectAccessPage {
 			return nil

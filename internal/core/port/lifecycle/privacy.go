@@ -18,6 +18,8 @@ type PrivacyStore interface {
 	UserKnown(ctx context.Context, tenantID, userID uuid.UUID) (bool, error)
 	// TenderExists reports whether the tenant holds the Tender.
 	TenderExists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
+	// HandoverExists reports whether the tenant holds the handover.
+	HandoverExists(ctx context.Context, tenantID, handoverID uuid.UUID) (bool, error)
 	// VersionCited reads the cited flag of a version of the Tender; found is false when the Tender has no such version.
 	VersionCited(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (cited, found bool, err error)
 }
@@ -38,6 +40,13 @@ type PrivacyClaims interface {
 // subject access export (§19.4 step 3, §19.5 step 4). The table is one of lifecycle.ErasureTables or RedactedTables.
 type AuthoredReader interface {
 	AuthoredPage(ctx context.Context, table string, tenantID, subjectID, after uuid.UUID, limit int) ([]lifecycle.AuthoredRow, error)
+}
+
+// ErasureHandovers reads a handover and replaces its encrypted content, to erase its sender (§19.4 step 5). Protected
+// changes nothing once the text is cleared.
+type ErasureHandovers interface {
+	GetHandover(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Handover, error)
+	Protected(ctx context.Context, tenantID, id uuid.UUID, ciphertext string) error
 }
 
 // ErasureStore is the erasure job's calls under the retention purge role (§19.4).
@@ -85,7 +94,9 @@ type EvidenceRef struct {
 
 // UploadedVersion is a document version the subject recorded.
 type UploadedVersion struct {
+	// EntryID is the evidence entry when Recorded, else the version id, which keeps the page key unique.
 	EntryID    uuid.UUID
+	Recorded   bool
 	OccurredAt time.Time
 	VersionID  uuid.UUID
 	Name       *string
