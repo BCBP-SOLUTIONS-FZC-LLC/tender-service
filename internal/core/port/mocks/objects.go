@@ -234,6 +234,44 @@ func (mr *MockObjectStoreMockRecorder) UploadPart(ctx, key, uploadID, part, body
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadPart", reflect.TypeOf((*MockObjectStore)(nil).UploadPart), ctx, key, uploadID, part, body)
 }
 
+// MockStagingTagger is a mock of StagingTagger interface.
+type MockStagingTagger struct {
+	ctrl     *gomock.Controller
+	recorder *MockStagingTaggerMockRecorder
+	isgomock struct{}
+}
+
+// MockStagingTaggerMockRecorder is the mock recorder for MockStagingTagger.
+type MockStagingTaggerMockRecorder struct {
+	mock *MockStagingTagger
+}
+
+// NewMockStagingTagger creates a new mock instance.
+func NewMockStagingTagger(ctrl *gomock.Controller) *MockStagingTagger {
+	mock := &MockStagingTagger{ctrl: ctrl}
+	mock.recorder = &MockStagingTaggerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockStagingTagger) EXPECT() *MockStagingTaggerMockRecorder {
+	return m.recorder
+}
+
+// MarkRecorded mocks base method.
+func (m *MockStagingTagger) MarkRecorded(ctx context.Context, key, versionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkRecorded", ctx, key, versionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkRecorded indicates an expected call of MarkRecorded.
+func (mr *MockStagingTaggerMockRecorder) MarkRecorded(ctx, key, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkRecorded", reflect.TypeOf((*MockStagingTagger)(nil).MarkRecorded), ctx, key, versionID)
+}
+
 // MockSealedObjects is a mock of SealedObjects interface.
 type MockSealedObjects struct {
 	ctrl     *gomock.Controller

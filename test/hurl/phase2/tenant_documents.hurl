@@ -37,11 +37,13 @@ prequal_upload: jsonpath "$.slots[1].upload_id"
 
 PUT {{answer_url}}
 X-Amz-Checksum-Sha256: LjQOMchB8D3ZKmcng/c5jqZF2Smw1B4sqKSxdAAserU=
+x-amz-tagging: recorded=false
 `library answer source`
 HTTP 200
 
 PUT {{prequal_url}}
 X-Amz-Checksum-Sha256: LbUQBdt18VDGAQVZZO2w1In9dXx73PE1L+9JOHcXw/c=
+x-amz-tagging: recorded=false
 `vendor prequalification pack`
 HTTP 200
 

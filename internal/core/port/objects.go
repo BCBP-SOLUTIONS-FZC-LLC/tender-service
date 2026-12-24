@@ -49,6 +49,12 @@ type ObjectStore interface {
 	AbortUpload(ctx context.Context, key, uploadID string) error
 }
 
+// StagingTagger marks a staging object version as recorded, which keeps it from the lifecycle rule that removes
+// uploads nobody recorded (LLD §16.15).
+type StagingTagger interface {
+	MarkRecorded(ctx context.Context, key, versionID string) error
+}
+
 // ErrObjectExists is a conditional put that found an object under the key.
 var ErrObjectExists = errors.New("object exists")
 

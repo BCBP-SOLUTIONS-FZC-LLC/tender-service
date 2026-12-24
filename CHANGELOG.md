@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Added
+
+- **Operator action required: object tagging.** Staging uploads are written with the tag `recorded=false`, and the service tags a recorded file `recorded=true`, so the bucket must allow `PutObjectTagging` to the service and to presigned uploads, and the lifecycle rule of the staging area removes only objects still tagged `recorded=false` (LLD §16.15). A client of an upload URL sends every header of `required_headers`.
+
 ### Changed
 
 - **Operator action required: the link to the Document Scan Service.** The worker requires `DOCUMENT_SCAN_BASE_URL` and `QUEUE_URL_DOCUMENTSCAN` (queue `documentscan-tender-q`, its dead-letter queue and its subscription to `documentscan.events`), so a deployment that does not set them fails at start-up. `DOCUMENT_SCAN_TIMEOUT`, `SCAN_STATUS_AFTER`, `SCAN_ATTEMPT_TIMEOUT` and `SCAN_MAX_ATTEMPTS` have defaults. The client of the two scan routes is added. Nothing calls it yet, and the queue is not consumed until its handler exists (LLD §16.14, §17.7).

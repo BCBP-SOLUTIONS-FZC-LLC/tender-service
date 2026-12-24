@@ -44,6 +44,7 @@ upload_id: jsonpath "$.slots[0].upload_id"
 
 PUT {{put_url}}
 X-Amz-Checksum-Sha256: neHkZAj9cSBDfuRGay8VIIlK2qr6nUBBWo5yPtucdIM=
+x-amz-tagging: recorded=false
 `plan, first issue`
 HTTP 200
 
@@ -74,6 +75,7 @@ upload_id: jsonpath "$.slots[0].upload_id"
 
 PUT {{put_url}}
 X-Amz-Checksum-Sha256: jTQb2mxyRss8ebyd3VASLnnyoXdGuwVRtKXyePCWbAc=
+x-amz-tagging: recorded=false
 `plan, second issue`
 HTTP 200
 
@@ -134,12 +136,16 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DOCUMENT_NOT_FOUND"
 
-# The bytes of the first issue as an attachment.
+# The bytes of the first issue as an attachment, once the file is scanned clean
+# and encrypted. Until then the route answers 409 DOCUMENT_SCAN_PENDING.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first}}/content
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
+[Options]
+retry: 60
+retry-interval: 1000
 HTTP 200
 [Asserts]
 header "Content-Type" == "application/pdf"

@@ -75,6 +75,20 @@ func TestPresignedPutRequiresTheDeclaredChecksum(t *testing.T) {
 	_, err = s.Head(ctx, key+"-missing")
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 
+	recorded := func() map[string]string {
+		out, err := s3Client.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(documentBucket), Key: &key, VersionId: &info.VersionID})
+		require.NoError(t, err)
+		tags := map[string]string{}
+		for _, tag := range out.TagSet {
+			tags[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+		}
+		return tags
+	}
+	assert.Equal(t, map[string]string{"recorded": "false"}, recorded(), "an upload starts unrecorded (§16.15)")
+	require.NoError(t, s.MarkRecorded(ctx, key, info.VersionID))
+	assert.Equal(t, map[string]string{"recorded": "true"}, recorded())
+	assert.ErrorIs(t, s.MarkRecorded(ctx, key+"-missing", ""), port.ErrObjectMissing)
+
 	url, err := s.PresignGet(ctx, key, info.VersionID, 15*time.Minute)
 	require.NoError(t, err)
 	resp, err := http.Get(url) //nolint:noctx // a test of the presigned link
