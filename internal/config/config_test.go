@@ -121,6 +121,19 @@ func TestLoadReadsTheEncryptionSettings(t *testing.T) {
 	assert.Equal(t, 3, cfg.Storage.EncryptionRetries)
 }
 
+func TestLoadReadsTheDepartureRole(t *testing.T) {
+	cfg, err := Load(Reconciler, MapSource(apiEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "tender-departure", cfg.Storage.OpenBaoDepartureAuthRole, "LLD §17.7 default")
+
+	env := apiEnv()
+	env["OPENBAO_DEPARTURE_AUTH_ROLE"] = "tender-departure-eu"
+	cfg, err = Load(Reconciler, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, "tender-departure-eu", cfg.Storage.OpenBaoDepartureAuthRole)
+	assert.Equal(t, "tender-service", cfg.Storage.OpenBaoAuthRole, "the encryption clients keep their own role")
+}
+
 func TestLoadReadsTheProbeTenant(t *testing.T) {
 	const id = "00000000-0000-4000-8000-0000000000b0"
 	for w, env := range map[Workload]map[string]string{API: apiEnv(), Worker: workerEnv(), Reconciler: apiEnv()} {

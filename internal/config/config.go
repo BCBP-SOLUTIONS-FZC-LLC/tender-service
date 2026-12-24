@@ -132,7 +132,9 @@ type Storage struct {
 	ExportPresignGetTTL   time.Duration
 	OpenBaoAddr           string
 	OpenBaoAuthRole       string
-	OpenBaoTokenFile      SecretFile
+	// OpenBaoDepartureAuthRole is the role of the key destroyer, the only client that may delete a tenant key (LLD §17.6).
+	OpenBaoDepartureAuthRole string
+	OpenBaoTokenFile         SecretFile
 	// OpenBaoRootCAs holds the roots read from OPENBAO_CA_FILE for the erasure key client; nil leaves the system roots.
 	OpenBaoRootCAs     *x509.CertPool
 	TransitMount       string
@@ -426,6 +428,8 @@ func loadStorage(r *reader, w Workload) Storage {
 		OpenBaoAddr:           r.required("OPENBAO_ADDR", need),
 		OpenBaoAuthRole:       r.str("OPENBAO_AUTH_ROLE", "tender-service"),
 		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
+
+		OpenBaoDepartureAuthRole: r.str("OPENBAO_DEPARTURE_AUTH_ROLE", "tender-departure"),
 		TransitMount:          r.required("TRANSIT_MOUNT", need),
 		ErasureKeyTemplate:    r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
 		DocumentKeyTemplate:   r.required("TRANSIT_DOCUMENT_KEY_TEMPLATE", need),

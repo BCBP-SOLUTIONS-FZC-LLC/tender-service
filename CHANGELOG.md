@@ -29,6 +29,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- **The key destroyer logs in under its own role.** The departure job and the destruction reconciler built it with the API's OpenBao role. It now takes `OPENBAO_DEPARTURE_AUTH_ROLE`, default `tender-departure` (LLD §17.6). **Operator action required:** that role must exist, bound to the ServiceAccount `tender-departure`, and `OPENBAO_AUTH_ROLE` must stay usable by that ServiceAccount, because the departure job builds its export with the encryption and sealing clients.
 - **The uploader of a blocked file is told.** `TenderDocumentQuarantined` names the person who recorded the file, or who recorded the archive it was unpacked from, and the notice after a staging hash mismatch carries its required recipients (LLD §7.2.22 step 8, §7.2.19 step 8).
 - **A file blocked while it is encrypted leaves no encrypted copy.** The block keeps the upload id, the job writes and counts nothing on a version that is no longer `clean`, and the sweep aborts the upload before it deletes the objects (LLD §7.2.19, §7.2.22 step 16).
 - **A file missing from the staging area is blocked** with `object_missing` instead of being retried without end (LLD §7.2.22 step 3).

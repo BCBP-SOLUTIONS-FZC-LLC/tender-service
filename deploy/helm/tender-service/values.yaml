@@ -419,6 +419,8 @@ env:
   EXPORT_PRESIGN_GET_TTL: 15m
   OPENBAO_ADDR: ""
   OPENBAO_AUTH_ROLE: tender-service
+  # The key destroyer of the departure and destruction_reconciler jobs logs in under this role (LLD §17.6)
+  OPENBAO_DEPARTURE_AUTH_ROLE: tender-departure
   TRANSIT_MOUNT: ""
   TRANSIT_ERASURE_KEY_TEMPLATE: ""
   # The tenant's document key, which wraps each stored object's data key (LLD §16.16)
