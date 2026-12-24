@@ -68,6 +68,24 @@ const (
 	handoverRefused   = "refused"
 )
 
+// maxIntakeSlots is the most files one slot request of the intake names (LLD §5.2.1.12.7).
+const maxIntakeSlots = 100
+
+// UploadSlots gives the intake one staging slot per file. A file belongs to no Tender yet, so no duplicate is named.
+func (h *Handovers) UploadSlots(ctx context.Context, id identity.Identity, files []documents.Upload) ([]documents.Slot, error) {
+	if len(files) > maxIntakeSlots {
+		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
+	}
+	for _, f := range files {
+		if err := h.docs.checkSize(f.SizeBytes, isArchiveName(f.Name)); err != nil {
+			return nil, err
+		}
+	}
+	return h.docs.slots(ctx, id.TenantID, files, func(string) (documents.Version, error) { return documents.Version{}, documents.ErrNotFound })
+}
+
+func isArchiveName(name string) bool { return strings.HasSuffix(strings.ToLower(name), archiveSuffix) }
+
 // errRecorded rolls back a delivery that lost its message reference to a concurrent one.
 var errRecorded = errors.New("message already recorded")
 
@@ -187,7 +205,7 @@ func (h *Handovers) attachments(ctx context.Context, tenantID uuid.UUID, d Deliv
 		if f.LinkNo != nil {
 			drafts[i].Source = documents.SourceMailLink
 		}
-		if strings.HasSuffix(strings.ToLower(f.Name), archiveSuffix) {
+		if isArchiveName(f.Name) {
 			pending := "pending"
 			drafts[i].ArchiveExpansion = &pending
 		}

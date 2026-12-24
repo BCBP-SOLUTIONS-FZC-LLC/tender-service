@@ -92,6 +92,7 @@ mesh:
     operator: tender-ops/tender-operator           # confirm
     metricsScraper: monitoring/prometheus          # confirm
     companyRecords: tender-app/company-records     # confirm
+    mailIntake: tender-app/email-ingestion-service # confirm
     tenderReporting: tender-app/tender-reporting   # confirm
 
 network:

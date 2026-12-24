@@ -578,7 +578,7 @@ mesh:
     delegation: ""
     notificationRouter: ""
     notificationDispatcher: ""
-    mailIntake: ""            # phase 3
+    mailIntake: ""            # phase 3: tender-app/email-ingestion-service
     operator: ""
     metricsScraper: ""
     companyRecords: ""        # phase 2: tender-app/company-records
@@ -724,7 +724,8 @@ network:
     delegation: {}
     notificationRouter: {}
     notificationDispatcher: {}
-    mailIntake: {}
+    mailIntake:
+      app.kubernetes.io/name: email-ingestion-service
     operator: {}
     metricsScraper: {}
     companyRecords:

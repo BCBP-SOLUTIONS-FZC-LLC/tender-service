@@ -17,6 +17,8 @@ import (
 // Callers are the mesh principals admitted to the module's internal routes (§12.9).
 type Callers struct {
 	CompanyRecords string
+	// MailIntake is the Email Intake Service (§16.14).
+	MailIntake string
 }
 
 // tenantHandlers serve the tenant-level document routes of §5.2.2.3, all release phase 2.

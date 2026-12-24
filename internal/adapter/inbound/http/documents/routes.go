@@ -29,6 +29,7 @@ type Services struct {
 	Keys        *svcdoc.Keys
 	Extractions *svcdoc.Extractions
 	Addenda     *svcdoc.Addenda
+	Handovers   *svcdoc.Handovers
 	Log         errorLogger
 	Callers     Callers
 	// DeployedPhase gates the vendor-offer fields of a recording.
@@ -59,7 +60,8 @@ func Routes(s Services) web.Routes {
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes()).Plus((&keyHandlers{keys: s.Keys, extractions: s.Extractions}).routes()).
-		Plus((&addendumHandlers{addenda: s.Addenda}).routes()), (&tenantHandlers{docs: s.Documents}).routes(s.Callers))
+		Plus((&addendumHandlers{addenda: s.Addenda}).routes()), (&tenantHandlers{docs: s.Documents}).routes(s.Callers),
+		(&handoverHandlers{handovers: s.Handovers}).routes(s.Callers))
 }
 
 type uploadJSON struct {
@@ -465,6 +467,7 @@ func versionsJSON(vs []documents.Version) []gin.H {
 			"document_role": v.Role, "role_source": v.RoleSource, "role_confidence": v.RoleConfidence, "role_version": v.RoleVersion,
 			"role_reindex_pending":    v.RoleReindexPending(),
 			"duplicate_of_version_id": v.DuplicateOfID, "handover_id": v.HandoverID, "archive_version_id": v.ArchiveVersionID,
+			"source": v.Source, "mail_link_no": v.MailLinkNo, "uploaded_by": v.UploadedBy,
 			"package_id": v.PackageID, "vendor_id": v.VendorID, "partner_id": v.PartnerID, "addendum_pending": v.AddendumPending(),
 			"addendum_reasons": v.AddendumReasons, "addendum_material": v.AddendumMaterial, "deleted_at": web.Time(v.DeletedAt),
 			"deleted_reason": v.DeletedReason, "purge_due_at": web.Time(v.PurgeDueAt), "purged": v.PurgedAt != nil,

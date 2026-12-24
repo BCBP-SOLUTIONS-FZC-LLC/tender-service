@@ -164,10 +164,17 @@ func (s *Documents) mintSlots(ctx context.Context, id identity.Identity, files [
 	if err := s.limiter.Allow(ctx, id.TenantID, id.UserID, uploadLimiter, s.limit); err != nil {
 		return nil, err
 	}
+	return s.slots(ctx, id.TenantID, files, original)
+}
+
+// slots signs one staging PUT per file and names the live original of equal bytes.
+func (s *Documents) slots(ctx context.Context, tenantID uuid.UUID, files []documents.Upload,
+	original func(hash string) (documents.Version, error),
+) ([]documents.Slot, error) {
 	slots := make([]documents.Slot, len(files))
 	for i, f := range files {
 		vid := s.newID()
-		put, err := s.objects.PresignPut(ctx, documents.StagingKey(id.TenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
+		put, err := s.objects.PresignPut(ctx, documents.StagingKey(tenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
 		if err != nil {
 			return nil, err
 		}

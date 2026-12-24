@@ -179,7 +179,7 @@ func wireConfig(t *testing.T, appDSN, engineURL string) (*config.Config, config.
 		"TSA_POLICY_OID": "1.2.3.4", "AUGMENTER_URL": refused, "SEALING_ALLOW_NO_SIGNING_BUNDLE": "true",
 		"TSA_TRUST_BUNDLE_ROOTS_FILE": rootFile,
 		"CALLER_GATEWAY":              "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
-		"CALLER_COMPANY_RECORDS": "company-records", "CALLER_TENDER_REPORTING": "tender-reporting",
+		"CALLER_COMPANY_RECORDS": "company-records", "CALLER_TENDER_REPORTING": "tender-reporting", "CALLER_MAIL_INTAKE": "email-intake",
 		"TENANT_EXPORT_LINK_BASE_URL": "https://app.example.test/tenant-export", "RENDERER_BASE_URL": refused,
 		"WORKFLOW_EXECUTION_BASE_URL": engineURL, "WORKFLOW_EXECUTION_READ_TIMEOUT": "30s", "WORKFLOW_EXECUTION_WRITE_TIMEOUT": "30s",
 	}

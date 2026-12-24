@@ -20,6 +20,13 @@ type (
 	Handover       = lifecycle.Handover
 	HandoverState  = lifecycle.HandoverState
 	FileLink       = lifecycle.FileLink
+	LinkState      = lifecycle.LinkState
+)
+
+// LinkNeedsDownload and LinkNotNeeded are the link states the HTTP layer names.
+const (
+	LinkNeedsDownload = lifecycle.LinkNeedsDownload
+	LinkNotNeeded     = lifecycle.LinkNotNeeded
 )
 
 const (

@@ -158,6 +158,7 @@ CALLER_NOTIFICATION_DISPATCHER=notification/notification-dispatcher
 CALLER_OPERATOR=tender-ops/tender-operator
 CALLER_COMPANY_RECORDS=tender-app/company-records
 CALLER_TENDER_REPORTING=tender-app/tender-reporting
+CALLER_MAIL_INTAKE=tender-app/email-ingestion-service
 EOF
 }
 

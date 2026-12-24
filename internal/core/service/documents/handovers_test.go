@@ -255,6 +255,42 @@ func TestDeliverFilesMailOfAKnownContactAsANewTender(t *testing.T) {
 	assert.Equal(t, tender, f.entries[0].ChainKey)
 }
 
+func TestUploadSlotsForTheIntake(t *testing.T) {
+	ctx := context.Background()
+	file := func(name string, size int64) documents.Upload {
+		return documents.Upload{ClientFileID: name, Name: name, SizeBytes: size, MediaType: "application/pdf", SHA256: strings.Repeat("a", 64)}
+	}
+
+	t.Run("one slot per file, with no duplicate named", func(t *testing.T) {
+		f := newHandoverFixture(t)
+		f.objects.EXPECT().PresignPut(gomock.Any(), gomock.Any(), gomock.Any(), int64(3), presignTTL).Return(port.PresignedPut{URL: "u"}, nil).Times(21)
+		files := make([]documents.Upload, 21)
+		for i := range files {
+			files[i] = file("a.pdf", 3)
+		}
+		slots, err := f.svc.UploadSlots(ctx, f.system(), files)
+		require.NoError(t, err)
+		require.Len(t, slots, 21)
+		assert.Nil(t, slots[0].DuplicateOfID)
+	})
+	t.Run("an archive takes the archive bound", func(t *testing.T) {
+		f := newHandoverFixture(t)
+		f.objects.EXPECT().PresignPut(gomock.Any(), gomock.Any(), gomock.Any(), int64(1<<20+1), presignTTL).Return(port.PresignedPut{URL: "u"}, nil)
+		_, err := f.svc.UploadSlots(ctx, f.system(), []documents.Upload{file("a.ZIP", 1<<20+1)})
+		require.NoError(t, err)
+		_, err = f.svc.UploadSlots(ctx, f.system(), []documents.Upload{file("a.pdf", 1<<20+1)})
+		assert.Equal(t, errcode.UploadTooLarge, codeFrom(t, err))
+	})
+	t.Run("more than 100 files, and a store that cannot sign", func(t *testing.T) {
+		f := newHandoverFixture(t)
+		_, err := f.svc.UploadSlots(ctx, f.system(), make([]documents.Upload, 101))
+		assert.Equal(t, errcode.UploadBatchTooLarge, codeFrom(t, err))
+		f.objects.EXPECT().PresignPut(gomock.Any(), gomock.Any(), gomock.Any(), int64(3), presignTTL).Return(port.PresignedPut{}, assert.AnError)
+		_, err = f.svc.UploadSlots(ctx, f.system(), []documents.Upload{file("a.pdf", 3)})
+		assert.ErrorIs(t, err, assert.AnError)
+	})
+}
+
 func TestDeliverSettlesTheFilesOfANewTender(t *testing.T) {
 	f := newHandoverFixture(t)
 	triggers := lifecyclemocks.NewMockStageTriggers(gomock.NewController(t))

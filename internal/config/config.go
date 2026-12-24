@@ -32,7 +32,7 @@ const (
 	EnvProd    = "prod"
 )
 
-const DeployedPhase = 2
+const DeployedPhase = 3
 
 type Config struct {
 	Workload Workload
@@ -384,7 +384,7 @@ var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2, "EMA
 
 // optionalPeers are read when set and never required by the API or the worker. Only the restore_reconciliation job reads
 // the Audit Log (§20.6), and it stops at start when the address is empty.
-var optionalPeers = map[string]bool{"AUDIT_LOG": true}
+var optionalPeers = map[string]bool{"AUDIT_LOG": true, "EMAIL_INGESTION": true}
 
 func loadPeers(r *reader, w Workload) map[string]Peer {
 	need := w == API || w == Worker

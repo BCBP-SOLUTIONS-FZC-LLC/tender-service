@@ -41,6 +41,7 @@ func apiEnv() map[string]string {
 		"CALLER_OPERATOR":                "ops/operator",
 		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
 		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
+		"CALLER_MAIL_INTAKE":             "tender-app/email-ingestion-service",
 		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
 		"RENDERER_BASE_URL":              "http://tender-renderer:3000",
 		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
@@ -229,13 +230,12 @@ func TestLocalEnvironmentIsALocalStack(t *testing.T) {
 	assert.Equal(t, 1.0, cfg.Process.TraceSampleRatio)
 }
 
-func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
+func TestPhase2And3SettingsAreRequired(t *testing.T) {
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
 	assert.Equal(t, "http://COMPANY_RECORDS", cfg.Peers["COMPANY_RECORDS"].BaseURL)
 	assert.Equal(t, "http://TENDER_REPORTING", cfg.Peers["TENDER_REPORTING"].BaseURL)
 	assert.Contains(t, cfg.Events.Queues, "QUEUE_URL_COMPANYRECORDS")
-	assert.Empty(t, cfg.Callers.MailIntake, "a phase 3 caller is not required")
 
 	for _, name := range []string{"COMPANY_RECORDS_BASE_URL", "TENDER_REPORTING_BASE_URL"} {
 		env := apiEnv()
@@ -248,7 +248,7 @@ func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 	_, err = Load(Worker, MapSource(env))
 	require.ErrorContains(t, err, "QUEUE_URL_COMPANYRECORDS")
 
-	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING"} {
+	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING", "CALLER_MAIL_INTAKE"} {
 		env := apiEnv()
 		delete(env, name)
 		_, err := Load(API, MapSource(env))
@@ -258,12 +258,14 @@ func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 
 // §17.7, §19.6: the departure delete at the Email Intake Service is made only where its address is set.
 func TestTheEmailIntakeServiceAddressIsOptional(t *testing.T) {
-	cfg, err := Load(API, MapSource(apiEnv()))
+	env := apiEnv()
+	delete(env, "EMAIL_INGESTION_BASE_URL")
+	cfg, err := Load(API, MapSource(env))
 	require.NoError(t, err, "a deployment without the service starts")
 	assert.Empty(t, cfg.Peers["EMAIL_INGESTION"].BaseURL)
 	assert.Equal(t, 10*time.Second, cfg.Peers["EMAIL_INGESTION"].Timeout(""))
 
-	env := apiEnv()
+	env = apiEnv()
 	env["EMAIL_INGESTION_BASE_URL"], env["EMAIL_INGESTION_TIMEOUT"] = "http://email-ingestion", "3s"
 	cfg, err = Load(Reconciler, MapSource(env))
 	require.NoError(t, err)

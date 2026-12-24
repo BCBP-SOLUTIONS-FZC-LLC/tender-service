@@ -70,7 +70,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	client := engine.Client(cfg, m)
 	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
 	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
-	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto)
+	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).WithMailLinks(store)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), log, postgres.NewOutbox())
 	retry := engine.StageRetry(cfg, pool, m, logger).WithDeliverables(stages)
 	tenders.WithEngine(retry).WithExtractions(trigger).WithMetrics(m).WithDeliverables(stages).WithGrantList(grants)
@@ -254,7 +254,9 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
 	})
 	docs.Documents.WithOffers(packages).WithPartners(partners).WithTenantDocuments(docStore, depts)
-	docs.Callers = documentshttp.Callers{CompanyRecords: cfg.Callers.CompanyRecords}
+	docs.Handovers = svcdoc.NewHandovers(docs.Documents, store, docStore, svclc.NewGate(tenders),
+		companyrecords.New(peer.New("company-records", cr.BaseURL, nil, withM), cr.Timeout("READ")).WithWriteTimeout(cr.Timeout("WRITE")), crypto)
+	docs.Callers = documentshttp.Callers{CompanyRecords: cfg.Callers.CompanyRecords, MailIntake: cfg.Callers.MailIntake}
 	docs.DeployedPhase = config.DeployedPhase
 	submissionDeps := svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,

@@ -405,6 +405,16 @@ components:
         type: string
         format: uuid
       example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+    LinkNoPath:
+      name: link_no
+      in: path
+      required: true
+      description: Position of a file link in the handover's link list, from 1.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+      example: 1
     InvitationIdPath:
       name: invitation_id
       in: path
@@ -914,10 +924,44 @@ components:
           type: integer
           description: The record version. Send it back unchanged on an update; a stale value answers
             `409 OPTIMISTIC_LOCK_CONFLICT`.
+        roles_checked:
+          type: boolean
+          description: True when the roles of the limits were compared with the Catalog, or no limit names
+            a role. False when the Catalog could not be read; `role_warnings` is then empty.
+        role_warnings:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ApprovalLimitRoleWarning'
+          description: The roles that limits name and nobody can be given any more, each once, ordered by
+            role code. Empty when every role is in order.
       required:
       - limits
       - record_version
-      description: Response of `GET /api/v1/approval-limits`.
+      - roles_checked
+      - role_warnings
+      description: Response of `GET` and `PUT /api/v1/approval-limits`.
+    ApprovalLimitRoleWarning:
+      type: object
+      properties:
+        approver_role:
+          type: string
+          maxLength: 64
+          example: vp
+          description: The tenant role code as the limits name it.
+        reason:
+          type: string
+          enum:
+          - not_found
+          - retired
+          - not_assignable
+          description: 'Why the role no longer qualifies: `not_found` when the Catalog does not hold it,
+            `retired` when it is no longer active, `not_assignable` when it cannot be given to a person.'
+      required:
+      - approver_role
+      - reason
+      description: A role named by an approval limit that the Catalog no longer offers. The limit stays
+        in force until the list is replaced.
     ApprovalLimitsPut:
       type: object
       properties:
@@ -1280,6 +1324,33 @@ components:
           - proposal
           - person
           description: Claim at intake, proposal after parsing, person once corrected.
+        source:
+          type: string
+          enum:
+          - upload
+          - mail_attachment
+          - mail_link
+          description: Where the file came from.
+        mail_link_no:
+          type: integer
+          nullable: true
+          description: The file link of the mail that the file belongs to.
+        uploaded_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: The person who uploaded a `mail_link` file by hand.
+        scan_state:
+          $ref: '#/components/schemas/ScanState'
+        quarantine_reason:
+          type: string
+          nullable: true
+          description: Why the version is quarantined. Null otherwise.
+        mail_path:
+          type: array
+          items:
+            type: string
+          description: Subjects of the attached mails that hold the file, outermost first.
       required:
       - version_id
       - name
@@ -1287,6 +1358,7 @@ components:
       - size_bytes
       - document_role
       - role_source
+      - scan_state
       description: One attachment of a handover, stored as a document version.
     AutomationRun:
       type: object
@@ -3583,14 +3655,7 @@ components:
           nullable: true
           description: Why the scan, Ingestion or the service's own jobs quarantined it. Set while quarantined.
         scan_state:
-          type: string
-          enum:
-          - pending
-          - clean
-          - infected
-          - unscannable
-          - failed
-          description: Malware scan state of the file. A file is opened only when it is clean.
+          $ref: '#/components/schemas/ScanState'
         searchable:
           type: boolean
           description: True when the version is indexed and live, so search finds it.
@@ -3625,7 +3690,24 @@ components:
           format: uuid
           nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: The mail message it arrived on. Null for an upload.
+          description: The mail message it arrived on. Null for an upload and for a moved version.
+        source:
+          type: string
+          enum:
+          - upload
+          - mail_attachment
+          - mail_link
+          description: Where the file came from.
+        mail_link_no:
+          type: integer
+          nullable: true
+          description: The file link of the mail that the file belongs to.
+        uploaded_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: The person who uploaded a `mail_link` file by hand. Null for a fetched file and
+            for every other source.
         archive_version_id:
           type: string
           format: uuid
@@ -3698,6 +3780,7 @@ components:
       - content_hash
       - received_at
       - ingest_state
+      - scan_state
       - ingest_failure_count
       - searchable
       - document_role
@@ -4381,8 +4464,8 @@ components:
         name:
           type: string
           minLength: 1
-          maxLength: 500
-          description: Display name.
+          maxLength: 255
+          description: File name, 1 to 255 bytes of UTF-8 with no `/`, `\` or control character.
         media_type:
           type: string
           maxLength: 255
@@ -4399,35 +4482,240 @@ components:
           type: string
           maxLength: 64
           description: A role of the Domain Profile's taxonomy, when the sender chose one.
+        mail_path:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+            maxLength: 255
+          description: Subjects of the attached mails that hold the file, outermost first, each at most 255 bytes
+            of UTF-8. Empty for a file attached to the mail itself.
+        link_no:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: For a fetched linked file, the position in `links` of the link it came from. That
+            link has the result `fetched`.
       required:
       - upload_id
       - name
       - media_type
       - size_bytes
       - sha256
+      - mail_path
       description: One received file in the shared file format. Its plain bytes lie at the staging key of its
-        upload id. The Document Intake Service delivers only files it scanned clean.
-    BlockedAttachment:
+        upload id. The Tender Service has every file scanned before it can be opened.
+    LeftOutFile:
       type: object
       properties:
         name:
           type: string
           minLength: 1
-          maxLength: 500
-          description: File name of the attachment as received.
+          maxLength: 255
+          description: File name of the part, 1 to 255 bytes of UTF-8 with no `/`, `\` or control character.
         reason:
           type: string
           enum:
-          - malware_found
-          - password_protected
           - too_large
-          - unsupported
-          - engine_failed
-          description: Why the scan held the attachment back.
+          - type_not_allowed
+          - too_many
+          - too_deep
+          - encrypted
+          - decorative
+          - calendar_entry
+          - damaged
+          description: Why the Email Intake Service left the part out.
       required:
       - name
       - reason
-      description: One attachment the Document Intake Service did not deliver.
+      description: One part of a mail that was not handed over as an attachment.
+    MailLink:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: The address as written in the mail. The service never opens it.
+        text:
+          type: string
+          maxLength: 200
+          description: The text of the link. Empty when it has none.
+        result:
+          type: string
+          enum:
+          - fetched
+          - needs_download
+          description: Set on a file link only. `fetched` when an attachment names this link.
+        reason:
+          $ref: '#/components/schemas/MailLinkReason'
+      required:
+      - url
+      - text
+      description: One link found in the text of a mail, as delivered.
+    MailLinkReason:
+      type: string
+      enum:
+      - folder
+      - no_access
+      - too_large
+      - type_not_allowed
+      - too_many
+      - not_supported
+      - sender_not_trusted
+      - daily_limit
+      - fetch_failed
+      description: Why the Email Intake Service did not fetch the file. Sent with `needs_download`.
+    HandoverLink:
+      type: object
+      properties:
+        url:
+          type: string
+          nullable: true
+          maxLength: 2048
+          description: The address as written in the mail. The service never opens it.
+        text:
+          type: string
+          nullable: true
+          maxLength: 200
+          description: The text of the link.
+        link_no:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Position of the link, set on a file link only.
+        state:
+          type: string
+          enum:
+          - fetched
+          - needs_download
+          - uploaded
+          - not_needed
+          description: State of a file link. Absent on an ordinary link.
+        reason:
+          $ref: '#/components/schemas/MailLinkReason'
+      description: One link of a handover.
+    HandoverLinkUploadRequest:
+      type: object
+      properties:
+        files:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            allOf:
+            - $ref: '#/components/schemas/UploadFileRequest'
+            - type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 255
+                  description: File name, at most 255 bytes of UTF-8.
+                kind:
+                  type: string
+                  enum:
+                  - file
+                  - archive
+                  description: Default `file`. An archive takes the archive bound and is unpacked.
+          description: The files to upload, up to 20.
+      required:
+      - files
+      description: Request body of `POST /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls`.
+    HandoverLinkConfirmRequest:
+      type: object
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            properties:
+              upload_id:
+                type: string
+                format: uuid
+              kind:
+                type: string
+                enum:
+                - file
+                - archive
+              name:
+                type: string
+                minLength: 1
+                maxLength: 255
+                description: File name, 1 to 255 bytes of UTF-8.
+              size_bytes:
+                type: integer
+                minimum: 1
+              media_type:
+                type: string
+                maxLength: 255
+              sha256:
+                type: string
+                pattern: ^[0-9a-f]{64}$
+              document_role:
+                type: string
+                maxLength: 64
+            required:
+            - upload_id
+            - name
+            - size_bytes
+            - media_type
+            - sha256
+          description: The uploaded files to record.
+      required:
+      - items
+      description: Request body of `POST /api/v1/handovers/{handover_id}/links/{link_no}/files`.
+    HandoverLinkConfirmResult:
+      type: object
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentSummary'
+          description: The recorded versions.
+        link:
+          $ref: '#/components/schemas/HandoverLink'
+      required:
+      - versions
+      - link
+      description: Response of `POST /api/v1/handovers/{handover_id}/links/{link_no}/files`.
+    HandoverLinkStateRequest:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+          - needs_download
+          - not_needed
+      required:
+      - state
+      description: Request body of `PUT /api/v1/handovers/{handover_id}/links/{link_no}/state`.
+    MailKind:
+      type: string
+      enum:
+      - new_enquiry
+      - addendum
+      - clarification_reply
+      - tender_correspondence
+      - unrelated
+      - unsure
+      description: What the mail is, as the Email Intake Service or a person named it.
+    SenderCheck:
+      type: string
+      enum:
+      - passed
+      - failed
+      - unknown
+      description: Whether the visible sender passed the mail authentication check.
+    ScanState:
+      type: string
+      enum:
+      - pending
+      - clean
+      - infected
+      - unscannable
+      - failed
+      description: Malware scan state of the file. A file is opened only when it is clean.
     HandoverDecisionRequest:
       type: object
       properties:
@@ -4490,59 +4778,108 @@ components:
         message_ref:
           type: string
           minLength: 1
-          maxLength: 500
-          description: The mail message identity. Makes a repeated delivery idempotent.
+          maxLength: 200
+          description: The mail's identity, a keyed fingerprint of its content set by the Email Intake Service. Makes
+            a repeated delivery idempotent.
         received_at:
           type: string
           format: date-time
           example: '2026-12-01T09:30:00Z'
           description: When the record was received.
-        mail_thread_id:
+        internet_message_id:
           type: string
-          minLength: 1
-          maxLength: 500
-          description: Id of the mail thread.
-        client_reference:
-          type: string
-          minLength: 1
-          maxLength: 200
-          description: The client reference the message quotes. The service matches on it after the mail
-            thread.
-        subject:
-          type: string
-          minLength: 0
-          maxLength: 1000
-          description: Subject of the message.
+          maxLength: 998
+          description: The Message-ID header of the mail.
+        thread_refs:
+          type: array
+          items:
+            type: string
+            maxLength: 998
+          maxItems: 50
+          description: The Message-IDs of In-Reply-To and References, the newest kept. The service matches
+            them against filed mail first, and a client reference found in the subject or text second.
         sender:
           type: string
           minLength: 1
           maxLength: 320
-          description: Sender of the message. It breaks a tie between candidate Tenders and identifies
-            a known client contact.
+          description: The visible sender. Absent when the mail has none or is unreadable. It breaks a tie
+            between candidate Tenders and identifies a known client contact.
+        sender_check:
+          $ref: '#/components/schemas/SenderCheck'
+        subject:
+          type: string
+          minLength: 0
+          maxLength: 1000
+          description: Subject of the message. Empty when there is none.
         message_text:
           type: string
           minLength: 0
-          maxLength: 3000000
-          description: Text of the message.
+          maxLength: 2097152
+          description: Plain text of the mail and its invitations, at most 2 MiB of UTF-8.
+        text_truncated:
+          type: boolean
+          description: True when the text was cut.
+        unreadable:
+          type: boolean
+          description: True when the content of the mail could not be read.
+        mail_kind:
+          $ref: '#/components/schemas/MailKind'
+        mail_kind_source:
+          type: string
+          enum:
+          - platform
+          - settings
+          - rule
+          - ai
+          - none
+          - person
+          description: What gave the kind of mail.
+        mail_kind_confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Sent only when the source is ai.
         attachments:
           type: array
           items:
             $ref: '#/components/schemas/HandoverAttachment'
           maxItems: 100
           description: The message's attachments, at most 100.
-        blocked_attachments:
+        left_out:
           type: array
           items:
-            $ref: '#/components/schemas/BlockedAttachment'
+            $ref: '#/components/schemas/LeftOutFile'
           maxItems: 100
-          description: The attachments the scan held back, at most 100.
+          description: The parts that were left out and named, at most 100.
+        left_out_more_count:
+          type: integer
+          minimum: 0
+          description: Parts left out and not named.
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailLink'
+          maxItems: 100
+          description: The links found in the text, at most 100.
+        links_more_count:
+          type: integer
+          minimum: 0
+          description: Links not listed.
       required:
       - message_ref
       - received_at
+      - sender_check
       - subject
-      - sender
       - message_text
+      - text_truncated
+      - unreadable
+      - mail_kind
+      - mail_kind_source
       - attachments
+      - left_out
+      - left_out_more_count
+      - links
+      - links_more_count
       description: Request body of `POST /api/v1/internal/tenants/{tenant_id}/document-handovers`.
     HandoverDeliveryResponse:
       type: object
@@ -4556,8 +4893,11 @@ components:
           type: string
           enum:
           - held
+          - attached
           - new_tender
-          description: The current state.
+          - rejected
+          description: The stored state of the handover. A first delivery answers `held` or `new_tender`.
+            A repeat answers any of the four.
         tender_id:
           type: string
           format: uuid
@@ -4593,15 +4933,9 @@ components:
             items:
               $ref: '#/components/schemas/AttachmentSummary'
             description: The handover's attachments, as document versions.
-          client_reference:
-            type: string
-            nullable: true
-            maxLength: 200
-            description: The client reference the message quotes. Used to match live Tenders.
-          mail_thread_id:
-            type: string
-            nullable: true
-            description: The mail thread identifier. Used to match live Tenders.
+          text_truncated:
+            type: boolean
+            description: True when the text of the message was cut.
         required:
         - attachments
       description: One mail message delivered by the mail intake, with its match state (section 2.1.4).
@@ -4686,6 +5020,43 @@ components:
         attachment_count:
           type: integer
           description: Number of attachment.
+        mail_kind:
+          $ref: '#/components/schemas/MailKind'
+        sender_check:
+          $ref: '#/components/schemas/SenderCheck'
+        hold_reasons:
+          type: array
+          nullable: true
+          items:
+            type: string
+            enum:
+            - unreadable
+            - matches_tender
+            - sender_check_not_passed
+            - kind_not_new_enquiry
+            - sender_not_known
+          description: Every reason the Handover was held, in this order. Null for a Handover that was
+            never held.
+        left_out:
+          type: array
+          items:
+            $ref: '#/components/schemas/LeftOutFile'
+          description: The parts that were left out and named. Empty after the purge clears them.
+        left_out_more_count:
+          type: integer
+          description: Parts left out and not named.
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/HandoverLink'
+          description: The links found in the text, shown as text and never opened. A file link carries
+            its state.
+        outstanding_link_count:
+          type: integer
+          description: File links that still need a download.
+        links_more_count:
+          type: integer
+          description: Links not listed.
         matched_tender:
           type: object
           properties:
@@ -4731,6 +5102,10 @@ components:
       - received_at
       - hold_expires_at
       - attachment_count
+      - mail_kind
+      - sender_check
+      - left_out
+      - links
       - record_version
       description: One mail message delivered by the mail intake, with its match state (section 2.1.4).
     HoldRequest:
@@ -9634,6 +10009,7 @@ components:
       - size_bytes
       - content_hash
       - ingest_state
+      - scan_state
       - deleted
       - received_at
       properties:
@@ -9678,14 +10054,7 @@ components:
             means stored. A version is handed to ingestion once it is encrypted and has a Tender or is
             a tenant-level library_item version. A vendor prequalification version stays received.
         scan_state:
-          type: string
-          enum:
-          - pending
-          - clean
-          - infected
-          - unscannable
-          - failed
-          description: Malware scan state of the file. A file is opened only when it is clean.
+          $ref: '#/components/schemas/ScanState'
         deleted:
           type: boolean
           description: True when the version is soft deleted and may no longer be named.
@@ -9729,7 +10098,8 @@ components:
             - part_name
             - size_bytes
             - sha256
-          description: The parts of the export, each with `part_name`, `size_bytes` and `sha256`.
+          description: The parts of the export, `manifest.json` and `manifest-seal.json` included,
+            each with `part_name`, `size_bytes` and `sha256`.
       required:
       - export_id
       - state
@@ -10241,6 +10611,22 @@ components:
           items:
             $ref: '#/components/schemas/LiveStage'
           description: The Tender's live Stages, with the package Stages of one stage type grouped together.
+        mail_links:
+          type: array
+          items:
+            type: object
+            properties:
+              handover_id:
+                type: string
+                format: uuid
+              outstanding_link_count:
+                type: integer
+                minimum: 0
+            required:
+            - handover_id
+            - outstanding_link_count
+          description: Each handover of the Tender that has a file link, for a Tender/BD user or Tender
+            Admin; empty for other callers. Release phase 3.
         created_at:
           type: string
           format: date-time
@@ -13583,6 +13969,214 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
+  /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls:
+    post:
+      tags:
+      - Handovers
+      summary: Link upload URLs
+      description: One presigned PUT URL per file that a person downloaded from a link of a mail. Release
+        phase 3.
+      operationId: createHandoverLinkUploadUrls
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - HANDOVER_LINK_NOT_FOUND
+        - HANDOVER_NOT_FOUND
+        '409':
+        - HANDOVER_LINK_STATE_INVALID
+        - HANDOVER_REJECTED
+        - TENDER_CLOSED
+        '413':
+        - ARCHIVE_TOO_LARGE
+        - UPLOAD_BATCH_TOO_LARGE
+        - UPLOAD_TOO_LARGE
+        '429':
+        - RATE_LIMITED
+        '503':
+        - OBJECT_STORE_UNAVAILABLE
+        - TENDER_ACL_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      - $ref: '#/components/parameters/HandoverIdPath'
+      - $ref: '#/components/parameters/LinkNoPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoverLinkUploadRequest'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadUrlResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/handovers/{handover_id}/links/{link_no}/files:
+    post:
+      tags:
+      - Handovers
+      summary: Link file recording
+      description: Records the uploaded files as versions of the handover and marks the link as uploaded.
+        Release phase 3.
+      operationId: recordHandoverLinkFiles
+      x-error-codes:
+        '400':
+        - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - HANDOVER_LINK_NOT_FOUND
+        - HANDOVER_NOT_FOUND
+        - UPLOAD_NOT_FOUND
+        '409':
+        - HANDOVER_LINK_STATE_INVALID
+        - HANDOVER_REJECTED
+        - TENDER_CLOSED
+        '413':
+        - ARCHIVE_TOO_LARGE
+        - HANDOVER_TOO_LARGE
+        - UPLOAD_BATCH_TOO_LARGE
+        - UPLOAD_TOO_LARGE
+        '422':
+        - ROLE_NOT_IN_TAXONOMY
+        - UPLOAD_HASH_MISMATCH
+        - UPLOAD_OBJECT_MISSING
+        '503':
+        - ENCRYPTION_UNAVAILABLE
+        - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
+        - TENDER_ACL_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      - $ref: '#/components/parameters/HandoverIdPath'
+      - $ref: '#/components/parameters/LinkNoPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoverLinkConfirmRequest'
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandoverLinkConfirmResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/handovers/{handover_id}/links/{link_no}/state:
+    put:
+      tags:
+      - Handovers
+      summary: Link mark
+      description: Marks a file link as not needed, or undoes the mark. A repeat changes nothing. Release
+        phase 3.
+      operationId: markHandoverLink
+      x-error-codes:
+        '400':
+        - VALIDATION_FAILED
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        '404':
+        - HANDOVER_LINK_NOT_FOUND
+        - HANDOVER_NOT_FOUND
+        '409':
+        - HANDOVER_LINK_STATE_INVALID
+        - HANDOVER_REJECTED
+        - TENDER_CLOSED
+        '503':
+        - ENCRYPTION_UNAVAILABLE
+        - TENDER_ACL_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/FeatureFlagsHeader'
+      - $ref: '#/components/parameters/HandoverIdPath'
+      - $ref: '#/components/parameters/LinkNoPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoverLinkStateRequest'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandoverLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/documents/{document_id}/versions/{version_id}/purge:
     post:
       tags:
@@ -15247,6 +15841,7 @@ paths:
         - UPLOAD_NOT_FOUND
         '409':
         - DELIVERABLE_STATE_CONFLICT
+        - DOCUMENT_BLOCKED
         - FILE_UPLOAD_NOT_ALLOWED
         - OPTIMISTIC_LOCK_CONFLICT
         '422':
@@ -18399,6 +18994,9 @@ paths:
         '404':
         - ARTIFACT_NOT_FOUND
         - TENDER_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         '502':
         - EVIDENCE_INTEGRITY_FAILED
         '503':
@@ -18426,6 +19024,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '502':
@@ -19637,6 +20237,8 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - OFFER_NOT_APPROVED
         - SUBMISSION_NOT_ALLOWED_IN_STATE
@@ -19751,6 +20353,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - SUBMISSION_PACKAGE_NOT_READY
+        - DOCUMENT_BLOCKED
         '502':
         - PACKAGE_INTEGRITY_FAILED
         '503':
@@ -22670,7 +23273,7 @@ paths:
       tags:
       - Internal routes
       summary: Mail document handover
-      description: Records one mail message delivered by the Email Ingestion Service, matches it to a
+      description: Records one mail message delivered by the Email Intake Service, matches it to a
         live Tender, creates a Tender for a known client contact, or holds it for a person.
       operationId: receiveDocumentHandover
       x-error-codes:
@@ -22736,7 +23339,7 @@ paths:
       tags:
       - Internal routes
       summary: Intake upload slots
-      description: Gives the Document Intake Service one upload slot per file, so a mail attachment reaches
+      description: Gives the Email Intake Service one upload slot per file, so a mail attachment reaches
         the staging area the way a browser upload does. A file belongs to no Tender yet, so no slot names
         a duplicate. The call writes no row. Release phase 3.
       operationId: createIntakeUploadSlots
