@@ -188,6 +188,45 @@ func (mr *MockSealedRecovererMockRecorder) RecoverSealed(ctx, tenantID, since an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecoverSealed", reflect.TypeOf((*MockSealedRecoverer)(nil).RecoverSealed), ctx, tenantID, since)
 }
 
+// MockScanRecoverer is a mock of ScanRecoverer interface.
+type MockScanRecoverer struct {
+	ctrl     *gomock.Controller
+	recorder *MockScanRecovererMockRecorder
+	isgomock struct{}
+}
+
+// MockScanRecovererMockRecorder is the mock recorder for MockScanRecoverer.
+type MockScanRecovererMockRecorder struct {
+	mock *MockScanRecoverer
+}
+
+// NewMockScanRecoverer creates a new mock instance.
+func NewMockScanRecoverer(ctrl *gomock.Controller) *MockScanRecoverer {
+	mock := &MockScanRecoverer{ctrl: ctrl}
+	mock.recorder = &MockScanRecovererMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockScanRecoverer) EXPECT() *MockScanRecovererMockRecorder {
+	return m.recorder
+}
+
+// RecoverScans mocks base method.
+func (m *MockScanRecoverer) RecoverScans(ctx context.Context, tenantID uuid.UUID) (lifecycle0.ScanRecovery, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecoverScans", ctx, tenantID)
+	ret0, _ := ret[0].(lifecycle0.ScanRecovery)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecoverScans indicates an expected call of RecoverScans.
+func (mr *MockScanRecovererMockRecorder) RecoverScans(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecoverScans", reflect.TypeOf((*MockScanRecoverer)(nil).RecoverScans), ctx, tenantID)
+}
+
 // MockAuditLog is a mock of AuditLog interface.
 type MockAuditLog struct {
 	ctrl     *gomock.Controller

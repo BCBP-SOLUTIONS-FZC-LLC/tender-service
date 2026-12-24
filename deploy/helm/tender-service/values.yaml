@@ -606,7 +606,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-tender-acl
-      workloads: [api, worker, deadline, subject_access, approval_reconciler, archive_expansion]
+      workloads: [api, worker, deadline, subject_access, approval_reconciler, archive_expansion, restore_reconciliation]
     - name: catalog
       host: iam-catalog-admin.iam.svc.cluster.local
       port: 8080
@@ -660,7 +660,7 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler, authoring_runs]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler, authoring_runs, restore_reconciliation]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200

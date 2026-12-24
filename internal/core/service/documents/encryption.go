@@ -26,10 +26,7 @@ import (
 const (
 	versionTable   = "document_version"
 	encryptionJob  = "document_encryption"
-	metaWrappedKey = "wrapped-data-key"
-	// A file's object also names the row its key is bound to and its hash, which a restore reads (§7.3.7 step 12).
-	metaBoundVersion = "bound-version-id"
-	metaContentHash  = "content-sha256"
+	metaWrappedKey = envelope.MetaWrappedKey
 )
 
 var (
@@ -255,9 +252,9 @@ func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUp
 		return nil, err
 	}
 	wrapped := string(key.Wrapped())
-	meta := map[string]string{metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version())}
-	if v.File {
-		meta[metaBoundVersion], meta[metaContentHash] = v.ID.String(), v.ContentHash
+	meta := map[string]string{
+		envelope.MetaWrappedKey: wrapped, envelope.MetaKeyVersion: strconv.Itoa(key.Version()),
+		envelope.MetaBoundVersion: v.ID.String(), envelope.MetaContentHash: v.ContentHash,
 	}
 	id, err := e.objects.StartUpload(ctx, v.ObjectKey, meta)
 	if err == nil {
@@ -393,6 +390,26 @@ func (e *Encryption) record(ctx context.Context, v documents.Version, uploadID, 
 	return nil
 }
 
+// receivedEvents announces the stored versions of one Tender or of the tenant, and answers when those of a Tender were
+// received.
+func receivedEvents(t lifecycle.Tender, rows []documents.Version) (events []port.Event, received []time.Time) {
+	for _, d := range rows {
+		switch {
+		case !d.Announceable():
+		case d.TenderID == nil:
+			// A tenant-level library_item version is announced with no Tender (§7.2.19 step 6).
+			events = append(events, TenantReceivedEvent(d))
+		default:
+			received = append(received, d.ReceivedAt)
+			events = append(events, port.Event{
+				Type: documents.EventDocumentVersionReceived, TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
+				Payload: documents.ReceivedEvent(d, t.Restricted),
+			})
+		}
+	}
+	return events, received
+}
+
 // drop aborts an upload that will not be completed and clears its columns.
 func (e *Encryption) drop(ctx context.Context, v documents.Version, uploadID string) error {
 	if err := e.objects.AbortUpload(ctx, v.ObjectKey, uploadID); err != nil {
@@ -471,23 +488,13 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		if err != nil {
 			return err
 		}
-		var events []port.Event
+		rows := append([]documents.Version{done}, dups...)
 		unused = true
-		for _, d := range append([]documents.Version{done}, dups...) {
+		for _, d := range rows {
 			unused = unused && d.PurgedAt != nil
-			switch {
-			case !d.Announceable():
-			case d.TenderID == nil:
-				// A tenant-level library_item version is announced with no Tender (§7.2.19 step 6).
-				events = append(events, TenantReceivedEvent(d))
-			default:
-				recorded = append(recorded, d.ReceivedAt)
-				events = append(events, port.Event{
-					Type: documents.EventDocumentVersionReceived, TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
-					Payload: documents.ReceivedEvent(d, t.Restricted),
-				})
-			}
 		}
+		var events []port.Event
+		events, recorded = receivedEvents(t, rows)
 		if len(events) == 0 {
 			return nil
 		}

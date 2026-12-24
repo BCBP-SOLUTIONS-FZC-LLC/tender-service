@@ -598,6 +598,57 @@ UPDATE content_version SET bytes_removed_at = now(), encryption_upload_id = NULL
                            encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
 
+-- ---------- Post-restore reconciliation of scan states (§20.6) ----------
+
+-- name: PendingDocumentScans :many
+SELECT * FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) AND scan_state = 'pending' AND purged_at IS NULL
+ORDER BY id LIMIT sqlc.arg(batch)::int;
+
+-- name: ReaskDocumentScan :exec
+-- The scan job opens a new request for a pending version with none open.
+UPDATE document_version SET scan_request_id = NULL, scan_requested_at = NULL, scan_accepted_at = NULL,
+                            scan_object_version_id = NULL, scan_next_attempt_at = NULL, scan_attempts = 0
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND scan_state = 'pending' AND purged_at IS NULL;
+
+-- name: RestoreDocumentEncryption :many
+-- The versions sharing the object become clean under its key, and are announced as the encryption job announces them.
+UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = sqlc.arg(object_version_id),
+  wrapped_data_key = sqlc.arg(wrapped_data_key), data_key_version = sqlc.arg(data_key_version), encrypted_at = now(),
+  announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND scan_state = 'pending'
+  AND wrapped_data_key IS NULL AND purged_at IS NULL
+RETURNING *;
+
+-- name: PendingContentScans :many
+SELECT sqlc.embed(c), s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id > sqlc.arg(after_id) AND c.scan_state = 'pending'
+ORDER BY c.id LIMIT sqlc.arg(batch)::int;
+
+-- name: ReaskContentScan :exec
+UPDATE content_version SET scan_request_id = NULL, scan_requested_at = NULL, scan_accepted_at = NULL,
+                           scan_object_version_id = NULL, scan_next_attempt_at = NULL, scan_attempts = 0, scan_cleared_at = NULL,
+                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                           encryption_staging_version = NULL, encryption_attempts = 0, encryption_next_attempt_at = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND scan_state = 'pending';
+
+-- name: RestoreContentEncryption :many
+UPDATE content_version SET scan_state = 'clean', scan_completed_at = now(), scan_cleared_at = COALESCE(scan_cleared_at, now()),
+  object_version_id = sqlc.arg(object_version_id), wrapped_data_key = sqlc.arg(wrapped_data_key),
+  data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), bound_version_id = sqlc.arg(bound_version_id),
+  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+  encryption_staging_version = NULL, encryption_attempts = 0
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND scan_state = 'pending'
+RETURNING id;
+
+-- name: ListBlockedSealedCopies :many
+-- Read across modules: the sealed native files whose file the scan blocked. The object lock keeps their bytes (§20.6).
+SELECT DISTINCT a.sealed_object_key::text AS sealed_object_key FROM artifact a
+JOIN content_version c ON c.tenant_id = a.tenant_id AND jsonb_exists(a.source_versions, c.id::text)
+WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.sealed_object_key IS NOT NULL AND c.scan_state IN ('infected', 'unscannable', 'failed')
+ORDER BY 1;
+
 -- name: FindUploader :one
 -- The person who recorded or moved the version, from its evidence entry: the version row holds no uploader. A job
 -- records an unpacked file, so its uploader is the person who recorded the archive. A move names the version it created

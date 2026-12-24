@@ -67,6 +67,8 @@ type RestoreReport struct {
 	SealedRecreated    int
 	SealedNotRecreated int
 	SealedListed       []portlc.UnrecreatedObject
+	// Scans is what the scan states of the tenant's files needed.
+	Scans portlc.ScanRecovery
 	// AuditLogUnreadable is true when the Audit Log read failed, and AuditLogUnreadableReason is the failure. Nothing was
 	// replayed then, and the tenant is left for another run.
 	AuditLogUnreadable       bool
@@ -125,6 +127,7 @@ type Restore struct {
 	evidence    port.EvidenceLog
 	chains      ChainVerifier
 	sealed      portlc.SealedRecoverer
+	scans       portlc.ScanRecoverer
 	replay      *auditReplay
 	log         port.Logger
 	batch       int
@@ -151,6 +154,12 @@ func (r *Restore) WithChains(v ChainVerifier) *Restore {
 // WithSealed recreates the rows of the sealed objects written after the restore point (§20.6 row Object storage).
 func (r *Restore) WithSealed(s portlc.SealedRecoverer) *Restore {
 	r.sealed = s
+	return r
+}
+
+// WithScans brings the scan states of the restored files back to what their objects prove (§20.6 row Scan states).
+func (r *Restore) WithScans(s portlc.ScanRecoverer) *Restore {
+	r.scans = s
 	return r
 }
 
@@ -218,6 +227,9 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 	if err == nil {
 		err = r.reconcileObjects(ctx, &rep, point)
 	}
+	if err == nil && r.scans != nil {
+		rep.Scans, err = r.scans.RecoverScans(ctx, id)
+	}
 	if err == nil {
 		// The chains are recomputed whatever the replay did, so the entries it did append are verified (§20.6 row Evidence
 		// chains).
@@ -232,7 +244,9 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		"engine_instances": rep.EngineInstances, "stray_instances": rep.StrayInstances, "stray_listed": rep.StrayListed,
 		"deliverables_behind": rep.DeliverablesBehind, "behind_listed": rep.BehindListed, "chains_verified": rep.ChainsVerified,
 		"chains_broken": rep.ChainsBroken, "sealed_recreated": rep.SealedRecreated, "sealed_not_recreated": rep.SealedNotRecreated,
-		"sealed_listed": rep.SealedListed, "audit_log_unreadable": rep.AuditLogUnreadable,
+		"sealed_listed": rep.SealedListed, "scans_asked": rep.Scans.Asked, "scans_restored": rep.Scans.Restored,
+		"scans_unproven": rep.Scans.Unproven, "scans_missing": rep.Scans.Missing, "scans_listed": rep.Scans.Listed,
+		"blocked_copies": rep.Scans.Blocked, "blocked_copies_listed": rep.Scans.BlockedList, "audit_log_unreadable": rep.AuditLogUnreadable,
 		"audit_log_unreadable_reason": rep.AuditLogUnreadableReason, "restrictions_replayed": rep.RestrictionsReplayed,
 		"restrictions_not_replayed": rep.RestrictionsNotReplayed, "restrictions_listed": rep.RestrictionsListed,
 		"erasure_requests_replayed": rep.ErasureRequestsReplayed, "erasure_requests_not_replayed": rep.ErasureRequestsNotReplayed,

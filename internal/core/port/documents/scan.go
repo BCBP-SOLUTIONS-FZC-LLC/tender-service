@@ -88,6 +88,32 @@ type FileStore interface {
 	Block(ctx context.Context, tenantID, versionID uuid.UUID, b Block) error
 }
 
+// ScanRestoreStore is what the post-restore reconciliation needs of the files of one kind (LLD §20.6 row Scan states).
+// Its writes run in the caller's tenant transaction.
+type ScanRestoreStore interface {
+	// PendingScans pages the pending versions of the tenant by id.
+	PendingScans(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]documents.Version, error)
+	// ReaskScan drops the request, the cleared verdict and the upload of every pending version that shares the object, so
+	// the scan job asks under a new request.
+	ReaskScan(ctx context.Context, tenantID uuid.UUID, objectKey string) error
+	// RestoreEncrypted sets every pending version that shares the object clean with the columns of its stored object, and
+	// answers them.
+	RestoreEncrypted(ctx context.Context, tenantID uuid.UUID, objectKey string, o StoredObject) ([]documents.Version, error)
+}
+
+// StoredObject is a final object and what its metadata proves.
+type StoredObject struct {
+	VersionID    string
+	WrappedKey   string
+	KeyVersion   int
+	BoundVersion uuid.UUID
+}
+
+// SealedCopies lists the sealed objects that carry a file the scan blocked (LLD §20.6).
+type SealedCopies interface {
+	BlockedSealedCopies(ctx context.Context, tenantID uuid.UUID) ([]string, error)
+}
+
 // FileHooks is the Authoring module's part of a verdict on a Deliverable file: the Section moves, the evidence, the
 // events and the artifact (LLD §7.3.7 steps 11 to 16). PrepareFiles makes the peer calls and runs outside a transaction;
 // the rest run in the caller's, LockFiles before any content version row is written.

@@ -262,6 +262,113 @@ func (mr *MockFileStoreMockRecorder) StartEncryption(ctx, tenantID, versionID, u
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartEncryption", reflect.TypeOf((*MockFileStore)(nil).StartEncryption), ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
 }
 
+// MockScanRestoreStore is a mock of ScanRestoreStore interface.
+type MockScanRestoreStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockScanRestoreStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockScanRestoreStoreMockRecorder is the mock recorder for MockScanRestoreStore.
+type MockScanRestoreStoreMockRecorder struct {
+	mock *MockScanRestoreStore
+}
+
+// NewMockScanRestoreStore creates a new mock instance.
+func NewMockScanRestoreStore(ctrl *gomock.Controller) *MockScanRestoreStore {
+	mock := &MockScanRestoreStore{ctrl: ctrl}
+	mock.recorder = &MockScanRestoreStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockScanRestoreStore) EXPECT() *MockScanRestoreStoreMockRecorder {
+	return m.recorder
+}
+
+// PendingScans mocks base method.
+func (m *MockScanRestoreStore) PendingScans(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PendingScans", ctx, tenantID, after, limit)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PendingScans indicates an expected call of PendingScans.
+func (mr *MockScanRestoreStoreMockRecorder) PendingScans(ctx, tenantID, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingScans", reflect.TypeOf((*MockScanRestoreStore)(nil).PendingScans), ctx, tenantID, after, limit)
+}
+
+// ReaskScan mocks base method.
+func (m *MockScanRestoreStore) ReaskScan(ctx context.Context, tenantID uuid.UUID, objectKey string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReaskScan", ctx, tenantID, objectKey)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReaskScan indicates an expected call of ReaskScan.
+func (mr *MockScanRestoreStoreMockRecorder) ReaskScan(ctx, tenantID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReaskScan", reflect.TypeOf((*MockScanRestoreStore)(nil).ReaskScan), ctx, tenantID, objectKey)
+}
+
+// RestoreEncrypted mocks base method.
+func (m *MockScanRestoreStore) RestoreEncrypted(ctx context.Context, tenantID uuid.UUID, objectKey string, o documents0.StoredObject) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RestoreEncrypted", ctx, tenantID, objectKey, o)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RestoreEncrypted indicates an expected call of RestoreEncrypted.
+func (mr *MockScanRestoreStoreMockRecorder) RestoreEncrypted(ctx, tenantID, objectKey, o any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestoreEncrypted", reflect.TypeOf((*MockScanRestoreStore)(nil).RestoreEncrypted), ctx, tenantID, objectKey, o)
+}
+
+// MockSealedCopies is a mock of SealedCopies interface.
+type MockSealedCopies struct {
+	ctrl     *gomock.Controller
+	recorder *MockSealedCopiesMockRecorder
+	isgomock struct{}
+}
+
+// MockSealedCopiesMockRecorder is the mock recorder for MockSealedCopies.
+type MockSealedCopiesMockRecorder struct {
+	mock *MockSealedCopies
+}
+
+// NewMockSealedCopies creates a new mock instance.
+func NewMockSealedCopies(ctrl *gomock.Controller) *MockSealedCopies {
+	mock := &MockSealedCopies{ctrl: ctrl}
+	mock.recorder = &MockSealedCopiesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSealedCopies) EXPECT() *MockSealedCopiesMockRecorder {
+	return m.recorder
+}
+
+// BlockedSealedCopies mocks base method.
+func (m *MockSealedCopies) BlockedSealedCopies(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockedSealedCopies", ctx, tenantID)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BlockedSealedCopies indicates an expected call of BlockedSealedCopies.
+func (mr *MockSealedCopiesMockRecorder) BlockedSealedCopies(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockedSealedCopies", reflect.TypeOf((*MockSealedCopies)(nil).BlockedSealedCopies), ctx, tenantID)
+}
+
 // MockFileHooks is a mock of FileHooks interface.
 type MockFileHooks struct {
 	ctrl     *gomock.Controller

@@ -3,12 +3,10 @@ package authoring
 import (
 	"context"
 	"errors"
-	"strconv"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 )
@@ -147,17 +145,13 @@ func (a *Authoring) restoredObject(ctx context.Context, v authoring.ContentVersi
 	case err != nil:
 		return v, false, err
 	}
-	meta := info.Metadata
-	wrapped := meta["wrapped-data-key"]
-	// A value that does not parse is the zero value, and leaves the version pending.
-	keyVersion, _ := strconv.Atoi(meta["data-key-version"])
-	bound, _ := uuid.Parse(meta["bound-version-id"])
-	if !v.IsFile() || wrapped == "" || info.VersionID == "" || keyVersion == 0 || bound == uuid.Nil || meta["content-sha256"] != v.ContentHash {
+	proof, ok := envelope.ProofOf(info.Metadata, v.ContentHash)
+	if !ok || !v.IsFile() || info.VersionID == "" {
 		return v, false, nil
 	}
 	at := v.CreatedAt
 	v.ScanState, v.ScanClearedAt, v.ScanCompletedAt, v.EncryptedAt = authoring.ScanClean, &at, &at, &at
-	v.WrappedDataKey, v.DataKeyVersion, v.BoundVersionID, v.ObjectVersionID = &wrapped, &keyVersion, &bound, &info.VersionID
+	v.WrappedDataKey, v.DataKeyVersion, v.BoundVersionID, v.ObjectVersionID = &proof.WrappedKey, &proof.KeyVersion, &proof.BoundVersion, &info.VersionID
 	return v, false, nil
 }
 

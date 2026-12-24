@@ -38,6 +38,8 @@ type ScanVerdicts struct {
 	maxAttempts int
 	files       portdoc.FileStore
 	fileHooks   portdoc.FileHooks
+	// job is the system actor of the entries a verdict appends.
+	job string
 }
 
 // WithFiles adds the Deliverable file versions of §7.3.7, whose moves, evidence and notices the Authoring module writes.
@@ -49,7 +51,7 @@ func (s *ScanVerdicts) WithFiles(f portdoc.FileStore, h portdoc.FileHooks) *Scan
 func NewScanVerdicts(tx port.Transactor, store portdoc.ScanStore, tenders portlc.TenderAccess, ev port.EvidenceLog,
 	out port.Outbox, m port.Metrics, log port.Logger, maxAttempts int,
 ) *ScanVerdicts {
-	return &ScanVerdicts{tx: tx, store: store, tenders: tenders, evidence: ev, outbox: out, metrics: m, log: log, maxAttempts: maxAttempts}
+	return &ScanVerdicts{tx: tx, store: store, tenders: tenders, evidence: ev, outbox: out, metrics: m, log: log, maxAttempts: maxAttempts, job: scanJob}
 }
 
 // WithAuthoring names the required-document check a blocked Tender version runs (§7.2.20).
@@ -622,7 +624,7 @@ func (s *ScanVerdicts) block(ctx context.Context, t lifecycle.Tender, v document
 	}
 	if _, err := s.evidence.Append(ctx, evidence.Draft{
 		ID: uuid.Must(uuid.NewV7()), TenantID: out.TenantID, ChainKey: chain, OccurredAt: time.Now().UTC(), EntryType: documents.EntryIngestMoved,
-		Actor: evidence.JobActor(scanJob), Payload: map[string]any{
+		Actor: evidence.JobActor(s.job), Payload: map[string]any{
 			"document_version_id": out.ID, "from_state": string(v.IngestState), "to_state": string(out.IngestState),
 		},
 	}); err != nil {

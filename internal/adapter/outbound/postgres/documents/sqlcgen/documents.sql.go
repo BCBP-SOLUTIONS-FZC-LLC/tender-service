@@ -2469,6 +2469,34 @@ func (q *Queries) ListAddendumAcks(ctx context.Context, arg ListAddendumAcksPara
 	return items, nil
 }
 
+const listBlockedSealedCopies = `-- name: ListBlockedSealedCopies :many
+SELECT DISTINCT a.sealed_object_key::text AS sealed_object_key FROM artifact a
+JOIN content_version c ON c.tenant_id = a.tenant_id AND jsonb_exists(a.source_versions, c.id::text)
+WHERE a.tenant_id = $1 AND a.sealed_object_key IS NOT NULL AND c.scan_state IN ('infected', 'unscannable', 'failed')
+ORDER BY 1
+`
+
+// Read across modules: the sealed native files whose file the scan blocked. The object lock keeps their bytes (§20.6).
+func (q *Queries) ListBlockedSealedCopies(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBlockedSealedCopies, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var sealed_object_key string
+		if err := rows.Scan(&sealed_object_key); err != nil {
+			return nil, err
+		}
+		items = append(items, sealed_object_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCitationStates = `-- name: ListCitationStates :many
 SELECT scan_state::text AS scan_state, quarantine_reason FROM document_version
 WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])
@@ -3965,6 +3993,193 @@ func (q *Queries) OpenScanRequest(ctx context.Context, arg OpenScanRequestParams
 	return i, err
 }
 
+const pendingContentScans = `-- name: PendingContentScans :many
+SELECT c.id, c.tenant_id, c.section_id, c.version_no, c.object_key, c.content_hash, c.author_subject_id, c.generation_id, c.generation_section_version, c.kti_version_id, c.caused_by_comment_id, c.file_name, c.media_type, c.cited_document_version_ids, c.created_at, c.size_bytes, c.scan_state, c.scan_request_id, c.scan_requested_at, c.scan_accepted_at, c.scan_object_version_id, c.scan_attempts, c.scan_next_attempt_at, c.scan_completed_at, c.scan_threats, c.scan_engine, c.scan_cleared_at, c.object_version_id, c.wrapped_data_key, c.data_key_version, c.encrypted_at, c.encryption_attempts, c.encryption_next_attempt_at, c.encryption_upload_id, c.encryption_next_part, c.encryption_wrapped_key_pending, c.encryption_staging_version, c.bound_version_id, c.bytes_removed_at, c.sweep_next_attempt_at, c.scan_reason, s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = $1 AND c.id > $2 AND c.scan_state = 'pending'
+ORDER BY c.id LIMIT $3::int
+`
+
+type PendingContentScansParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	AfterID  uuid.UUID `db:"after_id"`
+	Batch    int32     `db:"batch"`
+}
+
+type PendingContentScansRow struct {
+	ContentVersion ContentVersion `db:"content_version"`
+	TenderID       uuid.UUID      `db:"tender_id"`
+}
+
+func (q *Queries) PendingContentScans(ctx context.Context, arg PendingContentScansParams) ([]PendingContentScansRow, error) {
+	rows, err := q.db.Query(ctx, pendingContentScans, arg.TenantID, arg.AfterID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PendingContentScansRow{}
+	for rows.Next() {
+		var i PendingContentScansRow
+		if err := rows.Scan(
+			&i.ContentVersion.ID,
+			&i.ContentVersion.TenantID,
+			&i.ContentVersion.SectionID,
+			&i.ContentVersion.VersionNo,
+			&i.ContentVersion.ObjectKey,
+			&i.ContentVersion.ContentHash,
+			&i.ContentVersion.AuthorSubjectID,
+			&i.ContentVersion.GenerationID,
+			&i.ContentVersion.GenerationSectionVersion,
+			&i.ContentVersion.KtiVersionID,
+			&i.ContentVersion.CausedByCommentID,
+			&i.ContentVersion.FileName,
+			&i.ContentVersion.MediaType,
+			&i.ContentVersion.CitedDocumentVersionIds,
+			&i.ContentVersion.CreatedAt,
+			&i.ContentVersion.SizeBytes,
+			&i.ContentVersion.ScanState,
+			&i.ContentVersion.ScanRequestID,
+			&i.ContentVersion.ScanRequestedAt,
+			&i.ContentVersion.ScanAcceptedAt,
+			&i.ContentVersion.ScanObjectVersionID,
+			&i.ContentVersion.ScanAttempts,
+			&i.ContentVersion.ScanNextAttemptAt,
+			&i.ContentVersion.ScanCompletedAt,
+			&i.ContentVersion.ScanThreats,
+			&i.ContentVersion.ScanEngine,
+			&i.ContentVersion.ScanClearedAt,
+			&i.ContentVersion.ObjectVersionID,
+			&i.ContentVersion.WrappedDataKey,
+			&i.ContentVersion.DataKeyVersion,
+			&i.ContentVersion.EncryptedAt,
+			&i.ContentVersion.EncryptionAttempts,
+			&i.ContentVersion.EncryptionNextAttemptAt,
+			&i.ContentVersion.EncryptionUploadID,
+			&i.ContentVersion.EncryptionNextPart,
+			&i.ContentVersion.EncryptionWrappedKeyPending,
+			&i.ContentVersion.EncryptionStagingVersion,
+			&i.ContentVersion.BoundVersionID,
+			&i.ContentVersion.BytesRemovedAt,
+			&i.ContentVersion.SweepNextAttemptAt,
+			&i.ContentVersion.ScanReason,
+			&i.TenderID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pendingDocumentScans = `-- name: PendingDocumentScans :many
+
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+WHERE tenant_id = $1 AND id > $2 AND scan_state = 'pending' AND purged_at IS NULL
+ORDER BY id LIMIT $3::int
+`
+
+type PendingDocumentScansParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	AfterID  uuid.UUID `db:"after_id"`
+	Batch    int32     `db:"batch"`
+}
+
+// ---------- Post-restore reconciliation of scan states (§20.6) ----------
+func (q *Queries) PendingDocumentScans(ctx context.Context, arg PendingDocumentScansParams) ([]DocumentVersion, error) {
+	rows, err := q.db.Query(ctx, pendingDocumentScans, arg.TenantID, arg.AfterID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DocumentVersion{}
+	for rows.Next() {
+		var i DocumentVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
+			&i.AddendumAcknowledgedMark,
+			&i.AddendumAcknowledgedBy,
+			&i.AddendumAcknowledgedAt,
+			&i.DocumentID,
+			&i.VersionNo,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.AnnouncedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.EncryptionStagingVersion,
+			&i.ScanState,
+			&i.ScanRequestID,
+			&i.ScanRequestedAt,
+			&i.ScanAcceptedAt,
+			&i.ScanObjectVersionID,
+			&i.ScanAttempts,
+			&i.ScanNextAttemptAt,
+			&i.ScanCompletedAt,
+			&i.ScanThreats,
+			&i.ScanEngine,
+			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
+			&i.ContentHash,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.ArchiveAttempts,
+			&i.DuplicateOfID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const purgeVersion = `-- name: PurgeVersion :one
 UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
 WHERE tenant_id = $1 AND id = $2 AND purged_at IS NULL AND deleted_at IS NOT NULL AND NOT cited
@@ -4182,6 +4397,41 @@ func (q *Queries) RaiseRoleReindexed(ctx context.Context, arg RaiseRoleReindexed
 	return err
 }
 
+const reaskContentScan = `-- name: ReaskContentScan :exec
+UPDATE content_version SET scan_request_id = NULL, scan_requested_at = NULL, scan_accepted_at = NULL,
+                           scan_object_version_id = NULL, scan_next_attempt_at = NULL, scan_attempts = 0, scan_cleared_at = NULL,
+                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                           encryption_staging_version = NULL, encryption_attempts = 0, encryption_next_attempt_at = NULL
+WHERE tenant_id = $1 AND object_key = $2 AND scan_state = 'pending'
+`
+
+type ReaskContentScanParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	ObjectKey string    `db:"object_key"`
+}
+
+func (q *Queries) ReaskContentScan(ctx context.Context, arg ReaskContentScanParams) error {
+	_, err := q.db.Exec(ctx, reaskContentScan, arg.TenantID, arg.ObjectKey)
+	return err
+}
+
+const reaskDocumentScan = `-- name: ReaskDocumentScan :exec
+UPDATE document_version SET scan_request_id = NULL, scan_requested_at = NULL, scan_accepted_at = NULL,
+                            scan_object_version_id = NULL, scan_next_attempt_at = NULL, scan_attempts = 0
+WHERE tenant_id = $1 AND object_key = $2 AND scan_state = 'pending' AND purged_at IS NULL
+`
+
+type ReaskDocumentScanParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	ObjectKey string    `db:"object_key"`
+}
+
+// The scan job opens a new request for a pending version with none open.
+func (q *Queries) ReaskDocumentScan(ctx context.Context, arg ReaskDocumentScanParams) error {
+	_, err := q.db.Exec(ctx, reaskDocumentScan, arg.TenantID, arg.ObjectKey)
+	return err
+}
+
 const recordScanRequestVerdict = `-- name: RecordScanRequestVerdict :exec
 UPDATE scan_request SET verdict = $1::document_scan_state, reason = $2, completed_at = now()
 WHERE tenant_id = $3 AND request_id = $4
@@ -4233,6 +4483,168 @@ type ResetEncryptionAttemptsParams struct {
 func (q *Queries) ResetEncryptionAttempts(ctx context.Context, arg ResetEncryptionAttemptsParams) error {
 	_, err := q.db.Exec(ctx, resetEncryptionAttempts, arg.TenantID, arg.ID)
 	return err
+}
+
+const restoreContentEncryption = `-- name: RestoreContentEncryption :many
+UPDATE content_version SET scan_state = 'clean', scan_completed_at = now(), scan_cleared_at = COALESCE(scan_cleared_at, now()),
+  object_version_id = $1, wrapped_data_key = $2,
+  data_key_version = $3, encrypted_at = now(), bound_version_id = $4,
+  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+  encryption_staging_version = NULL, encryption_attempts = 0
+WHERE tenant_id = $5 AND object_key = $6 AND scan_state = 'pending'
+RETURNING id
+`
+
+type RestoreContentEncryptionParams struct {
+	ObjectVersionID pgtype.Text `db:"object_version_id"`
+	WrappedDataKey  pgtype.Text `db:"wrapped_data_key"`
+	DataKeyVersion  pgtype.Int4 `db:"data_key_version"`
+	BoundVersionID  pgtype.UUID `db:"bound_version_id"`
+	TenantID        uuid.UUID   `db:"tenant_id"`
+	ObjectKey       string      `db:"object_key"`
+}
+
+func (q *Queries) RestoreContentEncryption(ctx context.Context, arg RestoreContentEncryptionParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, restoreContentEncryption,
+		arg.ObjectVersionID,
+		arg.WrappedDataKey,
+		arg.DataKeyVersion,
+		arg.BoundVersionID,
+		arg.TenantID,
+		arg.ObjectKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const restoreDocumentEncryption = `-- name: RestoreDocumentEncryption :many
+UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = $1,
+  wrapped_data_key = $2, data_key_version = $3, encrypted_at = now(),
+  announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
+WHERE tenant_id = $4 AND object_key = $5 AND scan_state = 'pending'
+  AND wrapped_data_key IS NULL AND purged_at IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type RestoreDocumentEncryptionParams struct {
+	ObjectVersionID pgtype.Text `db:"object_version_id"`
+	WrappedDataKey  pgtype.Text `db:"wrapped_data_key"`
+	DataKeyVersion  pgtype.Int4 `db:"data_key_version"`
+	TenantID        uuid.UUID   `db:"tenant_id"`
+	ObjectKey       string      `db:"object_key"`
+}
+
+// The versions sharing the object become clean under its key, and are announced as the encryption job announces them.
+func (q *Queries) RestoreDocumentEncryption(ctx context.Context, arg RestoreDocumentEncryptionParams) ([]DocumentVersion, error) {
+	rows, err := q.db.Query(ctx, restoreDocumentEncryption,
+		arg.ObjectVersionID,
+		arg.WrappedDataKey,
+		arg.DataKeyVersion,
+		arg.TenantID,
+		arg.ObjectKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DocumentVersion{}
+	for rows.Next() {
+		var i DocumentVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
+			&i.AddendumAcknowledgedMark,
+			&i.AddendumAcknowledgedBy,
+			&i.AddendumAcknowledgedAt,
+			&i.DocumentID,
+			&i.VersionNo,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.AnnouncedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.EncryptionStagingVersion,
+			&i.ScanState,
+			&i.ScanRequestID,
+			&i.ScanRequestedAt,
+			&i.ScanAcceptedAt,
+			&i.ScanObjectVersionID,
+			&i.ScanAttempts,
+			&i.ScanNextAttemptAt,
+			&i.ScanCompletedAt,
+			&i.ScanThreats,
+			&i.ScanEngine,
+			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
+			&i.ContentHash,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.ArchiveAttempts,
+			&i.DuplicateOfID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const restoreVersion = `-- name: RestoreVersion :one

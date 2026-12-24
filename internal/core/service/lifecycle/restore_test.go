@@ -392,6 +392,42 @@ func TestRestoreRecomputesTheChainsAfterTheSealedRepairsAndReportsBrokenOnes(t *
 	assert.Equal(t, []portlc.UnrecreatedObject{{Key: "tenants/t/artifacts/a/sealed.pdf", Reason: "no deliverable"}}, got.SealedListed)
 }
 
+// §20.6 rows Scan states and blocked files under object lock.
+func TestRestoreRecoversScanStatesBeforeTheChainsAreRecomputed(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.repaired()
+	var order []string
+	found := portlc.ScanRecovery{Asked: 1, Restored: 2, Unproven: 3, Missing: 4, Listed: []portlc.UnrecreatedObject{{Key: "k", Reason: "object_missing"}},
+		Blocked: 1, BlockedList: []portlc.UnrecreatedObject{{Key: "sealed/a", Reason: "blocked_file_under_object_lock"}}}
+	scans := lifecyclemocks.NewMockScanRecoverer(gomock.NewController(t))
+	scans.EXPECT().RecoverScans(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (portlc.ScanRecovery, error) {
+		order = append(order, "scans")
+		return found, nil
+	})
+	r.job.WithScans(scans).WithChains(chainsOf{calls: &order})
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	assert.Equal(t, []string{"scans", "chains"}, order, "the chains are recomputed after what the recovery appended")
+	assert.Equal(t, found, reports[0].Scans)
+}
+
+func TestRestoreFailsATenantWhoseScanStatesCannotBeRecovered(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.repaired()
+	scans := lifecyclemocks.NewMockScanRecoverer(gomock.NewController(t))
+	scans.EXPECT().RecoverScans(gomock.Any(), r.tenant).Return(portlc.ScanRecovery{}, errors.New("object store down"))
+	var calls []string
+	r.job.WithScans(scans).WithChains(chainsOf{calls: &calls})
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+
+	require.Error(t, err, "the tenant is left for another run")
+	require.Len(t, reports, 1)
+	assert.Empty(t, calls)
+}
+
 func TestRestoreFailsATenantWhoseSealedOrChainStepFails(t *testing.T) {
 	down := errors.New("object store down")
 	t.Run("the sealed objects cannot be reconciled", func(t *testing.T) {

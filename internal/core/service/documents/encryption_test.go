@@ -690,6 +690,9 @@ func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
 	assert.Equal(t, r.plain, r.opened(t), "the object holds the recorded version, not a later write")
 	assert.Equal(t, "ov-up-1", *r.store.done.ObjectVersionID)
 	assert.Equal(t, *r.store.done.WrappedDataKey, r.bucket.finalMeta["wrapped-data-key"])
+	proof, ok := envelope.ProofOf(r.bucket.finalMeta, r.store.v.ContentHash)
+	require.True(t, ok, "a document's object proves its key, its row and its bytes, so a restore can rebuild the row")
+	assert.Equal(t, r.store.v.ID, proof.BoundVersion)
 	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@*", "the staging object is deleted after the commit")
 }
 
