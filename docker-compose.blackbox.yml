@@ -37,6 +37,10 @@ services:
     # ${PKI_DIR}, which scripts/blackbox.sh sets under the blackbox directory.
     ports: !reset []
 
+  scanstub:
+    ports: !override
+      - "${BLACKBOX_SCANSTUB_PORT:-23006}:8080"
+
   augmenter:
     ports: !override
       - "${BLACKBOX_AUGMENTER_PORT:-23005}:8080"

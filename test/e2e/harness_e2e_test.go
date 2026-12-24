@@ -297,6 +297,33 @@ func e2eStartService(name string, api bool) (*e2eProcess, error) {
 	return nil, last
 }
 
+// e2eStartScanStub starts the Document Scan Service stub over the suite's object store and topic, and waits for it.
+func e2eStartScanStub() (*e2eProcess, error) {
+	var last error
+	for attempt := range 5 {
+		port, err := e2eFreePort()
+		if err != nil {
+			return nil, err
+		}
+		env := maps.Clone(e2eSuite.env)
+		env["SCAN_LISTEN"] = "127.0.0.1:" + strconv.Itoa(port)
+		env["SCAN_TOPIC_ARN"] = "arn:aws:sns:" + e2eRegion + ":" + e2eAccount + ":" + e2eScanTopic
+		p, err := e2eSpawn("scanstub", fmt.Sprintf("scanstub-%d.log", attempt), env)
+		if err != nil {
+			return nil, err
+		}
+		p.base = "http://" + env["SCAN_LISTEN"]
+		if last = p.ready(90 * time.Second); last == nil {
+			return p, nil
+		}
+		p.stop()
+		if !strings.Contains(e2eTail(p.log, 50, ""), "address already in use") {
+			return nil, last
+		}
+	}
+	return nil, last
+}
+
 func e2eSpawn(name, logName string, env map[string]string, args ...string) (*e2eProcess, error) {
 	return e2eStart(name, e2eSuite.bins[name], filepath.Join(e2eSuite.dir, logName), env, args...)
 }
@@ -915,12 +942,18 @@ func (tn *e2eTenant) event(queueVar, eventType string, subject uuid.UUID, data a
 // other tenants never stop the wait. It runs the AWS CLI inside the Floci container like event does.
 func (tn *e2eTenant) onTheWire(eventType string) map[string]any {
 	tn.t.Helper()
+	return tn.onQueue("tender-gateway-q", eventType)
+}
+
+// onQueue is onTheWire over any queue of the suite.
+func (tn *e2eTenant) onQueue(queue, eventType string) map[string]any {
+	tn.t.Helper()
 	var found map[string]any
 	e2eEventually(tn.t, 60*time.Second, "the "+eventType+" event of the tenant reaches the subscriber queue", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		code, out, err := e2eSuite.infra.flociC.Exec(ctx, []string{"aws", "--region", e2eRegion, "sqs", "receive-message",
-			"--queue-url", "http://localhost:4566/" + e2eAccount + "/tender-gateway-q", "--max-number-of-messages", "10",
+			"--queue-url", "http://localhost:4566/" + e2eAccount + "/" + queue, "--max-number-of-messages", "10",
 			"--wait-time-seconds", "1"}, tcexec.Multiplexed())
 		require.NoError(tn.t, err)
 		b, _ := io.ReadAll(out)
