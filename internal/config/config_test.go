@@ -256,6 +256,21 @@ func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 	}
 }
 
+// §17.7, §19.6: the departure delete at the Email Intake Service is made only where its address is set.
+func TestTheEmailIntakeServiceAddressIsOptional(t *testing.T) {
+	cfg, err := Load(API, MapSource(apiEnv()))
+	require.NoError(t, err, "a deployment without the service starts")
+	assert.Empty(t, cfg.Peers["EMAIL_INGESTION"].BaseURL)
+	assert.Equal(t, 10*time.Second, cfg.Peers["EMAIL_INGESTION"].Timeout(""))
+
+	env := apiEnv()
+	env["EMAIL_INGESTION_BASE_URL"], env["EMAIL_INGESTION_TIMEOUT"] = "http://email-ingestion", "3s"
+	cfg, err = Load(Reconciler, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, "http://email-ingestion", cfg.Peers["EMAIL_INGESTION"].BaseURL)
+	assert.Equal(t, 3*time.Second, cfg.Peers["EMAIL_INGESTION"].Timeout(""))
+}
+
 func TestOnlyTheWorkerNeedsTheDocumentScanService(t *testing.T) {
 	env := apiEnv()
 	delete(env, "DOCUMENT_SCAN_BASE_URL")

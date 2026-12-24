@@ -405,6 +405,8 @@ env:
   TENDER_REPORTING_TIMEOUT: 10s
   DOCUMENT_SCAN_BASE_URL: ""          # required on the worker
   DOCUMENT_SCAN_TIMEOUT: 2s
+  EMAIL_INGESTION_BASE_URL: ""        # phase 3; unset records the departure delete as not applicable
+  EMAIL_INGESTION_TIMEOUT: 10s
   # Storage, keys and timestamps
   AWS_REGION: ""
   DOCUMENT_BUCKET: ""
@@ -683,6 +685,13 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: tender-reporting
+      workloads: [departure]
+    # Phase 3: called only where EMAIL_INGESTION_BASE_URL is set (§19.6).
+    - name: email-ingestion
+      host: email-ingestion-service.tender-app.svc.cluster.local   # confirm
+      port: 8080
+      namespace: tender-app
+      podLabel: email-ingestion-service
       workloads: [departure]
     - name: document-scan
       host: document-scan.platform.svc.cluster.local   # confirm: Platform, open item B23

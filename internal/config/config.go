@@ -374,12 +374,13 @@ var peerTimeouts = map[string]map[string]time.Duration{
 	"TENDER_REPORTING":    {"": 10 * time.Second},
 	"AUDIT_LOG":           {"": 5 * time.Second},
 	"DOCUMENT_SCAN":       {"": 2 * time.Second},
+	"EMAIL_INGESTION":     {"": 10 * time.Second},
 }
 
 // workerPeers are called by the worker alone: the scan job (LLD §16.14).
 var workerPeers = map[string]bool{"DOCUMENT_SCAN": true}
 
-var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
+var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2, "EMAIL_INGESTION": 3}
 
 // optionalPeers are read when set and never required by the API or the worker. Only the restore_reconciliation job reads
 // the Audit Log (§20.6), and it stops at start when the address is empty.

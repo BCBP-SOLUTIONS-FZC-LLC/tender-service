@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 type seen struct {
@@ -34,12 +35,27 @@ func fake(t *testing.T, status int, got *seen) *peer.Client {
 
 func TestDeleteTenantDataCallsTheRouteWithTheSystemCallerHeaders(t *testing.T) {
 	tenant := uuid.New()
-	for _, suffix := range []string{DomainProfileOverrides, CompanyRecordsRecords, ReportingReadModel} {
+	for _, suffix := range []string{DomainProfileOverrides, CompanyRecordsRecords, ReportingReadModel, MailRecords} {
 		var got seen
 		c := New(fake(t, http.StatusNoContent, &got), suffix, time.Second, false)
 		require.NoError(t, c.DeleteTenantData(context.Background(), tenant), suffix)
 		assert.Equal(t, seen{http.MethodDelete, "/api/v1/internal/tenants/" + tenant.String() + suffix, tenant.String(), "iam-system", "iam-system"}, got)
 	}
+}
+
+type infoLog struct {
+	port.Logger
+	fields []map[string]any
+}
+
+func (l *infoLog) Info(_ string, fields map[string]any) { l.fields = append(l.fields, fields) }
+
+func TestAPeerThatIsNotDeployedIsRecordedAsNotApplicable(t *testing.T) {
+	log, tenant := &infoLog{}, uuid.New()
+
+	require.NoError(t, NotDeployed{Peer: "email-ingestion", Log: log}.DeleteTenantData(context.Background(), tenant))
+
+	assert.Equal(t, []map[string]any{{"tenant_id": tenant.String(), "peer": "email-ingestion", "outcome": "not_applicable"}}, log.fields)
 }
 
 func TestDeleteTenantDataIsDoneOnlyOn204(t *testing.T) {
