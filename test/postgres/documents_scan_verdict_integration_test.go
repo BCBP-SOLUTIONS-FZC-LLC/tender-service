@@ -189,6 +189,23 @@ func TestScanCompletedTellsTheUploaderOfTheArchive(t *testing.T) {
 	assert.Equal(t, []string{"user:" + e.id.UserID.String()}, toldAbout(t, entry.ID))
 }
 
+// §7.2.22 step 8: for a version a move created, the person who moved it is told.
+func TestScanCompletedTellsWhoeverMovedTheFile(t *testing.T) {
+	e := newScanEnv(t)
+	source, target := e.tender(t), e.tender(t)
+	v := e.recordPending(t, source, "a.pdf", []byte("moved pack"))
+	e.run(t, time.Hour, time.Hour, v)
+	sent := e.request(t, v)
+	mover := uuid.New()
+	e.id.UserID = mover
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), source, v.DocumentID, v.ID, target, "")
+	require.NoError(t, err)
+
+	e.deliver(t, sent, report(sent, documents.ScanInfected, documents.ReasonMalwareFound, "Eicar-Test-Signature"))
+
+	assert.Equal(t, []string{"user:" + mover.String()}, toldAbout(t, moved.Target.ID))
+}
+
 // §7.2.22 step 9: infected also applies after clean.
 func TestScanCompletedInfectedAfterCleanClosesTheFile(t *testing.T) {
 	e := newScanEnv(t)

@@ -530,12 +530,14 @@ UPDATE content_version SET bytes_removed_at = now(), encryption_upload_id = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
 
 -- name: FindUploader :one
--- The person who recorded the version, from its evidence entry: the version row holds no uploader. A job records an
--- unpacked file, so its uploader is the person who recorded the archive.
+-- The person who recorded or moved the version, from its evidence entry: the version row holds no uploader. A job
+-- records an unpacked file, so its uploader is the person who recorded the archive. A move names the version it created
+-- as its target, in the chain of the target Tender.
 SELECT e.actor_subject_id FROM document_version v
 JOIN evidence_log e ON e.tenant_id = v.tenant_id AND e.chain_key = sqlc.arg(chain_key)
-  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded') AND e.actor_kind = 'person'
-  AND e.payload ->> 'document_version_id' IN (v.id::text, v.archive_version_id::text)
+  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded', 'DocumentVersionMoved') AND e.actor_kind = 'person'
+  AND e.payload ->> (CASE e.entry_type WHEN 'DocumentVersionMoved' THEN 'target_document_version_id' ELSE 'document_version_id' END)
+      IN (v.id::text, v.archive_version_id::text)
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.id = sqlc.arg(version_id)
 ORDER BY e.seq LIMIT 1;
 

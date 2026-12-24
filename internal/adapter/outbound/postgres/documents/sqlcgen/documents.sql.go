@@ -1283,8 +1283,9 @@ func (q *Queries) FindLiveTenantOriginalByHash(ctx context.Context, arg FindLive
 const findUploader = `-- name: FindUploader :one
 SELECT e.actor_subject_id FROM document_version v
 JOIN evidence_log e ON e.tenant_id = v.tenant_id AND e.chain_key = $1
-  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded') AND e.actor_kind = 'person'
-  AND e.payload ->> 'document_version_id' IN (v.id::text, v.archive_version_id::text)
+  AND e.entry_type IN ('DocumentVersionReceived', 'DuplicateArrivalRecorded', 'DocumentVersionMoved') AND e.actor_kind = 'person'
+  AND e.payload ->> (CASE e.entry_type WHEN 'DocumentVersionMoved' THEN 'target_document_version_id' ELSE 'document_version_id' END)
+      IN (v.id::text, v.archive_version_id::text)
 WHERE v.tenant_id = $2 AND v.id = $3
 ORDER BY e.seq LIMIT 1
 `
@@ -1295,8 +1296,9 @@ type FindUploaderParams struct {
 	VersionID uuid.UUID `db:"version_id"`
 }
 
-// The person who recorded the version, from its evidence entry: the version row holds no uploader. A job records an
-// unpacked file, so its uploader is the person who recorded the archive.
+// The person who recorded or moved the version, from its evidence entry: the version row holds no uploader. A job
+// records an unpacked file, so its uploader is the person who recorded the archive. A move names the version it created
+// as its target, in the chain of the target Tender.
 func (q *Queries) FindUploader(ctx context.Context, arg FindUploaderParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, findUploader, arg.ChainKey, arg.TenantID, arg.VersionID)
 	var actor_subject_id uuid.UUID
