@@ -87,6 +87,9 @@ func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d author
 	if err != nil {
 		return nil, err
 	}
+	if err := a.requireCleanFiles(ctx, id.TenantID, locked, locks...); err != nil {
+		return nil, err
+	}
 	var moved []uuid.UUID
 	for _, s := range locks {
 		if s.State == authoring.SectionAbandoned || s.Waived() || !s.Declares(authoring.TierApprove) {

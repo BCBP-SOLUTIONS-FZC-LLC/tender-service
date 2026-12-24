@@ -28,6 +28,7 @@ import (
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing/pdftext"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -75,6 +76,26 @@ type sealState struct {
 	attached bool
 }
 
+// claimApproval holds the artifact for this approval. A refusal rolls the claim's transaction back (§7.4.13 step 12).
+func (s *ArtifactService) claimApproval(ctx context.Context, key string, a sealing.Artifact) error {
+	if err := s.d.Idempotency.SetPending(ctx, a.TenantID, key, resultApproval, a.ID); err != nil {
+		return err
+	}
+	if err := s.stillRendered(ctx, a.TenantID, a.ID); err != nil {
+		return err
+	}
+	return s.requireCleanNative(ctx, a)
+}
+
+// requireCleanNative refuses an artifact whose native file the scan has not cleared (§7.3.7 step 16).
+func (s *ArtifactService) requireCleanNative(ctx context.Context, a sealing.Artifact) error {
+	if a.RenderingTemplate != sealing.TemplateNativeFile {
+		return nil
+	}
+	_, err := s.nativeVersion(ctx, a)
+	return err
+}
+
 // Approve seals the Deliverable's live artifact under the approver's name and completes the approval step. The
 // artifact is sealed first and the workflow advances second (§7.4.13).
 func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID,
@@ -98,10 +119,7 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 		// The artifact's lock orders this claim against a render: a committed one is seen here, and a later one sees the
 		// key row and is refused (LLD §7.4.13 step 12, §7.4.10 step 7).
 		Claimed: func(ctx context.Context) error {
-			if err := s.d.Idempotency.SetPending(ctx, id.TenantID, key.Value, resultApproval, r.artifact.ID); err != nil {
-				return err
-			}
-			return s.stillRendered(ctx, id.TenantID, r.artifact.ID)
+			return s.claimApproval(ctx, key.Value, r.artifact)
 		},
 		Call: func(ctx context.Context, _ bool) error {
 			var err error
@@ -204,6 +222,9 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	}
 	if in.ArtifactID != r.artifact.ID || in.RenderedHash != r.artifact.RenderedHash {
 		return r, errcode.New(errcode.ArtifactNotCurrent, "")
+	}
+	if err := s.requireCleanNative(ctx, r.artifact); err != nil {
+		return r, err
 	}
 	done := s.stage("step_read")
 	r.step, err = s.approvalStep(ctx, id, r.d)
@@ -478,7 +499,14 @@ func (s *ArtifactService) sourcePDF(ctx context.Context, a sealing.Artifact, ver
 		}
 		return pdf, nil, hashCheck(pdf, a.RenderedHash)
 	}
-	file, err := s.readObject(ctx, a.RenderedObjectKey)
+	v, err := fileAmong(versions)
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := filecontent.Read(ctx, s.d.Objects, s.d.Keys, v.Stored())
+	if errors.Is(err, port.ErrObjectMissing) {
+		return nil, nil, errcode.New(errcode.ArtifactNotFound, "")
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -486,10 +514,8 @@ func (s *ArtifactService) sourcePDF(ctx context.Context, a sealing.Artifact, ver
 		return nil, nil, err
 	}
 	name := a.ID.String()
-	for _, v := range versions {
-		if v.FileName != nil {
-			name = *v.FileName
-		}
+	if v.FileName != nil {
+		name = *v.FileName
 	}
 	wrapper, err := NativeWrapper(name, a.RenderedHash, file)
 	return wrapper, file, err

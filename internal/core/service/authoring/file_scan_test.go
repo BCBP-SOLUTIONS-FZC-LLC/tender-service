@@ -13,7 +13,9 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -37,6 +39,8 @@ type fileScanEnv struct {
 	artifact    uuid.UUID
 	owner       uuid.UUID
 	holder      uuid.UUID
+	instance    *uuid.UUID
+	tenders     *lifecyclemocks.MockTenderAccess
 
 	allowed bool
 	sealed  bool
@@ -96,6 +100,7 @@ func newFileScanEnv(t *testing.T) *fileScanEnv {
 			return e.deliverable, e.err("deliverable")
 		}).AnyTimes()
 	instance := uuid.New()
+	e.instance, e.tenders = &instance, tenders
 	reads.EXPECT().StageInstance(gomock.Any(), e.tenant, gomock.Any()).Return(&instance, nil).AnyTimes()
 	store.EXPECT().LockDeliverable(gomock.Any(), e.tenant, e.tender.ID, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _, id uuid.UUID) (authoring.Deliverable, error) {
@@ -302,6 +307,67 @@ func TestFilesCleared(t *testing.T) {
 			}
 
 			assert.ErrorIs(t, run(e), assert.AnError)
+		})
+	}
+}
+
+// §7.3.7 step 16: submission, review, render and approval rely on clean files only.
+func TestStepsThatRelyOnAFile(t *testing.T) {
+	name := "bond.pdf"
+	for state, code := range map[authoring.ScanState]errcode.Code{
+		authoring.ScanPending:  errcode.DocumentScanPending,
+		authoring.ScanInfected: errcode.DocumentBlocked,
+	} {
+		setup := func(t *testing.T) (*fileScanEnv, *authoringmocks.MockReadStore, authoring.Deliverable, authoring.Section, authoring.ContentVersion) {
+			t.Helper()
+			e := newFileScanEnv(t)
+			v, sec := e.version, e.section
+			v.FileName, v.ScanState = &name, state
+			reads := authoringmocks.NewMockReadStore(gomock.NewController(t))
+			reads.EXPECT().Sections(gomock.Any(), e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return([]authoring.Section{sec}, nil).AnyTimes()
+			reads.EXPECT().ContentVersionsByID(gomock.Any(), e.tenant, []uuid.UUID{v.ID}).Return(
+				map[uuid.UUID]authoring.ContentVersion{v.ID: v}, nil).AnyTimes()
+			e.svc.d.Reads = reads
+			return e, reads, e.deliverable, sec, v
+		}
+		t.Run(string(state)+" render", func(t *testing.T) {
+			e, _, d, _, _ := setup(t)
+
+			_, err := e.svc.RenderSource(context.Background(), e.tenant, d)
+
+			assertCode(t, err, code)
+		})
+		t.Run(string(state)+" submission for review", func(t *testing.T) {
+			e, reads, d, _, _ := setup(t)
+			owning := uuid.New()
+			d.OwningDepartmentID, d.RecordVersion = owning, 3
+			caller := identity.Identity{TenantID: e.tenant, UserID: e.holder, Departments: map[uuid.UUID]identity.Level{owning: identity.LevelPreparator}}
+			reads.EXPECT().Deliverable(gomock.Any(), e.tenant, e.tender.ID, d.ID).Return(d, nil)
+			reads.EXPECT().StageInstance(gomock.Any(), e.tenant, d.StageID).Return(e.instance, nil)
+			e.tenders.EXPECT().Load(gomock.Any(), caller, e.tender.ID, access.LevelEdit, true).Return(e.tender, nil)
+
+			_, _, err := e.svc.SubmitForReview(context.Background(), caller, nil, e.tender.ID, d.ID, d.RecordVersion)
+
+			assertCode(t, err, code)
+		})
+		t.Run(string(state)+" review approve", func(t *testing.T) {
+			e, reads, d, sec, v := setup(t)
+			sec.State, sec.TierReached = authoring.SectionInReview, authoring.TierPrepare
+			reads.EXPECT().TwoPersonRule(gomock.Any(), e.tenant).Return(false, nil)
+
+			_, err := e.svc.reviewed(context.Background(), identity.Identity{TenantID: e.tenant},
+				target{tender: e.tender, section: sec, deliverable: d}, OutcomeInput{Tier: authoring.TierReview, Approve: true, ContentVersionID: v.ID})
+
+			assertCode(t, err, code)
+		})
+		t.Run(string(state)+" approval", func(t *testing.T) {
+			e, _, d, _, _ := setup(t)
+			d.State = authoring.DeliverableAwaitingApproval
+			e.deliverable = d
+
+			_, err := e.svc.Approved(context.Background(), identity.Identity{TenantID: e.tenant}, d)
+
+			assertCode(t, err, code)
 		})
 	}
 }

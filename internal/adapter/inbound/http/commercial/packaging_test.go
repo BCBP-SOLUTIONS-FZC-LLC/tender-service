@@ -226,6 +226,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 	h.loads(lifecycle.StateActive)
 	art := uuid.New()
 	h.checks.EXPECT().CheckPackageRequest(gomock.Any(), gomock.Any(), kindMainOffer, gomock.Nil(), []uuid.UUID{art}).Return(nil)
+	h.store.EXPECT().UncleanFileStates(gomock.Any(), h.tenant, []uuid.UUID{art}, gomock.Any()).Return(nil, nil)
 	h.store.EXPECT().Rules(gomock.Any(), h.tenant, h.tender).Return(portcomm.RulesInForce{}, nil)
 	h.store.EXPECT().Supersede(gomock.Any(), h.tenant, h.tender, kindMainOffer, gomock.Nil()).Return(nil)
 	h.store.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, p commercial.SubmissionPackage) (commercial.SubmissionPackage, error) {

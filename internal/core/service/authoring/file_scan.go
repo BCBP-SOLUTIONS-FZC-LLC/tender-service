@@ -12,6 +12,36 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
+// requireCleanFiles refuses a step that relies on a current file of the Sections that is not clean, a blocked one ahead
+// of a waiting one (§7.3.7 step 16). A file sits only on a native-file Deliverable or on a Section that declares no tier.
+func (a *Authoring) requireCleanFiles(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, sections ...authoring.Section) error {
+	var ids []uuid.UUID
+	for _, s := range sections {
+		if s.CurrentContentVersionID != nil && s.State != authoring.SectionAbandoned && (d.NativeFile || len(s.Tiers) == 0) {
+			ids = append(ids, *s.CurrentContentVersionID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	versions, err := a.d.Reads.ContentVersionsByID(ctx, tenantID, ids)
+	if err != nil {
+		return err
+	}
+	var waiting error
+	for _, id := range ids {
+		v := versions[id]
+		refusal := v.FileRefusal()
+		if refusal != nil && !v.Pending() {
+			return refusal
+		}
+		if refusal != nil {
+			waiting = refusal
+		}
+	}
+	return waiting
+}
+
 // What a late verdict writes on a Deliverable (§7.3.7 step 13).
 const (
 	causeFileBlocked      = "file_blocked"

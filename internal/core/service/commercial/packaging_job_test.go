@@ -64,6 +64,11 @@ type pjRig struct {
 	sealedRaw []byte
 	// sealedWrapped is the wrapped data key that sealedRaw is sealed under.
 	sealedWrapped string
+	// nativeRaw is the encrypted object of the native file.
+	nativeRaw []byte
+	unclean   []string
+
+	uncleanErr error
 
 	claimErr, pkgErr, sourcesErr, profErr, clientErr error
 	dropArtifact, dropNative                         bool
@@ -106,6 +111,14 @@ func newPJRig(t *testing.T) *pjRig {
 	r.p = commercial.SubmissionPackage{ID: pkgID, TenantID: tenant, TenderID: tender, Kind: "main_offer", State: commercial.PackageAssembling,
 		ArtifactIDs: []uuid.UUID{r.art.ID}, NativeFileVersionIDs: []uuid.UUID{r.native.ID}, Rules: []byte(pjRoleRules), RulesHash: "rules-hash", CreatedAt: pjNow}
 	r.sealedRaw, r.sealedWrapped = r.crypto.seal(t, r.art.ID, []byte(pjArtPlain))
+	var wrapped string
+	r.nativeRaw, wrapped = r.crypto.seal(t, r.native.ID, []byte(pjNativePlain))
+	r.native.Stored = envelope.StoredFile{TenantID: tenant, ObjectKey: "docs/1", ObjectVersionID: "v3", WrappedKey: wrapped, BoundRowID: r.native.ID,
+		Size: int64(len(pjNativePlain)), SHA256: r.native.ContentHash}
+	r.store.EXPECT().UncleanFileStates(gomock.Any(), tenant, r.p.ArtifactIDs, r.p.NativeFileVersionIDs).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID, []uuid.UUID) ([]string, error) {
+			return r.unclean, r.uncleanErr
+		}).AnyTimes()
 
 	r.store.EXPECT().Claim(gomock.Any(), gomock.Any(), 1).DoAndReturn(
 		func(context.Context, time.Duration, int) ([]portcomm.PackageRef, error) {
@@ -153,7 +166,7 @@ func newPJRig(t *testing.T) *pjRig {
 			}
 			return r.sealedRaw, map[string]string{metaWrappedKey: r.sealedWrapped}, nil
 		}).AnyTimes()
-	r.files.EXPECT().Get(gomock.Any(), "docs/1", "").DoAndReturn(
+	r.files.EXPECT().Get(gomock.Any(), "docs/1", "v3").DoAndReturn(
 		func(context.Context, string, string) (io.ReadCloser, error) {
 			if r.nativeErr != nil {
 				return nil, r.nativeErr
@@ -161,7 +174,7 @@ func newPJRig(t *testing.T) *pjRig {
 			if r.nativeBody != nil {
 				return r.nativeBody(), nil
 			}
-			return io.NopCloser(bytes.NewReader([]byte(pjNativePlain))), nil
+			return io.NopCloser(bytes.NewReader(r.nativeRaw)), nil
 		}).AnyTimes()
 	r.conv.EXPECT().Convert(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, name string, body []byte, format string) ([]byte, error) {
@@ -333,6 +346,11 @@ func TestPackagingJob_RunOnce_AttemptFailures(t *testing.T) {
 		{name: "sealed object missing", setup: func(r *pjRig) { r.sealedErr = port.ErrObjectMissing }, reason: commercial.FailSourceUnread, giveUp: true},
 		{name: "native object missing", setup: func(r *pjRig) { r.nativeErr = port.ErrObjectMissing }, reason: commercial.FailSourceUnread, giveUp: true},
 		{name: "sealed object tampered", setup: tamper, reason: commercial.FailSourceUnread, giveUp: true},
+		{name: "native object tampered", setup: func(r *pjRig) { r.nativeRaw = bytes.Clone(r.nativeRaw); r.nativeRaw[0] ^= 1 },
+			reason: commercial.FailSourceUnread, giveUp: true},
+		{name: "a file the scan blocked since the request", setup: func(r *pjRig) { r.unclean = []string{"infected"} },
+			reason: commercial.FailSourceUnread, giveUp: true},
+		{name: "scan states unreadable", setup: func(r *pjRig) { r.uncleanErr = io.ErrClosedPipe }, reason: commercial.FailObjectStore, transient: true},
 		{name: "artifact not a sealed artifact of the tender", setup: func(r *pjRig) { r.dropArtifact = true }, reason: commercial.FailSourceUnread, giveUp: true},
 		{name: "native not an approved version", setup: func(r *pjRig) { r.dropNative = true }, reason: commercial.FailSourceUnread, giveUp: true},
 		{name: "archive over the limit", setup: func(r *pjRig) { r.job.d.MaxBytes = 1 }, reason: commercial.FailLimitExceeded, giveUp: true},
@@ -629,7 +647,7 @@ func TestPackagingJob_RunOnce_DeletesTheObjectsOfAFailedAttempt(t *testing.T) {
 		r.nativeBody = func() io.ReadCloser {
 			reads++
 			if reads == 1 {
-				return io.NopCloser(bytes.NewReader([]byte(pjNativePlain)))
+				return io.NopCloser(bytes.NewReader(r.nativeRaw))
 			}
 			return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
 		}

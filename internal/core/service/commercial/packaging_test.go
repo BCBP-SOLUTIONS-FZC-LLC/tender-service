@@ -243,6 +243,8 @@ type pkgRig struct {
 	listLimit    int
 	nativeOK     []uuid.UUID
 	nativeErr    error
+	unclean      []string
+	uncleanErr   error
 	checkErr     error
 	infoVersion  documents.KeyVersion
 	info         documents.KeyInformation
@@ -332,6 +334,10 @@ func newPkgRig(t *testing.T) *pkgRig {
 	r.store.EXPECT().NativeVersionsOK(gomock.Any(), r.id.TenantID, r.tender, gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
 			return r.nativeOK, r.nativeErr
+		}).AnyTimes()
+	r.store.EXPECT().UncleanFileStates(gomock.Any(), r.id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID, []uuid.UUID) ([]string, error) {
+			return r.unclean, r.uncleanErr
 		}).AnyTimes()
 	r.checks.EXPECT().CheckPackageRequest(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, lifecycle.Tender, string, *string, []uuid.UUID) error { return r.checkErr }).AnyTimes()
@@ -617,6 +623,14 @@ func TestPackagingRequest(t *testing.T) {
 		{name: "native version not current", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.SubmissionReferenceInvalid},
 		{name: "native check fails", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantIs: io.ErrClosedPipe,
 			setup: func(r *pkgRig) { r.nativeErr = io.ErrClosedPipe }},
+		{name: "native file the scan blocked", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.DocumentBlocked,
+			setup: func(r *pkgRig) { r.nativeOK, r.unclean = []uuid.UUID{n1}, []string{"pending", "infected"} }},
+		{name: "native file that waits for its scan", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.DocumentScanPending,
+			setup: func(r *pkgRig) { r.nativeOK, r.unclean = []uuid.UUID{n1}, []string{"pending"} }},
+		{name: "sealed artifact of a blocked native file", in: NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{a1}}, wantCode: errcode.DocumentBlocked,
+			setup: func(r *pkgRig) { r.unclean = []string{"infected"} }},
+		{name: "scan states unreadable", in: NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{a1}}, wantIs: io.ErrClosedPipe,
+			setup: func(r *pkgRig) { r.uncleanErr = io.ErrClosedPipe }},
 		{name: "rule sets unreadable", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.PackagingRulesInvalid,
 			setup: func(r *pkgRig) { r.rules.Client = []byte(`{"bogus":1}`) }},
 		{name: "supersede fails", in: NewPackage{Kind: "main_offer"}, wantIs: io.ErrClosedPipe, setup: func(r *pkgRig) { r.supersedeErr = io.ErrClosedPipe }},
@@ -790,6 +804,12 @@ func TestPackagingOpen(t *testing.T) {
 		{name: "no size", setup: func(r *pkgRig) { r.held.SizeBytes = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no hash", setup: func(r *pkgRig) { r.held.PackageHash = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no such package", setup: func(r *pkgRig) { r.getErr = commercial.ErrPackageNotFound }, wantCode: errcode.SubmissionPackageNotFound},
+		{name: "holds a file blocked since its assembly", setup: func(r *pkgRig) {
+			r.held.NativeFileVersionIDs, r.unclean = []uuid.UUID{uuid.New()}, []string{"infected"}
+		}, wantCode: errcode.DocumentBlocked},
+		{name: "scan states unreadable", setup: func(r *pkgRig) {
+			r.held.ArtifactIDs, r.uncleanErr = []uuid.UUID{uuid.New()}, io.ErrClosedPipe
+		}, wantIs: io.ErrClosedPipe},
 		{name: "tender access check refuses", setup: func(r *pkgRig) { r.loadErr = errcode.New(errcode.TenderNotFound, "") }, wantCode: errcode.TenderNotFound},
 		{name: "object missing at head", setup: func(r *pkgRig) { r.objects.headErr = port.ErrObjectMissing }, wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "object store down at head", setup: func(r *pkgRig) { r.objects.headErr = io.ErrClosedPipe }, wantCode: errcode.ObjectStoreUnavailable},

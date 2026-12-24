@@ -22,6 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 )
 
 const (
@@ -265,13 +266,20 @@ func (b built) storedKeys() []string {
 func (j *PackagingJob) sources(ctx context.Context, p commercial.SubmissionPackage) ([]source, error) {
 	var arts []portcomm.SourceArtifact
 	var natives []portcomm.SourceNative
+	var unclean []string
 	err := j.d.Tx.RunInTenantTx(ctx, p.TenantID, func(ctx context.Context) error {
 		var e error
+		if unclean, e = j.d.Store.UncleanFileStates(ctx, p.TenantID, p.ArtifactIDs, p.NativeFileVersionIDs); e != nil {
+			return e
+		}
 		arts, natives, e = j.d.Store.Sources(ctx, p.TenantID, p.TenderID, p.ArtifactIDs, p.NativeFileVersionIDs)
 		return e
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(unclean) > 0 {
+		return nil, terminal(commercial.FailSourceUnread, errors.New("the scan has blocked a file since the request"))
 	}
 	out := make([]source, 0, len(p.ArtifactIDs)+len(p.NativeFileVersionIDs))
 	for _, id := range p.ArtifactIDs {
@@ -325,13 +333,14 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		}
 		want = s.artifact.SealedHash
 	} else {
-		obj, err := j.d.Files.Get(ctx, s.native.ObjectKey, "")
+		var err error
+		plain, err = filecontent.Read(ctx, j.d.Files, j.d.Crypto, s.native.Stored)
+		if errors.Is(err, envelope.ErrTampered) {
+			_ = port.CountTampered(j.d.Metrics, envelope.ErrTampered)
+			return nil, terminal(commercial.FailSourceUnread, err)
+		}
 		if err != nil {
 			return nil, objectFailure(err)
-		}
-		defer func() { _ = obj.Close() }()
-		if plain, err = io.ReadAll(obj); err != nil {
-			return nil, transient(commercial.FailObjectStore, err)
 		}
 		want = s.native.ContentHash
 	}

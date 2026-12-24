@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
@@ -61,6 +62,24 @@ func (v ContentVersion) FileRefusal() error {
 		return errcode.New(errcode.DocumentScanPending, "")
 	}
 	return errcode.New(errcode.DocumentBlocked, "")
+}
+
+// Stored is where a clean file version's encrypted bytes are and what checks them. Call it only past FileRefusal.
+func (v ContentVersion) Stored() envelope.StoredFile {
+	f := envelope.StoredFile{TenantID: v.TenantID, ObjectKey: v.ObjectKey, SHA256: v.ContentHash, BoundRowID: v.ID}
+	if v.BoundVersionID != nil {
+		f.BoundRowID = *v.BoundVersionID
+	}
+	if v.ObjectVersionID != nil {
+		f.ObjectVersionID = *v.ObjectVersionID
+	}
+	if v.WrappedDataKey != nil {
+		f.WrappedKey = *v.WrappedDataKey
+	}
+	if v.SizeBytes != nil {
+		f.Size = *v.SizeBytes
+	}
+	return f
 }
 
 // Pending is true for a file version whose bytes may not be relied on yet.

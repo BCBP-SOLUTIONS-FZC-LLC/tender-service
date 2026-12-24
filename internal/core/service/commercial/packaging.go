@@ -270,6 +270,9 @@ func (s *Packaging) Request(ctx context.Context, id identity.Identity, key *writ
 	if err := s.checkNatives(ctx, t, in.NativeFileVersionIDs); err != nil {
 		return commercial.SubmissionPackage{}, false, err
 	}
+	if err := s.requireCleanFiles(ctx, id.TenantID, in.ArtifactIDs, in.NativeFileVersionIDs); err != nil {
+		return commercial.SubmissionPackage{}, false, err
+	}
 	p := commercial.SubmissionPackage{
 		ID: s.newID(), TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, Envelope: in.Envelope, RequestedBy: id.UserID,
 		ArtifactIDs: in.ArtifactIDs, NativeFileVersionIDs: in.NativeFileVersionIDs,
@@ -312,6 +315,26 @@ func packageState(t lifecycle.Tender) error {
 	}
 	return nil
 }
+
+// requireCleanFiles refuses a step over a file that is not clean, or over an artifact made from one (§7.3.7 step 16):
+// a blocked file ahead of a waiting one.
+func (s *Packaging) requireCleanFiles(ctx context.Context, tenantID uuid.UUID, artifactIDs, nativeIDs []uuid.UUID) error {
+	if len(artifactIDs)+len(nativeIDs) == 0 {
+		return nil
+	}
+	states, err := s.d.Store.UncleanFileStates(ctx, tenantID, artifactIDs, nativeIDs)
+	if err != nil || len(states) == 0 {
+		return err
+	}
+	for _, state := range states {
+		if state != scanPending {
+			return errcode.New(errcode.DocumentBlocked, "")
+		}
+	}
+	return errcode.New(errcode.DocumentScanPending, "")
+}
+
+const scanPending = "pending"
 
 // checkNatives refuses a content version that is not the current version of an approved native-file Deliverable of the
 // Tender (§7.4.25 step 4).
@@ -394,6 +417,9 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 	}
 	if p.State != commercial.PackageAssembled || p.ObjectKey == nil || p.SizeBytes == nil || p.PackageHash == nil {
 		return Download{}, errcode.New(errcode.SubmissionPackageNotReady, "")
+	}
+	if err := s.requireCleanFiles(ctx, id.TenantID, p.ArtifactIDs, p.NativeFileVersionIDs); err != nil {
+		return Download{}, err
 	}
 	size := *p.SizeBytes
 	start, length := int64(0), size

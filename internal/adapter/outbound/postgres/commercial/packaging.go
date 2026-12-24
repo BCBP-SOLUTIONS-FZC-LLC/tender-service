@@ -12,6 +12,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 )
 
@@ -209,9 +210,22 @@ func (s *PackageStore) Sources(ctx context.Context, tenantID, tenderID uuid.UUID
 	}
 	sn := make([]portcomm.SourceNative, len(natives))
 	for i, n := range natives {
-		sn[i] = portcomm.SourceNative{ID: n.ID, DeliverableKey: n.DeliverableKey, Title: n.Title, ObjectKey: n.ObjectKey, ContentHash: n.ContentHash, FileName: n.FileName}
+		sn[i] = portcomm.SourceNative{ID: n.ID, DeliverableKey: n.DeliverableKey, Title: n.Title, ObjectKey: n.ObjectKey, ContentHash: n.ContentHash, FileName: n.FileName,
+			Stored: envelope.StoredFile{TenantID: tenantID, ObjectKey: n.ObjectKey, ObjectVersionID: n.ObjectVersionID, WrappedKey: n.WrappedDataKey,
+				BoundRowID: n.BoundVersionID, Size: n.SizeBytes, SHA256: n.ContentHash}}
 	}
 	return sa, sn, err
+}
+
+func (s *PackageStore) UncleanFileStates(ctx context.Context, tenantID uuid.UUID, artifactIDs, nativeIDs []uuid.UUID) ([]string, error) {
+	var states []string
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		states, e = q.ListUncleanPackageFiles(ctx, sqlcgen.ListUncleanPackageFilesParams{TenantID: tenantID,
+			NativeIds: pg.UUIDs(nativeIDs), ArtifactIds: pg.UUIDs(artifactIDs)})
+		return e
+	})
+	return states, err
 }
 
 func (s *PackageStore) NativeVersionsOK(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {

@@ -157,7 +157,9 @@ func (q *Queries) ListPackageArtifacts(ctx context.Context, arg ListPackageArtif
 }
 
 const listPackageNativeVersions = `-- name: ListPackageNativeVersions :many
-SELECT v.id, d.deliverable_key, d.title, v.object_key, v.content_hash, v.file_name::text AS file_name
+SELECT v.id, d.deliverable_key, d.title, v.object_key, v.content_hash, v.file_name::text AS file_name,
+       COALESCE(v.object_version_id, '')::text AS object_version_id, COALESCE(v.wrapped_data_key, '')::text AS wrapped_data_key,
+       COALESCE(v.bound_version_id, v.id)::uuid AS bound_version_id, COALESCE(v.size_bytes, 0)::bigint AS size_bytes
 FROM content_version v
 JOIN section s ON s.tenant_id = v.tenant_id AND s.id = v.section_id
 JOIN deliverable d ON d.tenant_id = s.tenant_id AND d.id = s.deliverable_id
@@ -172,12 +174,16 @@ type ListPackageNativeVersionsParams struct {
 }
 
 type ListPackageNativeVersionsRow struct {
-	ID             uuid.UUID `db:"id"`
-	DeliverableKey string    `db:"deliverable_key"`
-	Title          string    `db:"title"`
-	ObjectKey      string    `db:"object_key"`
-	ContentHash    string    `db:"content_hash"`
-	FileName       string    `db:"file_name"`
+	ID              uuid.UUID `db:"id"`
+	DeliverableKey  string    `db:"deliverable_key"`
+	Title           string    `db:"title"`
+	ObjectKey       string    `db:"object_key"`
+	ContentHash     string    `db:"content_hash"`
+	FileName        string    `db:"file_name"`
+	ObjectVersionID string    `db:"object_version_id"`
+	WrappedDataKey  string    `db:"wrapped_data_key"`
+	BoundVersionID  uuid.UUID `db:"bound_version_id"`
+	SizeBytes       int64     `db:"size_bytes"`
 }
 
 // The named content versions that are the current version of an approved native-file Deliverable of the Tender.
@@ -197,10 +203,51 @@ func (q *Queries) ListPackageNativeVersions(ctx context.Context, arg ListPackage
 			&i.ObjectKey,
 			&i.ContentHash,
 			&i.FileName,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.BoundVersionID,
+			&i.SizeBytes,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUncleanPackageFiles = `-- name: ListUncleanPackageFiles :many
+SELECT v.scan_state::text AS scan_state
+FROM content_version v
+WHERE v.tenant_id = $1 AND v.scan_state IS NOT NULL AND v.scan_state <> 'clean'
+  AND (v.id = ANY($2::text[]::uuid[])
+    OR v.id IN (SELECT f.version_id::uuid FROM artifact a
+                CROSS JOIN LATERAL jsonb_array_elements_text(a.source_versions) AS f(version_id)
+                WHERE a.tenant_id = $1 AND a.id = ANY($3::text[]::uuid[])))
+`
+
+type ListUncleanPackageFilesParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	NativeIds   []string  `db:"native_ids"`
+	ArtifactIds []string  `db:"artifact_ids"`
+}
+
+// The scan states of the named file versions that are not clean, and of those the named artifacts were made from.
+func (q *Queries) ListUncleanPackageFiles(ctx context.Context, arg ListUncleanPackageFilesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUncleanPackageFiles, arg.TenantID, arg.NativeIds, arg.ArtifactIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var scan_state string
+		if err := rows.Scan(&scan_state); err != nil {
+			return nil, err
+		}
+		items = append(items, scan_state)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
