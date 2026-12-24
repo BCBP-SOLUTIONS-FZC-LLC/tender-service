@@ -123,7 +123,37 @@ type Version struct {
 	DuplicateOfID        *uuid.UUID
 	RecordVersion        int64
 	Cited                bool
+	// The scan columns of §3.4. ScanRequestedAt is nil while no attempt is open.
+	ScanState           ScanState
+	ScanRequestID       *uuid.UUID
+	ScanRequestedAt     *time.Time
+	ScanAcceptedAt      *time.Time
+	ScanObjectVersionID *string
+	ScanAttempts        int
+	ScanCompletedAt     *time.Time
+	ScanEngine          *string
 }
+
+// Readable is nil when the version's bytes may be opened: clean and stored encrypted, so nothing is read from the
+// staging area (LLD §7.2.22 steps 1 and 11).
+func (v Version) Readable() ScanGate {
+	switch {
+	case v.ScanState.Blocked() || (v.QuarantineReason != nil && *v.QuarantineReason == ReasonStagingMismatch):
+		return ScanGateBlocked
+	case v.ScanState != ScanClean || !v.Encrypted():
+		return ScanGatePending
+	}
+	return ScanGateOpen
+}
+
+// ScanGate is whether the scan lets a version be read.
+type ScanGate int
+
+const (
+	ScanGateOpen ScanGate = iota
+	ScanGatePending
+	ScanGateBlocked
+)
 
 func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }
 
@@ -170,6 +200,7 @@ type TenantView struct {
 	IngestState IngestState
 	Deleted     bool
 	ReceivedAt  time.Time
+	ScanState   ScanState
 }
 
 // Upload is one file of an upload-URL request, or of a recording.

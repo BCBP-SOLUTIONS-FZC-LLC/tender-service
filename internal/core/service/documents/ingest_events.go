@@ -289,6 +289,10 @@ func (s *IngestEvents) move(ctx context.Context, tenantID, versionID uuid.UUID, 
 func (s *IngestEvents) applyMove(ctx context.Context, t lifecycle.Tender, v documents.Version, eventType string, m portdoc.IngestMove,
 ) (lifecycle.Tender, documents.Version, bool, error) {
 	tenantID, versionID := v.TenantID, v.ID
+	// No ingestion event moves a version the scan blocked out of Quarantined (§7.2.22 step 11).
+	if v.ScanState.Blocked() {
+		return t, v, false, nil
+	}
 	m.From = v.IngestState
 	allowed, err := s.store.IngestMoveAllowed(ctx, m.From, m.To)
 	if err != nil {

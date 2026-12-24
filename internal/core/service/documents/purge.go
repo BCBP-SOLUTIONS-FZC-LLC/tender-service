@@ -63,6 +63,13 @@ func (p *Purge) RunOnce(ctx context.Context) (int, error) {
 			port.ItemResult(ctx, port.ItemSkipped)
 		}
 	}
+	// A request left behind is removed by the next run, so the failure does not fail the purges already done.
+	if err := p.tx.RunInTx(ctx, func(ctx context.Context) error {
+		_, err := p.store.DeleteOrphanScanRequests(ctx, p.batch)
+		return err
+	}); err != nil {
+		p.log.Error("document purge failed", map[string]any{"cronjob": purgeJob, "error": err.Error()})
+	}
 	return purged, nil
 }
 

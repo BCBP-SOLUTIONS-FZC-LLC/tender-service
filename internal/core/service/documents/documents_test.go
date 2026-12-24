@@ -68,11 +68,7 @@ func TestSourceOpen(t *testing.T) {
 	require.NoError(t, err)
 	wrapped, objectVersion := "wrapped-key", "obj-v1"
 	encrypted := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, ObjectKey: "tenants/x/doc", ObjectVersionID: &objectVersion,
-		WrappedDataKey: &wrapped, SizeBytes: int64(len(plain))}
-	staged := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender}
-	original := uuid.New()
-	duplicate := documents.Version{ID: uuid.New(), TenantID: tenant, TenderID: &tender, DuplicateOfID: &original,
-		ObjectKey: documents.ObjectKey(tenant, tender, original)}
+		WrappedDataKey: &wrapped, SizeBytes: int64(len(plain)), ScanState: documents.ScanClean}
 
 	read := func(t *testing.T, body io.ReadCloser, err error) string {
 		t.Helper()
@@ -128,53 +124,31 @@ func TestSourceOpen(t *testing.T) {
 		_, err = io.ReadAll(body)
 		assert.ErrorIs(t, err, envelope.ErrTampered, "an object that lost its trailing parts is not complete (LLD §7.2.19)")
 	})
-	t.Run("a version not yet encrypted is read from its staging key", func(t *testing.T) {
-		d, objects, _ := newDocs(t)
-		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(io.NopCloser(bytes.NewReader(plain)), nil)
-		body, err := d.Source().Open(context.Background(), tenant, staged)
-		assert.Equal(t, string(plain), read(t, body, err))
-	})
-	t.Run("a duplicate is read from its original's staging key", func(t *testing.T) {
-		d, objects, _ := newDocs(t)
-		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, original), "").Return(io.NopCloser(bytes.NewReader(plain)), nil)
-		body, err := d.Source().Open(context.Background(), tenant, duplicate)
-		assert.Equal(t, string(plain), read(t, body, err))
-	})
-	t.Run("a staged object that is gone is a version that is not found", func(t *testing.T) {
-		d, objects, _ := newDocs(t)
-		store := documentsmocks.NewMockStore(gomock.NewController(t))
-		d.store = store
-		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(nil, port.ErrObjectMissing)
-		store.EXPECT().Get(gomock.Any(), tenant, staged.ID).Return(staged, nil)
-		_, err := d.Source().Open(context.Background(), tenant, staged)
-		e, ok := errcode.As(err)
-		require.True(t, ok)
-		assert.Equal(t, errcode.DocumentVersionNotFound, e.Code)
-	})
-	t.Run("a version encrypted after its row was read is opened from its final object", func(t *testing.T) {
-		d, objects, keys := newDocs(t)
-		store := documentsmocks.NewMockStore(gomock.NewController(t))
-		d.store = store
-		before := encrypted
-		before.WrappedDataKey, before.ObjectVersionID = nil, nil
-		gomock.InOrder(
-			objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, encrypted.ID), "").Return(nil, port.ErrObjectMissing),
-			store.EXPECT().Get(gomock.Any(), tenant, encrypted.ID).Return(encrypted, nil),
-			keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, versionTable, encrypted.ID, wrapped).Return(key, nil),
-			objects.EXPECT().Get(gomock.Any(), "tenants/x/doc", objectVersion).Return(io.NopCloser(bytes.NewReader(sealed)), nil),
-		)
-		body, err := d.Source().Open(context.Background(), tenant, before)
-		assert.Equal(t, string(plain), read(t, body, err))
-	})
-	t.Run("a failed second read of the row is the answer", func(t *testing.T) {
-		d, objects, _ := newDocs(t)
-		store := documentsmocks.NewMockStore(gomock.NewController(t))
-		d.store = store
-		down := errors.New("database down")
-		objects.EXPECT().Get(gomock.Any(), documents.StagingKey(tenant, staged.ID), "").Return(nil, port.ErrObjectMissing)
-		store.EXPECT().Get(gomock.Any(), tenant, staged.ID).Return(documents.Version{}, down)
-		_, err := d.Source().Open(context.Background(), tenant, staged)
-		assert.ErrorIs(t, err, down)
+	// §7.2.22 step 1: no byte of a file is read until its scan answered clean, and none from the staging area.
+	t.Run("a file that is not clean, encrypted and unblocked is not opened", func(t *testing.T) {
+		mismatch := "staging_hash_mismatch"
+		closed := map[string]struct {
+			change func(v *documents.Version)
+			want   errcode.Code
+		}{
+			"waiting for its scan":        {func(v *documents.Version) { v.ScanState, v.WrappedDataKey = documents.ScanPending, nil }, errcode.DocumentScanPending},
+			"clean and not yet encrypted": {func(v *documents.Version) { v.WrappedDataKey = nil }, errcode.DocumentScanPending},
+			"infected":                    {func(v *documents.Version) { v.ScanState = documents.ScanInfected }, errcode.DocumentBlocked},
+			"unscannable":                 {func(v *documents.Version) { v.ScanState = documents.ScanUnscannable }, errcode.DocumentBlocked},
+			"failed":                      {func(v *documents.Version) { v.ScanState = documents.ScanFailed }, errcode.DocumentBlocked},
+			"a staging mismatch":          {func(v *documents.Version) { v.QuarantineReason = &mismatch }, errcode.DocumentBlocked},
+		}
+		for name, c := range closed {
+			t.Run(name, func(t *testing.T) {
+				d, _, _ := newDocs(t)
+				v := encrypted
+				c.change(&v)
+				_, err := d.Source().Open(context.Background(), tenant, v)
+				e, ok := errcode.As(err)
+				require.True(t, ok)
+				assert.Equal(t, c.want, e.Code)
+			})
+		}
 	})
 	t.Run("a data key that cannot be unwrapped fails", func(t *testing.T) {
 		d, _, keys := newDocs(t)

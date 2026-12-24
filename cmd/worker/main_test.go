@@ -111,7 +111,7 @@ func TestLoopsClaimNothingUnderTheRestoreHold(t *testing.T) {
 	m := &jobRuns{}
 	built, err := loops(context.Background(), cfg, nil, nil, nil, m, nopLog{})
 	require.NoError(t, err)
-	require.Len(t, built, 3, "stage_retry, document_encryption and extraction")
+	require.Len(t, built, 5, "stage_retry, document_encryption, extraction, document_scan and document_byte_sweep")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -296,7 +296,11 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		if err := s.append(ctx, id, tenderID, documents.EntryRestored, documents.RestoredFacts(restored)); err != nil {
 			return idempotency.Result{}, err
 		}
-		events := []port.Event{{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}}
+		// A version the scan blocked returns to the list only: nothing downstream may take it (§7.2.22 step 11).
+		var events []port.Event
+		if !restored.ScanState.Blocked() {
+			events = append(events, port.Event{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)})
+		}
 		if announce {
 			// The encryption job finished the version while it was deleted and skipped its announcement (§7.2.19 step 6).
 			events = append(events, port.Event{
@@ -304,8 +308,10 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 				Payload: documents.ReceivedEvent(restored, t.Restricted),
 			})
 		}
-		if err := s.outbox.Enqueue(ctx, events...); err != nil {
-			return idempotency.Result{}, err
+		if len(events) > 0 {
+			if err := s.outbox.Enqueue(ctx, events...); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		if s.hooks != nil {
 			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID, required); err != nil {
@@ -435,6 +441,8 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		return v, false, errcode.New(errcode.DocumentPurged, "")
 	case v.DeletedAt != nil:
 		return v, false, errcode.New(errcode.DocumentAlreadyDeleted, "")
+	case v.Readable() == documents.ScanGateBlocked:
+		return v, false, errcode.New(errcode.DocumentBlocked, "")
 	}
 	nv := documents.Version{
 		ID: newID, TenantID: tenantID, TenderID: &targetID, DocumentID: newDocID, VersionNo: 1, ObjectKey: documents.ObjectKey(tenantID, targetID, newID),
@@ -447,8 +455,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 	}
 	switch orig, err := s.store.LiveOriginal(ctx, tenantID, targetID, v.ContentHash); {
 	case err == nil:
-		nv.DuplicateOfID, nv.ObjectKey, nv.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
-		nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		inherit(&nv, orig)
 		if nv.ArchiveExpansion != nil && orig.ArchiveExpansion != nil {
 			done := "done"
 			nv.ArchiveExpansion = &done
@@ -458,8 +465,12 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		return nv, false, err
 	}
 	if !v.Encrypted() {
-		_, err = s.objects.Copy(ctx, stagedKey(tenantID, v), "", documents.StagingKey(tenantID, newID))
+		info, err := s.objects.Copy(ctx, stagedKey(tenantID, v), deref(v.ScanObjectVersionID), documents.StagingKey(tenantID, newID))
 		if !errors.Is(err, port.ErrObjectMissing) {
+			// A clean file stays clean on the copy of the scanned bytes; a pending one is scanned under its new key.
+			if err == nil && v.ScanState == documents.ScanClean {
+				nv.ScanState, nv.ScanCompletedAt, nv.ScanEngine, nv.ScanObjectVersionID = v.ScanState, v.ScanCompletedAt, v.ScanEngine, &info.VersionID
+			}
 			return nv, err == nil, err
 		}
 		// The encryption job may have recorded the final object and deleted the staging one since the row was read.
@@ -481,6 +492,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		return nv, false, objectGone(s.log, v, err)
 	}
 	nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
+	nv.ScanState, nv.ScanCompletedAt, nv.ScanEngine = v.ScanState, v.ScanCompletedAt, v.ScanEngine
 	return nv, true, nil
 }
 
@@ -547,6 +559,8 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		return idempotency.Result{}, err
 	case v.DeletedAt != nil:
 		return idempotency.Result{}, errcode.New(errcode.DocumentAlreadyDeleted, "")
+	case v.Readable() == documents.ScanGateBlocked:
+		return idempotency.Result{}, errcode.New(errcode.DocumentBlocked, "")
 	case src.State.Closed():
 		return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 	case tgt.State.Closed():
@@ -677,10 +691,18 @@ func (s *Versions) purge(ctx context.Context, id identity.Identity, key *write.K
 			v, err = s.deleteForPurge(ctx, id, versionID)
 			return err
 		},
+		// A version that waits for its scan stops at the soft delete: the purge job finishes it once it has a verdict
+		// (§7.2.8 step 4, §7.2.22 step 12).
 		Call: func(ctx context.Context, _ bool) error {
+			if v.ScanState == documents.ScanPending {
+				return nil
+			}
 			return removeObject(ctx, s.objects, s.writer.ObjectSharers, v)
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			if v.ScanState == documents.ScanPending {
+				return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
+			}
 			return s.markPurged(ctx, id, v, entryID, text)
 		},
 		ReleaseCall: release,

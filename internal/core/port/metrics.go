@@ -19,6 +19,10 @@ type Metrics interface {
 	ExtractionCall(result string)
 	ExtractionOutcome(outcome string, n int)
 	StagingHashMismatch()
+	// ScanRequestRefused counts a 401 or 403 of the Document Scan Service (§13.4).
+	ScanRequestRefused(status int)
+	// ScanVerdict counts a scan verdict applied to files.
+	ScanVerdict(verdict string)
 	EvidenceAppend(chain string)
 	IdempotencyOutcome(result string)
 	InboundUnmatched(eventType string)
@@ -113,6 +117,8 @@ func (NopMetrics) IngestionRetry(string)                   {}
 func (NopMetrics) ExtractionCall(string)                   {}
 func (NopMetrics) ExtractionOutcome(string, int)           {}
 func (NopMetrics) StagingHashMismatch()                    {}
+func (NopMetrics) ScanRequestRefused(int)                  {}
+func (NopMetrics) ScanVerdict(string)                      {}
 func (NopMetrics) EvidenceAppend(string)                   {}
 func (NopMetrics) IdempotencyOutcome(string)               {}
 func (NopMetrics) InboundUnmatched(string)                 {}

@@ -392,6 +392,23 @@ channels:
         $ref: '#/components/messages/DocumentPurged'
       DocumentSuperseded:
         $ref: '#/components/messages/DocumentSuperseded'
+  documentscan/events:
+    address: documentscan.events
+    title: Document Scan events
+    description: Consumed off `documentscan-tender-q`, inbox consumer key `documentscan`. The producer owns
+      the contract; the schema here is the fields the Tender Service reads.
+    bindings:
+      sqs:
+        queue:
+          name: documentscan-tender-q
+          fifoQueue: false
+          redrivePolicy:
+            deadLetterQueue:
+              name: documentscan-tender-q-dlq
+            maxReceiveCount: 5
+    messages:
+      DocumentScanCompleted:
+        $ref: '#/components/messages/DocumentScanCompleted'
   llm/generation/events:
     address: llm-generation-events
     title: Retrieval and Generation events
@@ -609,6 +626,13 @@ operations:
     - $ref: '#/channels/llm~1document~1events/messages/DocumentQuarantined'
     - $ref: '#/channels/llm~1document~1events/messages/DocumentPurged'
     - $ref: '#/channels/llm~1document~1events/messages/DocumentSuperseded'
+  consumeDocumentscanEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/documentscan~1events'
+    summary: Receive Document Scan Service events on `documentscan-tender-q`.
+    messages:
+    - $ref: '#/channels/documentscan~1events/messages/DocumentScanCompleted'
   consumeLlmGenerationEvents:
     action: receive
     channel:
@@ -2198,6 +2222,17 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/DocumentClassificationProposedPayload'
+    DocumentScanCompleted:
+      name: DocumentScanCompleted
+      title: Document scan completed
+      contentType: application/json
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DocumentScanCompletedPayload'
     DocumentIndexed:
       name: DocumentIndexed
       title: Document indexed
@@ -4093,6 +4128,7 @@ components:
           - moved
           - handover_rejected
           - handover_expired
+          - malware_found
           description: Why it was deleted. Set with deleted_at, cleared on restore. Only person and handover_expired
             can be restored.
       required:
@@ -4164,6 +4200,14 @@ components:
           type: string
           format: uuid
           description: Id of the Document version.
+        deliverable_id:
+          type: string
+          format: uuid
+          description: Id of the Deliverable of a blocked file version.
+        content_version_id:
+          type: string
+          format: uuid
+          description: Id of a blocked file version, sent in place of the two document ids.
         stage:
           type: string
           description: Last ingestion stage the version reached before quarantine.
@@ -4172,12 +4216,9 @@ components:
           description: Number of failure.
         reason:
           type: string
-          description: Why the person took the action, in their own words.
+          description: Why the version was quarantined.
         recipients: *id004
       required:
-      - tender_id
-      - document_id
-      - document_version_id
       - failure_count
       - recipients
       additionalProperties: true
@@ -7401,6 +7442,67 @@ components:
       - document_version_id
       additionalProperties: true
       description: Payload of `DocumentReceived`.
+    DocumentScanCompletedPayload:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          description: The id of the scan request.
+        object_key:
+          type: string
+          description: The staging key of the request.
+        object_version_id:
+          type: string
+          description: The storage version that was read.
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Computed from the bytes that were read. Absent when the engine does not compute it.
+        verdict:
+          type: string
+          enum:
+          - clean
+          - infected
+          - unscannable
+          - failed
+          description: The answer of the scan.
+        reason:
+          type: string
+          enum:
+          - malware_found
+          - password_protected
+          - too_large
+          - limits_exceeded
+          - unsupported
+          - object_missing
+          - hash_mismatch
+          - engine_error
+          description: Sent when the verdict is not clean.
+        threats:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+          description: Threat names, only with infected.
+        engine:
+          type: string
+          maxLength: 100
+          description: Engine name and version.
+        scanned_at:
+          type: string
+          format: date-time
+          description: When the scan ended, UTC.
+      required:
+      - request_id
+      - object_key
+      - object_version_id
+      - verdict
+      - engine
+      - scanned_at
+      additionalProperties: true
+      description: Payload of `DocumentScanCompleted`.
     DocumentIndexedPayload:
       type: object
       properties:

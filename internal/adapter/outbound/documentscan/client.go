@@ -92,7 +92,7 @@ func (c *Client) failure(err error) error {
 	if errors.As(err, &se) {
 		switch se.Status {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return fmt.Errorf("%w: %w", port.ErrScanRefused, err)
+			return fmt.Errorf("%w: %w", &port.ScanRefusedError{Status: se.Status}, err)
 		case http.StatusTooManyRequests:
 			return fmt.Errorf("%w: %w", &port.ScanBusyError{RetryAfter: se.RetryAfter}, err)
 		}

@@ -12,11 +12,385 @@ package documentsmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
-	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	documents0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
+
+// MockScanStore is a mock of ScanStore interface.
+type MockScanStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockScanStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockScanStoreMockRecorder is the mock recorder for MockScanStore.
+type MockScanStoreMockRecorder struct {
+	mock *MockScanStore
+}
+
+// NewMockScanStore creates a new mock instance.
+func NewMockScanStore(ctrl *gomock.Controller) *MockScanStore {
+	mock := &MockScanStore{ctrl: ctrl}
+	mock.recorder = &MockScanStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockScanStore) EXPECT() *MockScanStoreMockRecorder {
+	return m.recorder
+}
+
+// BlockContent mocks base method.
+func (m *MockScanStore) BlockContent(ctx context.Context, tenantID, versionID uuid.UUID, b documents0.Block) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockContent", ctx, tenantID, versionID, b)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// BlockContent indicates an expected call of BlockContent.
+func (mr *MockScanStoreMockRecorder) BlockContent(ctx, tenantID, versionID, b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockContent", reflect.TypeOf((*MockScanStore)(nil).BlockContent), ctx, tenantID, versionID, b)
+}
+
+// BlockVersion mocks base method.
+func (m *MockScanStore) BlockVersion(ctx context.Context, tenantID, versionID uuid.UUID, b documents0.Block) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockVersion", ctx, tenantID, versionID, b)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BlockVersion indicates an expected call of BlockVersion.
+func (mr *MockScanStoreMockRecorder) BlockVersion(ctx, tenantID, versionID, b any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockVersion", reflect.TypeOf((*MockScanStore)(nil).BlockVersion), ctx, tenantID, versionID, b)
+}
+
+// ClaimScans mocks base method.
+func (m *MockScanStore) ClaimScans(ctx context.Context, batch int, lease time.Duration) ([]documents0.VersionRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimScans", ctx, batch, lease)
+	ret0, _ := ret[0].([]documents0.VersionRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimScans indicates an expected call of ClaimScans.
+func (mr *MockScanStoreMockRecorder) ClaimScans(ctx, batch, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimScans", reflect.TypeOf((*MockScanStore)(nil).ClaimScans), ctx, batch, lease)
+}
+
+// ClearContent mocks base method.
+func (m *MockScanStore) ClearContent(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearContent", ctx, tenantID, versionID, engine)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearContent indicates an expected call of ClearContent.
+func (mr *MockScanStoreMockRecorder) ClearContent(ctx, tenantID, versionID, engine any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearContent", reflect.TypeOf((*MockScanStore)(nil).ClearContent), ctx, tenantID, versionID, engine)
+}
+
+// ContentTarget mocks base method.
+func (m *MockScanStore) ContentTarget(ctx context.Context, tenantID, versionID uuid.UUID) (documents0.ContentTarget, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ContentTarget", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents0.ContentTarget)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ContentTarget indicates an expected call of ContentTarget.
+func (mr *MockScanStoreMockRecorder) ContentTarget(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContentTarget", reflect.TypeOf((*MockScanStore)(nil).ContentTarget), ctx, tenantID, versionID)
+}
+
+// EndScanAttempt mocks base method.
+func (m *MockScanStore) EndScanAttempt(ctx context.Context, tenantID, versionID, requestID uuid.UUID, counted bool) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndScanAttempt", ctx, tenantID, versionID, requestID, counted)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EndScanAttempt indicates an expected call of EndScanAttempt.
+func (mr *MockScanStoreMockRecorder) EndScanAttempt(ctx, tenantID, versionID, requestID, counted any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndScanAttempt", reflect.TypeOf((*MockScanStore)(nil).EndScanAttempt), ctx, tenantID, versionID, requestID, counted)
+}
+
+// Get mocks base method.
+func (m *MockScanStore) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Get", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Get indicates an expected call of Get.
+func (mr *MockScanStoreMockRecorder) Get(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockScanStore)(nil).Get), ctx, tenantID, versionID)
+}
+
+// GetForUpdate mocks base method.
+func (m *MockScanStore) GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetForUpdate", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetForUpdate indicates an expected call of GetForUpdate.
+func (mr *MockScanStoreMockRecorder) GetForUpdate(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockScanStore)(nil).GetForUpdate), ctx, tenantID, versionID)
+}
+
+// LockPendingSharers mocks base method.
+func (m *MockScanStore) LockPendingSharers(ctx context.Context, tenantID uuid.UUID, objectKey string) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockPendingSharers", ctx, tenantID, objectKey)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockPendingSharers indicates an expected call of LockPendingSharers.
+func (mr *MockScanStoreMockRecorder) LockPendingSharers(ctx, tenantID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockPendingSharers", reflect.TypeOf((*MockScanStore)(nil).LockPendingSharers), ctx, tenantID, objectKey)
+}
+
+// MarkScanAccepted mocks base method.
+func (m *MockScanStore) MarkScanAccepted(ctx context.Context, tenantID, versionID, requestID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkScanAccepted", ctx, tenantID, versionID, requestID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkScanAccepted indicates an expected call of MarkScanAccepted.
+func (mr *MockScanStoreMockRecorder) MarkScanAccepted(ctx, tenantID, versionID, requestID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkScanAccepted", reflect.TypeOf((*MockScanStore)(nil).MarkScanAccepted), ctx, tenantID, versionID, requestID)
+}
+
+// MarkScanClean mocks base method.
+func (m *MockScanStore) MarkScanClean(ctx context.Context, tenantID, versionID uuid.UUID, engine string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkScanClean", ctx, tenantID, versionID, engine)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkScanClean indicates an expected call of MarkScanClean.
+func (mr *MockScanStoreMockRecorder) MarkScanClean(ctx, tenantID, versionID, engine any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkScanClean", reflect.TypeOf((*MockScanStore)(nil).MarkScanClean), ctx, tenantID, versionID, engine)
+}
+
+// Now mocks base method.
+func (m *MockScanStore) Now(ctx context.Context) (time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Now", ctx)
+	ret0, _ := ret[0].(time.Time)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Now indicates an expected call of Now.
+func (mr *MockScanStoreMockRecorder) Now(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Now", reflect.TypeOf((*MockScanStore)(nil).Now), ctx)
+}
+
+// OpenScanRequest mocks base method.
+func (m *MockScanStore) OpenScanRequest(ctx context.Context, tenantID, versionID, requestID uuid.UUID, objectVersionID string) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenScanRequest", ctx, tenantID, versionID, requestID, objectVersionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenScanRequest indicates an expected call of OpenScanRequest.
+func (mr *MockScanStoreMockRecorder) OpenScanRequest(ctx, tenantID, versionID, requestID, objectVersionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenScanRequest", reflect.TypeOf((*MockScanStore)(nil).OpenScanRequest), ctx, tenantID, versionID, requestID, objectVersionID)
+}
+
+// RecordScanVerdict mocks base method.
+func (m *MockScanStore) RecordScanVerdict(ctx context.Context, tenantID, requestID uuid.UUID, verdict documents.ScanState, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordScanVerdict", ctx, tenantID, requestID, verdict, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordScanVerdict indicates an expected call of RecordScanVerdict.
+func (mr *MockScanStoreMockRecorder) RecordScanVerdict(ctx, tenantID, requestID, verdict, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordScanVerdict", reflect.TypeOf((*MockScanStore)(nil).RecordScanVerdict), ctx, tenantID, requestID, verdict, reason)
+}
+
+// ScanRequest mocks base method.
+func (m *MockScanStore) ScanRequest(ctx context.Context, tenantID, requestID uuid.UUID) (documents.ScanRequestRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ScanRequest", ctx, tenantID, requestID)
+	ret0, _ := ret[0].(documents.ScanRequestRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ScanRequest indicates an expected call of ScanRequest.
+func (mr *MockScanStoreMockRecorder) ScanRequest(ctx, tenantID, requestID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanRequest", reflect.TypeOf((*MockScanStore)(nil).ScanRequest), ctx, tenantID, requestID)
+}
+
+// ScheduleScan mocks base method.
+func (m *MockScanStore) ScheduleScan(ctx context.Context, tenantID, versionID uuid.UUID, delay time.Duration) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ScheduleScan", ctx, tenantID, versionID, delay)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ScheduleScan indicates an expected call of ScheduleScan.
+func (mr *MockScanStoreMockRecorder) ScheduleScan(ctx, tenantID, versionID, delay any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScheduleScan", reflect.TypeOf((*MockScanStore)(nil).ScheduleScan), ctx, tenantID, versionID, delay)
+}
+
+// UninfectedContent mocks base method.
+func (m *MockScanStore) UninfectedContent(ctx context.Context, tenantID uuid.UUID, hash string) ([]documents0.ContentRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UninfectedContent", ctx, tenantID, hash)
+	ret0, _ := ret[0].([]documents0.ContentRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UninfectedContent indicates an expected call of UninfectedContent.
+func (mr *MockScanStoreMockRecorder) UninfectedContent(ctx, tenantID, hash any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninfectedContent", reflect.TypeOf((*MockScanStore)(nil).UninfectedContent), ctx, tenantID, hash)
+}
+
+// Uploader mocks base method.
+func (m *MockScanStore) Uploader(ctx context.Context, tenantID, chainKey, versionID uuid.UUID) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Uploader", ctx, tenantID, chainKey, versionID)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Uploader indicates an expected call of Uploader.
+func (mr *MockScanStoreMockRecorder) Uploader(ctx, tenantID, chainKey, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Uploader", reflect.TypeOf((*MockScanStore)(nil).Uploader), ctx, tenantID, chainKey, versionID)
+}
+
+// MockSweepStore is a mock of SweepStore interface.
+type MockSweepStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockSweepStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockSweepStoreMockRecorder is the mock recorder for MockSweepStore.
+type MockSweepStoreMockRecorder struct {
+	mock *MockSweepStore
+}
+
+// NewMockSweepStore creates a new mock instance.
+func NewMockSweepStore(ctrl *gomock.Controller) *MockSweepStore {
+	mock := &MockSweepStore{ctrl: ctrl}
+	mock.recorder = &MockSweepStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSweepStore) EXPECT() *MockSweepStoreMockRecorder {
+	return m.recorder
+}
+
+// ClaimSwept mocks base method.
+func (m *MockSweepStore) ClaimSwept(ctx context.Context, batch int) ([]documents0.SweptRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimSwept", ctx, batch)
+	ret0, _ := ret[0].([]documents0.SweptRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimSwept indicates an expected call of ClaimSwept.
+func (mr *MockSweepStoreMockRecorder) ClaimSwept(ctx, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimSwept", reflect.TypeOf((*MockSweepStore)(nil).ClaimSwept), ctx, batch)
+}
+
+// Get mocks base method.
+func (m *MockSweepStore) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Get", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Get indicates an expected call of Get.
+func (mr *MockSweepStoreMockRecorder) Get(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockSweepStore)(nil).Get), ctx, tenantID, versionID)
+}
+
+// MarkBytesRemoved mocks base method.
+func (m *MockSweepStore) MarkBytesRemoved(ctx context.Context, tenantID uuid.UUID, kind string, versionID uuid.UUID, state documents.ScanState) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkBytesRemoved", ctx, tenantID, kind, versionID, state)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkBytesRemoved indicates an expected call of MarkBytesRemoved.
+func (mr *MockSweepStoreMockRecorder) MarkBytesRemoved(ctx, tenantID, kind, versionID, state any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkBytesRemoved", reflect.TypeOf((*MockSweepStore)(nil).MarkBytesRemoved), ctx, tenantID, kind, versionID, state)
+}
+
+// SweptContent mocks base method.
+func (m *MockSweepStore) SweptContent(ctx context.Context, tenantID, versionID uuid.UUID) (string, documents.ScanState, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SweptContent", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(documents.ScanState)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// SweptContent indicates an expected call of SweptContent.
+func (mr *MockSweepStoreMockRecorder) SweptContent(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SweptContent", reflect.TypeOf((*MockSweepStore)(nil).SweptContent), ctx, tenantID, versionID)
+}
 
 // MockScanClient is a mock of ScanClient interface.
 type MockScanClient struct {
@@ -43,10 +417,10 @@ func (m *MockScanClient) EXPECT() *MockScanClientMockRecorder {
 }
 
 // RequestScan mocks base method.
-func (m *MockScanClient) RequestScan(ctx context.Context, r documents.ScanRequest) (documents.ScanReport, error) {
+func (m *MockScanClient) RequestScan(ctx context.Context, r documents0.ScanRequest) (documents0.ScanReport, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RequestScan", ctx, r)
-	ret0, _ := ret[0].(documents.ScanReport)
+	ret0, _ := ret[0].(documents0.ScanReport)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -58,10 +432,10 @@ func (mr *MockScanClientMockRecorder) RequestScan(ctx, r any) *gomock.Call {
 }
 
 // ScanStatus mocks base method.
-func (m *MockScanClient) ScanStatus(ctx context.Context, tenantID, requestID uuid.UUID) (documents.ScanReport, error) {
+func (m *MockScanClient) ScanStatus(ctx context.Context, tenantID, requestID uuid.UUID) (documents0.ScanReport, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ScanStatus", ctx, tenantID, requestID)
-	ret0, _ := ret[0].(documents.ScanReport)
+	ret0, _ := ret[0].(documents0.ScanReport)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

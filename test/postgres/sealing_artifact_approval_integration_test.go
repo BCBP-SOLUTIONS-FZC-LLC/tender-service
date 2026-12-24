@@ -203,8 +203,9 @@ func insertDocumentVersion(t *testing.T, tenant, tender uuid.UUID) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`, id, tenant, tender, uuid.New(), "k-"+id.String(), id.String())
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'clean', now())`,
+		id, tenant, tender, uuid.New(), "k-"+id.String(), id.String())
 	require.NoError(t, err)
 	return id
 }

@@ -144,6 +144,7 @@ func TestDocumentEncryptionJob(t *testing.T) {
 	})
 	require.NoError(t, err)
 	objects.put(documents.StagingKey(id.TenantID, slots[1].UploadID), []byte("drawings, swapped after recording"))
+	scanClean(t, id.TenantID)
 
 	pool := tenantPool(t, postgres.RoleLoop)
 	lcStore := pglc.NewStore(pool)
@@ -218,6 +219,7 @@ func TestEncryptionJobEncryptsTheFileRecordedAgainAfterAHashMismatch(t *testing.
 		if swappedAfter != nil {
 			objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), swappedAfter)
 		}
+		scanClean(t, id.TenantID)
 		return got[0]
 	}
 
@@ -273,6 +275,7 @@ func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
 	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), nil)
 	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("empty.txt", nil)}})
 	require.NoError(t, err)
+	scanClean(t, id.TenantID)
 
 	pool := tenantPool(t, postgres.RoleLoop)
 	lcStore := pglc.NewStore(pool)
@@ -308,6 +311,7 @@ func recordedVersion(t *testing.T) (tenantID, versionID uuid.UUID) {
 	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID,
 		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("letter.pdf", body)}})
 	require.NoError(t, err)
+	scanClean(t, id.TenantID)
 	return id.TenantID, got[0].ID
 }
 
@@ -488,6 +492,8 @@ func newEncryptionFixtureOf(t *testing.T, f *armedFaults, maxTries int, jobKeys 
 	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
 	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", body)}})
 	require.NoError(t, err)
+	scanClean(t, id.TenantID)
+	got[0].ScanState = documents.ScanClean
 	svc.WithKeys(keys)
 
 	if jobKeys == nil {
@@ -600,9 +606,8 @@ func TestEncryptionJobRecordsTheTerminalFailureAtTheBound(t *testing.T) {
 func TestEncryptionJobLogsAFailureItCannotBackOff(t *testing.T) {
 	f := newArmedFaults(t)
 	x := newEncryptionFixture(t, f, 24, brokenKeys{})
-	// The claim, the read of the version, the staging object's head and the data key come first; the back-off is the
-	// next dependency call.
-	f.arm(5)
+	// The claim, the read of the version and the data key come first; the back-off is the next dependency call.
+	f.arm(4)
 	_, err := x.job.RunOnce(context.Background())
 	require.NoError(t, err)
 	name, fired := f.result()

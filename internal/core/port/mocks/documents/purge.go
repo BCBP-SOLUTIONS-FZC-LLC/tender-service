@@ -42,6 +42,21 @@ func (m *MockPurgeStore) EXPECT() *MockPurgeStoreMockRecorder {
 	return m.recorder
 }
 
+// DeleteOrphanScanRequests mocks base method.
+func (m *MockPurgeStore) DeleteOrphanScanRequests(ctx context.Context, batch int) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteOrphanScanRequests", ctx, batch)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteOrphanScanRequests indicates an expected call of DeleteOrphanScanRequests.
+func (mr *MockPurgeStoreMockRecorder) DeleteOrphanScanRequests(ctx, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOrphanScanRequests", reflect.TypeOf((*MockPurgeStore)(nil).DeleteOrphanScanRequests), ctx, batch)
+}
+
 // DeleteUnnamed mocks base method.
 func (m *MockPurgeStore) DeleteUnnamed(ctx context.Context, limit int) ([]documents.Version, error) {
 	m.ctrl.T.Helper()

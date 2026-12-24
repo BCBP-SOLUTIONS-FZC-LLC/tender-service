@@ -6,7 +6,8 @@
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
                               received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
-                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at)
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at,
+                              scan_object_version_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
         sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
         sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
@@ -14,7 +15,8 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(hando
         sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id), sqlc.narg(wrapped_data_key),
         sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state,
         sqlc.narg(announced_at), sqlc.arg(scan_state)::document_scan_state,
-        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN now() END)
+        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN COALESCE(sqlc.narg(scan_completed_at)::timestamptz, now()) END,
+        sqlc.narg(scan_object_version_id))
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -23,13 +25,15 @@ RETURNING *;
 -- the upload id. A duplicate carries its original's object and key, as a Tender's duplicate does.
 INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
                               content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, scan_state, scan_completed_at)
+                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, scan_state, scan_completed_at,
+                              scan_object_version_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
         sqlc.narg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
         sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id),
         sqlc.narg(wrapped_data_key), sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(announced_at),
         sqlc.arg(scan_state)::document_scan_state,
-        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN now() END)
+        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN COALESCE(sqlc.narg(scan_completed_at)::timestamptz, now()) END,
+        sqlc.narg(scan_object_version_id))
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -42,7 +46,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tenant_level AND content_hash = sqlc.a
 
 -- name: GetTenantDocumentVersion :one
 -- The mesh-only read of the Company Records Service (LLD §7.2.21 step 8). Only a tenant-level version that is not purged.
-SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL)::boolean AS deleted, received_at
+SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL)::boolean AS deleted, received_at,
+       scan_state
 FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;
 
@@ -60,11 +65,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AN
 
 -- name: FindLiveOriginalByHash :one
 -- Duplicate arrival test within one Tender. A version quarantined for a staging hash mismatch holds no bytes of that
--- hash and is no original.
+-- hash and is no original. The row is locked, so a duplicate copies the scan state a verdict that commits at the same
+-- moment left (§7.2.22 step 12).
 SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
   AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean')
-  AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+  AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+FOR UPDATE;
 
 -- name: ListDocuments :many
 -- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
@@ -169,7 +176,7 @@ RETURNING *;
 -- name: ListVersionsDueForPurge :many
 -- Purge job. Retention purge role. Deleted, not purged, not cited, purge time reached.
 SELECT * FROM document_version
-WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL
+WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL AND scan_state <> 'pending'
 ORDER BY purge_due_at
 LIMIT sqlc.arg(batch_limit)
 FOR UPDATE SKIP LOCKED;
@@ -407,7 +414,156 @@ UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 's
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL
 RETURNING *;
 
+-- ---------- Malware scan (§7.2.22) ----------
+
+-- name: ClaimDocumentScans :many
+-- The claim also returns Deliverable files, whose scan is the upload path of §7.3.7.
+SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
+FROM claim_document_scans(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int))
+WHERE target_kind = 'document_version';
+
+-- name: ClaimSweptBytes :many
+SELECT tenant_id::uuid AS tenant_id, target_kind::text AS target_kind, version_id::uuid AS version_id
+FROM claim_swept_bytes(sqlc.arg(batch)::int);
+
+-- name: DatabaseNow :one
+-- The scan job's waits are compared with the times the database set.
+SELECT clock_timestamp()::timestamptz AS now;
+
+-- name: OpenScanRequest :one
+UPDATE document_version SET scan_request_id = sqlc.arg(request_id), scan_requested_at = now(), scan_accepted_at = NULL,
+                            scan_object_version_id = sqlc.arg(object_version_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_requested_at IS NULL
+RETURNING *;
+
+-- name: InsertScanRequest :exec
+INSERT INTO scan_request (tenant_id, request_id, target_kind, target_id, object_key, object_version_id, content_hash, attempt, requested_at)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(request_id), sqlc.arg(target_kind)::scan_target_kind, sqlc.arg(target_id), sqlc.arg(object_key),
+        sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(attempt), now());
+
+-- name: GetScanRequest :one
+SELECT request_id, target_kind::text AS target_kind, target_id, object_key, object_version_id, content_hash FROM scan_request
+WHERE tenant_id = sqlc.arg(tenant_id) AND request_id = sqlc.arg(request_id);
+
+-- name: RecordScanRequestVerdict :exec
+UPDATE scan_request SET verdict = sqlc.arg(verdict)::document_scan_state, reason = sqlc.narg(reason), completed_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND request_id = sqlc.arg(request_id);
+
+-- name: MarkScanAccepted :exec
+UPDATE document_version SET scan_accepted_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_request_id = sqlc.arg(request_id);
+
+-- name: ScheduleScan :exec
+UPDATE document_version SET scan_next_attempt_at = now() + make_interval(secs => sqlc.arg(delay_seconds)::float8)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending';
+
+-- name: EndScanAttempt :one
+-- The request id stays, so a late answer to the ended attempt still applies until a new one is opened (§7.2.22 step 6).
+UPDATE document_version SET scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
+                            scan_attempts = scan_attempts + sqlc.arg(counted)::int
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_request_id = sqlc.arg(request_id)
+RETURNING scan_attempts;
+
+-- name: LockPendingSharers :many
+SELECT * FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND purged_at IS NULL AND scan_state = 'pending'
+ORDER BY id
+FOR UPDATE;
+
+-- name: MarkScanClean :exec
+UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), scan_engine = sqlc.narg(engine)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending';
+
+-- name: BlockScannedVersion :one
+-- Quarantines a version the scan blocked. The upload columns of an encryption under way are dropped, and the sweep takes
+-- the bytes again (§7.2.22 steps 7 and 16).
+UPDATE document_version SET scan_state = sqlc.arg(state)::document_scan_state,
+                            scan_completed_at = COALESCE(scan_completed_at, now()), scan_threats = sqlc.narg(threats)::text[],
+                            scan_engine = COALESCE(sqlc.narg(engine), scan_engine), ingest_state = 'quarantined',
+                            quarantine_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
+                            encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                            encryption_staging_version = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state <> 'infected'
+RETURNING *;
+
+-- name: ListUninfectedContent :many
+-- Every file of the tenant with these bytes that is not yet infected, in the order its rows are locked: Tender id, rows
+-- with no Tender last, then version id (§7.2.22 step 9). Deliverable files are read across modules.
+SELECT 'document_version'::text AS target_kind, d.id, d.tender_id
+FROM document_version d
+WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.content_hash = sqlc.arg(content_hash) AND d.purged_at IS NULL AND d.scan_state <> 'infected'
+UNION ALL
+SELECT 'content_version'::text, c.id, s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.content_hash = sqlc.arg(content_hash) AND c.scan_state IS NOT NULL AND c.scan_state <> 'infected'
+ORDER BY 3 NULLS LAST, 2;
+
+-- name: ClearScannedContent :exec
+UPDATE content_version SET scan_cleared_at = now(), scan_engine = sqlc.narg(engine)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pending' AND scan_cleared_at IS NULL;
+
+-- name: BlockScannedContent :exec
+UPDATE content_version SET scan_state = sqlc.arg(state)::document_scan_state, scan_completed_at = COALESCE(scan_completed_at, now()),
+                           scan_threats = sqlc.narg(threats)::text[], scan_engine = COALESCE(sqlc.narg(engine), scan_engine),
+                           scan_reason = sqlc.arg(reason), bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
+                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                           encryption_staging_version = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state <> 'infected';
+
+-- name: GetContentScanTarget :one
+SELECT c.id, c.object_key, c.scan_state::text AS scan_state, c.wrapped_data_key, s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id = sqlc.arg(id) AND c.scan_state IS NOT NULL
+FOR UPDATE OF c;
+
+-- name: GetSweptContent :one
+SELECT object_key, scan_state::text AS scan_state FROM content_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state IS NOT NULL;
+
+-- name: MarkBytesRemoved :exec
+UPDATE document_version SET bytes_removed_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
+
+-- name: MarkContentBytesRemoved :exec
+UPDATE content_version SET bytes_removed_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = sqlc.arg(state)::document_scan_state;
+
+-- name: FindUploader :one
+-- The person who recorded the version, from its evidence entry: the version row holds no uploader.
+SELECT actor_subject_id FROM evidence_log
+WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND entry_type IN ('DocumentReceived', 'DocumentDuplicateRecorded')
+  AND payload ->> 'document_version_id' = sqlc.arg(version_id)::text AND actor_kind = 'person'
+ORDER BY seq LIMIT 1;
+
+-- name: OldestPendingScanAge :one
+-- Seconds the oldest received file has waited for its verdict, 0 when none waits, for the gauge of §13.4. It scans every
+-- tenant, under the system role. Deliverable files join when their upload path asks for a scan (§7.3.7).
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::float8 AS age_seconds
+FROM document_version WHERE scan_state = 'pending';
+
+-- name: DeleteOrphanScanRequests :execrows
+-- A request goes once no unpurged file of its tenant holds its hash (§7.2.22 step 17).
+DELETE FROM scan_request WHERE (tenant_id, request_id) IN (
+  SELECT r.tenant_id, r.request_id FROM scan_request r
+  WHERE NOT EXISTS (SELECT 1 FROM document_version d WHERE d.tenant_id = r.tenant_id AND d.content_hash = r.content_hash AND d.purged_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM content_version c WHERE c.tenant_id = r.tenant_id AND c.content_hash = r.content_hash)
+  LIMIT sqlc.arg(batch_limit));
+
 -- ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
+
+-- name: RetryScan :one
+-- A version quarantined with engine_error waits for a new scan. It becomes a duplicate when a live original of its
+-- bytes exists (§7.2.22 step 10, §3.4).
+UPDATE document_version v SET ingest_state = 'received', quarantine_reason = NULL, scan_state = 'pending', scan_attempts = 0,
+  scan_completed_at = NULL, scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
+  duplicate_of_id = COALESCE(v.duplicate_of_id, (SELECT o.id FROM document_version o
+    WHERE o.tenant_id = v.tenant_id AND o.tender_id = v.tender_id AND o.content_hash = v.content_hash AND o.id <> v.id
+      AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
+      AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+    LIMIT 1))
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.id = sqlc.arg(id) AND v.scan_state = 'failed' AND v.ingest_state = 'quarantined'
+  AND v.quarantine_reason = 'engine_error' AND v.deleted_at IS NULL
+RETURNING *;
 
 -- name: SetArchiveRetry :one
 -- A quarantined archive returns to Received and its expansion is pending again, with no attempt counted and
@@ -456,6 +612,12 @@ SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'document_ingest'
 -- The role number ingestion last indexed. It never goes back.
 UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_version, sqlc.arg(role_version)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: LockUncleanVersions :many
+-- The named versions that a record cannot cite, locked in id order (§7.2.22 step 18).
+SELECT scan_state FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND scan_state <> 'clean'
+ORDER BY id FOR UPDATE;
 
 -- name: MarkDocumentVersionsCited :exec
 -- Sets cited on the named versions of the Tender, and on tenant-level versions, in the transaction of the citing record

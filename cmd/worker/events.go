@@ -80,11 +80,6 @@ func consumers(cfg *config.Config, inbox *postgres.Inbox, cache port.Cache, hand
 	var runs []func(context.Context) error
 	for name, url := range cfg.Events.Queues {
 		key := consumer.QueueKeys[name]
-		// An unhandled message is acknowledged, so the scan queue waits for its handler (LLD §6.2.2.16).
-		if key == "documentscan" && len(handlers[key]) == 0 {
-			log.Info("inbound queue has no handler and is not consumed", map[string]any{"consumer": key})
-			continue
-		}
 		dlq, err := events.NewSQSDLQPublisher(events.DLQConfig{Region: cfg.Storage.AWSRegion, ConsumerName: "tender-service/" + key, Logger: log})
 		if err != nil {
 			return nil, fmt.Errorf("%s dead-letter publisher: %w", key, err)

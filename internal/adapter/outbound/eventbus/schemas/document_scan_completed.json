@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DocumentScanCompletedPayload",
+  "type": "object",
+  "required": [
+    "request_id",
+    "object_key",
+    "object_version_id",
+    "verdict",
+    "engine",
+    "scanned_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "object_key": {
+      "type": "string"
+    },
+    "object_version_id": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "clean",
+        "infected",
+        "unscannable",
+        "failed"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "malware_found",
+        "password_protected",
+        "too_large",
+        "limits_exceeded",
+        "unsupported",
+        "object_missing",
+        "hash_mismatch",
+        "engine_error"
+      ]
+    },
+    "threats": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "maxLength": 200
+      }
+    },
+    "engine": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "scanned_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

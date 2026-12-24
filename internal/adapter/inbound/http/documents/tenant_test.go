@@ -84,7 +84,7 @@ func TestTenantVersionRead(t *testing.T) {
 	received := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	store.EXPECT().TenantView(gomock.Any(), tenant, version).Return(documents.TenantView{
 		ID: version, Purpose: documents.PurposeLibraryItem, Name: &name, MediaType: "application/pdf", SizeBytes: 3,
-		ContentHash: "abc", IngestState: documents.IngestReceived, ReceivedAt: received,
+		ContentHash: "abc", IngestState: documents.IngestReceived, ScanState: documents.ScanPending, ReceivedAt: received,
 	}, nil)
 	missing := uuid.New()
 	store.EXPECT().TenantView(gomock.Any(), tenant, missing).Return(documents.TenantView{}, documents.ErrNotFound)
@@ -97,6 +97,7 @@ func TestTenantVersionRead(t *testing.T) {
 		assert.Equal(t, version.String(), got["id"])
 		assert.Equal(t, "library_item", got["tenant_purpose"])
 		assert.Equal(t, false, got["deleted"])
+		assert.Equal(t, "pending", got["scan_state"], "§7.2.22 the reader must not take a file that is not clean")
 	})
 	t.Run("a version that is not tenant-level answers not found", func(t *testing.T) {
 		w := callTenantVersion(h, tenant.String(), missing.String(), tenantCompanyRecords, "iam-system")

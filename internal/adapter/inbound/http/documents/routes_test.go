@@ -321,6 +321,12 @@ func TestVersionsJSON_PartnerVersion_ShowsPartnerID(t *testing.T) {
 	assert.Equal(t, (*uuid.UUID)(nil), v)
 }
 
+func TestVersionsJSONShowsTheScanState(t *testing.T) {
+	out := versionsJSON([]documents.Version{{ID: uuid.New(), ScanState: documents.ScanInfected}})
+	require.Len(t, out, 1)
+	assert.Equal(t, documents.ScanInfected, out[0]["scan_state"])
+}
+
 func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {
 	t.Parallel()
 	router, err := web.NewRouter(web.Config{

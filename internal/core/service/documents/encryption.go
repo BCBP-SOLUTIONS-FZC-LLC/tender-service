@@ -107,7 +107,8 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (strin
 	}
 	// A version on another row's object takes that row's key when it is encrypted (LLD §7.2.19 step 5).
 	// A purged version is still encrypted for the live rows that share its object (§7.2.19 step 1).
-	if v.Encrypted() || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
+	// Only the bytes a scan answered clean are encrypted and handed on (§7.2.22 step 1).
+	if v.Encrypted() || v.ScanState != documents.ScanClean || (v.PurgedAt != nil && sharers == 0) || v.KeyRowID() != v.ID {
 		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)
@@ -205,14 +206,11 @@ func (e *Encryption) completedEarlier(ctx context.Context, v documents.Version) 
 	return nil, true, e.record(ctx, v, *v.UploadID, *v.PendingKey, info)
 }
 
-// start reads the staging object's storage version, issues a new data key and starts the upload, recording all of it
-// before the first part is sealed (§7.2.19 step 2).
+// start issues a new data key and starts the upload over the staging version the scan read, recording all of it before
+// the first part is sealed (§7.2.19 step 2, §7.2.22 step 7).
 func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUpload, error) {
-	staged, err := e.objects.Head(ctx, documents.StagingKey(v.TenantID, v.ID))
-	if err != nil {
-		return nil, err
-	}
-	if staged.VersionID == "" {
+	staged := deref(v.ScanObjectVersionID)
+	if staged == "" {
 		return nil, errNoStagingVersion
 	}
 	key, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
@@ -224,13 +222,13 @@ func (e *Encryption) start(ctx context.Context, v documents.Version) (*pendingUp
 		metaWrappedKey: wrapped, "data-key-version": strconv.Itoa(key.Version()),
 	})
 	if err == nil {
-		err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged.VersionID)
+		err = e.store.StartEncryption(ctx, v.TenantID, v.ID, id, wrapped, staged)
 	}
 	if err != nil {
 		key.Close()
 		return nil, err
 	}
-	return &pendingUpload{key: key, wrapped: wrapped, id: id, staging: staged.VersionID, listed: map[int32]string{}, fresh: true}, nil
+	return &pendingUpload{key: key, wrapped: wrapped, id: id, staging: staged, listed: map[int32]string{}, fresh: true}, nil
 }
 
 // write streams the staging version in sealed parts, checks a part the store already lists against the same part

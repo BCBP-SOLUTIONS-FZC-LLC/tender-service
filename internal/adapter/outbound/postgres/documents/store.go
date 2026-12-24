@@ -14,6 +14,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
@@ -36,6 +37,19 @@ func (s *Store) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, ver
 		return nil
 	}
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		// A record takes only a clean file (§7.2.22 step 18).
+		states, err := q.LockUncleanVersions(ctx, sqlcgen.LockUncleanVersionsParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
+		if err != nil {
+			return err
+		}
+		for _, st := range states {
+			if documents.ScanState(st).Blocked() {
+				return errcode.New(errcode.DocumentBlocked, "")
+			}
+		}
+		if len(states) > 0 {
+			return errcode.New(errcode.DocumentScanPending, "")
+		}
 		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID), Ids: pg.UUIDs(versionIDs)})
 	})
 }
@@ -67,7 +81,7 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf, Name: pg.Text(v.Name),
 		FolderPath: pg.Text(v.FolderPath), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
 		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
-		ScanState: sqlcgen.DocumentScanState(documents.InitialScanState),
+		ScanState: scanState(v), ScanCompletedAt: pg.Timestamp(v.ScanCompletedAt), ScanObjectVersionID: pg.Text(v.ScanObjectVersionID),
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
@@ -107,7 +121,7 @@ func (s *Store) InsertTenant(ctx context.Context, v documents.Version) (document
 		ReceivedAt: v.ReceivedAt, DocumentRole: v.Role, RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf,
 		Name: pg.Text(v.Name), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
 		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
-		ScanState: sqlcgen.DocumentScanState(documents.InitialScanState),
+		ScanState: scanState(v), ScanCompletedAt: pg.Timestamp(v.ScanCompletedAt), ScanObjectVersionID: pg.Text(v.ScanObjectVersionID),
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
@@ -155,6 +169,7 @@ func (s *Store) TenantView(ctx context.Context, tenantID, versionID uuid.UUID) (
 	return documents.TenantView{
 		ID: row.ID, Purpose: row.TenantPurpose.String, Name: pg.FromText(row.Name), MediaType: row.MediaType, SizeBytes: row.SizeBytes,
 		ContentHash: row.ContentHash, IngestState: documents.IngestState(row.IngestState), Deleted: row.Deleted, ReceivedAt: row.ReceivedAt,
+		ScanState: documents.ScanState(row.ScanState),
 	}, nil
 }
 
@@ -299,6 +314,9 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		FolderPath: pg.FromText(r.FolderPath), DuplicateOfID: pg.FromUUID(r.DuplicateOfID), RecordVersion: r.RecordVersion,
 		Cited: r.Cited,
 	}
+	v.ScanState, v.ScanAttempts = documents.ScanState(r.ScanState), int(r.ScanAttempts)
+	v.ScanRequestID, v.ScanObjectVersionID, v.ScanEngine = pg.FromUUID(r.ScanRequestID), pg.FromText(r.ScanObjectVersionID), pg.FromText(r.ScanEngine)
+	v.ScanRequestedAt, v.ScanAcceptedAt, v.ScanCompletedAt = pg.FromTimestamp(r.ScanRequestedAt), pg.FromTimestamp(r.ScanAcceptedAt), pg.FromTimestamp(r.ScanCompletedAt)
 	v.UploadID, v.PendingKey, v.Attempts = pg.FromText(r.EncryptionUploadID), pg.FromText(r.EncryptionWrappedKeyPending), int(r.EncryptionAttempts)
 	v.ArchiveAttempts, v.StagingVersion = int(r.ArchiveAttempts), pg.FromText(r.EncryptionStagingVersion)
 	if r.EncryptionNextPart.Valid {
@@ -328,6 +346,13 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		v.ArchiveExpansion = &s
 	}
 	return v
+}
+
+func scanState(v documents.Version) sqlcgen.DocumentScanState {
+	if v.ScanState == "" {
+		return sqlcgen.DocumentScanState(documents.InitialScanState)
+	}
+	return sqlcgen.DocumentScanState(v.ScanState)
 }
 
 func ptr[T any](v T) *T { return &v }

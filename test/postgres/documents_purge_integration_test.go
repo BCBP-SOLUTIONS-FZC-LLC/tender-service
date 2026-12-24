@@ -48,8 +48,8 @@ func TestDocumentPurgeJob(t *testing.T) {
 	unnamed, named := uuid.New(), uuid.New()
 	for _, id := range []uuid.UUID{unnamed, named} {
 		exec(`INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, content_hash,
-			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-			VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now() - interval '40 days', 'unknown', 'claim', 0, 'lib.pdf')`,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state, scan_completed_at)
+			VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now() - interval '40 days', 'unknown', 'claim', 0, 'lib.pdf', 'clean', now())`,
 			id, e.id.TenantID, uuid.New(), "k-"+id.String(), id.String())
 		e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("lib"))
 	}
@@ -144,8 +144,8 @@ func newPurgeFixture(t *testing.T, f *armedFaults) purgeFixture {
 	exec(`UPDATE document_version SET deleted_at = now() - interval '8 days', purge_due_at = now() - interval '1 day' WHERE id = $1`, due.ID)
 	unnamed := uuid.New()
 	exec(`INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now() - interval '40 days', 'unknown', 'claim', 0, 'lib.pdf')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state, scan_completed_at)
+		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now() - interval '40 days', 'unknown', 'claim', 0, 'lib.pdf', 'clean', now())`,
 		unnamed, e.id.TenantID, uuid.New(), "k-"+unnamed.String(), unnamed.String())
 	exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now() WHERE id = $1`, unnamed)
 	e.objects.put(documents.StagingKey(e.id.TenantID, unnamed), []byte("lib"))

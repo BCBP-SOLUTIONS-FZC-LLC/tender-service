@@ -67,6 +67,144 @@ func (q *Queries) AdvanceEncryptionPart(ctx context.Context, arg AdvanceEncrypti
 	return err
 }
 
+const blockScannedContent = `-- name: BlockScannedContent :exec
+UPDATE content_version SET scan_state = $1::document_scan_state, scan_completed_at = COALESCE(scan_completed_at, now()),
+                           scan_threats = $2::text[], scan_engine = COALESCE($3, scan_engine),
+                           scan_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
+                           encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                           encryption_staging_version = NULL
+WHERE tenant_id = $5 AND id = $6 AND scan_state <> 'infected'
+`
+
+type BlockScannedContentParams struct {
+	State    DocumentScanState `db:"state"`
+	Threats  []string          `db:"threats"`
+	Engine   pgtype.Text       `db:"engine"`
+	Reason   pgtype.Text       `db:"reason"`
+	TenantID uuid.UUID         `db:"tenant_id"`
+	ID       uuid.UUID         `db:"id"`
+}
+
+func (q *Queries) BlockScannedContent(ctx context.Context, arg BlockScannedContentParams) error {
+	_, err := q.db.Exec(ctx, blockScannedContent,
+		arg.State,
+		arg.Threats,
+		arg.Engine,
+		arg.Reason,
+		arg.TenantID,
+		arg.ID,
+	)
+	return err
+}
+
+const blockScannedVersion = `-- name: BlockScannedVersion :one
+UPDATE document_version SET scan_state = $1::document_scan_state,
+                            scan_completed_at = COALESCE(scan_completed_at, now()), scan_threats = $2::text[],
+                            scan_engine = COALESCE($3, scan_engine), ingest_state = 'quarantined',
+                            quarantine_reason = $4, bytes_removed_at = NULL, sweep_next_attempt_at = NULL,
+                            encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
+                            encryption_staging_version = NULL
+WHERE tenant_id = $5 AND id = $6 AND scan_state <> 'infected'
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type BlockScannedVersionParams struct {
+	State    DocumentScanState `db:"state"`
+	Threats  []string          `db:"threats"`
+	Engine   pgtype.Text       `db:"engine"`
+	Reason   pgtype.Text       `db:"reason"`
+	TenantID uuid.UUID         `db:"tenant_id"`
+	ID       uuid.UUID         `db:"id"`
+}
+
+// Quarantines a version the scan blocked. The upload columns of an encryption under way are dropped, and the sweep takes
+// the bytes again (§7.2.22 steps 7 and 16).
+func (q *Queries) BlockScannedVersion(ctx context.Context, arg BlockScannedVersionParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, blockScannedVersion,
+		arg.State,
+		arg.Threats,
+		arg.Engine,
+		arg.Reason,
+		arg.TenantID,
+		arg.ID,
+	)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.AddendumAcknowledgedMark,
+		&i.AddendumAcknowledgedBy,
+		&i.AddendumAcknowledgedAt,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.AnnouncedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
+		&i.ContentHash,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.ArchiveAttempts,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const claimArchiveExpansions = `-- name: ClaimArchiveExpansions :many
 SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
 FROM claim_archive_expansions($1::int, make_interval(secs => $2::int))
@@ -142,6 +280,76 @@ func (q *Queries) ClaimDocumentEncryptions(ctx context.Context, arg ClaimDocumen
 	return items, nil
 }
 
+const claimDocumentScans = `-- name: ClaimDocumentScans :many
+
+SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
+FROM claim_document_scans($1::int, make_interval(secs => $2::int))
+WHERE target_kind = 'document_version'
+`
+
+type ClaimDocumentScansParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimDocumentScansRow struct {
+	TenantID          uuid.UUID `db:"tenant_id"`
+	DocumentVersionID uuid.UUID `db:"document_version_id"`
+}
+
+// ---------- Malware scan (§7.2.22) ----------
+// The claim also returns Deliverable files, whose scan is the upload path of §7.3.7.
+func (q *Queries) ClaimDocumentScans(ctx context.Context, arg ClaimDocumentScansParams) ([]ClaimDocumentScansRow, error) {
+	rows, err := q.db.Query(ctx, claimDocumentScans, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDocumentScansRow{}
+	for rows.Next() {
+		var i ClaimDocumentScansRow
+		if err := rows.Scan(&i.TenantID, &i.DocumentVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimSweptBytes = `-- name: ClaimSweptBytes :many
+SELECT tenant_id::uuid AS tenant_id, target_kind::text AS target_kind, version_id::uuid AS version_id
+FROM claim_swept_bytes($1::int)
+`
+
+type ClaimSweptBytesRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	TargetKind string    `db:"target_kind"`
+	VersionID  uuid.UUID `db:"version_id"`
+}
+
+func (q *Queries) ClaimSweptBytes(ctx context.Context, batch int32) ([]ClaimSweptBytesRow, error) {
+	rows, err := q.db.Query(ctx, claimSweptBytes, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimSweptBytesRow{}
+	for rows.Next() {
+		var i ClaimSweptBytesRow
+		if err := rows.Scan(&i.TenantID, &i.TargetKind, &i.VersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearEncryptionUpload = `-- name: ClearEncryptionUpload :exec
 UPDATE document_version SET encryption_upload_id = NULL, encryption_next_part = NULL,
                             encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL
@@ -160,13 +368,29 @@ func (q *Queries) ClearEncryptionUpload(ctx context.Context, arg ClearEncryption
 	return err
 }
 
+const clearScannedContent = `-- name: ClearScannedContent :exec
+UPDATE content_version SET scan_cleared_at = now(), scan_engine = $1
+WHERE tenant_id = $2 AND id = $3 AND scan_state = 'pending' AND scan_cleared_at IS NULL
+`
+
+type ClearScannedContentParams struct {
+	Engine   pgtype.Text `db:"engine"`
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ID       uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) ClearScannedContent(ctx context.Context, arg ClearScannedContentParams) error {
+	_, err := q.db.Exec(ctx, clearScannedContent, arg.Engine, arg.TenantID, arg.ID)
+	return err
+}
+
 const completeEncryption = `-- name: CompleteEncryption :one
 UPDATE document_version SET object_version_id = $1, wrapped_data_key = encryption_wrapped_key_pending,
   data_key_version = $2, encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
   encryption_wrapped_key_pending = NULL, encryption_staging_version = NULL, encryption_attempts = 0,
   announced_at = CASE WHEN (tender_id IS NOT NULL OR tenant_purpose = 'library_item') AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
 WHERE tenant_id = $3 AND id = $4 AND encryption_upload_id = $5
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type CompleteEncryptionParams struct {
@@ -232,6 +456,7 @@ func (q *Queries) CompleteEncryption(ctx context.Context, arg CompleteEncryption
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -270,7 +495,7 @@ UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_d
 FROM document_version o
 WHERE o.tenant_id = $1 AND o.id = $2 AND d.tenant_id = o.tenant_id AND d.object_key = o.object_key
   AND d.id <> o.id AND d.wrapped_data_key IS NULL
-RETURNING d.id, d.tenant_id, d.tender_id, d.handover_id, d.tenant_level, d.tenant_purpose, d.addendum_reasons, d.addendum_material, d.addendum_decided_by_subject_id, d.addendum_decided_at, d.addendum_stage_id, d.addendum_acknowledged_mark, d.addendum_acknowledged_by, d.addendum_acknowledged_at, d.document_id, d.version_no, d.archive_version_id, d.package_id, d.partner_id, d.vendor_id, d.object_key, d.object_version_id, d.wrapped_data_key, d.data_key_version, d.encrypted_at, d.announced_at, d.encryption_attempts, d.encryption_next_attempt_at, d.encryption_upload_id, d.encryption_next_part, d.encryption_wrapped_key_pending, d.encryption_staging_version, d.scan_state, d.scan_request_id, d.scan_requested_at, d.scan_accepted_at, d.scan_object_version_id, d.scan_attempts, d.scan_next_attempt_at, d.scan_completed_at, d.scan_threats, d.scan_engine, d.bytes_removed_at, d.content_hash, d.size_bytes, d.media_type, d.received_at, d.ingest_state, d.ingest_stage, d.ingest_failure_count, d.quarantine_reason, d.document_role, d.role_source, d.role_confidence, d.role_version, d.role_reindexed_version, d.deleted_at, d.deleted_reason, d.purge_due_at, d.purged_at, d.cited, d.name, d.folder_path, d.archive_expansion, d.archive_claimed_until, d.archive_attempts, d.duplicate_of_id, d.record_version, d.created_at, d.updated_at
+RETURNING d.id, d.tenant_id, d.tender_id, d.handover_id, d.tenant_level, d.tenant_purpose, d.addendum_reasons, d.addendum_material, d.addendum_decided_by_subject_id, d.addendum_decided_at, d.addendum_stage_id, d.addendum_acknowledged_mark, d.addendum_acknowledged_by, d.addendum_acknowledged_at, d.document_id, d.version_no, d.archive_version_id, d.package_id, d.partner_id, d.vendor_id, d.object_key, d.object_version_id, d.wrapped_data_key, d.data_key_version, d.encrypted_at, d.announced_at, d.encryption_attempts, d.encryption_next_attempt_at, d.encryption_upload_id, d.encryption_next_part, d.encryption_wrapped_key_pending, d.encryption_staging_version, d.scan_state, d.scan_request_id, d.scan_requested_at, d.scan_accepted_at, d.scan_object_version_id, d.scan_attempts, d.scan_next_attempt_at, d.scan_completed_at, d.scan_threats, d.scan_engine, d.bytes_removed_at, d.sweep_next_attempt_at, d.content_hash, d.size_bytes, d.media_type, d.received_at, d.ingest_state, d.ingest_stage, d.ingest_failure_count, d.quarantine_reason, d.document_role, d.role_source, d.role_confidence, d.role_version, d.role_reindexed_version, d.deleted_at, d.deleted_reason, d.purge_due_at, d.purged_at, d.cited, d.name, d.folder_path, d.archive_expansion, d.archive_claimed_until, d.archive_attempts, d.duplicate_of_id, d.record_version, d.created_at, d.updated_at
 `
 
 type CopyEncryptionToDuplicatesParams struct {
@@ -332,6 +557,7 @@ func (q *Queries) CopyEncryptionToDuplicates(ctx context.Context, arg CopyEncryp
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -389,12 +615,24 @@ func (q *Queries) CountObjectSharers(ctx context.Context, arg CountObjectSharers
 	return sharers, err
 }
 
+const databaseNow = `-- name: DatabaseNow :one
+SELECT clock_timestamp()::timestamptz AS now
+`
+
+// The scan job's waits are compared with the times the database set.
+func (q *Queries) DatabaseNow(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, databaseNow)
+	var now time.Time
+	err := row.Scan(&now)
+	return now, err
+}
+
 const decideAddendum = `-- name: DecideAddendum :one
 UPDATE document_version SET addendum_material = $1, addendum_decided_at = now(),
                             addendum_decided_by_subject_id = $2, addendum_stage_id = $3
 WHERE tenant_id = $4 AND id = $5 AND tender_id = $6
   AND addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type DecideAddendumParams struct {
@@ -460,6 +698,7 @@ func (q *Queries) DecideAddendum(ctx context.Context, arg DecideAddendumParams) 
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -491,6 +730,23 @@ func (q *Queries) DecideAddendum(ctx context.Context, arg DecideAddendumParams) 
 	return i, err
 }
 
+const deleteOrphanScanRequests = `-- name: DeleteOrphanScanRequests :execrows
+DELETE FROM scan_request WHERE (tenant_id, request_id) IN (
+  SELECT r.tenant_id, r.request_id FROM scan_request r
+  WHERE NOT EXISTS (SELECT 1 FROM document_version d WHERE d.tenant_id = r.tenant_id AND d.content_hash = r.content_hash AND d.purged_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM content_version c WHERE c.tenant_id = r.tenant_id AND c.content_hash = r.content_hash)
+  LIMIT $1)
+`
+
+// A request goes once no unpurged file of its tenant holds its hash (§7.2.22 step 17).
+func (q *Queries) DeleteOrphanScanRequests(ctx context.Context, batchLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOrphanScanRequests, batchLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUnnamedTenantVersions = `-- name: DeleteUnnamedTenantVersions :many
 UPDATE document_version v
 SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now()
@@ -502,7 +758,7 @@ FROM (SELECT d.tenant_id, d.id FROM document_version d
       LIMIT $1
       FOR UPDATE OF d SKIP LOCKED) due
 WHERE v.tenant_id = due.tenant_id AND v.id = due.id
-RETURNING v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
+RETURNING v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.sweep_next_attempt_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
 `
 
 // Purge job, retention purge role. A tenant-level version that no company record names once the tenant's
@@ -560,6 +816,7 @@ func (q *Queries) DeleteUnnamedTenantVersions(ctx context.Context, batchLimit in
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -598,11 +855,38 @@ func (q *Queries) DeleteUnnamedTenantVersions(ctx context.Context, batchLimit in
 	return items, nil
 }
 
+const endScanAttempt = `-- name: EndScanAttempt :one
+UPDATE document_version SET scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
+                            scan_attempts = scan_attempts + $1::int
+WHERE tenant_id = $2 AND id = $3 AND scan_state = 'pending' AND scan_request_id = $4
+RETURNING scan_attempts
+`
+
+type EndScanAttemptParams struct {
+	Counted   int32       `db:"counted"`
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	ID        uuid.UUID   `db:"id"`
+	RequestID pgtype.UUID `db:"request_id"`
+}
+
+// The request id stays, so a late answer to the ended attempt still applies until a new one is opened (§7.2.22 step 6).
+func (q *Queries) EndScanAttempt(ctx context.Context, arg EndScanAttemptParams) (int32, error) {
+	row := q.db.QueryRow(ctx, endScanAttempt,
+		arg.Counted,
+		arg.TenantID,
+		arg.ID,
+		arg.RequestID,
+	)
+	var scan_attempts int32
+	err := row.Scan(&scan_attempts)
+	return scan_attempts, err
+}
+
 const eraseVersionNow = `-- name: EraseVersionNow :one
 UPDATE document_version SET deleted_at = COALESCE(deleted_at, now()), deleted_reason = COALESCE(deleted_reason, 'erasure'),
                             purge_due_at = LEAST(COALESCE(purge_due_at, now()), now())
 WHERE tenant_id = $1 AND id = $2 AND purged_at IS NULL AND NOT cited
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type EraseVersionNowParams struct {
@@ -659,6 +943,7 @@ func (q *Queries) EraseVersionNow(ctx context.Context, arg EraseVersionNowParams
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -808,10 +1093,11 @@ func (q *Queries) FileHandoverVersions(ctx context.Context, arg FileHandoverVers
 }
 
 const findLiveOriginalByHash = `-- name: FindLiveOriginalByHash :one
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND content_hash = $3
   AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean')
   AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+FOR UPDATE
 `
 
 type FindLiveOriginalByHashParams struct {
@@ -821,7 +1107,8 @@ type FindLiveOriginalByHashParams struct {
 }
 
 // Duplicate arrival test within one Tender. A version quarantined for a staging hash mismatch holds no bytes of that
-// hash and is no original.
+// hash and is no original. The row is locked, so a duplicate copies the scan state a verdict that commits at the same
+// moment left (§7.2.22 step 12).
 func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOriginalByHashParams) (DocumentVersion, error) {
 	row := q.db.QueryRow(ctx, findLiveOriginalByHash, arg.TenantID, arg.TenderID, arg.ContentHash)
 	var i DocumentVersion
@@ -869,6 +1156,7 @@ func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOrigin
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -901,7 +1189,7 @@ func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOrigin
 }
 
 const findLiveTenantOriginalByHash = `-- name: FindLiveTenantOriginalByHash :one
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tenant_level AND content_hash = $2
   AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean')
   AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
@@ -960,6 +1248,7 @@ func (q *Queries) FindLiveTenantOriginalByHash(ctx context.Context, arg FindLive
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -991,12 +1280,33 @@ func (q *Queries) FindLiveTenantOriginalByHash(ctx context.Context, arg FindLive
 	return i, err
 }
 
+const findUploader = `-- name: FindUploader :one
+SELECT actor_subject_id FROM evidence_log
+WHERE tenant_id = $1 AND chain_key = $2 AND entry_type IN ('DocumentReceived', 'DocumentDuplicateRecorded')
+  AND payload ->> 'document_version_id' = $3::text AND actor_kind = 'person'
+ORDER BY seq LIMIT 1
+`
+
+type FindUploaderParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	ChainKey  uuid.UUID `db:"chain_key"`
+	VersionID string    `db:"version_id"`
+}
+
+// The person who recorded the version, from its evidence entry: the version row holds no uploader.
+func (q *Queries) FindUploader(ctx context.Context, arg FindUploaderParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, findUploader, arg.TenantID, arg.ChainKey, arg.VersionID)
+	var actor_subject_id uuid.UUID
+	err := row.Scan(&actor_subject_id)
+	return actor_subject_id, err
+}
+
 const flagAddendum = `-- name: FlagAddendum :one
 UPDATE document_version SET addendum_reasons = (
   SELECT array_agg(DISTINCT r ORDER BY r) FROM unnest(COALESCE(addendum_reasons, '{}'::text[]) || $1::text[]) r
 )
 WHERE tenant_id = $2 AND id = $3 AND addendum_decided_at IS NULL AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type FlagAddendumParams struct {
@@ -1053,6 +1363,7 @@ func (q *Queries) FlagAddendum(ctx context.Context, arg FlagAddendumParams) (Doc
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -1120,6 +1431,39 @@ func (q *Queries) GetAddendumAckForUpdate(ctx context.Context, arg GetAddendumAc
 	return i, err
 }
 
+const getContentScanTarget = `-- name: GetContentScanTarget :one
+SELECT c.id, c.object_key, c.scan_state::text AS scan_state, c.wrapped_data_key, s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = $1 AND c.id = $2 AND c.scan_state IS NOT NULL
+FOR UPDATE OF c
+`
+
+type GetContentScanTargetParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetContentScanTargetRow struct {
+	ID             uuid.UUID   `db:"id"`
+	ObjectKey      string      `db:"object_key"`
+	ScanState      string      `db:"scan_state"`
+	WrappedDataKey pgtype.Text `db:"wrapped_data_key"`
+	TenderID       uuid.UUID   `db:"tender_id"`
+}
+
+func (q *Queries) GetContentScanTarget(ctx context.Context, arg GetContentScanTargetParams) (GetContentScanTargetRow, error) {
+	row := q.db.QueryRow(ctx, getContentScanTarget, arg.TenantID, arg.ID)
+	var i GetContentScanTargetRow
+	err := row.Scan(
+		&i.ID,
+		&i.ObjectKey,
+		&i.ScanState,
+		&i.WrappedDataKey,
+		&i.TenderID,
+	)
+	return i, err
+}
+
 const getDeletedDocumentRetentionDays = `-- name: GetDeletedDocumentRetentionDays :one
 
 SELECT deleted_document_retention_days FROM tenant_settings WHERE tenant_id = $1
@@ -1135,7 +1479,7 @@ func (q *Queries) GetDeletedDocumentRetentionDays(ctx context.Context, tenantID 
 }
 
 const getDocumentVersion = `-- name: GetDocumentVersion :one
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version WHERE tenant_id = $1 AND id = $2
 `
 
 type GetDocumentVersionParams struct {
@@ -1190,6 +1534,7 @@ func (q *Queries) GetDocumentVersion(ctx context.Context, arg GetDocumentVersion
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -1222,7 +1567,7 @@ func (q *Queries) GetDocumentVersion(ctx context.Context, arg GetDocumentVersion
 }
 
 const getDocumentVersionForUpdate = `-- name: GetDocumentVersionForUpdate :one
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetDocumentVersionForUpdateParams struct {
@@ -1277,6 +1622,7 @@ func (q *Queries) GetDocumentVersionForUpdate(ctx context.Context, arg GetDocume
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -1367,8 +1713,64 @@ func (q *Queries) GetLatestKtiVersion(ctx context.Context, arg GetLatestKtiVersi
 	return i, err
 }
 
+const getScanRequest = `-- name: GetScanRequest :one
+SELECT request_id, target_kind::text AS target_kind, target_id, object_key, object_version_id, content_hash FROM scan_request
+WHERE tenant_id = $1 AND request_id = $2
+`
+
+type GetScanRequestParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	RequestID uuid.UUID `db:"request_id"`
+}
+
+type GetScanRequestRow struct {
+	RequestID       uuid.UUID `db:"request_id"`
+	TargetKind      string    `db:"target_kind"`
+	TargetID        uuid.UUID `db:"target_id"`
+	ObjectKey       string    `db:"object_key"`
+	ObjectVersionID string    `db:"object_version_id"`
+	ContentHash     string    `db:"content_hash"`
+}
+
+func (q *Queries) GetScanRequest(ctx context.Context, arg GetScanRequestParams) (GetScanRequestRow, error) {
+	row := q.db.QueryRow(ctx, getScanRequest, arg.TenantID, arg.RequestID)
+	var i GetScanRequestRow
+	err := row.Scan(
+		&i.RequestID,
+		&i.TargetKind,
+		&i.TargetID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.ContentHash,
+	)
+	return i, err
+}
+
+const getSweptContent = `-- name: GetSweptContent :one
+SELECT object_key, scan_state::text AS scan_state FROM content_version
+WHERE tenant_id = $1 AND id = $2 AND scan_state IS NOT NULL
+`
+
+type GetSweptContentParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetSweptContentRow struct {
+	ObjectKey string `db:"object_key"`
+	ScanState string `db:"scan_state"`
+}
+
+func (q *Queries) GetSweptContent(ctx context.Context, arg GetSweptContentParams) (GetSweptContentRow, error) {
+	row := q.db.QueryRow(ctx, getSweptContent, arg.TenantID, arg.ID)
+	var i GetSweptContentRow
+	err := row.Scan(&i.ObjectKey, &i.ScanState)
+	return i, err
+}
+
 const getTenantDocumentVersion = `-- name: GetTenantDocumentVersion :one
-SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL)::boolean AS deleted, received_at
+SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL)::boolean AS deleted, received_at,
+       scan_state
 FROM document_version
 WHERE tenant_id = $1 AND id = $2 AND tenant_level AND purged_at IS NULL
 `
@@ -1379,15 +1781,16 @@ type GetTenantDocumentVersionParams struct {
 }
 
 type GetTenantDocumentVersionRow struct {
-	ID            uuid.UUID   `db:"id"`
-	TenantPurpose pgtype.Text `db:"tenant_purpose"`
-	Name          pgtype.Text `db:"name"`
-	MediaType     string      `db:"media_type"`
-	SizeBytes     int64       `db:"size_bytes"`
-	ContentHash   string      `db:"content_hash"`
-	IngestState   IngestState `db:"ingest_state"`
-	Deleted       bool        `db:"deleted"`
-	ReceivedAt    time.Time   `db:"received_at"`
+	ID            uuid.UUID         `db:"id"`
+	TenantPurpose pgtype.Text       `db:"tenant_purpose"`
+	Name          pgtype.Text       `db:"name"`
+	MediaType     string            `db:"media_type"`
+	SizeBytes     int64             `db:"size_bytes"`
+	ContentHash   string            `db:"content_hash"`
+	IngestState   IngestState       `db:"ingest_state"`
+	Deleted       bool              `db:"deleted"`
+	ReceivedAt    time.Time         `db:"received_at"`
+	ScanState     DocumentScanState `db:"scan_state"`
 }
 
 // The mesh-only read of the Company Records Service (LLD §7.2.21 step 8). Only a tenant-level version that is not purged.
@@ -1404,6 +1807,7 @@ func (q *Queries) GetTenantDocumentVersion(ctx context.Context, arg GetTenantDoc
 		&i.IngestState,
 		&i.Deleted,
 		&i.ReceivedAt,
+		&i.ScanState,
 	)
 	return i, err
 }
@@ -1433,7 +1837,8 @@ const insertDocumentVersion = `-- name: InsertDocumentVersion :one
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
                               received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
-                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at)
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at,
+                              scan_object_version_id)
 VALUES ($1, $2, $3, $4, false, $5,
         $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15,
@@ -1441,41 +1846,44 @@ VALUES ($1, $2, $3, $4, false, $5,
         $21, $22, $23, $24,
         $25, $26, $27::archive_expansion_state,
         $28, $29::document_scan_state,
-        CASE WHEN $29::document_scan_state <> 'pending' THEN now() END)
+        CASE WHEN $29::document_scan_state <> 'pending' THEN COALESCE($30::timestamptz, now()) END,
+        $31)
 ON CONFLICT (id) DO NOTHING
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type InsertDocumentVersionParams struct {
-	ID               uuid.UUID                 `db:"id"`
-	TenantID         uuid.UUID                 `db:"tenant_id"`
-	TenderID         pgtype.UUID               `db:"tender_id"`
-	HandoverID       pgtype.UUID               `db:"handover_id"`
-	DocumentID       uuid.UUID                 `db:"document_id"`
-	VersionNo        int32                     `db:"version_no"`
-	ArchiveVersionID pgtype.UUID               `db:"archive_version_id"`
-	PackageID        pgtype.UUID               `db:"package_id"`
-	PartnerID        pgtype.UUID               `db:"partner_id"`
-	VendorID         pgtype.UUID               `db:"vendor_id"`
-	ObjectKey        string                    `db:"object_key"`
-	ObjectVersionID  pgtype.Text               `db:"object_version_id"`
-	ContentHash      string                    `db:"content_hash"`
-	SizeBytes        int64                     `db:"size_bytes"`
-	MediaType        string                    `db:"media_type"`
-	ReceivedAt       time.Time                 `db:"received_at"`
-	IngestStage      pgtype.Text               `db:"ingest_stage"`
-	DocumentRole     string                    `db:"document_role"`
-	RoleSource       ClassificationSource      `db:"role_source"`
-	RoleConfidence   pgtype.Numeric            `db:"role_confidence"`
-	Name             pgtype.Text               `db:"name"`
-	FolderPath       pgtype.Text               `db:"folder_path"`
-	DuplicateOfID    pgtype.UUID               `db:"duplicate_of_id"`
-	WrappedDataKey   pgtype.Text               `db:"wrapped_data_key"`
-	DataKeyVersion   pgtype.Int4               `db:"data_key_version"`
-	EncryptedAt      pgtype.Timestamptz        `db:"encrypted_at"`
-	ArchiveExpansion NullArchiveExpansionState `db:"archive_expansion"`
-	AnnouncedAt      pgtype.Timestamptz        `db:"announced_at"`
-	ScanState        DocumentScanState         `db:"scan_state"`
+	ID                  uuid.UUID                 `db:"id"`
+	TenantID            uuid.UUID                 `db:"tenant_id"`
+	TenderID            pgtype.UUID               `db:"tender_id"`
+	HandoverID          pgtype.UUID               `db:"handover_id"`
+	DocumentID          uuid.UUID                 `db:"document_id"`
+	VersionNo           int32                     `db:"version_no"`
+	ArchiveVersionID    pgtype.UUID               `db:"archive_version_id"`
+	PackageID           pgtype.UUID               `db:"package_id"`
+	PartnerID           pgtype.UUID               `db:"partner_id"`
+	VendorID            pgtype.UUID               `db:"vendor_id"`
+	ObjectKey           string                    `db:"object_key"`
+	ObjectVersionID     pgtype.Text               `db:"object_version_id"`
+	ContentHash         string                    `db:"content_hash"`
+	SizeBytes           int64                     `db:"size_bytes"`
+	MediaType           string                    `db:"media_type"`
+	ReceivedAt          time.Time                 `db:"received_at"`
+	IngestStage         pgtype.Text               `db:"ingest_stage"`
+	DocumentRole        string                    `db:"document_role"`
+	RoleSource          ClassificationSource      `db:"role_source"`
+	RoleConfidence      pgtype.Numeric            `db:"role_confidence"`
+	Name                pgtype.Text               `db:"name"`
+	FolderPath          pgtype.Text               `db:"folder_path"`
+	DuplicateOfID       pgtype.UUID               `db:"duplicate_of_id"`
+	WrappedDataKey      pgtype.Text               `db:"wrapped_data_key"`
+	DataKeyVersion      pgtype.Int4               `db:"data_key_version"`
+	EncryptedAt         pgtype.Timestamptz        `db:"encrypted_at"`
+	ArchiveExpansion    NullArchiveExpansionState `db:"archive_expansion"`
+	AnnouncedAt         pgtype.Timestamptz        `db:"announced_at"`
+	ScanState           DocumentScanState         `db:"scan_state"`
+	ScanCompletedAt     pgtype.Timestamptz        `db:"scan_completed_at"`
+	ScanObjectVersionID pgtype.Text               `db:"scan_object_version_id"`
 }
 
 // Queries of the documents module (LLD section 4).
@@ -1512,6 +1920,8 @@ func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentV
 		arg.ArchiveExpansion,
 		arg.AnnouncedAt,
 		arg.ScanState,
+		arg.ScanCompletedAt,
+		arg.ScanObjectVersionID,
 	)
 	var i DocumentVersion
 	err := row.Scan(
@@ -1558,6 +1968,7 @@ func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentV
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -1636,41 +2047,76 @@ func (q *Queries) InsertKtiVersion(ctx context.Context, arg InsertKtiVersionPara
 	return i, err
 }
 
+const insertScanRequest = `-- name: InsertScanRequest :exec
+INSERT INTO scan_request (tenant_id, request_id, target_kind, target_id, object_key, object_version_id, content_hash, attempt, requested_at)
+VALUES ($1, $2, $3::scan_target_kind, $4, $5,
+        $6, $7, $8, now())
+`
+
+type InsertScanRequestParams struct {
+	TenantID        uuid.UUID      `db:"tenant_id"`
+	RequestID       uuid.UUID      `db:"request_id"`
+	TargetKind      ScanTargetKind `db:"target_kind"`
+	TargetID        uuid.UUID      `db:"target_id"`
+	ObjectKey       string         `db:"object_key"`
+	ObjectVersionID string         `db:"object_version_id"`
+	ContentHash     string         `db:"content_hash"`
+	Attempt         int32          `db:"attempt"`
+}
+
+func (q *Queries) InsertScanRequest(ctx context.Context, arg InsertScanRequestParams) error {
+	_, err := q.db.Exec(ctx, insertScanRequest,
+		arg.TenantID,
+		arg.RequestID,
+		arg.TargetKind,
+		arg.TargetID,
+		arg.ObjectKey,
+		arg.ObjectVersionID,
+		arg.ContentHash,
+		arg.Attempt,
+	)
+	return err
+}
+
 const insertTenantDocumentVersion = `-- name: InsertTenantDocumentVersion :one
 INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
                               content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, scan_state, scan_completed_at)
+                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, scan_state, scan_completed_at,
+                              scan_object_version_id)
 VALUES ($1, $2, true, $3, $4, 1, $5,
         $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15,
         $16, $17, $18, $19,
         $20::document_scan_state,
-        CASE WHEN $20::document_scan_state <> 'pending' THEN now() END)
+        CASE WHEN $20::document_scan_state <> 'pending' THEN COALESCE($21::timestamptz, now()) END,
+        $22)
 ON CONFLICT (id) DO NOTHING
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type InsertTenantDocumentVersionParams struct {
-	ID              uuid.UUID            `db:"id"`
-	TenantID        uuid.UUID            `db:"tenant_id"`
-	TenantPurpose   pgtype.Text          `db:"tenant_purpose"`
-	DocumentID      uuid.UUID            `db:"document_id"`
-	ObjectKey       string               `db:"object_key"`
-	ObjectVersionID pgtype.Text          `db:"object_version_id"`
-	ContentHash     string               `db:"content_hash"`
-	SizeBytes       int64                `db:"size_bytes"`
-	MediaType       string               `db:"media_type"`
-	ReceivedAt      time.Time            `db:"received_at"`
-	DocumentRole    string               `db:"document_role"`
-	RoleSource      ClassificationSource `db:"role_source"`
-	RoleConfidence  pgtype.Numeric       `db:"role_confidence"`
-	Name            pgtype.Text          `db:"name"`
-	DuplicateOfID   pgtype.UUID          `db:"duplicate_of_id"`
-	WrappedDataKey  pgtype.Text          `db:"wrapped_data_key"`
-	DataKeyVersion  pgtype.Int4          `db:"data_key_version"`
-	EncryptedAt     pgtype.Timestamptz   `db:"encrypted_at"`
-	AnnouncedAt     pgtype.Timestamptz   `db:"announced_at"`
-	ScanState       DocumentScanState    `db:"scan_state"`
+	ID                  uuid.UUID            `db:"id"`
+	TenantID            uuid.UUID            `db:"tenant_id"`
+	TenantPurpose       pgtype.Text          `db:"tenant_purpose"`
+	DocumentID          uuid.UUID            `db:"document_id"`
+	ObjectKey           string               `db:"object_key"`
+	ObjectVersionID     pgtype.Text          `db:"object_version_id"`
+	ContentHash         string               `db:"content_hash"`
+	SizeBytes           int64                `db:"size_bytes"`
+	MediaType           string               `db:"media_type"`
+	ReceivedAt          time.Time            `db:"received_at"`
+	DocumentRole        string               `db:"document_role"`
+	RoleSource          ClassificationSource `db:"role_source"`
+	RoleConfidence      pgtype.Numeric       `db:"role_confidence"`
+	Name                pgtype.Text          `db:"name"`
+	DuplicateOfID       pgtype.UUID          `db:"duplicate_of_id"`
+	WrappedDataKey      pgtype.Text          `db:"wrapped_data_key"`
+	DataKeyVersion      pgtype.Int4          `db:"data_key_version"`
+	EncryptedAt         pgtype.Timestamptz   `db:"encrypted_at"`
+	AnnouncedAt         pgtype.Timestamptz   `db:"announced_at"`
+	ScanState           DocumentScanState    `db:"scan_state"`
+	ScanCompletedAt     pgtype.Timestamptz   `db:"scan_completed_at"`
+	ScanObjectVersionID pgtype.Text          `db:"scan_object_version_id"`
 }
 
 // A tenant-level version, uploaded for a library item or a vendor's prequalification (LLD §7.2.21 step 3). The id is
@@ -1697,6 +2143,8 @@ func (q *Queries) InsertTenantDocumentVersion(ctx context.Context, arg InsertTen
 		arg.EncryptedAt,
 		arg.AnnouncedAt,
 		arg.ScanState,
+		arg.ScanCompletedAt,
+		arg.ScanObjectVersionID,
 	)
 	var i DocumentVersion
 	err := row.Scan(
@@ -1743,6 +2191,7 @@ func (q *Queries) InsertTenantDocumentVersion(ctx context.Context, arg InsertTen
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -1848,7 +2297,7 @@ func (q *Queries) ListAddendumAcks(ctx context.Context, arg ListAddendumAcksPara
 }
 
 const listDeletedVersions = `-- name: ListDeletedVersions :many
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND ($3::timestamptz IS NULL
        OR (purge_due_at, id) > ($3::timestamptz, $4::uuid))
@@ -1924,6 +2373,7 @@ func (q *Queries) ListDeletedVersions(ctx context.Context, arg ListDeletedVersio
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -1963,7 +2413,7 @@ func (q *Queries) ListDeletedVersions(ctx context.Context, arg ListDeletedVersio
 }
 
 const listDocumentVersions = `-- name: ListDocumentVersions :many
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND document_id = $3
   AND ($4::int IS NULL OR version_no < $4)
 ORDER BY version_no DESC
@@ -2038,6 +2488,7 @@ func (q *Queries) ListDocumentVersions(ctx context.Context, arg ListDocumentVers
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -2077,7 +2528,7 @@ func (q *Queries) ListDocumentVersions(ctx context.Context, arg ListDocumentVers
 }
 
 const listDocuments = `-- name: ListDocuments :many
-SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
+SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.sweep_next_attempt_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
 FROM document_version v
 WHERE v.tenant_id = $1 AND v.tender_id = $2 AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM document_version n
@@ -2165,6 +2616,7 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -2353,7 +2805,7 @@ func (q *Queries) ListKtiVersions(ctx context.Context, arg ListKtiVersionsParams
 }
 
 const listQuarantinedVersions = `-- name: ListQuarantinedVersions :many
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND ingest_state = 'quarantined' AND deleted_at IS NULL
   AND ($3::timestamptz IS NULL
        OR (received_at, id) < ($3::timestamptz, $4::uuid))
@@ -2428,6 +2880,7 @@ func (q *Queries) ListQuarantinedVersions(ctx context.Context, arg ListQuarantin
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -2466,9 +2919,53 @@ func (q *Queries) ListQuarantinedVersions(ctx context.Context, arg ListQuarantin
 	return items, nil
 }
 
+const listUninfectedContent = `-- name: ListUninfectedContent :many
+SELECT 'document_version'::text AS target_kind, d.id, d.tender_id
+FROM document_version d
+WHERE d.tenant_id = $1 AND d.content_hash = $2 AND d.purged_at IS NULL AND d.scan_state <> 'infected'
+UNION ALL
+SELECT 'content_version'::text, c.id, s.tender_id
+FROM content_version c JOIN section s ON s.tenant_id = c.tenant_id AND s.id = c.section_id
+WHERE c.tenant_id = $1 AND c.content_hash = $2 AND c.scan_state IS NOT NULL AND c.scan_state <> 'infected'
+ORDER BY 3 NULLS LAST, 2
+`
+
+type ListUninfectedContentParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	ContentHash string    `db:"content_hash"`
+}
+
+type ListUninfectedContentRow struct {
+	TargetKind string      `db:"target_kind"`
+	ID         uuid.UUID   `db:"id"`
+	TenderID   pgtype.UUID `db:"tender_id"`
+}
+
+// Every file of the tenant with these bytes that is not yet infected, in the order its rows are locked: Tender id, rows
+// with no Tender last, then version id (§7.2.22 step 9). Deliverable files are read across modules.
+func (q *Queries) ListUninfectedContent(ctx context.Context, arg ListUninfectedContentParams) ([]ListUninfectedContentRow, error) {
+	rows, err := q.db.Query(ctx, listUninfectedContent, arg.TenantID, arg.ContentHash)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUninfectedContentRow{}
+	for rows.Next() {
+		var i ListUninfectedContentRow
+		if err := rows.Scan(&i.TargetKind, &i.ID, &i.TenderID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVersionsDueForPurge = `-- name: ListVersionsDueForPurge :many
-SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
-WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL AND scan_state <> 'pending'
 ORDER BY purge_due_at
 LIMIT $1
 FOR UPDATE SKIP LOCKED
@@ -2528,6 +3025,7 @@ func (q *Queries) ListVersionsDueForPurge(ctx context.Context, batchLimit int32)
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -2566,6 +3064,174 @@ func (q *Queries) ListVersionsDueForPurge(ctx context.Context, batchLimit int32)
 	return items, nil
 }
 
+const lockPendingSharers = `-- name: LockPendingSharers :many
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
+WHERE tenant_id = $1 AND object_key = $2 AND purged_at IS NULL AND scan_state = 'pending'
+ORDER BY id
+FOR UPDATE
+`
+
+type LockPendingSharersParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	ObjectKey string    `db:"object_key"`
+}
+
+func (q *Queries) LockPendingSharers(ctx context.Context, arg LockPendingSharersParams) ([]DocumentVersion, error) {
+	rows, err := q.db.Query(ctx, lockPendingSharers, arg.TenantID, arg.ObjectKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DocumentVersion{}
+	for rows.Next() {
+		var i DocumentVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
+			&i.AddendumAcknowledgedMark,
+			&i.AddendumAcknowledgedBy,
+			&i.AddendumAcknowledgedAt,
+			&i.DocumentID,
+			&i.VersionNo,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.AnnouncedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.EncryptionStagingVersion,
+			&i.ScanState,
+			&i.ScanRequestID,
+			&i.ScanRequestedAt,
+			&i.ScanAcceptedAt,
+			&i.ScanObjectVersionID,
+			&i.ScanAttempts,
+			&i.ScanNextAttemptAt,
+			&i.ScanCompletedAt,
+			&i.ScanThreats,
+			&i.ScanEngine,
+			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
+			&i.ContentHash,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.ArchiveAttempts,
+			&i.DuplicateOfID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockUncleanVersions = `-- name: LockUncleanVersions :many
+SELECT scan_state FROM document_version
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND scan_state <> 'clean'
+ORDER BY id FOR UPDATE
+`
+
+type LockUncleanVersionsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+// The named versions that a record cannot cite, locked in id order (§7.2.22 step 18).
+func (q *Queries) LockUncleanVersions(ctx context.Context, arg LockUncleanVersionsParams) ([]DocumentScanState, error) {
+	rows, err := q.db.Query(ctx, lockUncleanVersions, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DocumentScanState{}
+	for rows.Next() {
+		var scan_state DocumentScanState
+		if err := rows.Scan(&scan_state); err != nil {
+			return nil, err
+		}
+		items = append(items, scan_state)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markBytesRemoved = `-- name: MarkBytesRemoved :exec
+UPDATE document_version SET bytes_removed_at = now()
+WHERE tenant_id = $1 AND id = $2 AND scan_state = $3::document_scan_state
+`
+
+type MarkBytesRemovedParams struct {
+	TenantID uuid.UUID         `db:"tenant_id"`
+	ID       uuid.UUID         `db:"id"`
+	State    DocumentScanState `db:"state"`
+}
+
+func (q *Queries) MarkBytesRemoved(ctx context.Context, arg MarkBytesRemovedParams) error {
+	_, err := q.db.Exec(ctx, markBytesRemoved, arg.TenantID, arg.ID, arg.State)
+	return err
+}
+
+const markContentBytesRemoved = `-- name: MarkContentBytesRemoved :exec
+UPDATE content_version SET bytes_removed_at = now()
+WHERE tenant_id = $1 AND id = $2 AND scan_state = $3::document_scan_state
+`
+
+type MarkContentBytesRemovedParams struct {
+	TenantID uuid.UUID         `db:"tenant_id"`
+	ID       uuid.UUID         `db:"id"`
+	State    DocumentScanState `db:"state"`
+}
+
+func (q *Queries) MarkContentBytesRemoved(ctx context.Context, arg MarkContentBytesRemovedParams) error {
+	_, err := q.db.Exec(ctx, markContentBytesRemoved, arg.TenantID, arg.ID, arg.State)
+	return err
+}
+
 const markDocumentVersionsCited = `-- name: MarkDocumentVersionsCited :exec
 UPDATE document_version SET cited = true
 WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND NOT cited
@@ -2585,10 +3251,42 @@ func (q *Queries) MarkDocumentVersionsCited(ctx context.Context, arg MarkDocumen
 	return err
 }
 
+const markScanAccepted = `-- name: MarkScanAccepted :exec
+UPDATE document_version SET scan_accepted_at = now()
+WHERE tenant_id = $1 AND id = $2 AND scan_request_id = $3
+`
+
+type MarkScanAcceptedParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	ID        uuid.UUID   `db:"id"`
+	RequestID pgtype.UUID `db:"request_id"`
+}
+
+func (q *Queries) MarkScanAccepted(ctx context.Context, arg MarkScanAcceptedParams) error {
+	_, err := q.db.Exec(ctx, markScanAccepted, arg.TenantID, arg.ID, arg.RequestID)
+	return err
+}
+
+const markScanClean = `-- name: MarkScanClean :exec
+UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), scan_engine = $1
+WHERE tenant_id = $2 AND id = $3 AND scan_state = 'pending'
+`
+
+type MarkScanCleanParams struct {
+	Engine   pgtype.Text `db:"engine"`
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ID       uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) MarkScanClean(ctx context.Context, arg MarkScanCleanParams) error {
+	_, err := q.db.Exec(ctx, markScanClean, arg.Engine, arg.TenantID, arg.ID)
+	return err
+}
+
 const markVersionPurgedImmediate = `-- name: MarkVersionPurgedImmediate :one
 UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
 WHERE tenant_id = $1 AND id = $2 AND tender_id IS NULL AND deleted_at IS NOT NULL AND purged_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type MarkVersionPurgedImmediateParams struct {
@@ -2644,6 +3342,7 @@ func (q *Queries) MarkVersionPurgedImmediate(ctx context.Context, arg MarkVersio
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -2700,11 +3399,123 @@ func (q *Queries) NextVersionNumber(ctx context.Context, arg NextVersionNumberPa
 	return i, err
 }
 
+const oldestPendingScanAge = `-- name: OldestPendingScanAge :one
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::float8 AS age_seconds
+FROM document_version WHERE scan_state = 'pending'
+`
+
+// Seconds the oldest received file has waited for its verdict, 0 when none waits, for the gauge of §13.4. It scans every
+// tenant, under the system role. Deliverable files join when their upload path asks for a scan (§7.3.7).
+func (q *Queries) OldestPendingScanAge(ctx context.Context) (float64, error) {
+	row := q.db.QueryRow(ctx, oldestPendingScanAge)
+	var age_seconds float64
+	err := row.Scan(&age_seconds)
+	return age_seconds, err
+}
+
+const openScanRequest = `-- name: OpenScanRequest :one
+UPDATE document_version SET scan_request_id = $1, scan_requested_at = now(), scan_accepted_at = NULL,
+                            scan_object_version_id = $2
+WHERE tenant_id = $3 AND id = $4 AND scan_state = 'pending' AND scan_requested_at IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type OpenScanRequestParams struct {
+	RequestID       pgtype.UUID `db:"request_id"`
+	ObjectVersionID pgtype.Text `db:"object_version_id"`
+	TenantID        uuid.UUID   `db:"tenant_id"`
+	ID              uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) OpenScanRequest(ctx context.Context, arg OpenScanRequestParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, openScanRequest,
+		arg.RequestID,
+		arg.ObjectVersionID,
+		arg.TenantID,
+		arg.ID,
+	)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.AddendumAcknowledgedMark,
+		&i.AddendumAcknowledgedBy,
+		&i.AddendumAcknowledgedAt,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.AnnouncedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
+		&i.ContentHash,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.ArchiveAttempts,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const purgeVersion = `-- name: PurgeVersion :one
 UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
 WHERE tenant_id = $1 AND id = $2 AND purged_at IS NULL AND deleted_at IS NOT NULL AND NOT cited
   AND purge_due_at <= now()
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type PurgeVersionParams struct {
@@ -2759,6 +3570,7 @@ func (q *Queries) PurgeVersion(ctx context.Context, arg PurgeVersionParams) (Doc
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -2812,7 +3624,7 @@ UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 's
   encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL,
   encryption_staging_version = NULL
 WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type QuarantineStagingMismatchParams struct {
@@ -2867,6 +3679,7 @@ func (q *Queries) QuarantineStagingMismatch(ctx context.Context, arg QuarantineS
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -2915,6 +3728,28 @@ func (q *Queries) RaiseRoleReindexed(ctx context.Context, arg RaiseRoleReindexed
 	return err
 }
 
+const recordScanRequestVerdict = `-- name: RecordScanRequestVerdict :exec
+UPDATE scan_request SET verdict = $1::document_scan_state, reason = $2, completed_at = now()
+WHERE tenant_id = $3 AND request_id = $4
+`
+
+type RecordScanRequestVerdictParams struct {
+	Verdict   DocumentScanState `db:"verdict"`
+	Reason    pgtype.Text       `db:"reason"`
+	TenantID  uuid.UUID         `db:"tenant_id"`
+	RequestID uuid.UUID         `db:"request_id"`
+}
+
+func (q *Queries) RecordScanRequestVerdict(ctx context.Context, arg RecordScanRequestVerdictParams) error {
+	_, err := q.db.Exec(ctx, recordScanRequestVerdict,
+		arg.Verdict,
+		arg.Reason,
+		arg.TenantID,
+		arg.RequestID,
+	)
+	return err
+}
+
 const resetEncryptionAttempts = `-- name: ResetEncryptionAttempts :exec
 UPDATE document_version SET encryption_attempts = 0, encryption_next_attempt_at = NULL
 WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL
@@ -2937,7 +3772,7 @@ UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_
                             announced_at = CASE WHEN $2::boolean THEN now() ELSE announced_at END
 WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND purge_due_at > now() AND deleted_reason = 'person'
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type RestoreVersionParams struct {
@@ -3002,6 +3837,7 @@ func (q *Queries) RestoreVersion(ctx context.Context, arg RestoreVersionParams) 
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3036,7 +3872,7 @@ func (q *Queries) RestoreVersion(ctx context.Context, arg RestoreVersionParams) 
 const retryQuarantinedVersion = `-- name: RetryQuarantinedVersion :one
 UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL
 WHERE tenant_id = $1 AND id = $2 AND ingest_state = 'quarantined' AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type RetryQuarantinedVersionParams struct {
@@ -3092,6 +3928,7 @@ func (q *Queries) RetryQuarantinedVersion(ctx context.Context, arg RetryQuaranti
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3123,8 +3960,125 @@ func (q *Queries) RetryQuarantinedVersion(ctx context.Context, arg RetryQuaranti
 	return i, err
 }
 
+const retryScan = `-- name: RetryScan :one
+
+UPDATE document_version v SET ingest_state = 'received', quarantine_reason = NULL, scan_state = 'pending', scan_attempts = 0,
+  scan_completed_at = NULL, scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
+  duplicate_of_id = COALESCE(v.duplicate_of_id, (SELECT o.id FROM document_version o
+    WHERE o.tenant_id = v.tenant_id AND o.tender_id = v.tender_id AND o.content_hash = v.content_hash AND o.id <> v.id
+      AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
+      AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+    LIMIT 1))
+WHERE v.tenant_id = $1 AND v.id = $2 AND v.scan_state = 'failed' AND v.ingest_state = 'quarantined'
+  AND v.quarantine_reason = 'engine_error' AND v.deleted_at IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type RetryScanParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
+// A version quarantined with engine_error waits for a new scan. It becomes a duplicate when a live original of its
+// bytes exists (§7.2.22 step 10, §3.4).
+func (q *Queries) RetryScan(ctx context.Context, arg RetryScanParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, retryScan, arg.TenantID, arg.ID)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.AddendumAcknowledgedMark,
+		&i.AddendumAcknowledgedBy,
+		&i.AddendumAcknowledgedAt,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.AnnouncedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
+		&i.ContentHash,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.ArchiveAttempts,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const scheduleScan = `-- name: ScheduleScan :exec
+UPDATE document_version SET scan_next_attempt_at = now() + make_interval(secs => $1::float8)
+WHERE tenant_id = $2 AND id = $3 AND scan_state = 'pending'
+`
+
+type ScheduleScanParams struct {
+	DelaySeconds float64   `db:"delay_seconds"`
+	TenantID     uuid.UUID `db:"tenant_id"`
+	ID           uuid.UUID `db:"id"`
+}
+
+func (q *Queries) ScheduleScan(ctx context.Context, arg ScheduleScanParams) error {
+	_, err := q.db.Exec(ctx, scheduleScan, arg.DelaySeconds, arg.TenantID, arg.ID)
+	return err
+}
+
 const searchDocumentsByName = `-- name: SearchDocumentsByName :many
-SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
+SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.addendum_acknowledged_mark, v.addendum_acknowledged_by, v.addendum_acknowledged_at, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.announced_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.encryption_staging_version, v.scan_state, v.scan_request_id, v.scan_requested_at, v.scan_accepted_at, v.scan_object_version_id, v.scan_attempts, v.scan_next_attempt_at, v.scan_completed_at, v.scan_threats, v.scan_engine, v.bytes_removed_at, v.sweep_next_attempt_at, v.content_hash, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.archive_attempts, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
 FROM document_version v
 WHERE v.tenant_id = $1 AND v.tender_id = $2 AND v.deleted_at IS NULL
   AND (lower(v.name) LIKE '%' || lower($3::text) || '%' ESCAPE '\'
@@ -3205,6 +4159,7 @@ func (q *Queries) SearchDocumentsByName(ctx context.Context, arg SearchDocuments
 			&i.ScanThreats,
 			&i.ScanEngine,
 			&i.BytesRemovedAt,
+			&i.SweepNextAttemptAt,
 			&i.ContentHash,
 			&i.SizeBytes,
 			&i.MediaType,
@@ -3289,11 +4244,10 @@ func (q *Queries) SetArchiveExpansion(ctx context.Context, arg SetArchiveExpansi
 }
 
 const setArchiveRetry = `-- name: SetArchiveRetry :one
-
 UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending',
                             archive_attempts = 0, archive_claimed_until = NULL
 WHERE tenant_id = $1 AND id = $2 AND ingest_state = 'quarantined' AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SetArchiveRetryParams struct {
@@ -3301,7 +4255,6 @@ type SetArchiveRetryParams struct {
 	ID       uuid.UUID `db:"id"`
 }
 
-// ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
 // A quarantined archive returns to Received and its expansion is pending again, with no attempt counted and
 // no claim held (§7.2.11 step 7).
 func (q *Queries) SetArchiveRetry(ctx context.Context, arg SetArchiveRetryParams) (DocumentVersion, error) {
@@ -3351,6 +4304,7 @@ func (q *Queries) SetArchiveRetry(ctx context.Context, arg SetArchiveRetryParams
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3387,7 +4341,7 @@ UPDATE document_version SET ingest_state = $1, ingest_stage = COALESCE($2, inges
                             ingest_failure_count = GREATEST(ingest_failure_count, COALESCE($3::int, 0)),
                             quarantine_reason = $4
 WHERE tenant_id = $5 AND id = $6 AND ingest_state = $7
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SetIngestStateParams struct {
@@ -3456,6 +4410,7 @@ func (q *Queries) SetIngestState(ctx context.Context, arg SetIngestStateParams) 
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3492,7 +4447,7 @@ UPDATE document_version SET document_role = $1, role_source = 'person', role_con
                             role_version = role_version + 1
 WHERE tenant_id = $2 AND id = $3 AND role_version = $4
   AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SetRoleByPersonParams struct {
@@ -3555,6 +4510,7 @@ func (q *Queries) SetRoleByPerson(ctx context.Context, arg SetRoleByPersonParams
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3590,7 +4546,7 @@ const setRoleByProposal = `-- name: SetRoleByProposal :one
 UPDATE document_version SET document_role = $1, role_source = 'proposal',
                             role_confidence = $2, role_version = role_version + 1
 WHERE tenant_id = $3 AND id = $4 AND role_source <> 'person'
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SetRoleByProposalParams struct {
@@ -3654,6 +4610,7 @@ func (q *Queries) SetRoleByProposal(ctx context.Context, arg SetRoleByProposalPa
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3727,7 +4684,7 @@ func (q *Queries) SoftDeleteHandoverVersions(ctx context.Context, arg SoftDelete
 const softDeleteVersion = `-- name: SoftDeleteVersion :one
 UPDATE document_version SET deleted_at = now(), deleted_reason = $1, purge_due_at = $2
 WHERE tenant_id = $3 AND id = $4 AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SoftDeleteVersionParams struct {
@@ -3789,6 +4746,7 @@ func (q *Queries) SoftDeleteVersion(ctx context.Context, arg SoftDeleteVersionPa
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,
@@ -3823,7 +4781,7 @@ func (q *Queries) SoftDeleteVersion(ctx context.Context, arg SoftDeleteVersionPa
 const softDeleteVersionAtOnce = `-- name: SoftDeleteVersionAtOnce :one
 UPDATE document_version SET deleted_at = now(), deleted_reason = $1, purge_due_at = now()
 WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, bytes_removed_at, sweep_next_attempt_at, content_hash, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type SoftDeleteVersionAtOnceParams struct {
@@ -3880,6 +4838,7 @@ func (q *Queries) SoftDeleteVersionAtOnce(ctx context.Context, arg SoftDeleteVer
 		&i.ScanThreats,
 		&i.ScanEngine,
 		&i.BytesRemovedAt,
+		&i.SweepNextAttemptAt,
 		&i.ContentHash,
 		&i.SizeBytes,
 		&i.MediaType,

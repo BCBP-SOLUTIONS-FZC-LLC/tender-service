@@ -17,4 +17,7 @@ type PurgeStore interface {
 	// Purge marks a deleted, uncited version purged once its purge time has come; ErrNotFound otherwise.
 	Purge(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
 	ObjectSharers(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error)
+	// DeleteOrphanScanRequests removes the scan_request rows of the hashes no file of their tenant still holds
+	// (§7.2.22 step 17).
+	DeleteOrphanScanRequests(ctx context.Context, batch int) (int, error)
 }

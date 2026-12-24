@@ -3566,7 +3566,16 @@ components:
         quarantine_reason:
           type: string
           nullable: true
-          description: Why Ingestion quarantined it. Set while quarantined.
+          description: Why the scan, Ingestion or the service's own jobs quarantined it. Set while quarantined.
+        scan_state:
+          type: string
+          enum:
+          - pending
+          - clean
+          - infected
+          - unscannable
+          - failed
+          description: Malware scan state of the file. A file is opened only when it is clean.
         searchable:
           type: boolean
           description: True when the version is indexed and live, so search finds it.
@@ -9652,6 +9661,15 @@ components:
           description: Moves only along the state_transition rows of machine 'document_ingest'. Received
             means stored. A version is handed to ingestion once it is encrypted and has a Tender or is
             a tenant-level library_item version. A vendor prequalification version stays received.
+        scan_state:
+          type: string
+          enum:
+          - pending
+          - clean
+          - infected
+          - unscannable
+          - failed
+          description: Malware scan state of the file. A file is opened only when it is clean.
         deleted:
           type: boolean
           description: True when the version is soft deleted and may no longer be named.
@@ -14134,6 +14152,9 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
+        '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         '410':
         - DOCUMENT_PURGED
         '503':
@@ -14176,6 +14197,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
         '410':
           $ref: '#/components/responses/Gone'
         '500':
@@ -14277,6 +14300,7 @@ paths:
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
         - DOCUMENT_ALREADY_DELETED
+        - DOCUMENT_BLOCKED
         - TENDER_CLOSED
         '422':
         - MOVE_TARGET_INVALID
@@ -18082,6 +18106,8 @@ paths:
         - AUTOMATION_PRINCIPAL_REVOKED
         - DECISION_NOT_ALLOWED_IN_STATE
         - DECISION_NOT_AWAITING_APPROVAL
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - ESTIMATE_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
@@ -18338,6 +18364,8 @@ paths:
         - ARTIFACT_SEAL_PENDING
         - AUTOMATION_PRINCIPAL_REVOKED
         - DELIVERABLE_NOT_AWAITING_APPROVAL
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - NO_RENDERED_ARTIFACT
         - PRICE_DECISION_REQUIRED
@@ -18663,6 +18691,8 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - ISSUE_NOT_PROPOSED
         - OFFER_NOT_APPROVED
@@ -18848,6 +18878,8 @@ paths:
         - SUBMISSION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - SUBMISSION_ALREADY_CORRECTED
         '415':
@@ -21138,6 +21170,8 @@ paths:
         - SECURITY_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
+        - DOCUMENT_BLOCKED
+        - DOCUMENT_SCAN_PENDING
         - OPTIMISTIC_LOCK_CONFLICT
         - SECURITY_STATE_INVALID
         '415':

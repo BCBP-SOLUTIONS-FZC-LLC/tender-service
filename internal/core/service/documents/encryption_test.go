@@ -65,7 +65,8 @@ func TestEncryptionReportsItsItemResults(t *testing.T) {
 		return map[string]int{port.ItemSkipped: 0, port.ItemRetry: 0, port.ItemTerminal: 0, result: 1}
 	}
 	purged := time.Now()
-	unencrypted := documents.Version{ID: uuid.New(), TenantID: uuid.New()}
+	scanned := "s1"
+	unencrypted := documents.Version{ID: uuid.New(), TenantID: uuid.New(), ScanState: documents.ScanClean, ScanObjectVersionID: &scanned}
 	failDataKey := func(keys *mocks.MockKeyService, _ *docmocks.MockEncryptionStore, _ *lifecyclemocks.MockFailureRecorder) {
 		keys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
 	}
@@ -435,8 +436,9 @@ func newEncryptionRun(t *testing.T, plain []byte) *encryptionRun {
 	ctrl := gomock.NewController(t)
 	src := datakey.NewSource(t)
 	hash := sha256.Sum256(plain)
+	scanned := "s1"
 	v := documents.Version{ID: uuid.New(), TenantID: src.Tenant, TenantLevel: true, ObjectKey: "final/key",
-		ContentHash: hex.EncodeToString(hash[:]), SizeBytes: int64(len(plain))}
+		ContentHash: hex.EncodeToString(hash[:]), SizeBytes: int64(len(plain)), ScanState: documents.ScanClean, ScanObjectVersionID: &scanned}
 	tx, log := mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
@@ -487,6 +489,33 @@ func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
 	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@*", "the staging object is deleted after the commit")
 }
 
+// §7.2.22 step 7: the job reads exactly the version the scan answered clean for, never a later write.
+func TestEncryptionReadsNoOtherVersionWhenTheScannedOneIsGone(t *testing.T) {
+	r := newEncryptionRun(t, []byte("tender pack"))
+	r.bucket.staging["s2"], r.bucket.latest = []byte("a later write"), "s2"
+	delete(r.bucket.staging, "s1")
+
+	err := r.job.encrypt(context.Background(), r.store.v)
+
+	require.ErrorIs(t, err, port.ErrObjectMissing)
+	assert.Nil(t, r.store.done, "nothing is recorded as encrypted")
+}
+
+func TestEncryptionSkipsAVersionThatIsNotClean(t *testing.T) {
+	for _, state := range []documents.ScanState{documents.ScanPending, documents.ScanInfected, documents.ScanUnscannable, documents.ScanFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			r := newEncryptionRun(t, []byte("unscanned"))
+			r.store.v.ScanState = state
+
+			result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+
+			require.NoError(t, err)
+			assert.Equal(t, port.ItemSkipped, result)
+			assert.Zero(t, r.bucket.started, "no upload of bytes that are not clean")
+		})
+	}
+}
+
 func TestEncryptionResumesFromTheListedPartsWhenTheyMatchTheSource(t *testing.T) {
 	r := newEncryptionRun(t, bytes.Repeat([]byte("p"), envelope.PartSize+3))
 	r.bucket.failPart = 2
@@ -506,10 +535,6 @@ func TestEncryptionStartsAgainWhenTheUploadCannotBeResumed(t *testing.T) {
 		name  string
 		spoil func(r *encryptionRun)
 	}{
-		{"the recorded staging version is gone", func(r *encryptionRun) {
-			r.bucket.staging["s2"], r.bucket.latest = r.plain, "s2"
-			delete(r.bucket.staging, "s1")
-		}},
 		{"the pending key is missing", func(r *encryptionRun) { r.store.v.PendingKey = nil }},
 		{"a listed part differs from the source sealed again", func(r *encryptionRun) {
 			r.bucket.uploads["up-0"][1] = append(r.bucket.uploads["up-0"][1][:10:10], r.bucket.uploads["up-0"][1][11:]...)

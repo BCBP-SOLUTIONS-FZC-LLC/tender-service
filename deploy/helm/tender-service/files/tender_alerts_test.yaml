@@ -569,3 +569,56 @@ tests:
   - eval_time: 3m
     alertname: TenderSealingRefused
     exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_document_scan_oldest_pending_age_seconds{domain="tender_management", service="tender-service", environment="prod"}
+    values: 600 600 1860 1860
+  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="infected"}
+    values: 0 0 1 1
+  - series: tender_management_tender_service_document_scan_verdicts_total{domain="tender_management", service="tender-service", environment="prod", verdict="clean"}
+    values: 0 1 2 3
+  - series: tender_management_tender_service_document_scan_requests_refused_total{domain="tender_management", service="tender-service", environment="prod", status="403"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: TenderScanRefused
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: TenderScanRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The Document Scan Service refused the service's scan request
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan
+  - eval_time: 1m
+    alertname: TenderScanBacklog
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: TenderInfectedFileFound
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: TenderScanBacklog
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: A file has waited for its scan verdict for more than 30 minutes
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan
+  - eval_time: 3m
+    alertname: TenderInfectedFileFound
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The scan found an infected file
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan

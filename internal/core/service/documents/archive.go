@@ -105,7 +105,8 @@ func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) (string, 
 	if err != nil {
 		return port.ItemRetry, err
 	}
-	if v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() {
+	if v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() ||
+		v.ScanState != documents.ScanClean {
 		return port.ItemSkipped, nil
 	}
 	err = a.process(ctx, v)

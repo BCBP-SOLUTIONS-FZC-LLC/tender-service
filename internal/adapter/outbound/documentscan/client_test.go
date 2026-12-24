@@ -146,6 +146,11 @@ func TestScanFailuresTellTheJobWhatToDo(t *testing.T) {
 				_, err = c.ScanStatus(context.Background(), uuid.New(), uuid.New())
 			}
 			require.ErrorIs(t, err, tt.want)
+			if tt.want == port.ErrScanRefused {
+				var refused *port.ScanRefusedError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, tt.answer.status, refused.Status)
+			}
 			assert.Equal(t, 1, calls, "the client does not retry")
 		})
 	}

@@ -28,7 +28,8 @@
         "person",
         "moved",
         "handover_rejected",
-        "handover_expired"
+        "handover_expired",
+        "malware_found"
       ]
     }
   }

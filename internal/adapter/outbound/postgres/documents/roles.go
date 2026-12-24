@@ -22,6 +22,17 @@ func (s *Store) SetRoleByPerson(ctx context.Context, tenantID, versionID uuid.UU
 	return one(row, err)
 }
 
+// RetryScan returns a version the scan engine failed on to pending, or answers ErrNotFound.
+func (s *Store) RetryScan(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.RetryScan(ctx, sqlcgen.RetryScanParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	return one(row, err)
+}
+
 func (s *Store) RetryQuarantined(ctx context.Context, tenantID, versionID uuid.UUID, archive bool) (documents.Version, error) {
 	var row sqlcgen.DocumentVersion
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

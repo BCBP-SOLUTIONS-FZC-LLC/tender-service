@@ -156,7 +156,9 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 	switch {
 	case v.IngestState != documents.IngestQuarantined:
 		return v, errcode.New(errcode.VersionNotQuarantined, "")
-	case v.QuarantineReason != nil && *v.QuarantineReason == reasonHashMismatch:
+	case v.ScanState == documents.ScanFailed && v.QuarantineReason != nil && *v.QuarantineReason == documents.ReasonEngineError:
+		return r.retryScan(ctx, id, key, tenderID, versionID)
+	case v.ScanState.Blocked(), v.QuarantineReason != nil && *v.QuarantineReason == reasonHashMismatch:
 		return v, errcode.New(errcode.QuarantineNotRetryable, "")
 	}
 	archive := v.ArchiveExpansion != nil
@@ -191,6 +193,31 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 	})
 	if err != nil {
 		return v, err
+	}
+	return r.store.Get(ctx, id.TenantID, versionID)
+}
+
+// retryScan gives a version the scan engine failed on a new scan: it goes back to pending with no attempts counted.
+// Ingestion never had it, so no re-index is asked for (§7.2.22 step 10).
+func (r *Roles) retryScan(ctx context.Context, id identity.Identity, key *write.Key, tenderID, versionID uuid.UUID) (documents.Version, error) {
+	_, _, err := r.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		if _, err := r.tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
+			return idempotency.Result{}, err
+		}
+		out, err := r.store.RetryScan(ctx, id.TenantID, versionID)
+		if errors.Is(err, documents.ErrNotFound) {
+			return idempotency.Result{}, errcode.New(errcode.QuarantineNotRetryable, "")
+		}
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 200, Type: resultQuarantineRetry, ID: versionID},
+			r.append(ctx, id, tenderID, documents.EntryIngestMoved, map[string]any{
+				"document_version_id": out.ID, "from_state": string(documents.IngestQuarantined), "to_state": string(out.IngestState),
+			})
+	})
+	if err != nil {
+		return documents.Version{}, err
 	}
 	return r.store.Get(ctx, id.TenantID, versionID)
 }

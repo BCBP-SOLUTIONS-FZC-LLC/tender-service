@@ -154,6 +154,15 @@ func documentsServiceUpTo(t *testing.T, documentMaxBytes int64) (*svcdoc.Documen
 	return svc, tenders, objects
 }
 
+// scanClean stores the clean verdict of every file of the tenant that waits for one, as the scan would (§7.2.22), with
+// the storage version memObjects reports for every object.
+func scanClean(t *testing.T, tenant uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(),
+		scan_object_version_id = 'v1' WHERE tenant_id = $1 AND scan_state = 'pending'`, tenant)
+	require.NoError(t, err)
+}
+
 func upload(name string, b []byte) documents.Upload {
 	sum := sha256.Sum256(b)
 	return documents.Upload{ClientFileID: name, Name: name, SizeBytes: int64(len(b)), MediaType: "application/pdf", SHA256: hex.EncodeToString(sum[:])}
@@ -340,11 +349,8 @@ func TestDocumentUploadAndRecording(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, versions.Items, 2)
 
-	v, body, err := svc.Content(ctx, id, tid, second[1].DocumentID, second[1].ID)
-	require.NoError(t, err)
-	b, _ := io.ReadAll(body)
-	assert.Equal(t, boq, b, "an unencrypted duplicate streams its original's staging object")
-	assert.Equal(t, "copy.pdf", *v.Name)
+	_, _, err = svc.Content(ctx, id, tid, second[1].DocumentID, second[1].ID)
+	assert.Equal(t, "DOCUMENT_SCAN_PENDING", codeName(t, err), "nothing is served from the staging area")
 }
 
 // recordingEntries is the evidence of the Tender that document recording writes, in order.
@@ -775,9 +781,8 @@ func TestDocumentRefusalsAndReads(t *testing.T) {
 	reader := identity.Identity{TenantID: id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
 	_, _, err = svc.Content(ctx, reader, d.ID, oneV2.DocumentID, oneV2.ID)
 	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err), "only a Tender Admin reads a deleted version")
-	_, body, err := svc.Content(ctx, id, d.ID, oneV2.DocumentID, oneV2.ID)
-	require.NoError(t, err)
-	require.NoError(t, body.Close())
+	_, _, err = svc.Content(ctx, id, d.ID, oneV2.DocumentID, oneV2.ID)
+	assert.Equal(t, "DOCUMENT_SCAN_PENDING", codeName(t, err), "a deleted version is still closed until its scan is clean")
 
 	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, oneV2.ID)
 	require.NoError(t, err)
@@ -1342,13 +1347,17 @@ func TestDocumentRoutesContentByVersionState(t *testing.T) {
 		{name: "purged, read without Tender Admin", update: purged, caller: reader, status: http.StatusGone, code: "DOCUMENT_PURGED"},
 		{name: "quarantined, read by a Tender Admin", update: quarantined, caller: e.id, status: http.StatusOK},
 		{name: "quarantined, read without Tender Admin", update: quarantined, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
-		{name: "quarantined by a staging hash mismatch, read by a Tender Admin", update: mismatched, caller: e.id, status: http.StatusOK},
+		{name: "quarantined by a staging hash mismatch, read by a Tender Admin", update: mismatched, caller: e.id, status: http.StatusConflict, code: "DOCUMENT_BLOCKED"},
 		{name: "quarantined by a staging hash mismatch, read without Tender Admin", update: mismatched, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			content := []byte("content of " + tc.name)
 			v := e.record(t, e.tender, uuid.NewString()+".pdf", content)
+			// A version whose staged bytes do not match its hash is never encrypted.
+			if tc.update != mismatched {
+				e.encrypt(t, e.tender, v, content)
+			}
 			if tc.update == purged {
 				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET `+deleted+` WHERE id = $1`, v.ID)
 				require.NoError(t, err)
@@ -1384,6 +1393,7 @@ func TestDocumentRoutesContentOnAClosedOrHeldTender(t *testing.T) {
 			e := newDocsHTTP(t)
 			content := []byte("plan issued before the Tender was " + tc.name)
 			v := e.record(t, e.tender, "plan.pdf", content)
+			e.encrypt(t, e.tender, v, content)
 			tc.moves(t, e)
 			var state string
 			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM tender WHERE id = $1`, e.tender).Scan(&state))
@@ -1444,6 +1454,7 @@ func TestDocumentRoutesContentOfARestrictedTender(t *testing.T) {
 	e := newDocsHTTP(t)
 	content := []byte("restricted plan")
 	v := e.record(t, e.tender, "plan.pdf", content)
+	e.encrypt(t, e.tender, v, content)
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
 	require.NoError(t, err)
 
@@ -1494,10 +1505,9 @@ func TestDocumentRoutesContentDependencyFailures(t *testing.T) {
 		{name: "the key service cannot be reached", encrypted: true, wire: func(*testing.T, *docsHTTP, *documentsReadObjects) (portdoc.Store, port.KeyService) {
 			return nil, documentsDownKeys{}
 		}, status: http.StatusServiceUnavailable, code: "ENCRYPTION_UNAVAILABLE"},
-		{name: "object store read of a staged object fails", wire: func(_ *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService) {
-			objects.err = errcode.New(errcode.ObjectStoreUnavailable, "")
+		{name: "a version not yet encrypted reads nothing from staging", wire: func(_ *testing.T, e *docsHTTP, _ *documentsReadObjects) (portdoc.Store, port.KeyService) {
 			return nil, e.dataKey
-		}, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", reads: 1},
+		}, status: http.StatusConflict, code: "DOCUMENT_SCAN_PENDING"},
 		{name: "object store read of a sealed object fails", encrypted: true, wire: func(_ *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService) {
 			objects.err = errcode.New(errcode.ObjectStoreUnavailable, "")
 			return nil, e.dataKey
@@ -1988,35 +1998,20 @@ func (documentsNoKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UU
 }
 
 func TestDocumentRoutesContent_ObjectGoneFromTheBucket_Answers404AndLogsTheVersion(t *testing.T) {
-	cases := []struct {
-		name      string
-		encrypted bool
-	}{
-		{name: "staged object", encrypted: false},
-		{name: "sealed object", encrypted: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newDocsHTTP(t)
-			content := []byte("content of " + tc.name)
-			v := e.record(t, e.tender, "plan.pdf", content)
-			key := documents.StagingKey(e.id.TenantID, v.ID)
-			if tc.encrypted {
-				e.encrypt(t, e.tender, v, content)
-				key = documents.ObjectKey(e.id.TenantID, e.tender, v.ID)
-			}
-			require.NoError(t, e.objects.Delete(context.Background(), key, ""))
-			log := &errorLog{}
-			api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, log)
+	e := newDocsHTTP(t)
+	content := []byte("sealed content that is lost")
+	v := e.record(t, e.tender, "plan.pdf", content)
+	e.encrypt(t, e.tender, v, content)
+	require.NoError(t, e.objects.Delete(context.Background(), documents.ObjectKey(e.id.TenantID, e.tender, v.ID), ""))
+	log := &errorLog{}
+	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, log)
 
-			api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+	api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
 
-			require.Len(t, log.loggedFor(e.tender), 1, "the lost object is logged once")
-			logged := log.loggedFor(e.tender)[0]
-			assert.Equal(t, v.ID.String(), logged["version_id"])
-			assert.Equal(t, v.DocumentID.String(), logged["document_id"])
-		})
-	}
+	require.Len(t, log.loggedFor(e.tender), 1, "the lost object is logged once")
+	logged := log.loggedFor(e.tender)[0]
+	assert.Equal(t, v.ID.String(), logged["version_id"])
+	assert.Equal(t, v.DocumentID.String(), logged["document_id"])
 }
 
 func TestDocumentRoutesContent_NoUnwrappedKey_Answers503EncryptionUnavailable(t *testing.T) {

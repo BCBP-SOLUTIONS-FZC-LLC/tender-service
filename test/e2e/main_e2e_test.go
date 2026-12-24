@@ -644,7 +644,7 @@ func TestServerMetricsListener_HealthzPath_Returns404(t *testing.T) {
 
 // TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503 starts a held worker (its loops tick and
 // claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so one
-// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
+// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps every loop fresh. Loops tick
 // every interval plus a jitter of at most 3 s, far under the hour, so the answer does not depend on timing.
 func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503(t *testing.T) {
 	cases := []struct {
@@ -655,7 +655,7 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 		stale    []string
 	}{
 		{name: "a threshold of 5 ns marks every loop stale", interval: "1ns", budget: "1ns", want: http.StatusServiceUnavailable,
-			stale: []string{"stage_retry", "document_encryption", "extraction"}},
+			stale: []string{"stage_retry", "document_encryption", "extraction", "document_scan", "document_byte_sweep"}},
 		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "1ns", want: http.StatusOK},
 		{name: "pass budget alone keeps the loops fresh", interval: "1ns", budget: "1h", want: http.StatusOK},
 	}

@@ -106,7 +106,17 @@ func (e *versionsEnv) tender(t *testing.T) uuid.UUID {
 	return d.ID
 }
 
+// record records a file whose scan answered clean.
 func (e *versionsEnv) record(t *testing.T, tender uuid.UUID, name string, content []byte) documents.Version {
+	t.Helper()
+	v := e.recordPending(t, tender, name, content)
+	scanClean(t, e.id.TenantID)
+	v.ScanState = documents.ScanClean
+	return v
+}
+
+// recordPending records a file that still waits for its scan.
+func (e *versionsEnv) recordPending(t *testing.T, tender uuid.UUID, name string, content []byte) documents.Version {
 	t.Helper()
 	slots, err := e.docs.UploadURLs(e.ctx, e.id, tender, []documents.Upload{upload(name, content)}, false)
 	require.NoError(t, err)
@@ -1161,6 +1171,7 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
 		id, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now() + interval '30 days' WHERE id = $1`, id)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
@@ -1189,6 +1200,7 @@ func (e *versionsEnv) foreignVersion(t *testing.T) (document, version uuid.UUID)
 		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
 		version, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
 	return document, version
 }
@@ -1448,6 +1460,7 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		VALUES ($1, $2, $3, $4, 1, 'shared', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
 		version, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
 	admin1 := e.id
 	admin1.Roles = []string{identity.RoleTenantAdmin}
@@ -1962,7 +1975,8 @@ func TestDocumentMoveCopiesTheStagingObjectOfTheOriginalBytes(t *testing.T) {
 			moved, _, err := e.documentsVersions(t, documentsMoveParts{objects: objects}).
 				Move(e.ctx, e.id, e.key(), src, source.DocumentID, source.ID, dst, "")
 			require.NoError(t, err)
-			assert.Equal(t, []documentsMoveCopy{{src: wantSrc, dst: documents.StagingKey(e.id.TenantID, moved.Target.ID)}}, objects.copied())
+			assert.Equal(t, []documentsMoveCopy{{src: wantSrc, srcVersion: "v1", dst: documents.StagingKey(e.id.TenantID, moved.Target.ID)}}, objects.copied(),
+				"the move copies the storage version the scan read")
 		})
 	}
 }
@@ -2959,6 +2973,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
 			version, e.id.TenantID, handover, document, objectKey)
 		require.NoError(t, err)
+		scanClean(t, e.id.TenantID)
 		if extra != "" {
 			_, err = admin(t).Exec(ctx, extra, version)
 			require.NoError(t, err)
@@ -2983,6 +2998,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 			VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 			version, e.id.TenantID, document, objectKey, version.String())
 		require.NoError(t, err)
+		scanClean(t, e.id.TenantID)
 		return version, document
 	}
 	sharedKey := "original-" + uuid.NewString()
@@ -3152,6 +3168,7 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
 		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 		version, e.id.TenantID, document, r.objectKey, version.String())
+	scanClean(t, e.id.TenantID)
 	if r.duplicate != nil {
 		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
 	}

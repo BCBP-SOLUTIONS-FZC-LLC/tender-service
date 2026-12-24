@@ -37,6 +37,8 @@ func TestPurgeReportsItsItemResults(t *testing.T) {
 	store.EXPECT().Purge(gomock.Any(), gone.TenantID, gone.ID).Return(documents.Version{}, documents.ErrNotFound)
 	store.EXPECT().Purge(gomock.Any(), due.TenantID, due.ID).Return(due, nil)
 	evidenceLog.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	// §7.2.22 step 17: the run ends by removing the scan requests no file needs.
+	store.EXPECT().DeleteOrphanScanRequests(gomock.Any(), 10).Return(0, nil)
 	ctx, items := port.WithItemResults(context.Background())
 
 	n, err := NewPurge(tx, store, mocks.NewMockObjectStore(ctrl), evidenceLog, mocks.NewMockOutbox(ctrl), log, 10).RunOnce(ctx)

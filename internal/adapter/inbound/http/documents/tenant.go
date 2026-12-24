@@ -127,7 +127,7 @@ func (h *tenantHandlers) version(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"id": v.ID, "tenant_purpose": v.Purpose, "name": v.Name, "media_type": v.MediaType, "size_bytes": v.SizeBytes,
-		"content_hash": v.ContentHash, "ingest_state": v.IngestState, "deleted": v.Deleted,
+		"content_hash": v.ContentHash, "ingest_state": v.IngestState, "scan_state": v.ScanState, "deleted": v.Deleted,
 		"received_at": v.ReceivedAt.UTC().Format(time.RFC3339Nano),
 	})
 }

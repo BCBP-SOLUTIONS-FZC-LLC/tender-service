@@ -12,6 +12,7 @@ Each section below names what its procedure covers.
 | [`slo-latency`](#slo-latency) | `TenderReadLatencyFastBurn`, `TenderReadLatencySlowBurn`, `TenderCommandLatencyFastBurn`, `TenderCommandLatencySlowBurn`, `TenderDashboardLatencyFastBurn`, `TenderDashboardLatencySlowBurn`, `TenderExistsLatencyFastBurn`, `TenderExistsLatencySlowBurn`, `TenderRenderLatencyFastBurn`, `TenderRenderLatencySlowBurn` |
 | [`approval-latency`](#approval-latency) | `TenderApprovalLatencyFastBurn`, `TenderApprovalLatencySlowBurn`, `TenderApprovalStagesOverBudget` |
 | [`document-recording`](#document-recording) | `TenderDocumentRecordingFastBurn`, `TenderDocumentRecordingSlowBurn` |
+| [`document-scan`](#document-scan) | `TenderScanBacklog`, `TenderInfectedFileFound`, `TenderScanRefused` |
 | [`deadline-job`](#deadline-job) | `TenderDeadlineWarningLagFastBurn`, `TenderDeadlineWarningLagSlowBurn`, `TenderDeadlineJobStale` |
 | [`chain-break-triage`](#chain-break-triage) | `TenderEvidenceChainBroken`, `TenderChainAppendRefused`, `TenderEvidenceVerificationStale` |
 | [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch`, `TenderEvidenceIntegrityFailed` |
@@ -96,6 +97,20 @@ Anchor `document-recording`.
 | `TenderDocumentRecordingSlowBurn` | ticket |
 
 Procedure covers: Encryption loop backlog, transit engine and object storage health.
+
+## Document scan
+
+<a id="document-scan"></a>
+
+Anchor `document-scan`.
+
+| Alert | Severity |
+| :--- | :--- |
+| `TenderScanBacklog` | ticket |
+| `TenderInfectedFileFound` | ticket |
+| `TenderScanRefused` | ticket |
+
+Procedure covers: a file is closed until the Document Scan Service answers `clean` for it. For a backlog, check the health of the Document Scan Service, its event queue and the `document_scan` loop of the worker; a file whose staging object is missing is asked about for ever and keeps the alert raised. For a refusal, check that the service is admitted by the Document Scan Service. For an infected file, its records name the versions that were blocked; nothing needs to be removed by hand.
 
 ## Deadline jobs
 

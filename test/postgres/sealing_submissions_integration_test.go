@@ -193,8 +193,9 @@ func (e *subEnv) document(t *testing.T, role string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $4, 1, 'k', $5, 4, 'application/pdf', now(), $6, 'claim', 0)`, id, e.id.TenantID, e.tender, uuid.New(), "hash-"+id.String(), role)
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+		VALUES ($1, $2, $3, $4, 1, 'k', $5, 4, 'application/pdf', now(), $6, 'claim', 0, 'clean', now())`,
+		id, e.id.TenantID, e.tender, uuid.New(), "hash-"+id.String(), role)
 	require.NoError(t, err)
 	return id
 }

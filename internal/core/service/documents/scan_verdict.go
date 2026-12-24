@@ -1,0 +1,426 @@
+package documents
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+const (
+	scanJob       = "document_scan"
+	scanEventType = "DocumentScanCompleted"
+)
+
+// ScanVerdicts applies the answers of the Document Scan Service to files (LLD §7.2.22 steps 6 to 9), whether the event
+// or a status read brought them. Prepare runs outside a transaction and Apply inside the caller's.
+type ScanVerdicts struct {
+	tx          port.Transactor
+	store       portdoc.ScanStore
+	tenders     portlc.TenderAccess
+	hooks       portdoc.AuthoringHooks
+	evidence    port.EvidenceLog
+	outbox      port.Outbox
+	metrics     port.Metrics
+	log         port.Logger
+	maxAttempts int
+}
+
+func NewScanVerdicts(tx port.Transactor, store portdoc.ScanStore, tenders portlc.TenderAccess, ev port.EvidenceLog,
+	out port.Outbox, m port.Metrics, log port.Logger, maxAttempts int,
+) *ScanVerdicts {
+	return &ScanVerdicts{tx: tx, store: store, tenders: tenders, evidence: ev, outbox: out, metrics: m, log: log, maxAttempts: maxAttempts}
+}
+
+// WithAuthoring names the required-document check a blocked Tender version runs (§7.2.20).
+func (s *ScanVerdicts) WithAuthoring(h portdoc.AuthoringHooks) *ScanVerdicts {
+	s.hooks = h
+	return s
+}
+
+// ScanAnswer is a completed answer as the documentscan queue carries it.
+type ScanAnswer struct {
+	RequestID       uuid.UUID `json:"request_id"`
+	ObjectKey       string    `json:"object_key"`
+	ObjectVersionID string    `json:"object_version_id"`
+	SHA256          string    `json:"sha256"`
+	Verdict         string    `json:"verdict"`
+	Reason          string    `json:"reason"`
+	Threats         []string  `json:"threats"`
+	Engine          string    `json:"engine"`
+	ScannedAt       time.Time `json:"scanned_at"`
+}
+
+// Parse answers false for a verdict outside the closed set, or an answer that names no request.
+func (a ScanAnswer) Parse() (documents.ScanVerdict, bool) {
+	state := documents.ScanState(a.Verdict)
+	switch state {
+	case documents.ScanClean, documents.ScanInfected, documents.ScanUnscannable, documents.ScanFailed:
+	case documents.ScanPending:
+		return documents.ScanVerdict{}, false
+	default:
+		return documents.ScanVerdict{}, false
+	}
+	return documents.ScanVerdict{
+		RequestID: a.RequestID, ObjectKey: a.ObjectKey, ObjectVersionID: a.ObjectVersionID, SHA256: a.SHA256, State: state,
+		Reason: a.Reason, Threats: a.Threats, Engine: a.Engine, ScannedAt: a.ScannedAt,
+	}, a.RequestID != uuid.Nil
+}
+
+// PreparedVerdict is what Prepare read for Apply.
+type PreparedVerdict struct {
+	verdict  documents.ScanVerdict
+	request  documents.ScanRequestRecord
+	known    bool
+	required profile.RequiredDocumentsInput
+	check    bool
+}
+
+// Resolve applies one answer in a transaction of its own.
+func (s *ScanVerdicts) Resolve(ctx context.Context, tenantID uuid.UUID, v documents.ScanVerdict) error {
+	p, err := s.Prepare(ctx, tenantID, v)
+	if err != nil {
+		return err
+	}
+	return s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error { return s.Apply(ctx, tenantID, p) })
+}
+
+// Prepare finds the request the answer names. An infected answer is spread here, one transaction per Tender, because it
+// reaches every file with the same bytes (§7.2.22 step 9). Apply then records it, so a stopped run is finished by the
+// redelivery. Any other blocking answer reads what the required-document check needs.
+func (s *ScanVerdicts) Prepare(ctx context.Context, tenantID uuid.UUID, v documents.ScanVerdict) (PreparedVerdict, error) {
+	p := PreparedVerdict{verdict: v}
+	var regime *string
+	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		r, err := s.store.ScanRequest(ctx, tenantID, v.RequestID)
+		if errors.Is(err, documents.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		p.request, p.known = r, r.Matches(v)
+		if !p.known || v.State == documents.ScanClean || v.State == documents.ScanInfected || r.TargetKind != documents.TargetDocumentVersion {
+			return nil
+		}
+		doc, err := s.store.Get(ctx, tenantID, r.TargetID)
+		if errors.Is(err, documents.ErrNotFound) || (err == nil && doc.TenderID == nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t, err := s.tenders.Lock(ctx, tenantID, *doc.TenderID)
+		regime = t.Regime
+		return err
+	})
+	if err != nil || !p.known {
+		return p, err
+	}
+	if v.State == documents.ScanInfected {
+		return p, s.spread(ctx, tenantID, p.request.ContentHash, v)
+	}
+	if regime != nil {
+		p.required, p.check = s.prepareRequired(ctx, tenantID, regime)
+	}
+	return p, nil
+}
+
+// prepareRequired reads the gap descriptions. When the profile or the key service cannot answer, the verdict applies
+// without the check, so the file still closes (§7.2.22 step 8).
+func (s *ScanVerdicts) prepareRequired(ctx context.Context, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, bool) {
+	if s.hooks == nil {
+		return profile.RequiredDocumentsInput{}, false
+	}
+	in, err := s.hooks.PrepareRequiredDocuments(ctx, tenantID, regime)
+	if err != nil {
+		s.log.Warn("the required-document check of a blocked file was left to its next run", map[string]any{
+			"tenant_id": tenantID.String(), "error": err.Error(),
+		})
+		return in, false
+	}
+	return in, true
+}
+
+// Apply writes a prepared answer in the caller's transaction. An answer that matches nothing changes nothing and is
+// counted (§7.2.22 step 6).
+func (s *ScanVerdicts) Apply(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
+	if !p.known {
+		s.unmatched(tenantID, p.verdict)
+		return nil
+	}
+	if p.verdict.State != documents.ScanInfected {
+		var err error
+		if p.request.TargetKind == documents.TargetContentVersion {
+			err = s.applyContent(ctx, tenantID, p)
+		} else {
+			err = s.applyDocument(ctx, tenantID, p)
+		}
+		if errors.Is(err, errStaleVerdict) {
+			s.unmatched(tenantID, p.verdict)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	s.metrics.ScanVerdict(string(p.verdict.State))
+	return s.store.RecordScanVerdict(ctx, tenantID, p.request.RequestID, p.verdict.State, p.verdict.Reason)
+}
+
+// errStaleVerdict is an answer to a request that is no longer the latest of a pending file.
+var errStaleVerdict = errors.New("the scan answer no longer applies")
+
+func (s *ScanVerdicts) unmatched(tenantID uuid.UUID, v documents.ScanVerdict) {
+	s.metrics.InboundUnmatched(scanEventType)
+	s.log.Warn("a scan answer matches no file", map[string]any{"tenant_id": tenantID.String(), "request_id": v.RequestID.String()})
+}
+
+// applyDocument locks the Tender, then the version, and applies the answer to every version that shares its object
+// (§7.2.22 step 7).
+func (s *ScanVerdicts) applyDocument(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
+	v, err := s.store.Get(ctx, tenantID, p.request.TargetID)
+	if errors.Is(err, documents.ErrNotFound) {
+		return errStaleVerdict
+	}
+	if err != nil {
+		return err
+	}
+	var t lifecycle.Tender
+	if v.TenderID != nil {
+		if t, err = s.tenders.Lock(ctx, tenantID, *v.TenderID); err != nil {
+			return err
+		}
+	}
+	if v, err = s.store.GetForUpdate(ctx, tenantID, v.ID); err != nil {
+		return err
+	}
+	if v.ScanState != documents.ScanPending || v.ScanRequestID == nil || *v.ScanRequestID != p.verdict.RequestID {
+		return errStaleVerdict
+	}
+	reason := p.verdict.QuarantineReason()
+	if p.verdict.Retried() {
+		if v.ScanRequestedAt == nil {
+			return errStaleVerdict
+		}
+		n, err := s.store.EndScanAttempt(ctx, tenantID, v.ID, p.verdict.RequestID, true)
+		if err != nil || n < s.maxAttempts {
+			return err
+		}
+	}
+	sharers, err := s.store.LockPendingSharers(ctx, tenantID, v.ObjectKey)
+	if err != nil {
+		return err
+	}
+	for _, o := range sharers {
+		if p.verdict.State == documents.ScanClean {
+			if err := s.store.MarkScanClean(ctx, tenantID, o.ID, p.verdict.Engine); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.block(ctx, t, o, portdoc.Block{State: p.verdict.State, Reason: reason, Engine: p.verdict.Engine}); err != nil {
+			return err
+		}
+	}
+	if p.check && v.TenderID != nil && p.verdict.State != documents.ScanClean {
+		return s.hooks.CheckRequiredDocuments(ctx, scanIdentity(tenantID), *v.TenderID, p.required)
+	}
+	return nil
+}
+
+// applyContent writes what the tables allow on a Deliverable file. Its evidence, Section moves and events are the file
+// version path of §7.3.7.
+func (s *ScanVerdicts) applyContent(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
+	c, err := s.store.ContentTarget(ctx, tenantID, p.request.TargetID)
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && c.ScanState != documents.ScanPending) {
+		return errStaleVerdict
+	}
+	if err != nil || p.verdict.Retried() {
+		return err
+	}
+	if p.verdict.State == documents.ScanClean {
+		return s.store.ClearContent(ctx, tenantID, c.ID, p.verdict.Engine)
+	}
+	return s.store.BlockContent(ctx, tenantID, c.ID, portdoc.Block{State: p.verdict.State, Reason: p.verdict.QuarantineReason(), Engine: p.verdict.Engine})
+}
+
+// spread makes every file of the tenant with these bytes infected, in Tender id order, until the selection is empty.
+func (s *ScanVerdicts) spread(ctx context.Context, tenantID uuid.UUID, hash string, v documents.ScanVerdict) error {
+	b := portdoc.Block{State: documents.ScanInfected, Reason: documents.ReasonMalwareFound, Threats: v.StoredThreats(), Engine: v.Engine}
+	for {
+		var refs []portdoc.ContentRef
+		if err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+			var err error
+			refs, err = s.store.UninfectedContent(ctx, tenantID, hash)
+			return err
+		}); err != nil || len(refs) == 0 {
+			return err
+		}
+		changed := 0
+		for from := 0; from < len(refs); {
+			to := from + 1
+			for to < len(refs) && sameTender(refs[to].TenderID, refs[from].TenderID) {
+				to++
+			}
+			n, err := s.infect(ctx, tenantID, refs[from].TenderID, refs[from:to], b)
+			if err != nil {
+				return err
+			}
+			changed, from = changed+n, to
+		}
+		if changed == 0 {
+			return fmt.Errorf("an infected answer could not change %d files", len(refs))
+		}
+	}
+}
+
+func sameTender(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// infect changes the files of one Tender, or those of none, in one transaction.
+func (s *ScanVerdicts) infect(ctx context.Context, tenantID uuid.UUID, tenderID *uuid.UUID, refs []portdoc.ContentRef, b portdoc.Block) (int, error) {
+	var required profile.RequiredDocumentsInput
+	check := false
+	if tenderID != nil && s.hooks != nil {
+		var regime *string
+		if err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+			t, err := s.tenders.Lock(ctx, tenantID, *tenderID)
+			regime = t.Regime
+			return err
+		}); err != nil {
+			return 0, err
+		}
+		if regime != nil {
+			required, check = s.prepareRequired(ctx, tenantID, regime)
+		}
+	}
+	changed := 0
+	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		changed = 0
+		var t lifecycle.Tender
+		if tenderID != nil {
+			var err error
+			if t, err = s.tenders.Lock(ctx, tenantID, *tenderID); err != nil {
+				return err
+			}
+		}
+		documentsChanged := false
+		for _, ref := range refs {
+			if ref.Kind == documents.TargetContentVersion {
+				if err := s.store.BlockContent(ctx, tenantID, ref.ID, b); err != nil {
+					return err
+				}
+				changed++
+				continue
+			}
+			v, err := s.store.GetForUpdate(ctx, tenantID, ref.ID)
+			if err != nil {
+				return err
+			}
+			// Filed under a Tender or purged since the selection: the next selection finds it where it now is.
+			if v.ScanState == documents.ScanInfected || v.PurgedAt != nil || !sameTender(v.TenderID, tenderID) {
+				changed++
+				continue
+			}
+			if err := s.block(ctx, t, v, b); err != nil {
+				return err
+			}
+			if err := s.withdraw(ctx, v); err != nil {
+				return err
+			}
+			changed, documentsChanged = changed+1, true
+		}
+		if check && documentsChanged {
+			return s.hooks.CheckRequiredDocuments(ctx, scanIdentity(tenantID), *tenderID, required)
+		}
+		return nil
+	})
+	return changed, err
+}
+
+// block quarantines one locked document version, appends its move and tells the uploader. A version on a held handover
+// enqueues nothing (§7.2.22 step 8).
+func (s *ScanVerdicts) block(ctx context.Context, t lifecycle.Tender, v documents.Version, b portdoc.Block) error {
+	out, err := s.store.BlockVersion(ctx, v.TenantID, v.ID, b)
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	chain := out.TenantID
+	if out.TenderID != nil {
+		chain = *out.TenderID
+	}
+	if _, err := s.evidence.Append(ctx, evidence.Draft{
+		ID: uuid.Must(uuid.NewV7()), TenantID: out.TenantID, ChainKey: chain, OccurredAt: time.Now().UTC(), EntryType: documents.EntryIngestMoved,
+		Actor: evidence.JobActor(scanJob), Payload: map[string]any{
+			"document_version_id": out.ID, "from_state": string(v.IngestState), "to_state": string(out.IngestState),
+		},
+	}); err != nil {
+		return err
+	}
+	if out.TenderID == nil && out.HandoverID != nil {
+		return nil
+	}
+	recipients := []map[string]any{}
+	uploader, err := s.store.Uploader(ctx, out.TenantID, chain, out.ID)
+	if err != nil {
+		return err
+	}
+	// The Tender Admins are addressed by role (§17). A restricted Tender names no user without a checked grant.
+	if uploader != nil && !t.Restricted {
+		recipients = append(recipients, map[string]any{"kind": "user", "id": *uploader})
+	}
+	payload := map[string]any{
+		"document_id": out.DocumentID, "document_version_id": out.ID, "failure_count": out.IngestFailures, "reason": b.Reason,
+		"recipients": recipients,
+	}
+	if out.TenderID != nil {
+		payload["tender_id"] = *out.TenderID
+	}
+	return s.outbox.Enqueue(ctx, port.Event{
+		Type: documents.EventDocumentQuarantined, TenantID: out.TenantID, OrderingKey: chain, Subject: chain.String(), Payload: payload,
+	})
+}
+
+// withdraw tells ingestion to drop an announced version that turned out infected (§7.2.22 step 9).
+func (s *ScanVerdicts) withdraw(ctx context.Context, v documents.Version) error {
+	switch {
+	case v.AnnouncedAt == nil || v.DeletedAt != nil:
+		return nil
+	case v.TenderID != nil:
+		return s.outbox.Enqueue(ctx, port.Event{
+			Type: documents.EventDocumentDeleted, TenantID: v.TenantID, OrderingKey: *v.TenderID, Subject: v.TenderID.String(),
+			Payload: map[string]any{
+				"tender_id": *v.TenderID, "document_id": v.DocumentID, "document_version_id": v.ID, "deleted_reason": documents.ReasonMalwareFound,
+			},
+		})
+	case v.IsLibraryItem():
+		return s.outbox.Enqueue(ctx, port.Event{
+			Type: documents.EventDocumentPurged, TenantID: v.TenantID, OrderingKey: v.TenantID, Subject: v.TenantID.String(),
+			Payload: documents.PurgedEvent(v),
+		})
+	}
+	return nil
+}
+
+func scanIdentity(tenantID uuid.UUID) identity.Identity {
+	return identity.Identity{TenantID: tenantID, System: true, RequestID: scanJob}
+}

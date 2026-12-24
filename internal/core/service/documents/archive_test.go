@@ -246,8 +246,10 @@ func TestArchivesReportTheirItemResults(t *testing.T) {
 	pending, expanded := "pending", "done"
 	archive := func(state *string) documents.Version {
 		return documents.Version{ID: uuid.New(), TenantID: uuid.New(), TenderID: &tender, ArchiveExpansion: state,
-			WrappedDataKey: &wrapped, ObjectVersionID: &objectVersion}
+			WrappedDataKey: &wrapped, ObjectVersionID: &objectVersion, ScanState: documents.ScanClean}
 	}
+	infected := archive(&pending)
+	infected.ScanState = documents.ScanInfected
 	type rig struct {
 		store    *docmocks.MockArchiveStore
 		keys     *mocks.MockKeyService
@@ -265,6 +267,7 @@ func TestArchivesReportTheirItemResults(t *testing.T) {
 		result string
 	}{
 		{"an archive already expanded is skipped", archive(&expanded), nil, func(rig) {}, 0, port.ItemSkipped},
+		{"an archive the scan closed is not unpacked", infected, nil, func(rig) {}, 0, port.ItemSkipped},
 		{"a failed read is retry", documents.Version{}, assert.AnError, func(rig) {}, 0, port.ItemRetry},
 		{"a failure under its bound is retry", archive(&pending), nil, func(r rig) {
 			unwrap(r, assert.AnError)
