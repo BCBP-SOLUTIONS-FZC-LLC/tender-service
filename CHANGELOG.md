@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Changed
 
+- **platform-gincommon v2.13.1.** A patch release; the service behaves the same. The design copy in `docs/lld` is revision 0.40, which adds the malware scan.
 - **platform-gincommon v2.13.0.** The reconciler pushes its run metrics through the library's `PushAddMetrics`, with the same job, grouping, POST semantics and 10 s limit. `platform_dependency_request_seconds` comes from the library's shared constructor, with the same labels and buckets as before. The library also changes what the service answers and logs: the problem member `instance` is the escaped path as received, and the log entry of a 5xx problem that has a cause carries `error_type` and `error_chain`, which are Go types only.
 - **platform-events v2.7.0.** An additive release; the service behaves the same.
 - **platform-encryption v0.4.0.** A data key opened again now only opens; a resumed upload opens its key with the library's call for that, so it still seals the parts that are missing (LLD §7.2.19 step 4).
