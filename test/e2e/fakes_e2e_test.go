@@ -70,6 +70,8 @@ type e2eTenantFake struct {
 	extractions map[string]json.RawMessage
 	requested   []map[string]any
 	unhandled   []string
+	// contacts are the client ids Company Records answers for a sender's address.
+	contacts map[string][]uuid.UUID
 }
 
 // e2eNode is one node of a fake workflow version and the people its task goes to.
@@ -131,7 +133,7 @@ func e2eStartFakes() (*e2eFakes, error) {
 		"CATALOG": f.catalogRoutes, "ORG_MEMBERSHIP": f.orgRoutes, "USER_PROFILE": f.profileRoutes, "TOKEN_SERVICE": f.tokenRoutes,
 		"ENTITLEMENTS": f.entitlementRoutes, "LLM_GENERATION": f.generationRoutes, "INGESTION": f.ingestionRoutes,
 		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": f.auditLogRoutes,
-		"COMPANY_RECORDS": func(*http.ServeMux) {}, "TENDER_REPORTING": func(*http.ServeMux) {},
+		"COMPANY_RECORDS": f.companyRecordsRoutes, "TENDER_REPORTING": func(*http.ServeMux) {},
 	}
 	for _, name := range e2ePeers {
 		mux := http.NewServeMux()
@@ -268,6 +270,20 @@ func (f *e2eFakes) locked(peer string, h func(w http.ResponseWriter, r *http.Req
 		defer f.mu.Unlock()
 		h(w, r, tf)
 	}
+}
+
+func (f *e2eFakes) companyRecordsRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/internal/tenants/{tenant}/clients:match",
+		f.locked("COMPANY_RECORDS", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
+			address, _ := e2eDecode(r)["address"].(string)
+			e2eWrite(w, http.StatusOK, map[string]any{"client_ids": append([]uuid.UUID{}, tf.contacts[address]...)})
+		}))
+}
+
+func (tf *e2eTenantFake) contact(address string, client uuid.UUID) {
+	tf.f.mu.Lock()
+	defer tf.f.mu.Unlock()
+	tf.contacts = map[string][]uuid.UUID{address: {client}}
 }
 
 // workflow registers a published workflow of the tenant with the given nodes; a task of a node goes to its holders.

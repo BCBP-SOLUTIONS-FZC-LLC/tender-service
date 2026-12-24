@@ -72,6 +72,7 @@ xfcc_operator=By=spiffe://tender/tender-service;URI=spiffe://tender-ops/tender-o
 xfcc_gateway=By=spiffe://tender/tender-service;URI=spiffe://gateway/envoy-gateway
 xfcc_notification_router=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-router
 xfcc_notification_dispatcher=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-dispatcher
+xfcc_mail_intake=By=spiffe://tender/tender-service;URI=spiffe://tender-app/email-ingestion-service
 EOF
 
 # shellcheck disable=SC2046
@@ -90,7 +91,7 @@ done
 hurl --test --jobs "$JOBS" --variables-file "$VARS" --report-junit "$JUNIT" \
   --glob 'test/hurl/lifecycle/*.hurl' --glob 'test/hurl/documents/*.hurl' --glob 'test/hurl/authoring/*.hurl' \
   --glob 'test/hurl/sealing/*.hurl' --glob 'test/hurl/commercial/*.hurl' --glob 'test/hurl/internal/*.hurl' \
-  --glob 'test/hurl/auth/*.hurl' --glob 'test/hurl/phase2/*.hurl' || status=$?
+  --glob 'test/hurl/auth/*.hurl' --glob 'test/hurl/phase2/*.hurl' --glob 'test/hurl/phase3/*.hurl' || status=$?
 
 echo "JUnit report: $JUNIT"
 exit "$status"
