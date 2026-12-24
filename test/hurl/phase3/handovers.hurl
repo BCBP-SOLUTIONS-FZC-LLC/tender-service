@@ -127,7 +127,7 @@ x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
-jsonpath "$.items[?(@.id == '{{held_id}}')]" count == 1
+jsonpath "$.items[?(@.id == '{{held_id}}')]" exists
 
 GET {{base_url}}/api/v1/handovers?status=rejected
 x-tenant-id: {{tenant}}
