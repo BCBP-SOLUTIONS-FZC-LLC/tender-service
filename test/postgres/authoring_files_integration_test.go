@@ -24,12 +24,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
@@ -51,6 +53,27 @@ func (e *authoringEnv) fileDeliverable(t *testing.T) (deliverable, section uuid.
 	return deliverable, section
 }
 
+// stageUpload puts an upload's bytes where the presigned PUT of §7.3.7 step 4 sends them.
+func (e *readsEnv) stageUpload(section, upload uuid.UUID, body []byte) {
+	e.objects.put(authoring.UploadStagingKey(e.id.TenantID, authoring.FileObjectKey(e.id.TenantID, section, upload)), body)
+}
+
+// clearFile takes a recorded file through a clean scan and its encryption, with the moves and events of §7.3.7 step 15.
+func (e *authoringEnv) clearFile(t *testing.T, version uuid.UUID) {
+	t.Helper()
+	d := e.deps
+	if d.Artifacts == nil {
+		d.Artifacts = svcseal.NewArtifacts(pgseal.NewStore(tenantPool(t, postgres.RoleApp)), e.objects, openCrypto{}, pgevidence.NewLog())
+	}
+	a := svcauth.New(d)
+	notice, err := a.PrepareFiles(context.Background(), e.id.TenantID, e.tender, []uuid.UUID{version})
+	require.NoError(t, err)
+	e.cleanFile(t, version)
+	require.NoError(t, d.Tx.RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
+		return a.FilesCleared(ctx, e.id.TenantID, e.tender, []uuid.UUID{version}, notice)
+	}))
+}
+
 func hexSum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -66,7 +89,7 @@ func TestFileVersionUploadAndConfirm(t *testing.T) {
 	in := svcauth.FileUpload{FileName: "bond.pdf", MediaType: "application/pdf", SizeBytes: int64(len(body)), SHA256: hexSum(body)}
 	u, err := e.svc.FileUploadURL(e.ctx, member, key, e.tender, deliverable, in)
 	require.NoError(t, err)
-	assert.True(t, strings.Contains(u.Put.URL, section.String()), "the object lives under the Section")
+	assert.True(t, strings.Contains(u.Put.URL, "staging/tenants/"+e.id.TenantID.String()), "the plain bytes wait under the tenant's staging prefix")
 	again, err := e.svc.FileUploadURL(e.ctx, member, key, e.tender, deliverable, in)
 	require.NoError(t, err)
 	assert.Equal(t, u.ID, again.ID, "the same key replays the upload from its stored record (§7.3.7 step 4)")
@@ -78,19 +101,25 @@ func TestFileVersionUploadAndConfirm(t *testing.T) {
 	}
 	_, err = confirm(hexSum(body))
 	assert.Equal(t, "UPLOAD_NOT_FOUND", codeName(t, err), "nothing was uploaded yet (§7.3.7 step 5)")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, u.ID), []byte("%PDF tampered"))
+	e.stageUpload(section, u.ID, []byte("%PDF tampered"))
 	_, err = confirm(hexSum(body))
 	assert.Equal(t, "UPLOAD_HASH_MISMATCH", codeName(t, err))
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, u.ID), body)
+	e.stageUpload(section, u.ID, body)
 
 	got, err := confirm(hexSum(body))
 	require.NoError(t, err)
-	assert.Equal(t, authoring.SectionApproved, got.SectionState, "a Section declaring no tier is approved by its filed version (§7.3.7 step 7)")
-	assert.Equal(t, authoring.Tier(0), got.TierReached)
-	assert.Equal(t, authoring.DeliverableApproved, got.DeliverableState, "every mandatory Section filed approves the Deliverable (§7.3.7 step 8)")
+	assert.Equal(t, authoring.SectionDrafting, got.SectionState, "the Section waits for the file's scan (§7.3.7 step 7)")
 	require.NotNil(t, got.Version.FileName)
 	assert.Equal(t, "bond.pdf", *got.Version.FileName)
 	assert.Equal(t, hexSum(body), got.Version.ContentHash)
+
+	e.clearFile(t, got.Version.ID)
+
+	var sectionState, deliverableState string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT s.state::text, d.state::text FROM section s
+		JOIN deliverable d ON d.id = s.deliverable_id WHERE s.id = $1`, section).Scan(&sectionState, &deliverableState))
+	assert.Equal(t, "approved", sectionState, "a Section declaring no tier is approved by its cleared file (§7.3.7 step 15)")
+	assert.Equal(t, "approved", deliverableState, "every mandatory Section filed approves the Deliverable")
 
 	var isFile bool
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' ->> 'is_file')::boolean FROM outbox_events
@@ -130,7 +159,7 @@ func TestFileVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	})
 	assert.Contains(t, failed, "Objects.PresignPut")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploaded.ID), body)
+	e.stageUpload(section, uploaded.ID, body)
 
 	head := newArmedFaults(t)
 	svcHead := e.failing(head)
@@ -148,10 +177,9 @@ func TestFileVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	})
 	assert.Contains(t, failed, "Objects.Head")
 	assert.Contains(t, failed, "Evidence.Append")
-	assert.Contains(t, failed, "Outbox.Enqueue")
 	var approved string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state FROM section WHERE id = $1`, section).Scan(&approved))
-	assert.Equal(t, "approved", approved, "the run no failure reached filed the version")
+	assert.Equal(t, "drafting", approved, "the run no failure reached filed the version, which waits for its scan")
 }
 
 // authoringFileSection declares one Section of a file Deliverable.
@@ -234,7 +262,7 @@ func authoringFileUploaded(t *testing.T, e *authHTTP, nodes bool, sections ...au
 		"section_id": ids[0], "file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": len(content), "sha256": hexSum(content),
 	}).ok(t, http.StatusCreated).JSON(t)
 	upload := uuid.MustParse(slot["upload_id"].(string))
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, ids[0], upload), content)
+	e.stageUpload(ids[0], upload, content)
 	return authoringFileScene{api: e.api, who: e.preparator, tender: e.tender, deliverable: deliverable, section: ids[0], upload: upload, content: content}
 }
 
@@ -431,8 +459,13 @@ func TestFileConfirmRoute_AcceptedFile_MovesTheSectionAndRecordsTheVersion(t *te
 
 			got := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
 
-			assert.Equal(t, tc.state, got["section_state"])
-			assert.Equal(t, tc.deliverable, got["deliverable_state"])
+			assert.Equal(t, "drafting", got["section_state"])
+			e.clearFile(t, uuid.MustParse(got["id"].(string)))
+			var sectionState, deliverableState string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT s.state::text, d.state::text FROM section s
+				JOIN deliverable d ON d.id = s.deliverable_id WHERE s.id = $1`, s.section).Scan(&sectionState, &deliverableState))
+			assert.Equal(t, tc.state, sectionState)
+			assert.Equal(t, tc.deliverable, deliverableState)
 			after := authoringFileRowsOf(t, e, s.section)
 			assert.Equal(t, 1, after.versions)
 			assert.Equal(t, before.content+1, after.content)
@@ -558,8 +591,10 @@ func TestFileConfirmRoute_FirstContent_DeliverableStateStaysWhenNothingMovesIt(t
 
 			got := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
 
-			assert.Equal(t, "approved", got["section_state"], "a Section declaring no tier is approved by its filed version")
-			assert.Equal(t, tc.want, got["deliverable_state"])
+			assert.Equal(t, "drafting", got["section_state"])
+			e.clearFile(t, uuid.MustParse(got["id"].(string)))
+			assert.Equal(t, "approved", schemaScalar(t, `SELECT state::text FROM section WHERE id = $1`, s.section),
+				"a Section declaring no tier is approved by its cleared file")
 			var stored string
 			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, s.deliverable).Scan(&stored))
 			assert.Equal(t, tc.want, stored)
@@ -626,7 +661,8 @@ func TestFileConfirmRoute_SameKeyReplayed_AnswersTheFirstVersionAndWritesNothing
 		assert.Equal(t, first[field], replayed[field], field)
 	}
 	assert.Equal(t, written, authoringFileRowsOf(t, e, s.section), "the replay writes no second version, entry or event")
-	assert.Equal(t, authoringFileRows{versions: 1, submitted: 1, changed: written.changed, content: 1, moves: written.moves}, written)
+	assert.Equal(t, authoringFileRows{versions: 1, submitted: 0, changed: written.changed, content: 1, moves: written.moves}, written,
+		"the Section is announced once the file is clean")
 }
 
 func TestFileConfirmRoute_SameUploadWithTwoKeys_RecordsTwoVersionsOfOneObject(t *testing.T) {
@@ -662,7 +698,8 @@ func TestFileConfirmRoute_UnrestrictedTender_NamesTheDepartmentAndTheOtherOpenSt
 	}
 	s := authoringFileUploaded(t, e, true, authoringFilePrepare)
 
-	authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated)
+	got1 := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
+	e.clearFile(t, uuid.MustParse(got1["id"].(string)))
 
 	var raw []byte
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'recipients')::text FROM outbox_events
@@ -684,6 +721,7 @@ func TestFileConfirmRoute_TenderWithNoKeyTenderInformation_Returns201WithNullVer
 
 	require.Contains(t, got, "kti_version_id")
 	assert.Nil(t, got["kti_version_id"])
+	e.clearFile(t, uuid.MustParse(got["id"].(string)))
 	var kind *string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT jsonb_typeof(payload::jsonb -> 'data' -> 'kti_version_id') FROM outbox_events
 		WHERE ordering_key = $1 AND event_type = 'TenderSectionSubmitted'`, e.tender.String()).Scan(&kind))
@@ -853,7 +891,7 @@ func TestFileConfirmRoute_StoredSizeDiffersFromTheRecordedOne_Returns422WithTheH
 	body["size_bytes"] = len(content) + 1
 	slot := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body).ok(t, http.StatusCreated).JSON(t)
 	upload := uuid.MustParse(slot["upload_id"].(string))
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, ids[0], upload), content)
+	e.stageUpload(ids[0], upload, content)
 	s := authoringFileScene{api: e.api, who: e.preparator, tender: e.tender, deliverable: deliverable, section: ids[0], upload: upload, content: content}
 
 	authoringFileConfirm(t, s, 1, "").refused(t, http.StatusUnprocessableEntity, "UPLOAD_HASH_MISMATCH")

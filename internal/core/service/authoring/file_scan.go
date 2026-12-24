@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 // requireCleanFiles refuses a step that relies on a current file of the Sections that is not clean, a blocked one ahead
@@ -101,6 +102,10 @@ func (a *Authoring) PrepareFiles(ctx context.Context, tenantID, tenderID uuid.UU
 	})
 	if err != nil {
 		return authoring.FileNotice{}, err
+	}
+	// The jobs that call this carry no request identity, and a read outside a transaction sees no row without the tenant.
+	if scoper, ok := a.d.Tx.(port.TenantScoper); ok {
+		ctx = scoper.Scope(ctx, tenantID)
 	}
 	system := identity.Identity{TenantID: tenantID, System: true, RequestID: traceDocumentScanning}
 	for _, f := range files {

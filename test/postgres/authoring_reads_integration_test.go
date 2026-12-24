@@ -109,11 +109,26 @@ func (e *readsEnv) version(t *testing.T, section uuid.UUID, fileName *string) uu
 	return id
 }
 
+// sealFile stores the version's bytes encrypted under its own data key at its object key and gives it the columns of a
+// clean file. The row already holds the plain size and hash, which no update may change.
+func (e *readsEnv) sealFile(t *testing.T, keys *keyBook, version uuid.UUID, content []byte) {
+	t.Helper()
+	sealed, wrapped, keyVersion := keys.issue(t, version, content)
+	e.objects.put(schemaScalar(t, `SELECT object_key FROM content_version WHERE id = $1`, version), sealed)
+	e.markClean(t, version, wrapped, keyVersion)
+}
+
 // cleanFile gives a file version the columns its scan and encryption would.
 func (e *readsEnv) cleanFile(t *testing.T, version uuid.UUID) {
 	t.Helper()
+	e.markClean(t, version, "vault:v1:k", 1)
+}
+
+func (e *readsEnv) markClean(t *testing.T, version uuid.UUID, wrapped string, keyVersion int) {
+	t.Helper()
 	_, err := admin(t).Exec(context.Background(), `UPDATE content_version SET scan_state = 'clean', scan_completed_at = now(), scan_cleared_at = now(),
-		wrapped_data_key = 'vault:v1:k', data_key_version = 1, object_version_id = 'v1', encrypted_at = now(), bound_version_id = id WHERE id = $1`, version)
+		wrapped_data_key = $2, data_key_version = $3, object_version_id = 'v1', encrypted_at = now(), bound_version_id = id WHERE id = $1`,
+		version, wrapped, keyVersion)
 	require.NoError(t, err)
 }
 

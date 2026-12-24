@@ -14,17 +14,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -123,8 +127,13 @@ func newScanEnv(t *testing.T) *scanEnv {
 	tags := &scanTags{set: map[string]bool{}}
 	e := &scanEnv{versionsEnv: newVersionsEnv(t), tags: tags, client: &fakeScan{tags: tags}, metrics: &scanMetrics{}}
 	pool := tenantPool(t, postgres.RoleLoop)
-	e.verdicts = svcdoc.NewScanVerdicts(postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(pglc.NewStore(pool)),
-		pgevidence.NewLog(), postgres.NewOutbox(), e.metrics, nopLog{}, scanMaxAttempts)
+	gate := svclc.NewLockGate(pglc.NewStore(pool))
+	store := pgauth.NewStore(pool)
+	files := svcauth.New(svcauth.Deps{Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: gate, Engine: &fakeEngine{},
+		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog())})
+	e.verdicts = svcdoc.NewScanVerdicts(postgres.NewTransactor(pool), pgdoc.NewStore(pool), gate,
+		pgevidence.NewLog(), postgres.NewOutbox(), e.metrics, nopLog{}, scanMaxAttempts).WithFiles(pgdoc.NewStore(pool).Files(), files)
 	return e
 }
 
@@ -407,7 +416,7 @@ func TestAScannedFileStaysInvisibleToAnotherTenant(t *testing.T) {
 func TestScanJobClaimsDueVersionsAndTheirAgeIsRead(t *testing.T) {
 	e := newScanEnv(t)
 	v := e.recordPending(t, e.tender(t), "boq.pdf", []byte("bill of quantities"))
-	ref := portdoc.VersionRef{TenantID: v.TenantID, VersionID: v.ID}
+	ref := portdoc.VersionRef{TenantID: v.TenantID, VersionID: v.ID, Kind: documents.TargetDocumentVersion}
 
 	age, err := pgdoc.NewStore(tenantPool(t, postgres.RoleSystem)).OldestPendingScanAge(context.Background())
 	require.NoError(t, err)

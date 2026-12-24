@@ -2033,7 +2033,8 @@ func TestDocumentRoutesContent_NoUnwrappedKey_Answers503EncryptionUnavailable(t 
 	assert.NotContains(t, string(got.Body), string(content))
 }
 
-func TestDocumentRoutesContent_SealedPartFailsToOpenAfterTheHeaders_LogsTheStreamFailure(t *testing.T) {
+// The first part is opened before the headers go out, so a damaged file of one part is never a complete answer.
+func TestDocumentRoutesContent_FirstSealedPartFailsToOpen_Answers500(t *testing.T) {
 	e := newDocsHTTP(t)
 	content := []byte("sealed plan")
 	v := e.record(t, e.tender, "plan.pdf", content)
@@ -2043,17 +2044,12 @@ func TestDocumentRoutesContent_SealedPartFailsToOpenAfterTheHeaders_LogsTheStrea
 	require.NoError(t, err)
 	tampered, err := io.ReadAll(sealed)
 	require.NoError(t, err)
-	tampered[0] ^= 0xff
+	tampered[len(tampered)-1] ^= 0xff
 	e.objects.put(objectKey, tampered)
-	log := &errorLog{}
-	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, log)
+	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, &errorLog{})
 
 	got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
 
-	assert.Equal(t, http.StatusOK, got.Status, "the headers are sent before the first part is opened")
-	assert.Empty(t, got.Body)
-	require.Len(t, log.loggedFor(e.tender), 1, "the failed stream is logged once")
-	logged := log.loggedFor(e.tender)[0]
-	assert.Equal(t, v.ID.String(), logged["version_id"])
-	assert.Equal(t, v.DocumentID.String(), logged["document_id"])
+	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	assert.NotContains(t, string(got.Body), string(content))
 }

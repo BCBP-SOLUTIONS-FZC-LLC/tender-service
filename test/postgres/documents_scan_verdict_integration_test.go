@@ -316,6 +316,8 @@ func TestScanCompletedOfADeliverableFileWritesItsScanState(t *testing.T) {
 			object_key, object_version_id, content_hash, attempt, requested_at) VALUES ($1, $2, 'content_version', $3, $4, 'v1', 'h', 1, now())`,
 			tenant, r.RequestID, id, key)
 		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE content_version SET scan_request_id = $2, scan_requested_at = now() WHERE id = $1`, id, r.RequestID)
+		require.NoError(t, err)
 		return id, r
 	}
 	column := func(id uuid.UUID, expr string) string {

@@ -276,7 +276,7 @@ func TestFileRoutes(t *testing.T) {
 	assert.Equal(t, "no-store", created.Header.Get("Cache-Control"))
 	slot := created.JSON(t)
 	assert.Equal(t, "PUT", slot["method"])
-	assert.Contains(t, slot["url"], section.String(), "the object lives under the Section")
+	assert.Contains(t, slot["url"], "staging/tenants/"+e.id.TenantID.String(), "the plain bytes wait under the tenant's staging prefix")
 	assert.NotEmpty(t, slot["headers"])
 	assert.NotZero(t, slot["max_bytes"])
 	assert.NotEmpty(t, slot["expires_at"])
@@ -287,15 +287,14 @@ func TestFileRoutes(t *testing.T) {
 	confirm := e.path("deliverables", deliverable.String(), "file")
 	confirmation := map[string]any{"upload_id": uploadID, "sha256": hexSum(content), "section_record_version": 1}
 	e.api.keyed(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusNotFound, "UPLOAD_NOT_FOUND")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploadID), []byte("%PDF tampered"))
+	e.stageUpload(section, uploadID, []byte("%PDF tampered"))
 	e.api.keyed(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusUnprocessableEntity, "UPLOAD_HASH_MISMATCH")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploadID), content)
+	e.stageUpload(section, uploadID, content)
 	e.api.do(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
 	got := e.api.keyed(member, http.MethodPut, confirm, confirmation).ok(t, http.StatusCreated).JSON(t)
 	assert.Equal(t, "bond.pdf", got["file_name"])
 	assert.Equal(t, hexSum(content), got["content_hash"])
-	assert.Equal(t, "approved", got["section_state"], "a Section declaring no tier is approved by its filed version")
-	assert.Equal(t, "approved", got["deliverable_state"])
+	assert.Equal(t, "drafting", got["section_state"], "the Section waits for the file's scan")
 	assert.EqualValues(t, 1, got["version_no"])
 }
 
