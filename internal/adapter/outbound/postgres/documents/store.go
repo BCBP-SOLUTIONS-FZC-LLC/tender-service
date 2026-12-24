@@ -67,6 +67,7 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf, Name: pg.Text(v.Name),
 		FolderPath: pg.Text(v.FolderPath), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
 		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
+		ScanState: sqlcgen.DocumentScanState(documents.InitialScanState),
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
@@ -106,6 +107,7 @@ func (s *Store) InsertTenant(ctx context.Context, v documents.Version) (document
 		ReceivedAt: v.ReceivedAt, DocumentRole: v.Role, RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf,
 		Name: pg.Text(v.Name), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
 		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
+		ScanState: sqlcgen.DocumentScanState(documents.InitialScanState),
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version

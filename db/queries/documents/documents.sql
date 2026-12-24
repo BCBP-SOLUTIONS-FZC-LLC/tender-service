@@ -6,14 +6,15 @@
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
                               received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
-                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at)
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at, scan_state, scan_completed_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
         sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
         sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
         sqlc.arg(received_at), sqlc.narg(ingest_stage), sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence),
         sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id), sqlc.narg(wrapped_data_key),
         sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state,
-        sqlc.narg(announced_at))
+        sqlc.narg(announced_at), sqlc.arg(scan_state)::document_scan_state,
+        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN now() END)
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -22,11 +23,13 @@ RETURNING *;
 -- the upload id. A duplicate carries its original's object and key, as a Tender's duplicate does.
 INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
                               content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at)
+                              duplicate_of_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, scan_state, scan_completed_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
         sqlc.narg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
         sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id),
-        sqlc.narg(wrapped_data_key), sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(announced_at))
+        sqlc.narg(wrapped_data_key), sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(announced_at),
+        sqlc.arg(scan_state)::document_scan_state,
+        CASE WHEN sqlc.arg(scan_state)::document_scan_state <> 'pending' THEN now() END)
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -34,7 +37,8 @@ RETURNING *;
 -- Duplicate arrival test among the tenant-level versions of one tenant (document_tenant_hash_uq).
 SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tenant_level AND content_hash = sqlc.arg(content_hash)
-  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean')
+  AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 
 -- name: GetTenantDocumentVersion :one
 -- The mesh-only read of the Company Records Service (LLD §7.2.21 step 8). Only a tenant-level version that is not purged.
@@ -59,7 +63,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AN
 -- hash and is no original.
 SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
-  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean')
+  AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 
 -- name: ListDocuments :many
 -- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
@@ -141,7 +146,8 @@ RETURNING id;
 UPDATE document_version v SET tender_id = sqlc.arg(tender_id),
   duplicate_of_id = (SELECT o.id FROM document_version o
                      WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id) AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
+                       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
                        AND o.id <> v.id
                      LIMIT 1)
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id) AND v.tender_id IS NULL
@@ -342,8 +348,11 @@ RETURNING *;
 -- ---------- Document encryption job (§7.2.19) ----------
 
 -- name: ClaimDocumentEncryptions :many
-SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
-FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+-- The claim also returns Deliverable files. None is cleared before the scan job of LLD §7.2.22 exists, and their
+-- encryption is the step of §7.3.7 step 12.
+SELECT tenant_id::uuid AS tenant_id, version_id::uuid AS document_version_id
+FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int))
+WHERE target_kind = 'document_version';
 
 -- name: StartEncryption :exec
 UPDATE document_version SET encryption_upload_id = sqlc.arg(upload_id), encryption_next_part = 1,

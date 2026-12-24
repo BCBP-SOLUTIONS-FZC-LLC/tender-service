@@ -653,8 +653,8 @@ func useNativeFile(t *testing.T, e *approvalEnv) string {
 	e.objects.put(key, native)
 	file := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-		author_subject_id, file_name, media_type)
-		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
+		author_subject_id, file_name, media_type, scan_state, size_bytes)
+		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword', 'pending', 1 FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
 		file, hash, uuid.New(), e.deliverable)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE section SET current_content_version_id = $2 WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`,

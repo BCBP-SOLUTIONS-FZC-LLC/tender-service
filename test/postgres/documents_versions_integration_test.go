@@ -339,7 +339,7 @@ func versionsDueForEncryption(t *testing.T, tenant uuid.UUID) []uuid.UUID {
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
 	require.NoError(t, err)
-	rows, err := tx.Query(ctx, `SELECT document_version_id FROM claim_document_encryptions(100, interval '1 minute')`)
+	rows, err := tx.Query(ctx, `SELECT version_id FROM claim_document_encryptions(100,interval '1 minute')`)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []uuid.UUID
@@ -1047,7 +1047,7 @@ func (e *versionsEnv) encrypt(t *testing.T, tender uuid.UUID, v documents.Versio
 	sealed, wrapped, keyVersion := e.dataKey.issue(t, v.ID, content)
 	e.objects.put(objectKey, sealed)
 	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-		wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, wrapped, keyVersion)
+		scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, wrapped, keyVersion)
 	require.NoError(t, err)
 }
 
@@ -2966,7 +2966,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 		return version, document
 	}
 
-	sealed, sealedDoc := insert("sealed-"+uuid.NewString(), `UPDATE document_version SET object_version_id = 'ov1', wrapped_data_key = 'vault:v1:k',
+	sealed, sealedDoc := insert("sealed-"+uuid.NewString(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov1', wrapped_data_key = 'vault:v1:k',
 		data_key_version = 1, encrypted_at = now() WHERE id = $1`)
 	var objectKey string
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, sealed).Scan(&objectKey))
@@ -3156,7 +3156,7 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
 	}
 	if r.sealed {
-		exec(`UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
+		exec(`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
 			encrypted_at = now() WHERE id = $1`, version)
 	}
 	if r.deleted {
@@ -3500,7 +3500,7 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 			if locks++; locks != 2 {
 				return
 			}
-			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
+			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
 				data_key_version = 1, encrypted_at = now() WHERE id = $1`, version)
 			require.NoError(t, err)
 		}}

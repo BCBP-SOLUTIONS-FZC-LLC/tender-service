@@ -381,7 +381,7 @@ func TestDocumentRecordingOfAnArchiveWithTheBytesOfALiveOriginal(t *testing.T) {
 	body := []byte("PK bundle of drawings")
 
 	first := recordArchive(t, svc, objects, id, d.ID, "r1", "bundle.zip", body)
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v3:wrapped', data_key_version = 3,
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = 'vault:v3:wrapped', data_key_version = 3,
 		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first.ID)
 	require.NoError(t, err)
 	second := recordArchive(t, svc, objects, id, d.ID, "r2", "copy of bundle.zip", body)
@@ -607,7 +607,7 @@ func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", boq)}})
 	require.NoError(t, err)
 	sealed, wrapped, keyVersion := keys.issue(t, first[0].ID, boq)
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = $2, data_key_version = $3,
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = $2, data_key_version = $3,
 		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first[0].ID, wrapped, keyVersion)
 	require.NoError(t, err)
 	objects.put(first[0].ObjectKey, sealed)
@@ -1543,7 +1543,7 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 			sealed, wrapped, keyVersion := e.dataKey.issue(t, dup.ID, content)
 			e.objects.put(key, sealed)
 			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-				wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, dup.ID, key, wrapped, keyVersion)
+				scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, dup.ID, key, wrapped, keyVersion)
 			require.NoError(t, err)
 			return dup
 		}, check: func(t *testing.T, objects *documentsReadObjects, v documents.Version) {
@@ -1750,7 +1750,7 @@ func TestDocumentRecordingOfADuplicateWhoseStagedObjectCannotBeDeletedStillSucce
 		return got[0]
 	}
 	original := record("r1", "a.pdf")
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v1:k', data_key_version = 1,
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = 'vault:v1:k', data_key_version = 1,
 		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, original.ID)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, d.ID)

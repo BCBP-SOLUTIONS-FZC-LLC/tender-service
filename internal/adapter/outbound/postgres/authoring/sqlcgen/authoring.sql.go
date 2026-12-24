@@ -1788,7 +1788,7 @@ func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (Comment
 }
 
 const getContentVersion = `-- name: GetContentVersion :one
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND id = $3
 `
 
@@ -1817,12 +1817,37 @@ func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionPa
 		&i.MediaType,
 		&i.CitedDocumentVersionIds,
 		&i.CreatedAt,
+		&i.SizeBytes,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.ScanClearedAt,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.BoundVersionID,
+		&i.BytesRemovedAt,
+		&i.ScanReason,
 	)
 	return i, err
 }
 
 const getContentVersionRowForReconcile = `-- name: GetContentVersionRowForReconcile :one
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -1850,6 +1875,31 @@ func (q *Queries) GetContentVersionRowForReconcile(ctx context.Context, arg GetC
 		&i.MediaType,
 		&i.CitedDocumentVersionIds,
 		&i.CreatedAt,
+		&i.SizeBytes,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.ScanClearedAt,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.BoundVersionID,
+		&i.BytesRemovedAt,
+		&i.ScanReason,
 	)
 	return i, err
 }
@@ -2712,12 +2762,13 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (C
 const insertContentVersion = `-- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
                              generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
-                             cited_document_version_ids, created_at)
+                             cited_document_version_ids, created_at, size_bytes, scan_state)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
         $11, $12, $13, $14::text[]::uuid[],
-        COALESCE($15::timestamptz, now()))
-RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at
+        COALESCE($15::timestamptz, now()), $16::bigint,
+        CASE WHEN $16::bigint IS NOT NULL THEN 'pending'::document_scan_state END)
+RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason
 `
 
 type InsertContentVersionParams struct {
@@ -2736,6 +2787,7 @@ type InsertContentVersionParams struct {
 	MediaType                pgtype.Text        `db:"media_type"`
 	CitedDocumentVersionIds  []string           `db:"cited_document_version_ids"`
 	CreatedAt                pgtype.Timestamptz `db:"created_at"`
+	SizeBytes                pgtype.Int8        `db:"size_bytes"`
 }
 
 func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVersionParams) (ContentVersion, error) {
@@ -2755,6 +2807,7 @@ func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVer
 		arg.MediaType,
 		arg.CitedDocumentVersionIds,
 		arg.CreatedAt,
+		arg.SizeBytes,
 	)
 	var i ContentVersion
 	err := row.Scan(
@@ -2773,6 +2826,31 @@ func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVer
 		&i.MediaType,
 		&i.CitedDocumentVersionIds,
 		&i.CreatedAt,
+		&i.SizeBytes,
+		&i.ScanState,
+		&i.ScanRequestID,
+		&i.ScanRequestedAt,
+		&i.ScanAcceptedAt,
+		&i.ScanObjectVersionID,
+		&i.ScanAttempts,
+		&i.ScanNextAttemptAt,
+		&i.ScanCompletedAt,
+		&i.ScanThreats,
+		&i.ScanEngine,
+		&i.ScanClearedAt,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.EncryptionStagingVersion,
+		&i.BoundVersionID,
+		&i.BytesRemovedAt,
+		&i.ScanReason,
 	)
 	return i, err
 }
@@ -3707,7 +3785,7 @@ func (q *Queries) ListContentEntriesForReconcile(ctx context.Context, arg ListCo
 
 const listContentVersions = `-- name: ListContentVersions :many
 
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND version_no < $3::int
 ORDER BY version_no DESC
 LIMIT $4
@@ -3753,6 +3831,31 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 			&i.MediaType,
 			&i.CitedDocumentVersionIds,
 			&i.CreatedAt,
+			&i.SizeBytes,
+			&i.ScanState,
+			&i.ScanRequestID,
+			&i.ScanRequestedAt,
+			&i.ScanAcceptedAt,
+			&i.ScanObjectVersionID,
+			&i.ScanAttempts,
+			&i.ScanNextAttemptAt,
+			&i.ScanCompletedAt,
+			&i.ScanThreats,
+			&i.ScanEngine,
+			&i.ScanClearedAt,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.EncryptionStagingVersion,
+			&i.BoundVersionID,
+			&i.BytesRemovedAt,
+			&i.ScanReason,
 		); err != nil {
 			return nil, err
 		}
@@ -3765,7 +3868,7 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 }
 
 const listContentVersionsByIDs = `-- name: ListContentVersionsByIDs :many
-SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at, size_bytes, scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts, scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at, scan_reason FROM content_version
 WHERE tenant_id = $1 AND id = ANY ($2::text[]::uuid[])
 `
 
@@ -3800,6 +3903,31 @@ func (q *Queries) ListContentVersionsByIDs(ctx context.Context, arg ListContentV
 			&i.MediaType,
 			&i.CitedDocumentVersionIds,
 			&i.CreatedAt,
+			&i.SizeBytes,
+			&i.ScanState,
+			&i.ScanRequestID,
+			&i.ScanRequestedAt,
+			&i.ScanAcceptedAt,
+			&i.ScanObjectVersionID,
+			&i.ScanAttempts,
+			&i.ScanNextAttemptAt,
+			&i.ScanCompletedAt,
+			&i.ScanThreats,
+			&i.ScanEngine,
+			&i.ScanClearedAt,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.EncryptionStagingVersion,
+			&i.BoundVersionID,
+			&i.BytesRemovedAt,
+			&i.ScanReason,
 		); err != nil {
 			return nil, err
 		}

@@ -301,8 +301,9 @@ func TestArtifactContentOfANativeFile(t *testing.T) {
 			require.NoError(t, err)
 			file := uuid.New()
 			_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-				author_subject_id, file_name, media_type)
-				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, $4 FROM section WHERE deliverable_id = $5 AND skeleton_entry_key = 'scope'`,
+				author_subject_id, file_name, media_type, scan_state, size_bytes)
+				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3::text, $4,
+					CASE WHEN $3::text IS NOT NULL THEN 'pending'::document_scan_state END, CASE WHEN $3::text IS NOT NULL THEN 1 END FROM section WHERE deliverable_id = $5 AND skeleton_entry_key = 'scope'`,
 				file, uuid.New(), tt.fileName, tt.mediaType, e.deliverable)
 			require.NoError(t, err)
 			_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
@@ -366,8 +367,8 @@ func TestArtifactNativeFileContentReturnsEveryStoreFailure(t *testing.T) {
 		require.NoError(t, err)
 		file := uuid.New()
 		_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-			author_subject_id, file_name, media_type)
-			SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, 'bond.docx', 'application/msword' FROM section WHERE deliverable_id = $3 AND skeleton_entry_key = 'scope'`,
+			author_subject_id, file_name, media_type, scan_state, size_bytes)
+			SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, 'bond.docx', 'application/msword', 'pending', 1 FROM section WHERE deliverable_id = $3 AND skeleton_entry_key = 'scope'`,
 			file, uuid.New(), e.deliverable)
 		require.NoError(t, err)
 		_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
@@ -948,8 +949,8 @@ func TestArtifactContent_NativeFileNameWithQuotesOrNonASCII_AnswersAParseableDis
 			require.NoError(t, err)
 			file := uuid.New()
 			_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-				author_subject_id, file_name, media_type)
-				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, 'application/octet-stream' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
+				author_subject_id, file_name, media_type, scan_state, size_bytes)
+				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, 'application/octet-stream', 'pending', 1 FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
 				file, uuid.New(), tc.fileName, e.deliverable)
 			require.NoError(t, err)
 			_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)

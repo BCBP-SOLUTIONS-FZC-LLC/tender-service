@@ -97,7 +97,9 @@ func (e *readsEnv) version(t *testing.T, section uuid.UUID, fileName *string) uu
 	key := authoring.ContentObjectKey(e.id.TenantID, section, id)
 	e.objects.put(key, []byte("vault:v1:ciphertext"))
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-		author_subject_id, file_name, media_type, cited_document_version_ids) VALUES ($1, $2, $3, 1, $4, 'h', $5, $6, $7, $8)`,
+		author_subject_id, file_name, media_type, cited_document_version_ids, scan_state, size_bytes)
+		VALUES ($1, $2, $3, 1, $4, 'h', $5, $6::text, $7, $8, CASE WHEN $6::text IS NOT NULL THEN 'pending'::document_scan_state END,
+			CASE WHEN $6::text IS NOT NULL THEN 1 END)`,
 		id, e.id.TenantID, section, key, e.id.UserID, fileName, map[bool]*string{true: new("application/pdf"), false: nil}[fileName != nil],
 		[]uuid.UUID{uuid.New()})
 	require.NoError(t, err)
@@ -358,7 +360,8 @@ func TestAuthoringReadsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	fileKey := authoring.ContentObjectKey(tenant, scope, file)
 	e.objects.put(fileKey, []byte("vault:v1:ciphertext"))
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-		author_subject_id, file_name, media_type, cited_document_version_ids) VALUES ($1, $2, $3, 2, $4, 'h2', $5, 'programme.xlsx', 'application/pdf', '{}')`,
+		author_subject_id, file_name, media_type, cited_document_version_ids, scan_state, size_bytes)
+		VALUES ($1, $2, $3, 2, $4, 'h2', $5, 'programme.xlsx', 'application/pdf', '{}', 'pending', 1)`,
 		file, tenant, scope, fileKey, e.id.UserID)
 	require.NoError(t, err)
 	insertKey(t, tenant, e.tender, 1, keyInfo("15 January"))

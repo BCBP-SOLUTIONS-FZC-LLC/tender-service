@@ -131,7 +131,7 @@ func (s *Store) InsertContentVersion(ctx context.Context, v authoring.ContentVer
 			ContentHash: v.ContentHash, AuthorSubjectID: v.AuthorID, GenerationID: pg.Text(v.GenerationID),
 			GenerationSectionVersion: pg.Text(v.GenerationSectionVersion), KtiVersionID: pg.UUID(v.KTIVersionID),
 			CausedByCommentID: pg.UUID(v.CausedByCommentID), FileName: pg.Text(v.FileName), MediaType: pg.Text(v.MediaType),
-			CitedDocumentVersionIds: pg.UUIDs(v.CitedDocumentVersions), CreatedAt: createdAt(v.CreatedAt),
+			SizeBytes: pg.Int8(v.SizeBytes), CitedDocumentVersionIds: pg.UUIDs(v.CitedDocumentVersions), CreatedAt: createdAt(v.CreatedAt),
 		})
 		return e
 	})

@@ -172,6 +172,18 @@ func (q *Queries) DeleteTenantPrivacyRequests(ctx context.Context, tenantID uuid
 	return result.RowsAffected(), nil
 }
 
+const deleteTenantScanRequests = `-- name: DeleteTenantScanRequests :execrows
+DELETE FROM scan_request WHERE tenant_id = $1
+`
+
+func (q *Queries) DeleteTenantScanRequests(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTenantScanRequests, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTenantSettings = `-- name: DeleteTenantSettings :execrows
 DELETE FROM tenant_settings WHERE tenant_id = $1
 `

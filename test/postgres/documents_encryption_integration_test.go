@@ -334,7 +334,7 @@ func TestEncryptionClaimLeavesTheVersionsOfADestroyedTenant(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		rows, err := tx.Query(bg, `SELECT document_version_id FROM claim_document_encryptions(10, interval '1 minute')`)
+		rows, err := tx.Query(bg, `SELECT version_id FROM claim_document_encryptions(10,interval '1 minute')`)
 		require.NoError(t, err)
 		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 		require.NoError(t, err)

@@ -66,7 +66,7 @@ func init() {
 		"two_person_rule_waiver_id")
 	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",
 		"author_subject_id", "generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name",
-		"media_type", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
+		"media_type", "size_bytes", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
 }
 
 // SubmittedFacts is the ContentSubmitted payload: every column of the content version row and the Section's state and
@@ -76,7 +76,7 @@ func SubmittedFacts(v ContentVersion, s Section, draftVersion *int64) map[string
 		"id": v.ID, "tenant_id": v.TenantID, "section_id": v.SectionID, "version_no": v.VersionNo, "object_key": v.ObjectKey,
 		"content_hash": v.ContentHash, "author_subject_id": v.AuthorID, "generation_id": OptString(v.GenerationID),
 		"generation_section_version": OptString(v.GenerationSectionVersion), "kti_version_id": optID(v.KTIVersionID),
-		"caused_by_comment_id": optID(v.CausedByCommentID), "file_name": OptString(v.FileName), "media_type": OptString(v.MediaType),
+		"caused_by_comment_id": optID(v.CausedByCommentID), "file_name": OptString(v.FileName), "media_type": OptString(v.MediaType), "size_bytes": optInt(v.SizeBytes),
 		"cited_document_version_ids": idStrings(v.CitedDocumentVersions), "created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
 		"section_state": string(s.State), "tier_reached": int(s.TierReached),
 	}
@@ -175,6 +175,13 @@ func OptString(s *string) any {
 		return nil
 	}
 	return *s
+}
+
+func optInt(n *int64) any {
+	if n == nil {
+		return nil
+	}
+	return *n
 }
 
 func optTime(t *time.Time) any {

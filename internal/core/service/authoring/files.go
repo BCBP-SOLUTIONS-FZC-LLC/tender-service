@@ -273,6 +273,7 @@ func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *
 		version: authoring.ContentVersion{
 			ID: a.newID(), TenantID: id.TenantID, SectionID: rec.SectionID, ObjectKey: rec.ObjectKey, ContentHash: rec.SHA256,
 			AuthorID: id.UserID, KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, FileName: &rec.FileName, MediaType: &rec.MediaType,
+			SizeBytes: &rec.SizeBytes,
 		},
 		recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps),
 	}

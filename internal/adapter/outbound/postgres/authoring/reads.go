@@ -347,7 +347,7 @@ func contentVersion(r sqlcgen.ContentVersion) authoring.ContentVersion {
 		ContentHash: r.ContentHash, AuthorID: r.AuthorSubjectID, GenerationID: pg.FromText(r.GenerationID),
 		GenerationSectionVersion: pg.FromText(r.GenerationSectionVersion), KTIVersionID: pg.FromUUID(r.KtiVersionID),
 		CausedByCommentID: pg.FromUUID(r.CausedByCommentID), FileName: pg.FromText(r.FileName), MediaType: pg.FromText(r.MediaType),
-		CitedDocumentVersions: r.CitedDocumentVersionIds, CreatedAt: r.CreatedAt,
+		SizeBytes: pg.FromInt8(r.SizeBytes), CitedDocumentVersions: r.CitedDocumentVersionIds, CreatedAt: r.CreatedAt,
 	}
 }
 

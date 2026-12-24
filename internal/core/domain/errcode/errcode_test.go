@@ -17,6 +17,13 @@ func TestLookup(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestScanCodesFollowTheCatalogue(t *testing.T) {
+	assert.Equal(t, 409, DocumentScanPending.Status())
+	assert.True(t, DocumentScanPending.Retryable(), "a verdict opens the file (Appendix A)")
+	assert.Equal(t, 409, DocumentBlocked.Status())
+	assert.False(t, DocumentBlocked.Retryable())
+}
+
 func TestRegisterRefusesDuplicate(t *testing.T) {
 	assert.Panics(t, func() { register("TENDER_NOT_FOUND", 404, false) })
 }

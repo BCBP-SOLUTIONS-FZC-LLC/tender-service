@@ -343,11 +343,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
 -- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
                              generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
-                             cited_document_version_ids, created_at)
+                             cited_document_version_ids, created_at, size_bytes, scan_state)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(version_no), sqlc.arg(object_key), sqlc.arg(content_hash),
         sqlc.arg(author_subject_id), sqlc.narg(generation_id), sqlc.narg(generation_section_version), sqlc.narg(kti_version_id),
         sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type), sqlc.arg(cited_document_version_ids)::text[]::uuid[],
-        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), sqlc.narg(size_bytes)::bigint,
+        CASE WHEN sqlc.narg(size_bytes)::bigint IS NOT NULL THEN 'pending'::document_scan_state END)
 RETURNING *;
 
 -- name: ContentVersionExistsForGeneration :one

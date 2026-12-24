@@ -55,7 +55,7 @@ func dxpSeed(t *testing.T) *dxpTenant {
 			result = (SELECT enumlabel FROM pg_enum WHERE enumtypid = 'verification_result'::regtype ORDER BY enumsortorder LIMIT 1)::verification_result
 			WHERE tenant_id = $1`,
 		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id, sealed_hash = 'hash-' || id WHERE tenant_id = $1`,
-		`UPDATE document_version SET wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
+		`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
 		`UPDATE evidence_log SET chain_key = (SELECT chain_key FROM evidence_log WHERE tenant_id = $1 ORDER BY id LIMIT 1) WHERE tenant_id = $1`,
 		`UPDATE evidence_log e SET seq = r.rn FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM evidence_log WHERE tenant_id = $1) r WHERE e.id = r.id`,
 		`UPDATE chain_head SET chain_key = $2 WHERE ctid IN (SELECT ctid FROM chain_head WHERE tenant_id = $1 ORDER BY chain_key LIMIT 1)`,
@@ -230,8 +230,8 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 	})
 	insert := func(id uuid.UUID, objectKey string, duplicateOf *uuid.UUID) {
 		_, err := db.Exec(ctx, `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash, size_bytes, media_type,
-			received_at, document_role, role_source, role_confidence, wrapped_data_key, object_version_id, data_key_version, encrypted_at, duplicate_of_id)
-			VALUES ($1, $2, $3, $4, 1, $5, $6, 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'wrapped', 'v1', 1, now(), $7)`,
+			received_at, document_role, role_source, role_confidence, wrapped_data_key, object_version_id, data_key_version, encrypted_at, duplicate_of_id, scan_state, scan_completed_at)
+			VALUES ($1, $2, $3, $4, 1, $5, $6, 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'wrapped', 'v1', 1, now(), $7, 'clean', now())`,
 			id, tenant, tender, uuid.New(), objectKey, id.String(), duplicateOf)
 		require.NoError(t, err)
 	}

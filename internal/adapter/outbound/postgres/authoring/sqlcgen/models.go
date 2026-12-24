@@ -601,6 +601,51 @@ func (ns NullDocumentDeletedReason) Value() (driver.Value, error) {
 	return string(ns.DocumentDeletedReason), nil
 }
 
+type DocumentScanState string
+
+const (
+	DocumentScanStatePending     DocumentScanState = "pending"
+	DocumentScanStateClean       DocumentScanState = "clean"
+	DocumentScanStateInfected    DocumentScanState = "infected"
+	DocumentScanStateUnscannable DocumentScanState = "unscannable"
+	DocumentScanStateFailed      DocumentScanState = "failed"
+)
+
+func (e *DocumentScanState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = DocumentScanState(s)
+	case string:
+		*e = DocumentScanState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for DocumentScanState: %T", src)
+	}
+	return nil
+}
+
+type NullDocumentScanState struct {
+	DocumentScanState DocumentScanState
+	Valid             bool // Valid is true if DocumentScanState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullDocumentScanState) Scan(value interface{}) error {
+	if value == nil {
+		ns.DocumentScanState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.DocumentScanState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullDocumentScanState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.DocumentScanState), nil
+}
+
 type Eligibility string
 
 const (
@@ -1520,6 +1565,48 @@ func (ns NullResponseKind) Value() (driver.Value, error) {
 	return string(ns.ResponseKind), nil
 }
 
+type ScanTargetKind string
+
+const (
+	ScanTargetKindDocumentVersion ScanTargetKind = "document_version"
+	ScanTargetKindContentVersion  ScanTargetKind = "content_version"
+)
+
+func (e *ScanTargetKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ScanTargetKind(s)
+	case string:
+		*e = ScanTargetKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ScanTargetKind: %T", src)
+	}
+	return nil
+}
+
+type NullScanTargetKind struct {
+	ScanTargetKind ScanTargetKind
+	Valid          bool // Valid is true if ScanTargetKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullScanTargetKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.ScanTargetKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ScanTargetKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullScanTargetKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ScanTargetKind), nil
+}
+
 type SectionState string
 
 const (
@@ -2254,21 +2341,46 @@ type ComplianceItem struct {
 }
 
 type ContentVersion struct {
-	ID                       uuid.UUID   `db:"id"`
-	TenantID                 uuid.UUID   `db:"tenant_id"`
-	SectionID                uuid.UUID   `db:"section_id"`
-	VersionNo                int32       `db:"version_no"`
-	ObjectKey                string      `db:"object_key"`
-	ContentHash              string      `db:"content_hash"`
-	AuthorSubjectID          uuid.UUID   `db:"author_subject_id"`
-	GenerationID             pgtype.Text `db:"generation_id"`
-	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
-	KtiVersionID             pgtype.UUID `db:"kti_version_id"`
-	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
-	FileName                 pgtype.Text `db:"file_name"`
-	MediaType                pgtype.Text `db:"media_type"`
-	CitedDocumentVersionIds  []uuid.UUID `db:"cited_document_version_ids"`
-	CreatedAt                time.Time   `db:"created_at"`
+	ID                          uuid.UUID             `db:"id"`
+	TenantID                    uuid.UUID             `db:"tenant_id"`
+	SectionID                   uuid.UUID             `db:"section_id"`
+	VersionNo                   int32                 `db:"version_no"`
+	ObjectKey                   string                `db:"object_key"`
+	ContentHash                 string                `db:"content_hash"`
+	AuthorSubjectID             uuid.UUID             `db:"author_subject_id"`
+	GenerationID                pgtype.Text           `db:"generation_id"`
+	GenerationSectionVersion    pgtype.Text           `db:"generation_section_version"`
+	KtiVersionID                pgtype.UUID           `db:"kti_version_id"`
+	CausedByCommentID           pgtype.UUID           `db:"caused_by_comment_id"`
+	FileName                    pgtype.Text           `db:"file_name"`
+	MediaType                   pgtype.Text           `db:"media_type"`
+	CitedDocumentVersionIds     []uuid.UUID           `db:"cited_document_version_ids"`
+	CreatedAt                   time.Time             `db:"created_at"`
+	SizeBytes                   pgtype.Int8           `db:"size_bytes"`
+	ScanState                   NullDocumentScanState `db:"scan_state"`
+	ScanRequestID               pgtype.UUID           `db:"scan_request_id"`
+	ScanRequestedAt             pgtype.Timestamptz    `db:"scan_requested_at"`
+	ScanAcceptedAt              pgtype.Timestamptz    `db:"scan_accepted_at"`
+	ScanObjectVersionID         pgtype.Text           `db:"scan_object_version_id"`
+	ScanAttempts                int32                 `db:"scan_attempts"`
+	ScanNextAttemptAt           pgtype.Timestamptz    `db:"scan_next_attempt_at"`
+	ScanCompletedAt             pgtype.Timestamptz    `db:"scan_completed_at"`
+	ScanThreats                 []string              `db:"scan_threats"`
+	ScanEngine                  pgtype.Text           `db:"scan_engine"`
+	ScanClearedAt               pgtype.Timestamptz    `db:"scan_cleared_at"`
+	ObjectVersionID             pgtype.Text           `db:"object_version_id"`
+	WrappedDataKey              pgtype.Text           `db:"wrapped_data_key"`
+	DataKeyVersion              pgtype.Int4           `db:"data_key_version"`
+	EncryptedAt                 pgtype.Timestamptz    `db:"encrypted_at"`
+	EncryptionAttempts          int32                 `db:"encryption_attempts"`
+	EncryptionNextAttemptAt     pgtype.Timestamptz    `db:"encryption_next_attempt_at"`
+	EncryptionUploadID          pgtype.Text           `db:"encryption_upload_id"`
+	EncryptionNextPart          pgtype.Int4           `db:"encryption_next_part"`
+	EncryptionWrappedKeyPending pgtype.Text           `db:"encryption_wrapped_key_pending"`
+	EncryptionStagingVersion    pgtype.Text           `db:"encryption_staging_version"`
+	BoundVersionID              pgtype.UUID           `db:"bound_version_id"`
+	BytesRemovedAt              pgtype.Timestamptz    `db:"bytes_removed_at"`
+	ScanReason                  pgtype.Text           `db:"scan_reason"`
 }
 
 type CounterpartyResponse struct {
@@ -2407,6 +2519,17 @@ type DocumentVersion struct {
 	EncryptionNextPart          pgtype.Int4               `db:"encryption_next_part"`
 	EncryptionWrappedKeyPending pgtype.Text               `db:"encryption_wrapped_key_pending"`
 	EncryptionStagingVersion    pgtype.Text               `db:"encryption_staging_version"`
+	ScanState                   DocumentScanState         `db:"scan_state"`
+	ScanRequestID               pgtype.UUID               `db:"scan_request_id"`
+	ScanRequestedAt             pgtype.Timestamptz        `db:"scan_requested_at"`
+	ScanAcceptedAt              pgtype.Timestamptz        `db:"scan_accepted_at"`
+	ScanObjectVersionID         pgtype.Text               `db:"scan_object_version_id"`
+	ScanAttempts                int32                     `db:"scan_attempts"`
+	ScanNextAttemptAt           pgtype.Timestamptz        `db:"scan_next_attempt_at"`
+	ScanCompletedAt             pgtype.Timestamptz        `db:"scan_completed_at"`
+	ScanThreats                 []string                  `db:"scan_threats"`
+	ScanEngine                  pgtype.Text               `db:"scan_engine"`
+	BytesRemovedAt              pgtype.Timestamptz        `db:"bytes_removed_at"`
 	ContentHash                 string                    `db:"content_hash"`
 	SizeBytes                   int64                     `db:"size_bytes"`
 	MediaType                   string                    `db:"media_type"`
@@ -2783,6 +2906,21 @@ type RiskProfile struct {
 	RecommendBid bool            `db:"recommend_bid"`
 	Inputs       json.RawMessage `db:"inputs"`
 	CreatedAt    time.Time       `db:"created_at"`
+}
+
+type ScanRequest struct {
+	TenantID        uuid.UUID             `db:"tenant_id"`
+	RequestID       uuid.UUID             `db:"request_id"`
+	TargetKind      ScanTargetKind        `db:"target_kind"`
+	TargetID        uuid.UUID             `db:"target_id"`
+	ObjectKey       string                `db:"object_key"`
+	ObjectVersionID string                `db:"object_version_id"`
+	ContentHash     string                `db:"content_hash"`
+	Attempt         int32                 `db:"attempt"`
+	RequestedAt     time.Time             `db:"requested_at"`
+	CompletedAt     pgtype.Timestamptz    `db:"completed_at"`
+	Verdict         NullDocumentScanState `db:"verdict"`
+	Reason          pgtype.Text           `db:"reason"`
 }
 
 type Section struct {

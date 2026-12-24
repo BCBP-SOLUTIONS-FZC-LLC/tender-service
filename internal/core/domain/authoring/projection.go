@@ -29,6 +29,7 @@ type submittedPayload struct {
 	CausedByCommentID        *uuid.UUID  `json:"caused_by_comment_id"`
 	FileName                 *string     `json:"file_name"`
 	MediaType                *string     `json:"media_type"`
+	SizeBytes                *int64      `json:"size_bytes"`
 	Cited                    []uuid.UUID `json:"cited_document_version_ids"`
 	CreatedAt                time.Time   `json:"created_at"`
 }
@@ -42,7 +43,7 @@ func ContentOf(payload json.RawMessage) (ContentVersion, error) {
 	return ContentVersion{
 		ID: p.ID, TenantID: p.TenantID, SectionID: p.SectionID, VersionNo: p.VersionNo, ObjectKey: p.ObjectKey, ContentHash: p.ContentHash,
 		AuthorID: p.AuthorID, GenerationID: p.GenerationID, GenerationSectionVersion: p.GenerationSectionVersion, KTIVersionID: p.KTIVersionID,
-		CausedByCommentID: p.CausedByCommentID, FileName: p.FileName, MediaType: p.MediaType, CitedDocumentVersions: p.Cited,
+		CausedByCommentID: p.CausedByCommentID, FileName: p.FileName, MediaType: p.MediaType, SizeBytes: p.SizeBytes, CitedDocumentVersions: p.Cited,
 		CreatedAt: p.CreatedAt,
 	}, nil
 }
@@ -78,7 +79,7 @@ func SameContent(a, b ContentVersion) bool {
 	return a.ID == b.ID && a.SectionID == b.SectionID && a.VersionNo == b.VersionNo && a.ObjectKey == b.ObjectKey &&
 		a.ContentHash == b.ContentHash && a.AuthorID == b.AuthorID && eq(a.GenerationID, b.GenerationID) &&
 		eq(a.GenerationSectionVersion, b.GenerationSectionVersion) && eq(a.KTIVersionID, b.KTIVersionID) &&
-		eq(a.CausedByCommentID, b.CausedByCommentID) && eq(a.FileName, b.FileName) && eq(a.MediaType, b.MediaType) &&
+		eq(a.CausedByCommentID, b.CausedByCommentID) && eq(a.FileName, b.FileName) && eq(a.MediaType, b.MediaType) && eq(a.SizeBytes, b.SizeBytes) &&
 		slices.Equal(a.CitedDocumentVersions, b.CitedDocumentVersions) && sameTime(a.CreatedAt, b.CreatedAt)
 }
 

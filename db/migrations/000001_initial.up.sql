@@ -26,6 +26,8 @@ CREATE TYPE handover_state AS ENUM ('held', 'attached', 'new_tender', 'rejected'
 CREATE TYPE ingest_state AS ENUM ('received', 'classified', 'indexed', 'quarantined');
 CREATE TYPE classification_source AS ENUM ('claim', 'proposal', 'person');
 CREATE TYPE archive_expansion_state AS ENUM ('pending', 'done', 'failed');
+CREATE TYPE document_scan_state AS ENUM ('pending', 'clean', 'infected', 'unscannable', 'failed');
+CREATE TYPE scan_target_kind AS ENUM ('document_version', 'content_version');
 CREATE TYPE handover_rejection_reason AS ENUM ('declined', 'expired');
 CREATE TYPE document_deleted_reason AS ENUM ('person', 'moved', 'handover_rejected', 'handover_expired', 'foreign_purge', 'erasure', 'unnamed');
 CREATE TYPE failure_resolution AS ENUM ('replayed', 'dismissed');
@@ -413,6 +415,17 @@ CREATE TABLE document_version (
   encryption_next_part int,
   encryption_wrapped_key_pending text,
   encryption_staging_version text,
+  scan_state document_scan_state NOT NULL DEFAULT 'pending',
+  scan_request_id uuid,
+  scan_requested_at timestamptz,
+  scan_accepted_at timestamptz,
+  scan_object_version_id text,
+  scan_attempts int NOT NULL DEFAULT 0,
+  scan_next_attempt_at timestamptz,
+  scan_completed_at timestamptz,
+  scan_threats text[],
+  scan_engine text,
+  bytes_removed_at timestamptz,
   content_hash text NOT NULL,
   size_bytes bigint NOT NULL,
   media_type text NOT NULL,
@@ -462,7 +475,27 @@ CREATE TABLE document_version (
   CHECK (purged_at IS NULL OR (name IS NULL AND folder_path IS NULL)),
   CHECK (duplicate_of_id IS NULL OR tender_id IS NOT NULL OR tenant_level),
   CHECK (duplicate_of_id IS NULL OR duplicate_of_id <> id),
-  CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL))
+  CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL)),
+  CHECK (wrapped_data_key IS NULL OR scan_state IN ('clean', 'infected')),
+  CHECK ((scan_state = 'pending') = (scan_completed_at IS NULL)),
+  CHECK (scan_threats IS NULL OR (scan_state = 'infected' AND cardinality(scan_threats) <= 20))
+);
+-- Every scan request sent, so a late answer finds its version (LLD §3.4).
+CREATE TABLE scan_request (
+  tenant_id uuid NOT NULL,
+  request_id uuid NOT NULL,
+  target_kind scan_target_kind NOT NULL,
+  target_id uuid NOT NULL,
+  object_key text NOT NULL,
+  object_version_id text NOT NULL,
+  content_hash text NOT NULL,
+  attempt int NOT NULL,
+  requested_at timestamptz NOT NULL,
+  completed_at timestamptz,
+  verdict document_scan_state,
+  reason text,
+  PRIMARY KEY (tenant_id, request_id),
+  CHECK ((completed_at IS NULL) = (verdict IS NULL))
 );
 CREATE TABLE kti_version (
   id uuid PRIMARY KEY,
@@ -561,10 +594,43 @@ CREATE TABLE content_version (
   media_type text,
   cited_document_version_ids uuid[] NOT NULL DEFAULT '{}',
   created_at timestamptz NOT NULL DEFAULT now(),
+  -- Set for a file version only (LLD §3.5).
+  size_bytes bigint,
+  scan_state document_scan_state,
+  scan_request_id uuid,
+  scan_requested_at timestamptz,
+  scan_accepted_at timestamptz,
+  scan_object_version_id text,
+  scan_attempts int NOT NULL DEFAULT 0,
+  scan_next_attempt_at timestamptz,
+  scan_completed_at timestamptz,
+  scan_threats text[],
+  scan_engine text,
+  scan_cleared_at timestamptz,
+  object_version_id text,
+  wrapped_data_key text,
+  data_key_version int,
+  encrypted_at timestamptz,
+  encryption_attempts int NOT NULL DEFAULT 0,
+  encryption_next_attempt_at timestamptz,
+  encryption_upload_id text,
+  encryption_next_part int,
+  encryption_wrapped_key_pending text,
+  encryption_staging_version text,
+  bound_version_id uuid,
+  bytes_removed_at timestamptz,
+  scan_reason text,
   UNIQUE (section_id, version_no),
   UNIQUE (id, section_id),
   CHECK (generation_section_version IS NULL OR generation_id IS NOT NULL),
-  CHECK ((file_name IS NULL) = (media_type IS NULL))
+  CHECK ((file_name IS NULL) = (media_type IS NULL)),
+  CHECK ((file_name IS NULL) = (scan_state IS NULL)),
+  CHECK ((scan_state IS NULL OR scan_state = 'pending') = (scan_completed_at IS NULL)),
+  CHECK (scan_threats IS NULL OR (scan_state = 'infected' AND cardinality(scan_threats) <= 20)),
+  CHECK ((file_name IS NULL) = (size_bytes IS NULL)),
+  CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL) AND (wrapped_data_key IS NULL) = (bound_version_id IS NULL)),
+  CHECK (wrapped_data_key IS NULL OR scan_state IN ('clean', 'infected')),
+  CHECK (scan_state IS DISTINCT FROM 'clean' OR wrapped_data_key IS NOT NULL)
 );
 CREATE TABLE generation_citation (
   tenant_id uuid NOT NULL,
@@ -1323,9 +1389,12 @@ CREATE INDEX document_archive_pending_idx ON document_version (received_at) WHER
 CREATE INDEX document_version_addendum_queue_idx ON document_version (tenant_id, received_at, id) WHERE addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL;
 CREATE INDEX document_version_client_addenda_idx ON document_version (tenant_id, tender_id, received_at, id) WHERE deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL;
 CREATE INDEX document_tender_list_idx ON document_version (tenant_id, tender_id, received_at) WHERE tender_id IS NOT NULL;
-CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND ingest_state <> 'quarantined';
-CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
-CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND ingest_state <> 'quarantined' AND scan_state = 'clean';
+CREATE INDEX document_version_scan_due_idx ON document_version (scan_next_attempt_at NULLS FIRST, created_at) WHERE scan_state = 'pending';
+CREATE INDEX document_version_content_hash_idx ON document_version (tenant_id, content_hash);
+CREATE INDEX document_version_byte_sweep_idx ON document_version (created_at) WHERE bytes_removed_at IS NULL AND scan_state IN ('clean', 'infected', 'unscannable', 'failed');
+CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean') AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND scan_state IN ('pending', 'clean') AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) WHERE ingest_state = 'quarantined';
 CREATE INDEX document_purge_due_idx ON document_version (purge_due_at) WHERE purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL;
 CREATE INDEX document_tenant_unnamed_idx ON document_version (tenant_id, received_at) WHERE tenant_level AND NOT cited AND deleted_at IS NULL AND purged_at IS NULL;
@@ -1346,6 +1415,12 @@ CREATE INDEX section_deliverable_state_idx ON section (tenant_id, deliverable_id
 CREATE UNIQUE INDEX content_version_generation_idx ON content_version (tenant_id, generation_id, generation_section_version) WHERE generation_section_version IS NOT NULL;
 CREATE INDEX content_version_kti_version_id_idx ON content_version (tenant_id, kti_version_id);
 CREATE INDEX content_version_cited_idx ON content_version USING gin (tenant_id, cited_document_version_ids);
+CREATE INDEX content_version_scan_due_idx ON content_version (scan_next_attempt_at NULLS FIRST, created_at) WHERE scan_state = 'pending' AND scan_cleared_at IS NULL;
+CREATE INDEX content_version_encryption_due_idx ON content_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE scan_state = 'pending' AND scan_cleared_at IS NOT NULL;
+CREATE INDEX content_version_content_hash_idx ON content_version (tenant_id, content_hash);
+CREATE INDEX content_version_byte_sweep_idx ON content_version (created_at) WHERE bytes_removed_at IS NULL AND scan_state IN ('clean', 'infected', 'unscannable', 'failed');
+CREATE INDEX content_version_object_idx ON content_version (tenant_id, object_key);
+CREATE INDEX scan_request_hash_idx ON scan_request (tenant_id, content_hash);
 CREATE INDEX generation_citation_expires_idx ON generation_citation (expires_at);
 CREATE INDEX review_outcome_section_idx ON review_outcome (tenant_id, section_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX review_outcome_one_approve_idx ON review_outcome (tenant_id, content_version_id, tier) WHERE approved;
@@ -1532,6 +1607,8 @@ ALTER TABLE terminal_failure ENABLE ROW LEVEL SECURITY; ALTER TABLE terminal_fai
 CREATE POLICY tenant_isolation ON terminal_failure USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE document_version ENABLE ROW LEVEL SECURITY; ALTER TABLE document_version FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON document_version USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+ALTER TABLE scan_request ENABLE ROW LEVEL SECURITY; ALTER TABLE scan_request FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON scan_request USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE kti_version ENABLE ROW LEVEL SECURITY; ALTER TABLE kti_version FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON kti_version USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE deliverable ENABLE ROW LEVEL SECURITY; ALTER TABLE deliverable FORCE ROW LEVEL SECURITY;
@@ -1623,6 +1700,8 @@ CREATE TRIGGER submission_package_state_move BEFORE INSERT OR UPDATE ON submissi
 CREATE TRIGGER stage_engine_wanted_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_wanted', 'engine_wanted');
 CREATE TRIGGER stage_engine_applied_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_applied', 'engine_applied');
 CREATE TRIGGER tender_outcome_state_move BEFORE INSERT OR UPDATE ON tender_outcome FOR EACH ROW EXECUTE FUNCTION enforce_move('final_state', 'tender_outcome');
+CREATE TRIGGER document_version_scan_state_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('scan_state', 'document_scan');
+CREATE TRIGGER content_version_scan_state_move BEFORE INSERT OR UPDATE ON content_version FOR EACH ROW EXECUTE FUNCTION enforce_move('scan_state', 'document_scan');
 -- A moved version keeps how its role was set, a proposal included (LLD §7.2.7).
 CREATE TRIGGER document_version_role_source_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('role_source', 'classification_source');
 CREATE TRIGGER evidence_log_immutable BEFORE UPDATE OR DELETE ON evidence_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
@@ -1639,12 +1718,33 @@ CREATE TRIGGER handover_touch BEFORE UPDATE ON handover FOR EACH ROW WHEN (OLD.*
 CREATE TRIGGER stage_workflow_binding_touch BEFORE UPDATE ON stage_workflow_binding FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER stage_touch BEFORE UPDATE ON stage FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('engine_next_attempt_at', 'engine_start_sent_at');
 CREATE TRIGGER terminal_failure_touch BEFORE UPDATE ON terminal_failure FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('job_lease_until');
-CREATE TRIGGER document_version_touch BEFORE UPDATE ON document_version FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('encryption_next_attempt_at', 'archive_claimed_until');
+CREATE TRIGGER document_version_touch BEFORE UPDATE ON document_version FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('encryption_next_attempt_at', 'scan_next_attempt_at', 'archive_claimed_until');
 CREATE TRIGGER kti_version_touch BEFORE UPDATE ON kti_version FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER deliverable_touch BEFORE UPDATE ON deliverable FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('alignment_lease_until');
 CREATE TRIGGER section_touch BEFORE UPDATE ON section FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER section_draft_touch BEFORE UPDATE ON section_draft FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
-CREATE TRIGGER content_version_immutable BEFORE UPDATE OR DELETE ON content_version FOR EACH ROW EXECUTE FUNCTION refuse_change();
+-- A content version is immutable but for the scan, encryption and sweep columns of a file version, and the columns of
+-- its stored object are set once (LLD §3.5).
+CREATE FUNCTION content_version_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  own text[] := ARRAY['scan_state', 'scan_request_id', 'scan_requested_at', 'scan_accepted_at', 'scan_object_version_id',
+    'scan_attempts', 'scan_next_attempt_at', 'scan_completed_at', 'scan_threats', 'scan_engine', 'scan_cleared_at', 'scan_reason',
+    'object_version_id', 'wrapped_data_key', 'data_key_version', 'encrypted_at', 'encryption_attempts',
+    'encryption_next_attempt_at', 'encryption_upload_id', 'encryption_next_part', 'encryption_wrapped_key_pending',
+    'encryption_staging_version', 'bound_version_id', 'bytes_removed_at'];
+BEGIN
+  IF current_user = 'tender_purge' THEN RETURN COALESCE(NEW, OLD); END IF;
+  IF TG_OP = 'UPDATE' AND OLD.file_name IS NOT NULL AND to_jsonb(NEW) - own = to_jsonb(OLD) - own
+     AND (OLD.object_version_id IS NULL OR NEW.object_version_id IS NOT DISTINCT FROM OLD.object_version_id)
+     AND (OLD.wrapped_data_key IS NULL OR NEW.wrapped_data_key IS NOT DISTINCT FROM OLD.wrapped_data_key)
+     AND (OLD.data_key_version IS NULL OR NEW.data_key_version IS NOT DISTINCT FROM OLD.data_key_version)
+     AND (OLD.encrypted_at IS NULL OR NEW.encrypted_at IS NOT DISTINCT FROM OLD.encrypted_at)
+     AND (OLD.bound_version_id IS NULL OR NEW.bound_version_id IS NOT DISTINCT FROM OLD.bound_version_id) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME;
+END $$;
+CREATE TRIGGER content_version_immutable BEFORE UPDATE OR DELETE ON content_version FOR EACH ROW EXECUTE FUNCTION content_version_guard();
 CREATE TRIGGER generation_citation_touch BEFORE UPDATE ON generation_citation FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER review_outcome_immutable BEFORE UPDATE OR DELETE ON review_outcome FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER comment_touch BEFORE UPDATE ON comment FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
@@ -2040,6 +2140,17 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('classification_source', 'claim', 'proposal'),
   ('classification_source', 'proposal', 'person');
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
+  ('document_scan', '(none)', 'pending'),
+  ('document_scan', '(none)', 'clean'),
+  ('document_scan', 'pending', 'clean'),
+  ('document_scan', 'pending', 'infected'),
+  ('document_scan', 'pending', 'unscannable'),
+  ('document_scan', 'pending', 'failed'),
+  ('document_scan', 'failed', 'pending'),
+  ('document_scan', 'clean', 'infected'),
+  ('document_scan', 'failed', 'infected'),
+  ('document_scan', 'unscannable', 'infected');
+INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('comment', '(none)', 'open'),
   ('comment', 'open', 'resolved'),
   ('comment', 'resolved', 'open');
@@ -2352,6 +2463,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
 TO tender_app, tender_loop;
 GRANT SELECT, INSERT, UPDATE, DELETE ON bid_cost_item TO tender_purge, tender_app, tender_loop;
 GRANT SELECT ON bid_cost_item TO tender_system;
+GRANT SELECT, INSERT, UPDATE, DELETE ON scan_request TO tender_purge, tender_app, tender_loop;
+GRANT SELECT ON scan_request TO tender_system;
 -- The chain trigger advances chain_head as its definer, so the application and loop roles never update last_seq or
 -- last_hash. SELECT ... FOR UPDATE needs UPDATE on at least one column, which the append's head lock uses;
 -- record_version is rewritten by the touch trigger on any change.
@@ -2442,13 +2555,13 @@ $$;
 
 -- Document encryption loop. Claims versions that still need their final encrypted object, or whose multipart
 -- upload stopped part-way; the lease is ENCRYPTION_LEASE.
+-- A Deliverable file takes part as the earliest cleared version of its stored object (LLD §7.3.7 step 12).
 CREATE FUNCTION claim_document_encryptions(p_limit int, p_lease interval)
-RETURNS TABLE (tenant_id uuid, document_version_id uuid)
+RETURNS TABLE (tenant_id uuid, target_kind scan_target_kind, version_id uuid)
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  UPDATE document_version v SET encryption_next_attempt_at = now() + p_lease
-  WHERE v.id IN (
-    SELECT id FROM document_version
-    WHERE wrapped_data_key IS NULL
+  WITH documents AS (
+    SELECT id, encryption_next_attempt_at AS due, created_at FROM document_version
+    WHERE wrapped_data_key IS NULL AND scan_state = 'clean'
       -- A purged version whose object a live row still shares gives that row its encrypted object (LLD §7.2.19 step 1).
       AND (purged_at IS NULL OR EXISTS (SELECT 1 FROM document_version s
                                         WHERE s.tenant_id = document_version.tenant_id AND s.object_key = document_version.object_key
@@ -2460,8 +2573,110 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
                       WHERE d.departing_tenant_id = document_version.tenant_id AND d.state IN ('destroying', 'destroyed'))
     ORDER BY encryption_next_attempt_at NULLS FIRST, created_at
     LIMIT p_limit
+    FOR UPDATE SKIP LOCKED),
+  contents AS (
+    SELECT c.id, c.encryption_next_attempt_at AS due, c.created_at FROM content_version c
+    WHERE c.scan_state = 'pending' AND c.scan_cleared_at IS NOT NULL
+      AND (c.encryption_next_attempt_at IS NULL OR c.encryption_next_attempt_at <= now())
+      AND NOT EXISTS (SELECT 1 FROM content_version e
+                      WHERE e.tenant_id = c.tenant_id AND e.object_key = c.object_key AND e.scan_state = 'pending'
+                        AND e.scan_cleared_at IS NOT NULL AND (e.created_at, e.id) < (c.created_at, c.id))
+      AND NOT EXISTS (SELECT 1 FROM tenant_departure d
+                      WHERE d.departing_tenant_id = c.tenant_id AND d.state IN ('destroying', 'destroyed'))
+    ORDER BY c.encryption_next_attempt_at NULLS FIRST, c.created_at
+    LIMIT p_limit
+    FOR UPDATE OF c SKIP LOCKED),
+  picked AS (
+    SELECT kind, id FROM (
+      SELECT 'document_version'::scan_target_kind AS kind, id, due, created_at FROM documents
+      UNION ALL
+      SELECT 'content_version'::scan_target_kind, id, due, created_at FROM contents) u
+    ORDER BY due NULLS FIRST, created_at
+    LIMIT p_limit),
+  d AS (
+    UPDATE document_version v SET encryption_next_attempt_at = now() + p_lease
+    FROM picked p WHERE p.kind = 'document_version' AND v.id = p.id
+    RETURNING v.tenant_id, p.kind, v.id),
+  c AS (
+    UPDATE content_version v SET encryption_next_attempt_at = now() + p_lease
+    FROM picked p WHERE p.kind = 'content_version' AND v.id = p.id
+    RETURNING v.tenant_id, p.kind, v.id)
+  SELECT * FROM d UNION ALL SELECT * FROM c;
+$$;
+
+-- Scan loop. Claims the files that wait for a verdict; the lease is the claim lease (LLD §4.2.5).
+CREATE FUNCTION claim_document_scans(p_limit int, p_lease interval)
+RETURNS TABLE (tenant_id uuid, target_kind scan_target_kind, version_id uuid)
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  WITH documents AS (
+    SELECT id, scan_next_attempt_at AS due, created_at FROM document_version
+    WHERE scan_state = 'pending'
+      AND (purged_at IS NULL OR EXISTS (SELECT 1 FROM document_version s
+                                        WHERE s.tenant_id = document_version.tenant_id AND s.object_key = document_version.object_key
+                                          AND s.purged_at IS NULL))
+      AND split_part(object_key, '/', -1) = id::text
+      AND (scan_next_attempt_at IS NULL OR scan_next_attempt_at <= now())
+      AND NOT EXISTS (SELECT 1 FROM tenant_departure d
+                      WHERE d.departing_tenant_id = document_version.tenant_id AND d.state IN ('destroying', 'destroyed'))
+    ORDER BY scan_next_attempt_at NULLS FIRST, created_at
+    LIMIT p_limit
+    FOR UPDATE SKIP LOCKED),
+  contents AS (
+    SELECT c.id, c.scan_next_attempt_at AS due, c.created_at FROM content_version c
+    WHERE c.scan_state = 'pending' AND c.scan_cleared_at IS NULL
+      AND (c.scan_next_attempt_at IS NULL OR c.scan_next_attempt_at <= now())
+      AND NOT EXISTS (SELECT 1 FROM content_version e
+                      WHERE e.tenant_id = c.tenant_id AND e.object_key = c.object_key AND e.scan_state = 'pending'
+                        AND e.scan_cleared_at IS NULL AND (e.created_at, e.id) < (c.created_at, c.id))
+      AND NOT EXISTS (SELECT 1 FROM tenant_departure d
+                      WHERE d.departing_tenant_id = c.tenant_id AND d.state IN ('destroying', 'destroyed'))
+    ORDER BY c.scan_next_attempt_at NULLS FIRST, c.created_at
+    LIMIT p_limit
+    FOR UPDATE OF c SKIP LOCKED),
+  picked AS (
+    SELECT kind, id FROM (
+      SELECT 'document_version'::scan_target_kind AS kind, id, due, created_at FROM documents
+      UNION ALL
+      SELECT 'content_version'::scan_target_kind, id, due, created_at FROM contents) u
+    ORDER BY due NULLS FIRST, created_at
+    LIMIT p_limit),
+  d AS (
+    UPDATE document_version v SET scan_next_attempt_at = now() + p_lease
+    FROM picked p WHERE p.kind = 'document_version' AND v.id = p.id
+    RETURNING v.tenant_id, p.kind, v.id),
+  c AS (
+    UPDATE content_version v SET scan_next_attempt_at = now() + p_lease
+    FROM picked p WHERE p.kind = 'content_version' AND v.id = p.id
+    RETURNING v.tenant_id, p.kind, v.id)
+  SELECT * FROM d UNION ALL SELECT * FROM c;
+$$;
+
+-- Scan loop. The files whose plain bytes are to be removed: blocked, or clean and stored encrypted. An engine error
+-- keeps its bytes for the rescan (LLD §7.2.22 step 16).
+CREATE FUNCTION claim_swept_bytes(p_limit int)
+RETURNS TABLE (tenant_id uuid, target_kind scan_target_kind, version_id uuid)
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  WITH documents AS (
+    SELECT v.tenant_id, v.id, v.created_at FROM document_version v
+    WHERE v.bytes_removed_at IS NULL AND v.scan_state IN ('clean', 'infected', 'unscannable', 'failed')
+      AND (v.scan_state <> 'clean' OR v.wrapped_data_key IS NOT NULL)
+      AND v.quarantine_reason IS DISTINCT FROM 'engine_error'
+    ORDER BY v.created_at
+    LIMIT p_limit
+    FOR UPDATE SKIP LOCKED),
+  contents AS (
+    SELECT v.tenant_id, v.id, v.created_at FROM content_version v
+    WHERE v.bytes_removed_at IS NULL AND v.scan_state IN ('clean', 'infected', 'unscannable', 'failed')
+      AND (v.scan_state <> 'clean' OR v.wrapped_data_key IS NOT NULL)
+    ORDER BY v.created_at
+    LIMIT p_limit
     FOR UPDATE SKIP LOCKED)
-  RETURNING v.tenant_id, v.id;
+  SELECT tenant_id, kind, id FROM (
+    SELECT tenant_id, 'document_version'::scan_target_kind AS kind, id, created_at FROM documents
+    UNION ALL
+    SELECT tenant_id, 'content_version'::scan_target_kind, id, created_at FROM contents) u
+  ORDER BY created_at
+  LIMIT p_limit;
 $$;
 
 -- Extraction loop. Claims Tenders whose coalesced extraction is due and moves the due time on by the lease
@@ -3046,6 +3261,7 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 -- without inheriting its rights, and could not grant on a function it has already handed over (LLD §3.2).
 GRANT EXECUTE ON FUNCTION claim_stage_engine_calls(int, interval) TO tender_loop;
 GRANT EXECUTE ON FUNCTION claim_document_encryptions(int, interval) TO tender_loop;
+GRANT EXECUTE ON FUNCTION claim_document_scans(int, interval), claim_swept_bytes(int) TO tender_loop;
 GRANT EXECUTE ON FUNCTION claim_kti_extractions(int, interval) TO tender_loop;
 GRANT EXECUTE ON FUNCTION claim_unanswered_extractions(int, interval) TO tender_loop;
 GRANT EXECUTE ON FUNCTION claim_archive_expansions(int, interval) TO tender_loop;
@@ -3084,6 +3300,8 @@ GRANT EXECUTE ON FUNCTION claim_company_copy_resyncs(int, interval) TO tender_lo
 GRANT CREATE ON SCHEMA public TO tender_system;
 ALTER FUNCTION claim_stage_engine_calls(int, interval) OWNER TO tender_system;
 ALTER FUNCTION claim_document_encryptions(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_document_scans(int, interval) OWNER TO tender_system;
+ALTER FUNCTION claim_swept_bytes(int) OWNER TO tender_system;
 ALTER FUNCTION claim_kti_extractions(int, interval) OWNER TO tender_system;
 ALTER FUNCTION claim_unanswered_extractions(int, interval) OWNER TO tender_system;
 ALTER FUNCTION claim_archive_expansions(int, interval) OWNER TO tender_system;
@@ -3121,7 +3339,14 @@ GRANT UPDATE (job_lease_until) ON automation_run TO tender_system;
 GRANT UPDATE (job_lease_until) ON company_copy_state TO tender_system;
 GRANT UPDATE (step_lease_until) ON decision_record TO tender_system;
 GRANT UPDATE (alignment_lease_until) ON deliverable TO tender_system;
-GRANT UPDATE (archive_claimed_until, encryption_next_attempt_at) ON document_version TO tender_system;
+GRANT UPDATE (archive_claimed_until, encryption_next_attempt_at, scan_next_attempt_at) ON document_version TO tender_system;
+GRANT UPDATE (encryption_next_attempt_at, scan_next_attempt_at) ON content_version TO tender_system;
+-- A file version's scan, encryption and sweep columns are the only ones a service role changes (LLD §3.5).
+GRANT UPDATE (scan_state, scan_request_id, scan_requested_at, scan_accepted_at, scan_object_version_id, scan_attempts,
+  scan_next_attempt_at, scan_completed_at, scan_threats, scan_engine, scan_cleared_at, scan_reason, object_version_id,
+  wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id,
+  encryption_next_part, encryption_wrapped_key_pending, encryption_staging_version, bound_version_id, bytes_removed_at)
+  ON content_version TO tender_app, tender_loop;
 GRANT UPDATE (attempts, lease_until) ON idempotency_key TO tender_system;
 GRANT UPDATE (job_lease_until) ON package TO tender_system;
 GRANT UPDATE (step_lease_until) ON participation_question TO tender_system;

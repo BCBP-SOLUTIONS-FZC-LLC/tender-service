@@ -22,6 +22,7 @@ type ContentVersion struct {
 	CausedByCommentID        *uuid.UUID
 	FileName                 *string
 	MediaType                *string
+	SizeBytes                *int64
 	CitedDocumentVersions    []uuid.UUID
 	CreatedAt                time.Time
 }
