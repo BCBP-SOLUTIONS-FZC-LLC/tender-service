@@ -95,6 +95,7 @@ channels:
       - TenderSubmissionResponseReceived
       - TenderRecommendationReady
       - TenderOutcomeRecorded
+      - TenderMailLinksPending
       tender-authz-q:
       - TenderRestricted
       - TenderAccessGranted
@@ -134,6 +135,7 @@ channels:
       - TenderGrantRequired
       - TenderStageStartFailed
       - TenderDeadlineApproaching
+      - TenderMailLinksPending
       - TenderWon
       - TenderLost
       - TenderRevisionStarted
@@ -221,6 +223,8 @@ channels:
         $ref: '#/components/messages/TenderTenantExchangeRatesChanged'
       TenderTenantExportDownloaded:
         $ref: '#/components/messages/TenderTenantExportDownloaded'
+      TenderMailLinksPending:
+        $ref: '#/components/messages/TenderMailLinksPending'
       TenderActivated:
         $ref: '#/components/messages/TenderActivated'
       TenderDeclined:
@@ -545,6 +549,7 @@ operations:
     - $ref: '#/channels/tender~1events/messages/TenderTenantKeyDestructionAuthorized'
     - $ref: '#/channels/tender~1events/messages/TenderTenantExchangeRatesChanged'
     - $ref: '#/channels/tender~1events/messages/TenderTenantExportDownloaded'
+    - $ref: '#/channels/tender~1events/messages/TenderMailLinksPending'
     - $ref: '#/channels/tender~1events/messages/TenderActivated'
     - $ref: '#/channels/tender~1events/messages/TenderDeclined'
     - $ref: '#/channels/tender~1events/messages/TenderSubmitted'
@@ -1154,6 +1159,27 @@ components:
       x-queues:
       - tender-audit-q
       - tender-reporting-q
+    TenderMailLinksPending:
+      name: TenderMailLinksPending
+      title: Tender mail links pending
+      summary: When a mail handover is recorded with a file link that needs a download. Once per handover.
+        Release phase 3 (§6.2.1.38).
+      contentType: application/json
+      traits:
+      - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TenderMailLinksPendingPayload'
+      x-audit-entry-type: tender.mail_links.pending
+      x-audit-tier: access_90d
+      x-ordering-key: tender_id, else handover_id
+      x-queues:
+      - tender-audit-q
+      - tender-notification-q
     TenderTenantExportDownloaded:
       name: TenderTenantExportDownloaded
       title: Tender tenant export downloaded
@@ -1450,7 +1476,8 @@ components:
     TenderDocumentDeleted:
       name: TenderDocumentDeleted
       title: Tender document deleted
-      summary: When a version of a Tender is deleted by a person or by a move.
+      summary: When a version of a Tender is deleted by a person or by a move, or a late scan answer blocks a
+        version already announced to ingestion.
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -1511,7 +1538,7 @@ components:
     TenderDocumentQuarantined:
       name: TenderDocumentQuarantined
       title: Tender document quarantined
-      summary: When ingestion quarantines a version, and Tender records the quarantine.
+      summary: When ingestion quarantines a version or the scan blocks a file, and Tender records the quarantine.
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -1638,7 +1665,9 @@ components:
       name: TenderSectionSubmitted
       title: Tender section submitted
       summary: The transaction that records a content version, by submission of a draft or generated text,
-        or by confirmation of an uploaded file (§7.3.6, §7.3.7). Written beside entry `ContentSubmitted`.
+        or by confirmation of an uploaded file (§7.3.6, §7.3.7), written beside entry `ContentSubmitted`. For
+        a file that waits for its scan, the transaction of the clean verdict, written beside entry `ContentVersionCleared`
+        (§7.3.7 step 15).
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -2222,17 +2251,6 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/DocumentClassificationProposedPayload'
-    DocumentScanCompleted:
-      name: DocumentScanCompleted
-      title: Document scan completed
-      contentType: application/json
-      payload:
-        allOf:
-        - $ref: '#/components/schemas/EventEnvelope'
-        - type: object
-          properties:
-            data:
-              $ref: '#/components/schemas/DocumentScanCompletedPayload'
     DocumentIndexed:
       name: DocumentIndexed
       title: Document indexed
@@ -2255,6 +2273,17 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/DocumentQuarantinedPayload'
+    DocumentScanCompleted:
+      name: DocumentScanCompleted
+      title: Document scan completed
+      contentType: application/json
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DocumentScanCompletedPayload'
     DocumentPurged:
       name: DocumentPurged
       title: Document purged
@@ -4129,8 +4158,8 @@ components:
           - handover_rejected
           - handover_expired
           - malware_found
-          description: Why it was deleted. Set with deleted_at, cleared on restore. Only person and handover_expired
-            can be restored.
+          description: Why ingestion drops the version. malware_found is sent when a late scan answer blocks
+            a version already announced, which stays recorded.
       required:
       - tender_id
       - document_id
@@ -6237,6 +6266,53 @@ components:
       - changed_at
       additionalProperties: true
       description: Payload of `TenderTenantExchangeRatesChanged`.
+    TenderMailLinksPendingPayload:
+      type: object
+      properties:
+        handover_id:
+          type: string
+          format: uuid
+          description: The handover whose files are waiting for a download.
+        tender_id:
+          type: string
+          format: uuid
+          description: Set when the handover was filed under a Tender.
+        link_count:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: File links that need a download.
+        occurred_at:
+          type: string
+          format: date-time
+        chain_seq:
+          type: integer
+          description: The sequence of the `HandoverReceived` evidence entry in its chain.
+        recipients:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                - user
+                - department
+              id:
+                type: string
+                format: uuid
+            required:
+            - kind
+            - id
+          description: The Tender/BD system department. Never null.
+      required:
+      - handover_id
+      - link_count
+      - occurred_at
+      - chain_seq
+      - recipients
+      additionalProperties: true
+      description: Payload of `TenderMailLinksPending`.
     ExchangeRateEntry:
       type: object
       properties:
@@ -7442,6 +7518,51 @@ components:
       - document_version_id
       additionalProperties: true
       description: Payload of `DocumentReceived`.
+    DocumentIndexedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
     DocumentScanCompletedPayload:
       type: object
       properties:
@@ -7503,51 +7624,6 @@ components:
       - scanned_at
       additionalProperties: true
       description: Payload of `DocumentScanCompleted`.
-    DocumentIndexedPayload:
-      type: object
-      properties:
-        tenant_id:
-          type: string
-          format: uuid
-          description: Id of the tenant.
-        tender_id:
-          type: string
-          format: uuid
-          description: Id of the Tender.
-        document_version_id:
-          type: string
-          format: uuid
-          description: Id of the Document version.
-        collection_id:
-          type: string
-          format: uuid
-          description: Id of the collection.
-        stage:
-          type: string
-          description: Last ingestion stage the version reached. The service stores it when ingestion
-            quarantines the version.
-        failure_count:
-          type: integer
-          description: Number of failure.
-        reason:
-          type: string
-          description: Why the person took the action, in their own words.
-        proposed_role:
-          type: string
-          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
-            reconciles it against the stored role, and a role set by a person stays.
-        confidence:
-          type: number
-          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
-        role_version:
-          type: integer
-          description: Grows on every change of role.
-      required:
-      - tenant_id
-      - tender_id
-      - document_version_id
-      additionalProperties: true
-      description: Payload of `DocumentReceived`.
     DocumentQuarantinedPayload:
       type: object
       properties:

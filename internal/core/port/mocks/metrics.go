@@ -245,6 +245,18 @@ func (mr *MockMetricsMockRecorder) ExtractionOutcome(outcome, n any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExtractionOutcome", reflect.TypeOf((*MockMetrics)(nil).ExtractionOutcome), outcome, n)
 }
 
+// HandoverResult mocks base method.
+func (m *MockMetrics) HandoverResult(result string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "HandoverResult", result)
+}
+
+// HandoverResult indicates an expected call of HandoverResult.
+func (mr *MockMetricsMockRecorder) HandoverResult(result any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandoverResult", reflect.TypeOf((*MockMetrics)(nil).HandoverResult), result)
+}
+
 // IdempotencyOutcome mocks base method.
 func (m *MockMetrics) IdempotencyOutcome(result string) {
 	m.ctrl.T.Helper()

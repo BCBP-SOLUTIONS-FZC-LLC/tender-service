@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderMailLinksPendingPayload",
+  "type": "object",
+  "required": [
+    "handover_id",
+    "link_count",
+    "occurred_at",
+    "chain_seq",
+    "recipients"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "handover_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "link_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "chain_seq": {
+      "type": "integer"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ]
+      }
+    }
+  }
+}

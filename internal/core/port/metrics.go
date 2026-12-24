@@ -15,6 +15,8 @@ type Metrics interface {
 	TenderMoved(toState string)
 	DocumentRecorded(d time.Duration)
 	ArchiveExpansion(result string)
+	// HandoverResult counts what the mail intake path did (LLD §17.2).
+	HandoverResult(result string)
 	IngestionRetry(outcome string)
 	ExtractionCall(result string)
 	ExtractionOutcome(outcome string, n int)
@@ -113,6 +115,7 @@ func (NopMetrics) StageEngineCall(string, string)          {}
 func (NopMetrics) TenderMoved(string)                      {}
 func (NopMetrics) DocumentRecorded(time.Duration)          {}
 func (NopMetrics) ArchiveExpansion(string)                 {}
+func (NopMetrics) HandoverResult(string)                   {}
 func (NopMetrics) IngestionRetry(string)                   {}
 func (NopMetrics) ExtractionCall(string)                   {}
 func (NopMetrics) ExtractionOutcome(string, int)           {}
