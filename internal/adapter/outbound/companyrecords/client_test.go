@@ -31,6 +31,27 @@ func serve(t *testing.T, status int, body string, seen *[]*http.Request) *Client
 	return New(peer.New("company_records", srv.URL, nil), 5*time.Second)
 }
 
+func TestMatchClients(t *testing.T) {
+	var seen []*http.Request
+	tenant, client := uuid.New(), uuid.New()
+
+	got, err := serve(t, http.StatusOK, `{"client_ids":["`+client.String()+`"]}`, &seen).WithWriteTimeout(5*time.Second).
+		MatchClients(context.Background(), tenant, "buyer@client.example")
+
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{client}, got)
+	require.Len(t, seen, 1)
+	assert.Equal(t, http.MethodPost, seen[0].Method)
+	assert.Equal(t, "/api/v1/internal/tenants/"+tenant.String()+"/clients:match", seen[0].URL.Path)
+	assert.Equal(t, "iam-system", seen[0].Header.Get("x-user-id"))
+
+	seen = nil
+	_, err = serve(t, http.StatusServiceUnavailable, `{}`, &seen).WithWriteTimeout(5*time.Second).
+		MatchClients(context.Background(), tenant, "buyer@client.example")
+	assert.Error(t, err)
+	assert.Len(t, seen, 2, "one retry")
+}
+
 func TestRecordsPageReadsEveryType(t *testing.T) {
 	var seen []*http.Request
 	tenant := uuid.New()
