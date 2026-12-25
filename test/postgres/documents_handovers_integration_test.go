@@ -370,11 +370,62 @@ func TestReplyToAFiledMailIsHeldForItsTender(t *testing.T) {
 	assert.True(t, exists)
 }
 
+// ageDecision dates a mail's decision back, past the freeze that keeps a decided handover unchanged.
+func ageDecision(t *testing.T, handover uuid.UUID, days int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE handover SET decided_at = now() - make_interval(days => $2) WHERE id = $1`, handover, days)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+}
+
+func readyToClear(t *testing.T, handover uuid.UUID) bool {
+	t.Helper()
+	purge := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	found := false
+	require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RolePurge)).RunInTx(context.Background(), func(ctx context.Context) error {
+		ready, err := purge.ReadyToClear(ctx, 1_000_000)
+		for _, h := range ready {
+			found = found || h.ID == handover
+		}
+		return err
+	}))
+	return found
+}
+
+// §7.2.9 step 7: the text stays while people work on the Tender or can reopen the mail, whether or not it ever had a file.
+func TestMailTextStaysWhileItsTenderIsOpenOrItCanBeReopened(t *testing.T) {
+	m := newMailEnv(t)
+	decided := func(t *testing.T, messageID string, decision map[string]any) uuid.UUID {
+		t.Helper()
+		id := m.deliver(t, mail(messageID, "stranger@example.com", nil, nil))["handover_id"].(string)
+		m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/match", decision).ok(t, http.StatusOK)
+		return uuid.MustParse(id)
+	}
+	rejected := decided(t, "m-rejected", map[string]any{"decision": "reject"})
+	attached := decided(t, "m-attached", map[string]any{"decision": "attach", "tender_id": m.tender})
+
+	assert.False(t, readyToClear(t, rejected), "a rejected mail keeps its text for the retention")
+	ageDecision(t, rejected, 31)
+	assert.True(t, readyToClear(t, rejected))
+
+	ageDecision(t, attached, 31)
+	assert.False(t, readyToClear(t, attached), "a filed mail keeps its text while its Tender is open")
+	closeTender(t, m.tender)
+	assert.True(t, readyToClear(t, attached))
+}
+
 // §7.2.9 step 7 and §19.4 step 5 run under the retention purge role; a decided handover accepts only those changes.
 func TestDecidedMailAcceptsTheErasureOfItsSenderAndTheClearingOfItsText(t *testing.T) {
 	m := newMailEnv(t)
 	id := uuid.MustParse(m.deliver(t, mail("m-clear", "stranger@example.com", nil, nil))["handover_id"].(string))
 	m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id.String()+"/match", map[string]any{"decision": "reject"}).ok(t, http.StatusOK)
+	ageDecision(t, id, 31)
 	purge := pglc.NewStore(tenantPool(t, postgres.RolePurge))
 	tx := postgres.NewTransactor(tenantPool(t, postgres.RolePurge))
 	inTenant := func(fn func(ctx context.Context) error) error {

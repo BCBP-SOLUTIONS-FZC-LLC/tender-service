@@ -2031,8 +2031,7 @@ LEFT JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
 LEFT JOIN tenant_settings s ON s.tenant_id = h.tenant_id
 WHERE h.purged_at IS NULL AND h.state <> 'held'
   AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.tenant_id = h.tenant_id AND v.handover_id = h.id AND v.purged_at IS NULL)
-  AND (NOT EXISTS (SELECT 1 FROM handover_file_link l WHERE l.tenant_id = h.tenant_id AND l.handover_id = h.id)
-       OR t.terminal_at IS NOT NULL
+  AND (t.terminal_at IS NOT NULL
        OR (h.state = 'rejected' AND h.decided_at <= now() - make_interval(days => COALESCE(s.deleted_document_retention_days, 30))))
 ORDER BY h.decided_at
 LIMIT $1
@@ -2043,9 +2042,8 @@ type ListHandoversReadyToClearRow struct {
 	TenantID uuid.UUID `db:"tenant_id"`
 }
 
-// Retention purge role. A decided handover whose versions are all purged has its message text cleared. One with a file
-// link keeps it while the links can still be worked on: until its Tender is terminal, or, when rejected, for the
-// deleted-document retention (LLD §7.2.9 step 7).
+// Retention purge role. A decided handover with no unpurged version has its message text cleared once its Tender is
+// terminal or, when rejected, once the deleted-document retention has passed since the decision (LLD §7.2.9 step 7).
 func (q *Queries) ListHandoversReadyToClear(ctx context.Context, batchLimit int32) ([]ListHandoversReadyToClearRow, error) {
 	rows, err := q.db.Query(ctx, listHandoversReadyToClear, batchLimit)
 	if err != nil {
