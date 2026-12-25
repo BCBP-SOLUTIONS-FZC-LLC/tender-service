@@ -239,8 +239,25 @@ func TestScanJobAttemptEndAtItsTimeout(t *testing.T) {
 	t.Run("an answer that arrived is applied", func(t *testing.T) {
 		r := newScanJobRig(t)
 		v := r.pending(time.Hour)
-		r.client.EXPECT().ScanStatus(gomock.Any(), v.TenantID, *v.ScanRequestID).Return(portdoc.ScanReport{Completed: true}, nil)
+		r.client.EXPECT().ScanStatus(gomock.Any(), v.TenantID, *v.ScanRequestID).
+			Return(portdoc.ScanReport{Completed: true, ObjectKey: stagedKey(v.TenantID, v), ObjectVersionID: "s1"}, nil)
 		r.store.EXPECT().ScanRequest(gomock.Any(), v.TenantID, *v.ScanRequestID).Return(documents.ScanRequestRecord{}, documents.ErrNotFound)
 		assert.Equal(t, itemResult(""), r.run(t, v, nil))
+	})
+	// §7.2.22 step 5: a report for other bytes would otherwise be read again for ever.
+	t.Run("an answer that does not apply counts as a failed attempt", func(t *testing.T) {
+		r := newScanJobRig(t)
+		v := r.pending(time.Hour)
+		request := documents.ScanRequestRecord{RequestID: *v.ScanRequestID, TargetKind: documents.TargetDocumentVersion, TargetID: v.ID,
+			ObjectKey: stagedKey(v.TenantID, v), ObjectVersionID: "s1"}
+		r.client.EXPECT().ScanStatus(gomock.Any(), v.TenantID, *v.ScanRequestID).Return(portdoc.ScanReport{Completed: true,
+			Verdict: documents.ScanClean, ObjectKey: request.ObjectKey, ObjectVersionID: "s0"}, nil)
+		r.store.EXPECT().ScanRequest(gomock.Any(), v.TenantID, *v.ScanRequestID).Return(request, nil)
+		r.store.EXPECT().Get(gomock.Any(), v.TenantID, v.ID).Return(v, nil).Times(2)
+		r.store.EXPECT().GetForUpdate(gomock.Any(), v.TenantID, v.ID).Return(v, nil)
+		r.store.EXPECT().EndScanAttempt(gomock.Any(), v.TenantID, v.ID, *v.ScanRequestID, true).Return(1, nil)
+		r.store.EXPECT().RecordScanVerdict(gomock.Any(), v.TenantID, *v.ScanRequestID, documents.ScanFailed, documents.ReasonEngineError).
+			Return(nil)
+		assert.Equal(t, itemResult(port.ItemRetry), r.run(t, v, nil))
 	})
 }

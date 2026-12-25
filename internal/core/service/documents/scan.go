@@ -206,11 +206,11 @@ func (j *ScanJob) send(ctx context.Context, v documents.Version, now time.Time) 
 }
 
 // expire ends an attempt that got no answer in time. The attempt counts only when the service could be asked and held
-// no verdict, so an outage quarantines nothing (§7.2.22 step 5).
+// no verdict that applies, so an outage quarantines nothing (§7.2.22 step 5).
 func (j *ScanJob) expire(ctx context.Context, v documents.Version, _ time.Time) (string, error) {
 	report, err := j.client.ScanStatus(ctx, v.TenantID, *v.ScanRequestID)
 	switch {
-	case err == nil && report.Completed:
+	case err == nil && report.Completed && requestOf(v).Matches(verdictOf(v, report)):
 		return j.answer(ctx, v, report)
 	case err == nil, errors.Is(err, portdoc.ErrScanUnknown):
 		return port.ItemRetry, j.verdicts.Resolve(ctx, v.TenantID, failedAnswer(v))
@@ -228,14 +228,24 @@ func (j *ScanJob) expire(ctx context.Context, v documents.Version, _ time.Time) 
 
 // answer applies a completed report. One that does not name the request's object is counted and waits (§7.2.22 step 6).
 func (j *ScanJob) answer(ctx context.Context, v documents.Version, r portdoc.ScanReport) (string, error) {
-	err := j.verdicts.Resolve(ctx, v.TenantID, documents.ScanVerdict{
-		RequestID: *v.ScanRequestID, ObjectKey: r.ObjectKey, ObjectVersionID: r.ObjectVersionID, SHA256: r.SHA256,
-		State: r.Verdict, Reason: r.Reason, Threats: r.Threats, Engine: r.Engine, ScannedAt: r.ScannedAt,
-	})
-	if err != nil {
+	if err := j.verdicts.Resolve(ctx, v.TenantID, verdictOf(v, r)); err != nil {
 		return port.ItemRetry, err
 	}
 	return "", nil
+}
+
+func verdictOf(v documents.Version, r portdoc.ScanReport) documents.ScanVerdict {
+	return documents.ScanVerdict{
+		RequestID: *v.ScanRequestID, ObjectKey: r.ObjectKey, ObjectVersionID: r.ObjectVersionID, SHA256: r.SHA256,
+		State: r.Verdict, Reason: r.Reason, Threats: r.Threats, Engine: r.Engine, ScannedAt: r.ScannedAt,
+	}
+}
+
+// requestOf is the open attempt as its request names it.
+func requestOf(v documents.Version) documents.ScanRequestRecord {
+	return documents.ScanRequestRecord{
+		RequestID: *v.ScanRequestID, ObjectKey: stagedKey(v.TenantID, v), ObjectVersionID: *v.ScanObjectVersionID, ContentHash: v.ContentHash,
+	}
 }
 
 // failedAnswer is a counted failure the service decided on itself: a rejected request or an attempt that ran out.
