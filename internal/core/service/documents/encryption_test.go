@@ -180,6 +180,53 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 	}
 }
 
+// §7.2.19 steps 5 and 8: a mail filed after the job read its version is committed with that Tender locked, so the event
+// says it is restricted and names no uploader.
+func TestEncryptionRunsAgainWhenTheMailIsFiledMeanwhile(t *testing.T) {
+	tenant, tender, uploader, handover := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	wrapped := "vault:v1:k"
+	read := documents.Version{ID: uuid.New(), TenantID: tenant, HandoverID: &handover, WrappedDataKey: &wrapped, ObjectKey: "k"}
+	filed := read
+	filed.TenderID = &tender
+
+	setup := func(t *testing.T) (*docmocks.MockEncryptionStore, *lifecyclemocks.MockTenderAccess, *[]port.Event, *Encryption) {
+		ctrl := gomock.NewController(t)
+		store, tx, out := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockOutbox(ctrl)
+		tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+		tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+			func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).Times(2)
+		var sent []port.Event
+		out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+			sent = append(sent, evs...)
+			return nil
+		})
+		tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{ID: tender, Restricted: true}, nil)
+		return store, tenders, &sent, NewEncryption(EncryptionConfig{}, tx, store, tenders, nil, nil, out, nil, nil)
+	}
+
+	t.Run("the commit", func(t *testing.T) {
+		store, _, sent, e := setup(t)
+		store.EXPECT().CompleteEncryption(gomock.Any(), tenant, read.ID, "up", "ov", 1).Return(filed, nil, nil).Times(2)
+
+		_, err := e.finish(context.Background(), read, "up", "ov", 1)
+
+		require.NoError(t, err)
+		require.Len(t, *sent, 1)
+		assert.Equal(t, true, (*sent)[0].Payload.(map[string]any)["tender_restricted"])
+	})
+
+	t.Run("the quarantine", func(t *testing.T) {
+		store, _, sent, e := setup(t)
+		store.EXPECT().QuarantineMismatch(gomock.Any(), tenant, read.ID).Return(filed, nil).Times(2)
+		store.EXPECT().Uploader(gomock.Any(), tenant, tender, read.ID).Return(&uploader, nil)
+
+		require.NoError(t, e.quarantine(context.Background(), read))
+
+		require.Len(t, *sent, 1)
+		assert.Empty(t, (*sent)[0].Payload.(map[string]any)["recipients"])
+	})
+}
+
 func TestEncryptionFinishCountsEachRecordedVersionWithItsWaitSinceReceipt(t *testing.T) {
 	tenant, tender := uuid.New(), uuid.New()
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)

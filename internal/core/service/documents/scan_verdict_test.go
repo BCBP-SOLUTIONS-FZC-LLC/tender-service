@@ -442,6 +442,65 @@ func TestScanVerdictBlockMissing(t *testing.T) {
 	})
 }
 
+// §7.2.22 step 7: a mail filed after its held version was read is blocked with that Tender locked, so a restricted
+// Tender names no uploader.
+func TestScanVerdictRunsAgainWhenTheMailIsFiledMeanwhile(t *testing.T) {
+	uploader, handover := uuid.New(), uuid.New()
+	setup := func(t *testing.T) (*verdictRig, documents.ScanRequestRecord, documents.ScanVerdict, documents.Version, documents.Version) {
+		r := newVerdictRig(t)
+		rec, v := r.request(documents.TargetDocumentVersion, documents.ScanUnscannable, "too_large")
+		tender := uuid.New()
+		held := r.version(rec, nil)
+		held.HandoverID = &handover
+		filed := held
+		filed.TenderID = &tender
+		r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, tender).Return(lifecycle.Tender{ID: tender, Restricted: true}, nil).AnyTimes()
+		return r, rec, v, held, filed
+	}
+	blocks := func(r *verdictRig, filed documents.Version, b portdoc.Block) {
+		r.store.EXPECT().LockPendingSharers(gomock.Any(), r.tenant, "k").Return([]documents.Version{filed}, nil)
+		blocked := filed
+		blocked.IngestState = documents.IngestQuarantined
+		r.store.EXPECT().BlockVersion(gomock.Any(), r.tenant, filed.ID, b).Return(blocked, nil)
+		r.store.EXPECT().Uploader(gomock.Any(), r.tenant, *filed.TenderID, filed.ID).Return(&uploader, nil)
+	}
+	unnamed := func(t *testing.T, r *verdictRig) {
+		require.Len(t, r.events, 1)
+		assert.Empty(t, r.events[0].Payload.(map[string]any)["recipients"])
+	}
+
+	t.Run("a resolved answer", func(t *testing.T) {
+		r, rec, v, held, filed := setup(t)
+		r.store.EXPECT().ScanRequest(gomock.Any(), r.tenant, rec.RequestID).Return(rec, nil).Times(2)
+		gomock.InOrder(
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(held, nil).Times(2),
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(filed, nil).Times(2),
+		)
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(filed, nil).Times(2)
+		blocks(r, filed, portdoc.Block{State: documents.ScanUnscannable, Reason: "too_large", Engine: "e"})
+		r.store.EXPECT().RecordScanVerdict(gomock.Any(), r.tenant, rec.RequestID, documents.ScanUnscannable, gomock.Any()).Return(nil)
+
+		require.NoError(t, r.s.Resolve(context.Background(), r.tenant, v))
+
+		unnamed(t, r)
+	})
+
+	t.Run("a missing staging object", func(t *testing.T) {
+		r, rec, _, held, filed := setup(t)
+		held.ScanRequestID, held.ScanRequestedAt, filed.ScanRequestID, filed.ScanRequestedAt = nil, nil, nil, nil
+		gomock.InOrder(
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(held, nil).Times(2),
+			r.store.EXPECT().Get(gomock.Any(), r.tenant, rec.TargetID).Return(filed, nil).Times(2),
+		)
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.tenant, rec.TargetID).Return(filed, nil).Times(2)
+		blocks(r, filed, portdoc.Block{State: documents.ScanFailed, Reason: documents.ReasonObjectMissing})
+
+		require.NoError(t, r.s.BlockMissing(context.Background(), documents.Version{TenantID: r.tenant, ID: rec.TargetID}))
+
+		unnamed(t, r)
+	})
+}
+
 func TestScanVerdictInfectedSpread(t *testing.T) {
 	r := newVerdictRig(t)
 	rec, v := r.request(documents.TargetDocumentVersion, documents.ScanInfected, "")

@@ -99,13 +99,32 @@ type PreparedVerdict struct {
 	notice   authoring.FileNotice
 }
 
+// refiledRuns bounds the runs of work whose held handover is filed under it. A handover is filed once, so the second
+// run sees the Tender.
+const refiledRuns = 3
+
+// errRefiled rolls back a transaction that read a version before a decision filed its handover, so it runs again with
+// that Tender locked (LLD §7.2.19 step 5, §7.2.22 step 7, §7.2.23 step 6).
+var errRefiled = errors.New("the handover was filed after it was read")
+
+func rerunRefiled(run func() error) (err error) {
+	for range refiledRuns {
+		if err = run(); !errors.Is(err, errRefiled) {
+			break
+		}
+	}
+	return err
+}
+
 // Resolve applies one answer in a transaction of its own.
 func (s *ScanVerdicts) Resolve(ctx context.Context, tenantID uuid.UUID, v documents.ScanVerdict) error {
-	p, err := s.Prepare(ctx, tenantID, v)
-	if err != nil {
-		return err
-	}
-	return s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error { return s.Apply(ctx, tenantID, p) })
+	return rerunRefiled(func() error {
+		p, err := s.Prepare(ctx, tenantID, v)
+		if err != nil {
+			return err
+		}
+		return s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error { return s.Apply(ctx, tenantID, p) })
+	})
 }
 
 // Prepare finds the request the answer names. An infected answer is spread here, one transaction per Tender, because it
@@ -169,7 +188,7 @@ func (s *ScanVerdicts) prepareRequired(ctx context.Context, tenantID uuid.UUID, 
 }
 
 // Apply writes a prepared answer in the caller's transaction. An answer that matches nothing changes nothing and is
-// counted (§7.2.22 step 6).
+// counted (§7.2.22 step 6). A version filed meanwhile fails it, so the queue redelivers the answer and Resolve runs again.
 func (s *ScanVerdicts) Apply(ctx context.Context, tenantID uuid.UUID, p PreparedVerdict) error {
 	if !p.known {
 		s.unmatched(tenantID, p.verdict)
@@ -218,8 +237,12 @@ func (s *ScanVerdicts) applyDocument(ctx context.Context, tenantID uuid.UUID, p 
 			return err
 		}
 	}
+	locked := v.TenderID
 	if v, err = s.store.GetForUpdate(ctx, tenantID, v.ID); err != nil {
 		return err
+	}
+	if !sameTender(v.TenderID, locked) {
+		return errRefiled
 	}
 	if v.ScanState != documents.ScanPending || v.ScanRequestID == nil || *v.ScanRequestID != p.verdict.RequestID {
 		return errStaleVerdict
@@ -262,6 +285,10 @@ func (s *ScanVerdicts) BlockMissing(ctx context.Context, target documents.Versio
 	if target.File {
 		return s.blockMissingFile(ctx, tenantID, versionID)
 	}
+	return rerunRefiled(func() error { return s.blockMissing(ctx, tenantID, versionID) })
+}
+
+func (s *ScanVerdicts) blockMissing(ctx context.Context, tenantID, versionID uuid.UUID) error {
 	var regime *string
 	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		v, err := s.store.Get(ctx, tenantID, versionID)
@@ -296,8 +323,12 @@ func (s *ScanVerdicts) BlockMissing(ctx context.Context, target documents.Versio
 				return err
 			}
 		}
+		locked := v.TenderID
 		if v, err = s.store.GetForUpdate(ctx, tenantID, versionID); err != nil {
 			return err
+		}
+		if !sameTender(v.TenderID, locked) {
+			return errRefiled
 		}
 		if v.ScanState != documents.ScanPending || v.ScanRequestedAt != nil {
 			return nil

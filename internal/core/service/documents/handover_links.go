@@ -17,15 +17,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-const (
-	// maxLinkUploads bounds the files a handover takes by hand (LLD §7.2.23 step 6).
-	maxLinkUploads = 100
-	// refiledRuns bounds the runs of a recording whose handover is filed under it. A held handover is filed once, so the
-	// second run sees the Tender.
-	refiledRuns = 3
-)
-
-var errRefiled = errors.New("the handover was filed after it was read")
+// maxLinkUploads bounds the files a handover takes by hand (LLD §7.2.23 step 6).
+const maxLinkUploads = 100
 
 // LinkView is one file link with its address, which is nil once the purge cleared the mail's text.
 type LinkView struct {
@@ -198,12 +191,13 @@ func (h *Handovers) RecordLinkFiles(ctx context.Context, id identity.Identity, k
 		out, err := h.linkRecorded(ctx, id, handoverID, linkNo, items)
 		return out, true, err
 	}
-	for run := 1; ; run++ {
-		out, replayed, err := h.recordLinkFiles(ctx, id, key, handoverID, linkNo, items)
-		if !errors.Is(err, errRefiled) || run == refiledRuns {
-			return out, replayed, err
-		}
-	}
+	var out LinkRecording
+	var replayed bool
+	err := rerunRefiled(func() (err error) {
+		out, replayed, err = h.recordLinkFiles(ctx, id, key, handoverID, linkNo, items)
+		return err
+	})
+	return out, replayed, err
 }
 
 // recordLinkFiles is one run of the recording from its first step.

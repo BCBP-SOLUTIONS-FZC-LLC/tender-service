@@ -472,20 +472,16 @@ func checksum(b []byte) string {
 // were purged while the object was written, so no row needs the object.
 func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) (unused bool, err error) {
 	var recorded []time.Time
-	err = e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+	err = e.withTender(ctx, v, func(ctx context.Context, t lifecycle.Tender, filed func(documents.Version) error) error {
 		recorded = recorded[:0]
-		var t lifecycle.Tender
-		if v.TenderID != nil {
-			var err error
-			if t, err = e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
-				return err
-			}
-		}
 		done, dups, err := e.store.CompleteEncryption(ctx, v.TenantID, v.ID, uploadID, objectVersion, keyVersion)
 		if errors.Is(err, documents.ErrNotFound) {
 			return errSuperseded
 		}
 		if err != nil {
+			return err
+		}
+		if err := filed(done); err != nil {
 			return err
 		}
 		rows := append([]documents.Version{done}, dups...)
@@ -513,14 +509,7 @@ func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error 
 	if v.File {
 		return e.quarantineFile(ctx, v)
 	}
-	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
-		var t lifecycle.Tender
-		if v.TenderID != nil {
-			var err error
-			if t, err = e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
-				return err
-			}
-		}
+	return e.withTender(ctx, v, func(ctx context.Context, t lifecycle.Tender, filed func(documents.Version) error) error {
 		q, err := e.store.QuarantineMismatch(ctx, v.TenantID, v.ID)
 		if errors.Is(err, documents.ErrNotFound) {
 			return nil // blocked since it was read, so the scan has quarantined it
@@ -528,7 +517,36 @@ func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error 
 		if err != nil {
 			return err
 		}
+		if err := filed(q); err != nil {
+			return err
+		}
 		return enqueueQuarantined(ctx, e.store, e.outbox, t, q, documents.ReasonStagingMismatch)
+	})
+}
+
+// withTender runs fn in a transaction with the version's Tender locked. fn passes the row it locked to filed, which
+// rolls the run back when a decision filed it meanwhile (LLD §7.2.19 step 5).
+func (e *Encryption) withTender(ctx context.Context, v documents.Version,
+	fn func(ctx context.Context, t lifecycle.Tender, filed func(documents.Version) error) error,
+) error {
+	tenderID := v.TenderID
+	return rerunRefiled(func() error {
+		return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+			var t lifecycle.Tender
+			if tenderID != nil {
+				var err error
+				if t, err = e.tenders.Lock(ctx, v.TenantID, *tenderID); err != nil {
+					return err
+				}
+			}
+			return fn(ctx, t, func(row documents.Version) error {
+				if sameTender(row.TenderID, tenderID) {
+					return nil
+				}
+				tenderID = row.TenderID
+				return errRefiled
+			})
+		})
 	})
 }
 
