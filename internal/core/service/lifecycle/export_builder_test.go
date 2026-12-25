@@ -231,6 +231,7 @@ func newEBRig(t *testing.T, partSize int64) *ebRig {
 			ContentHash: hashOfDocumentBytes, ScanState: "clean"},
 		{ID: ebBlockedDocument, ObjectKey: "swept-object", WrappedDataKey: "w", ScanState: "infected"},
 		{ID: ebPendingDocument, ObjectKey: "not-yet-object", ScanState: "pending"},
+		{ID: ebPlainDocument, ObjectKey: "not-yet-encrypted", ScanState: "clean"},
 	}, nil).AnyTimes()
 	reader.EXPECT().FilesPage(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]portlc.ExportDocument{
 		{ID: uuid.New(), ObjectKey: "file-object", ObjectVersionID: "fv1", WrappedDataKey: wrappedFile, KeyRowID: fileRow, SizeBytes: 17,
@@ -335,6 +336,7 @@ func TestExportBuilderWritesEncryptedPartsAManifestAndItsSeal(t *testing.T) {
 var (
 	ebBlockedDocument = uuid.New()
 	ebPendingDocument = uuid.New()
+	ebPlainDocument   = uuid.New()
 	ebBlockedFile     = uuid.New()
 	ebBlockedArtifact = uuid.New()
 
@@ -354,6 +356,7 @@ func TestExportBuilderCarriesCleanDeliverableFilesAndListsWhatItLeavesOut(t *tes
 	assert.ElementsMatch(t, []manifestLeftOut{
 		{Path: "documents/" + ebBlockedDocument.String(), Reason: "scan_infected"},
 		{Path: "documents/" + ebPendingDocument.String(), Reason: "scan_pending"},
+		{Path: "documents/" + ebPlainDocument.String(), Reason: "not_encrypted"},
 		{Path: "deliverable_files/" + ebBlockedFile.String(), Reason: "scan_unscannable"},
 		{Path: "artifacts/" + ebBlockedArtifact.String(), Reason: "scan_infected"},
 	}, m.LeftOut)

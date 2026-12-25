@@ -510,7 +510,12 @@ func (w *exportWriter) files(dir, table string, read filePage) error {
 		for _, d := range page {
 			path := dir + d.ID.String()
 			if d.ScanState != string(authoring.ScanClean) {
-				w.omit(path, d.ScanState)
+				w.omit(path, "scan_"+d.ScanState)
+				continue
+			}
+			// A clean row need not hold an encrypted object yet, or ever after a hash mismatch (§19.6 export step 2).
+			if d.WrappedDataKey == "" {
+				w.omit(path, "not_encrypted")
 				continue
 			}
 			if err := w.file(path, table, d); err != nil {
@@ -524,8 +529,8 @@ func (w *exportWriter) files(dir, table string, read filePage) error {
 	}
 }
 
-func (w *exportWriter) omit(path, scanState string) {
-	w.leftOut = append(w.leftOut, manifestLeftOut{Path: path, Reason: "scan_" + scanState})
+func (w *exportWriter) omit(path, reason string) {
+	w.leftOut = append(w.leftOut, manifestLeftOut{Path: path, Reason: reason})
 }
 
 func (w *exportWriter) file(path, table string, d portlc.ExportDocument) error {
@@ -579,7 +584,7 @@ func (w *exportWriter) sealed(kind string) error {
 		}
 		for _, s := range page {
 			if s.FileState != "" {
-				w.omit(dir+s.ID.String(), s.FileState)
+				w.omit(dir+s.ID.String(), "scan_"+s.FileState)
 				continue
 			}
 			body, meta, err := w.b.d.Sealed.GetSealed(w.ctx, s.ObjectKey)
