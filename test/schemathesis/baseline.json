@@ -63,6 +63,16 @@
       "reason": "A department_id that is not an active department of the tenant, malformed ids included, answers 422 DEPARTMENT_NOT_ACTIVE; the spec and the LLD facet list only the common errors for this route."
     },
     {
+      "id": "8ca372",
+      "operation": "GET /api/v1/handovers",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-25",
+      "last_seen": "2026-12-25",
+      "reason": "A cursor that is base64url JSON of another shape than the held list's own answers 400 INVALID_CURSOR; the spec types the cursor as a free string."
+    },
+    {
       "id": "32b72a",
       "operation": "GET /api/v1/tenders/{tender_id}/clarifications/export",
       "check": "allow_header_conformance",
@@ -251,6 +261,36 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-17",
       "reason": "The purge body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "afa701",
+      "operation": "POST /api/v1/handovers/{handover_id}/links/{link_no}/files",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-25",
+      "last_seen": "2026-12-25",
+      "reason": "An empty document_role on a link recording answers 400 \"is required\"; the schema gives document_role no minLength."
+    },
+    {
+      "id": "c65649",
+      "operation": "POST /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-25",
+      "last_seen": "2026-12-25",
+      "reason": "A size_bytes above the int64 range on a link upload slot cannot be decoded and answers 400; the schema gives size_bytes a minimum of 1 and no maximum."
+    },
+    {
+      "id": "dfdda8",
+      "operation": "POST /api/v1/handovers/{handover_id}/match",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-25",
+      "last_seen": "2026-12-25",
+      "reason": "A note holding a control character answers 400 on a handover decision (LLD §12.10); the schema sets no character rule on note."
     },
     {
       "id": "deacd7",

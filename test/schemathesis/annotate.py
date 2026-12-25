@@ -72,6 +72,18 @@ REASONS = {
     (f"PATCH {T}/sections/{{section_id}}/comments/{{comment_id}}", POS, "400"):
         f'The comment update answers "resolved and record_version are required" on the resolved field, and refuses '
         f"{UNKNOWN}.",
+    ("GET /api/v1/handovers", POS, "400"):
+        "A cursor that is base64url JSON of another shape than the held list's own answers 400 INVALID_CURSOR; the "
+        "spec types the cursor as a free string.",
+    ("POST /api/v1/handovers/{handover_id}/links/{link_no}/files", POS, "400"):
+        'An empty document_role on a link recording answers 400 "is required"; the schema gives document_role no '
+        "minLength.",
+    ("POST /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls", POS, "400"):
+        "A size_bytes above the int64 range on a link upload slot cannot be decoded and answers 400; the schema gives "
+        "size_bytes a minimum of 1 and no maximum.",
+    ("POST /api/v1/handovers/{handover_id}/match", POS, "400"):
+        f"A note holding {CONTROL} answers 400 on a handover decision (LLD §12.10); the schema sets no character rule "
+        "on note.",
     ("POST /api/v1/documents/{document_id}/versions/{version_id}/purge", POS, "400"):
         f"The purge body refuses {UNKNOWN} with 400.",
     ("POST /api/v1/tenders", POS, "400"):
