@@ -388,7 +388,7 @@ type deliveryJSON struct {
 		URL    *string `json:"url"`
 		Text   *string `json:"text"`
 		Result string  `json:"result"`
-		Reason string `json:"reason"`
+		Reason string  `json:"reason"`
 	} `json:"links"`
 	LinksMore *int `json:"links_more_count"`
 }
