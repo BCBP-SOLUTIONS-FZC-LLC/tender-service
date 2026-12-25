@@ -57,6 +57,7 @@ func TestDeliveryRefusesWhatTheSchemaDoes(t *testing.T) {
 		{"attachments[0].media_type", func(d *Delivery) { d.Attachments[0].MediaType = "text/plain; charset=utf-8" }},
 		{"attachments[0].size_bytes", func(d *Delivery) { d.Attachments[0].SizeBytes = 0 }},
 		{"attachments[0].sha256", func(d *Delivery) { d.Attachments[0].SHA256 = "ab" }},
+		{"attachments[0].document_role", func(d *Delivery) { d.Attachments[0].DocumentRole = new(strings.Repeat("r", 65)) }},
 		{"attachments[0].upload_id", func(d *Delivery) { d.Attachments[0].UploadID = uuid.Nil }},
 		{"attachments[1].upload_id", func(d *Delivery) {
 			d.Attachments = append(d.Attachments, d.Attachments[0])

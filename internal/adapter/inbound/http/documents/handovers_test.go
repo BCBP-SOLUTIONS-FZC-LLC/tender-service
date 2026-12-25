@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -344,6 +345,30 @@ func TestMailDeliveryRoutes(t *testing.T) {
 		out := answer(t, a.intake("/document-handovers", body(`,"thread_refs":["<a@b>"],"internet_message_id":"<c@d>"`)), 201)
 		assert.Equal(t, "held", out["state"])
 		assert.Equal(t, false, out["duplicate"])
+	})
+
+	// The delivery schema's required fields of an attachment and a link (LLD §5.2.1.12.3); an empty link text is one.
+	t.Run("a missing field of an attachment or a link", func(t *testing.T) {
+		attachment := `{"upload_id":"` + uuid.NewString() + `","name":"a.pdf","media_type":"application/pdf","size_bytes":3,"sha256":"` + sha + `"`
+		for field, lists := range map[string][2]string{
+			"attachments[0].mail_path":     {attachment + `}`, ``},
+			"attachments[0].document_role": {attachment + `,"mail_path":[],"document_role":"` + strings.Repeat("r", 65) + `"}`, ``},
+			"links[0].url":                 {``, `{"text":"t"}`},
+			"links[0].text":                {``, `{"url":"https://x/a"}`},
+		} {
+			a := newHandoverAPI(t)
+			sent := strings.Replace(body(""), `"attachments":[]`, `"attachments":[`+lists[0]+`]`, 1)
+			sent = strings.Replace(sent, `"links":[]`, `"links":[`+lists[1]+`]`, 1)
+			out := answer(t, a.intake("/document-handovers", sent), 400)
+			assert.Equal(t, "VALIDATION_FAILED", out["errorCode"], field)
+			assert.Contains(t, fmt.Sprint(out), field)
+		}
+	})
+
+	t.Run("an empty link text is valid", func(t *testing.T) {
+		a := newHandoverAPI(t)
+		a.store.EXPECT().ByMessageRef(gomock.Any(), handoverTenant, "m1").Return(lifecycle.Handover{ID: uuid.New()}, nil)
+		answer(t, a.intake("/document-handovers", strings.Replace(body(""), `"links":[]`, `"links":[{"url":"https://x/a","text":""}]`, 1)), 200)
 	})
 
 	t.Run("upload slots", func(t *testing.T) {

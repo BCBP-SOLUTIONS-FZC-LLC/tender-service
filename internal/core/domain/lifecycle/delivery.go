@@ -64,6 +64,7 @@ const (
 	maxMessageID   = 998
 	maxFileName    = 255
 	maxMailPath    = 3
+	maxRole        = 64
 	LinkNeedsFetch = "needs_download"
 	linkWasFetched = "fetched"
 )
@@ -126,6 +127,7 @@ func (d Delivery) Invalid() []*errcode.FieldError {
 		check(validMailMediaType(f.MediaType), at("media_type"), "is not a media type without parameters")
 		check(f.SizeBytes > 0, at("size_bytes"), "is not a positive size")
 		check(hexHash.MatchString(f.SHA256), at("sha256"), "is not a lower-case hex SHA-256")
+		check(f.DocumentRole == nil || within(*f.DocumentRole, 0, maxRole), at("document_role"), "is over 64 characters")
 		long := slices.ContainsFunc(f.MailPath, func(s string) bool { return len(s) > maxFileName })
 		check(len(f.MailPath) <= maxMailPath && !long, at("mail_path"), "holds at most 3 subjects of 255 bytes")
 		if f.LinkNo != nil {

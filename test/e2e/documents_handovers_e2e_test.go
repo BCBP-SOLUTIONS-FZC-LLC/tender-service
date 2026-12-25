@@ -52,6 +52,7 @@ func (tn *e2eTenant) attachment(name string, content []byte) map[string]any {
 	asked := maps.Clone(file)
 	asked["client_file_id"] = name
 	file["upload_id"] = tn.put(tn.intake("/document-upload-slots", map[string]any{"files": []any{asked}}), content)
+	file["mail_path"] = []any{}
 	return file
 }
 

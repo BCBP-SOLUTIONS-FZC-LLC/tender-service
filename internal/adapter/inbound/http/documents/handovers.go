@@ -365,9 +365,9 @@ type deliveryJSON struct {
 	} `json:"left_out"`
 	LeftOutMore *int `json:"left_out_more_count"`
 	Links       []struct {
-		URL    string `json:"url"`
-		Text   string `json:"text"`
-		Result string `json:"result"`
+		URL    *string `json:"url"`
+		Text   *string `json:"text"`
+		Result string  `json:"result"`
 		Reason string `json:"reason"`
 	} `json:"links"`
 	LinksMore *int `json:"links_more_count"`
@@ -385,6 +385,20 @@ func (r deliveryJSON) delivery() (svcdoc.Delivery, error) {
 	} {
 		if absent {
 			missing = append(missing, name)
+		}
+	}
+	// The required fields whose zero value is a valid one: an empty path and an empty link text.
+	for i, a := range r.Attachments {
+		if a.MailPath == nil {
+			missing = append(missing, fmt.Sprintf("attachments[%d].mail_path", i))
+		}
+	}
+	for i, l := range r.Links {
+		if l.URL == nil {
+			missing = append(missing, fmt.Sprintf("links[%d].url", i))
+		}
+		if l.Text == nil {
+			missing = append(missing, fmt.Sprintf("links[%d].text", i))
 		}
 	}
 	if len(missing) > 0 {
@@ -407,7 +421,7 @@ func (r deliveryJSON) delivery() (svcdoc.Delivery, error) {
 		d.LeftOut = append(d.LeftOut, svcdoc.LeftOutFile{Name: f.Name, Reason: f.Reason})
 	}
 	for _, l := range r.Links {
-		d.Links = append(d.Links, svcdoc.DeliveredLink{URL: l.URL, Text: l.Text, Result: l.Result, Reason: l.Reason})
+		d.Links = append(d.Links, svcdoc.DeliveredLink{URL: *l.URL, Text: *l.Text, Result: l.Result, Reason: l.Reason})
 	}
 	return d, nil
 }

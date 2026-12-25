@@ -78,7 +78,7 @@ x-tenant-roles: iam-system
 x-forwarded-client-cert: {{xfcc_mail_intake}}
 {"message_ref": "hurl-missing-file", "received_at": "2026-05-01T09:00:00Z", "sender": "buyer@example.com", "sender_check": "passed",
  "subject": "Enquiry", "message_text": "Please bid", "text_truncated": false, "unreadable": false, "mail_kind": "new_enquiry", "mail_kind_source": "rule",
- "attachments": [{"upload_id": "{{newUuid}}", "name": "x.pdf", "size_bytes": 5, "media_type": "application/pdf", "sha256": "2e340e31c841f03dd92a672783f7398ea645d929b0d41e2ca8a4b174002c7ab5"}],
+ "attachments": [{"upload_id": "{{newUuid}}", "name": "x.pdf", "size_bytes": 5, "media_type": "application/pdf", "sha256": "2e340e31c841f03dd92a672783f7398ea645d929b0d41e2ca8a4b174002c7ab5", "mail_path": []}],
  "left_out": [], "left_out_more_count": 0, "links": [], "links_more_count": 0}
 HTTP 422
 [Asserts]
@@ -92,7 +92,7 @@ x-tenant-roles: iam-system
 x-forwarded-client-cert: {{xfcc_mail_intake}}
 {"message_ref": "hurl-held", "received_at": "2026-05-01T09:00:00Z", "sender": "buyer@example.com", "sender_check": "passed",
  "subject": "Harbour enquiry", "message_text": "Please bid", "text_truncated": false, "unreadable": false, "mail_kind": "new_enquiry", "mail_kind_source": "rule",
- "attachments": [{"upload_id": "{{boq_upload}}", "name": "boq.pdf", "size_bytes": 23, "media_type": "application/pdf", "sha256": "6c7885edcfd3e3072e1ec58910d8f31047a14bb3b1e7b3058096ba084071188e"}],
+ "attachments": [{"upload_id": "{{boq_upload}}", "name": "boq.pdf", "size_bytes": 23, "media_type": "application/pdf", "sha256": "6c7885edcfd3e3072e1ec58910d8f31047a14bb3b1e7b3058096ba084071188e", "mail_path": []}],
  "left_out": [{"name": "setup.exe", "reason": "type_not_allowed"}], "left_out_more_count": 0,
  "links": [
    {"url": "https://files.example.com/a", "text": "Drawings", "result": "needs_download", "reason": "folder"},

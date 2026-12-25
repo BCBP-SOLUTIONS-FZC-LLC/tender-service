@@ -80,7 +80,8 @@ func (m *mailEnv) stage(t *testing.T, name string, content []byte) map[string]an
 	}}}).ok(t, http.StatusOK).JSON(t)["slots"].([]any)[0].(map[string]any)
 	id := uuid.MustParse(slot["upload_id"].(string))
 	m.objects.put(documents.StagingKey(m.id.TenantID, id), content)
-	return map[string]any{"upload_id": id, "name": name, "size_bytes": u.SizeBytes, "media_type": u.MediaType, "sha256": u.SHA256}
+	return map[string]any{"upload_id": id, "name": name, "size_bytes": u.SizeBytes, "media_type": u.MediaType, "sha256": u.SHA256,
+		"mail_path": []any{}}
 }
 
 func mail(ref, sender string, attachments []any, links []any) map[string]any {
