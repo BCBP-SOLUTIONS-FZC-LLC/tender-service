@@ -284,6 +284,41 @@ func TestReopen(t *testing.T) {
 	})
 }
 
+// A reopening that loses the race for its key finds the first request's row at the claim and answers its count.
+func TestReopenDuplicateAtTheClaimAnswersTheFirstCount(t *testing.T) {
+	for name, lookup := range map[string]error{"the first answer": nil, "a failed read of it": assert.AnError} {
+		t.Run(name, func(t *testing.T) {
+			f := newHandoverFixture(t)
+			f.admits()
+			h := f.heldHandover(t, lifecycle.HandoverContent{})
+			f.reads(h)
+			f.store.EXPECT().HoldDays(gomock.Any(), f.tenant).Return(14, nil)
+			f.versions.EXPECT().HandoverVersions(gomock.Any(), f.tenant, h.ID).Return(nil, nil).AnyTimes()
+			done := &idempotency.Record{Fingerprint: "fp", Result: &idempotency.Result{Status: 200, ID: h.ID, Count: 3}}
+			ctrl := gomock.NewController(t)
+			keys, tx := mocks.NewMockIdempotencyStore(ctrl), mocks.NewMockTransactor(ctrl)
+			tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			gomock.InOrder(
+				keys.EXPECT().Lookup(gomock.Any(), f.tenant, "k").Return(nil, nil),
+				keys.EXPECT().Claim(gomock.Any(), f.tenant, "k", "fp", nil).Return(done, nil),
+				keys.EXPECT().Lookup(gomock.Any(), f.tenant, "k").Return(done, lookup),
+			)
+			f.svc.docs.writes = write.NewRunner(tx, keys)
+
+			got, replayed, err := f.svc.Reopen(context.Background(), f.person(), &write.Key{Value: "k", Fingerprint: "fp"}, h.ID)
+
+			if lookup != nil {
+				require.ErrorIs(t, err, lookup)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, replayed)
+			assert.Equal(t, 3, got.Restored)
+		})
+	}
+}
+
 func TestExpireDue(t *testing.T) {
 	f := newHandoverFixture(t)
 	ctrl := gomock.NewController(t)

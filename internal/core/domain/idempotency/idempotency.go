@@ -35,6 +35,8 @@ type Result struct {
 	// UserID is the person the request names in its answer, kept so a replay answers with it: the previous holder of an
 	// assignee override (LLD §10.3 rule 8).
 	UserID uuid.UUID
+	// Count is a number the answer carries that a later read cannot give again: the versions a reopening restored.
+	Count int
 }
 
 type Record struct {

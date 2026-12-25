@@ -18,14 +18,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
   AND expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL);
 
 -- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, result_count, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
 FOR UPDATE;
 
 -- name: GetIdempotencyKey :one
 -- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
-SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, result_count, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
   AND (expires_at >= now() OR (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL));
@@ -41,7 +41,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 UPDATE idempotency_key
 SET response_status = sqlc.arg(response_status), result_type = sqlc.narg(result_type),
     result_id = sqlc.narg(result_id), result_artifact_id = sqlc.narg(result_artifact_id),
-    result_user_id = sqlc.narg(result_user_id), lease_until = NULL, pending_protected = NULL
+    result_user_id = sqlc.narg(result_user_id), result_count = sqlc.narg(result_count), lease_until = NULL, pending_protected = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
   AND response_status IS NULL;
 

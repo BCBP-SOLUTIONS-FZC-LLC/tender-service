@@ -413,12 +413,12 @@ func (h *Handovers) Reopen(ctx context.Context, id identity.Identity, key *write
 	if err := h.docs.tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return ReopenResult{}, false, err
 	}
-	if _, done, err := h.docs.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+	if first, done, err := h.docs.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return ReopenResult{}, false, err
 		}
-		view, files, err := h.view(ctx, id, handoverID)
-		return ReopenResult{Handover: view, Restored: len(files)}, true, err
+		view, _, err := h.view(ctx, id, handoverID)
+		return ReopenResult{Handover: view, Restored: first.Count}, true, err
 	}
 	if _, err := h.read(ctx, id.TenantID, handoverID); err != nil {
 		return ReopenResult{}, false, err
@@ -431,10 +431,18 @@ func (h *Handovers) Reopen(ctx context.Context, id identity.Identity, key *write
 	replayed, err := h.docs.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
 		restored, err = h.reopen(ctx, id, handoverID, holdDays)
-		return idempotency.Result{Status: 200, Type: resultHandover, ID: handoverID}, err
+		return idempotency.Result{Status: 200, Type: resultHandover, ID: handoverID, Count: restored}, err
 	})
 	if err != nil {
 		return ReopenResult{}, false, err
+	}
+	// A concurrent duplicate found the first request's row at its claim, so this run restored nothing itself.
+	if replayed {
+		first, _, err := h.docs.writes.Replay(ctx, id.TenantID, key)
+		if err != nil {
+			return ReopenResult{}, false, err
+		}
+		restored = first.Count
 	}
 	view, _, err := h.view(ctx, id, handoverID)
 	return ReopenResult{Handover: view, Restored: restored}, replayed, err

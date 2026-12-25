@@ -180,7 +180,7 @@ func TestHeldMailBecomesANewTender(t *testing.T) {
 
 func TestHeldMailThatExpiresIsReopened(t *testing.T) {
 	m := newMailEnv(t)
-	got := m.deliver(t, mail("m-expire", "stranger@example.com", []any{m.stage(t, "boq.pdf", []byte("%PDF-1.7 boq"))}, nil))
+	got := m.deliver(t, mail("m-expire", "stranger@example.com", []any{m.stage(t, "boq.pdf", []byte("%PDF-1.7 boq"))}, pendingLink))
 	id := uuid.MustParse(got["handover_id"].(string))
 	_, err := admin(t).Exec(context.Background(), `UPDATE handover SET hold_expires_at = now() - interval '1 minute' WHERE id = $1`, id)
 	require.NoError(t, err)
@@ -193,11 +193,20 @@ func TestHeldMailThatExpiresIsReopened(t *testing.T) {
 	expired := m.api.do(m.id, http.MethodGet, "/api/v1/handovers?status=expired", nil).ok(t, http.StatusOK).Items(t)
 	require.Len(t, expired, 1)
 
-	reopened := m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id.String()+"/reopen", nil).ok(t, http.StatusOK).JSON(t)
+	reopen := func() map[string]any {
+		return m.api.do(m.id, http.MethodPost, "/api/v1/handovers/"+id.String()+"/reopen", nil, "Idempotency-Key", "reopen-"+id.String()).
+			ok(t, http.StatusOK).JSON(t)
+	}
+	reopened := reopen()
 
 	assert.EqualValues(t, 1, reopened["versions_restored"])
+	// A file added since does not change what the repeated reopening answers.
+	file := m.stageLinkFile(t, id.String(), "later.pdf", []byte("%PDF-1.7 later"))
+	m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id.String()+"/links/1/files", map[string]any{"items": []any{file}}).
+		ok(t, http.StatusCreated)
+	assert.EqualValues(t, 1, reopen()["versions_restored"])
 	assert.Equal(t, 1, m.scalar(t, `SELECT count(*) FROM handover WHERE id = $1 AND state = 'held' AND hold_expires_at > now()`, id))
-	assert.Equal(t, 1, m.scalar(t, `SELECT count(*) FROM document_version WHERE handover_id = $1 AND deleted_at IS NULL`, id))
+	assert.Equal(t, 2, m.scalar(t, `SELECT count(*) FROM document_version WHERE handover_id = $1 AND deleted_at IS NULL`, id))
 }
 
 func TestMailLinkIsResolvedByUploadOrMarkedNotNeeded(t *testing.T) {
