@@ -167,6 +167,15 @@ func TestDecideRefusals(t *testing.T) {
 	long := string(make([]byte, 2001))
 	tender := uuid.New()
 
+	for _, decision := range []string{DecisionAttach, DecisionNewTender, DecisionReject} {
+		t.Run(decision+" by a caller outside Tender and BD reads nothing", func(t *testing.T) {
+			f := newHandoverFixture(t)
+			f.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), gomock.Any()).Return(errcode.New(errcode.RoleInsufficient, ""))
+			_, _, err := f.svc.Decide(ctx, f.person(), f.keyed(t), uuid.New(), HandoverDecision{Decision: decision, TenderID: &tender})
+			assert.Equal(t, errcode.RoleInsufficient, codeFrom(t, err))
+		})
+	}
+
 	for name, d := range map[string]HandoverDecision{
 		"an unknown decision": {Decision: "file"},
 		"a long note":         {Decision: DecisionReject, Note: &long},

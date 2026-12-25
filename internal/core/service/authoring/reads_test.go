@@ -29,6 +29,8 @@ import (
 
 type fileReadRig struct {
 	reads   *Reads
+	tenders *lifecyclemocks.MockTenderAccess
+	store   *authoringmocks.MockReadStore
 	objects *mocks.MockObjectStore
 	keys    *mocks.MockKeyService
 	source  *datakey.Source
@@ -67,6 +69,7 @@ func newFileReadRig(t *testing.T, state authoring.ScanState, plain []byte) *file
 		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.ContentVersion, error) {
 			return r.version, nil
 		}).AnyTimes()
+	r.tenders, r.store = tenders, store
 	r.reads = NewReads(ReadsDeps{Store: store, Tenders: tenders, Objects: r.objects, Keys: r.keys})
 	return r
 }
@@ -125,6 +128,26 @@ func TestReadsContent(t *testing.T) {
 			assertCode(t, err, code)
 		})
 	}
+	t.Run("a Tender the caller may not see", func(t *testing.T) {
+		r := newFileReadRig(t, authoring.ScanClean, []byte("x"))
+		r.tender = uuid.New()
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelView, false).
+			Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+		_, err := r.content()
+
+		assertCode(t, err, errcode.TenderNotFound)
+	})
+	t.Run("a Section the Tender does not have", func(t *testing.T) {
+		r := newFileReadRig(t, authoring.ScanClean, []byte("x"))
+		r.version.SectionID = uuid.New()
+		r.store.EXPECT().Section(gomock.Any(), r.id.TenantID, r.tender, r.version.SectionID).
+			Return(authoring.Section{}, authoring.ErrNotFound)
+
+		_, err := r.content()
+
+		assertCode(t, err, errcode.SectionNotFound)
+	})
 	t.Run("a text version has no file", func(t *testing.T) {
 		r := newFileReadRig(t, "", []byte("x"))
 		r.version.FileName = nil

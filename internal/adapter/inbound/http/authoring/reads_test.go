@@ -122,6 +122,7 @@ func TestReadRouteRefusals(t *testing.T) {
 		family(http.MethodGet, sec, false, false),
 		family(http.MethodGet, sec+"/versions", false, false),
 		family(http.MethodGet, sec+"/versions/{version_id}", false, false),
+		family(http.MethodGet, sec+"/versions/{version_id}/content", false, false),
 		[]refusal{
 			invalid("a Deliverable list in no state", http.MethodGet, d, "?state=ajar", "", "state"),
 			invalid("a Deliverable list with a Stage that is no id", http.MethodGet, d, "?stage_id=x", "", "stage_id"),
