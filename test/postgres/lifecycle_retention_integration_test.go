@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"path"
 	"slices"
 	"sync"
 	"testing"
@@ -388,6 +389,105 @@ func TestRetentionPurgeJobDeletesInTheReplicaBucketsToo(t *testing.T) {
 	assert.True(t, replica.has(docKey), "the document is deleted in the replica")
 	assert.True(t, replica.has(sealedKey), "the sealed object is offered for deletion in the replica")
 	assert.Zero(t, tenderRows(t, db, id)["tender"], "the Tender is purged once both buckets are done")
+}
+
+// TestRetentionPurgeKeepsAMailFiledUnderAnotherTender checks that purging a Tender a mail was only suggested for leaves
+// the mail filed elsewhere, with its files, and clears the suggestion (LLD §3.3).
+func TestRetentionPurgeKeepsAMailFiledUnderAnotherTender(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	purged := outcomeTender(t, db, tenant, "declined", "10 years")
+	kept := seedTender(t, db, tenant, "assessing", nil)
+	mail := func() uuid.UUID {
+		id := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+			sender_check, mail_kind, mail_kind_source, unreadable, matched_tender_id)
+			VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false, $4)`,
+			id, tenant, "m-"+id.String(), purged)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, `INSERT INTO handover_file_link (tenant_id, handover_id, link_no, state, state_changed_at)
+			VALUES ($1, $2, 1, 'fetched', now())`, tenant, id)
+		require.NoError(t, err)
+		return id
+	}
+	file := func(handover uuid.UUID, tender *uuid.UUID) string {
+		id := uuid.New()
+		key := "tenants/" + tenant.String() + "/handovers/" + handover.String() + "/documents/" + id.String()
+		_, err := db.Exec(ctx, `INSERT INTO document_version (id, tenant_id, tender_id, handover_id, document_id, version_no, object_key,
+			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, source, mail_link_no)
+			VALUES ($1, $2, $3, $4, $5, 1, $6, $7, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'mail_link', 1)`,
+			id, tenant, tender, handover, uuid.New(), key, id.String())
+		require.NoError(t, err)
+		return key
+	}
+	elsewhere, held := mail(), mail()
+	_, err := db.Exec(ctx, `UPDATE handover SET state = 'attached', decided_at = now(), decided_by_subject_id = $2, tender_id = $3 WHERE id = $1`,
+		elsewhere, uuid.New(), kept)
+	require.NoError(t, err)
+	keptKey, heldKey := file(elsewhere, &kept), file(held, nil)
+
+	objects := &purgeObjects{}
+	_, err = purgeJob(t, objects, 1_000_000).RunOnce(ctx)
+	require.NoError(t, err)
+
+	require.Zero(t, tenderRows(t, db, purged)["tender"])
+	var suggested *uuid.UUID
+	require.NoError(t, db.QueryRow(ctx, `SELECT matched_tender_id FROM handover WHERE id = $1`, elsewhere).Scan(&suggested))
+	assert.Nil(t, suggested, "the suggestion of a purged Tender is cleared")
+	left := func(table, column string, id uuid.UUID) int {
+		var n int
+		require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE `+column+` = $1`, id).Scan(&n))
+		return n
+	}
+	assert.Equal(t, 1, left("handover_file_link", "handover_id", elsewhere), "its link stays")
+	assert.Equal(t, 1, left("document_version", "handover_id", elsewhere), "and its file")
+	assert.False(t, objects.has(keptKey), "and its object")
+	assert.Zero(t, left("handover", "id", held), "an unfiled mail suggested for the purged Tender goes with it")
+	assert.True(t, objects.has(heldKey))
+}
+
+// TestRetentionPurgeDeletesTheStagingObjectsStillHeld checks that the purge names the staging object of every file whose
+// plain bytes may still be there (LLD §19.2 step 2).
+func TestRetentionPurgeDeletesTheStagingObjectsStillHeld(t *testing.T) {
+	ctx := context.Background()
+	e := newReviewEnv(t)
+	db := admin(t)
+	_, content := e.prepared(t)
+	tenant, tender := e.id.TenantID, e.tender
+	version := func(set string) string {
+		id := insertDocumentVersion(t, tenant, tender)
+		if set != "" {
+			_, err := unguarded(t).Exec(ctx, `UPDATE document_version SET `+set+` WHERE id = $1`, id)
+			require.NoError(t, err)
+		}
+		return "k-" + id.String()
+	}
+	const encrypted = `wrapped_data_key = 'w', data_key_version = 1, object_version_id = 'o', encrypted_at = now()`
+	never := version("")
+	unswept := version(encrypted)
+	swept := version(encrypted + `, bytes_removed_at = now()`)
+	var contentKey string
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM content_version WHERE id = $1`, content).Scan(&contentKey))
+	_, err := unguarded(t).Exec(ctx, `UPDATE content_version SET file_name = 'a.pdf', media_type = 'application/pdf', size_bytes = 4,
+		scan_state = 'pending' WHERE id = $1`, content)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	t.Cleanup(func() { notDue(t, tender) })
+
+	objects := &purgeObjects{}
+	_, err = purgeJob(t, objects, 1_000_000).RunOnce(ctx)
+	require.NoError(t, err)
+
+	staging := func(key string) string { return "staging/tenants/" + tenant.String() + "/" + path.Base(key) }
+	assert.True(t, objects.has(staging(never)), "a version never encrypted")
+	assert.True(t, objects.has(staging(unswept)), "a version the sweep has not reached")
+	assert.True(t, objects.has(staging(contentKey)), "a file version that is not clean")
+	assert.False(t, objects.has(staging(swept)), "a swept version has no staging object")
+	assert.True(t, objects.has(swept))
 }
 
 // TestOldestPurgeDueAgeCoversAtLeastTheTendersOfTheTestsOwnTenant reads the age through the system role. The query scans every

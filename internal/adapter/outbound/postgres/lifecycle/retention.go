@@ -222,6 +222,9 @@ func purgeRows(ctx context.Context, q *sqlcgen.Queries, tenantID, tenderID uuid.
 	if err := q.ClearReissuedTender(ctx, sqlcgen.ClearReissuedTenderParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
 		return fmt.Errorf("clear reissue references: %w", err)
 	}
+	if err := q.ClearPurgedMatches(ctx, sqlcgen.ClearPurgedMatchesParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
+		return fmt.Errorf("clear mail suggestions: %w", err)
+	}
 	n, err := q.PurgeTenderRow(ctx, sqlcgen.PurgeTenderRowParams{TenantID: tenantID, TenderID: tenderID})
 	if err != nil {
 		return fmt.Errorf("purge tender: %w", err)

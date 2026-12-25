@@ -40,11 +40,18 @@ FOR UPDATE OF t SKIP LOCKED;
 
 -- name: PurgeDocumentObjectKeys :many
 -- Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts and pricing
--- bundles.
+-- bundles. A file whose plain bytes may still be there names its staging object too (§19.2 step 2). A mail goes with a
+-- Tender it is filed under, or with the Tender it only suggested while it is filed nowhere (§3.3).
 SELECT k.key::text AS key FROM (
-  SELECT document_version.object_key AS key FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id))))
+  SELECT document_version.object_key AS key FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR (handover.tender_id IS NULL AND handover.matched_tender_id = sqlc.arg(tender_id)))))
+  UNION
+  SELECT 'staging/tenants/' || document_version.tenant_id::text || '/' || regexp_replace(document_version.object_key, '^.*/', '') FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR (handover.tender_id IS NULL AND handover.matched_tender_id = sqlc.arg(tender_id)))))
+    AND (document_version.wrapped_data_key IS NULL OR document_version.bytes_removed_at IS NULL)
   UNION
   SELECT content_version.object_key FROM content_version WHERE content_version.tenant_id = sqlc.arg(tenant_id) AND content_version.section_id IN (SELECT section.id FROM section WHERE section.tenant_id = sqlc.arg(tenant_id) AND section.tender_id = sqlc.arg(tender_id))
+  UNION
+  SELECT 'staging/tenants/' || content_version.tenant_id::text || '/' || regexp_replace(content_version.object_key, '^.*/', '') FROM content_version WHERE content_version.tenant_id = sqlc.arg(tenant_id) AND content_version.section_id IN (SELECT section.id FROM section WHERE section.tenant_id = sqlc.arg(tenant_id) AND section.tender_id = sqlc.arg(tender_id))
+    AND content_version.file_name IS NOT NULL AND (content_version.scan_state IS DISTINCT FROM 'clean' OR content_version.bytes_removed_at IS NULL)
   UNION
   SELECT artifact.rendered_object_key FROM artifact WHERE artifact.tenant_id = sqlc.arg(tenant_id) AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id))
   UNION
@@ -148,7 +155,7 @@ DELETE FROM section WHERE section.tenant_id = sqlc.arg(tenant_id) AND section.te
 DELETE FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id);
 
 -- name: PurgeDocumentVersionRows :execrows
-DELETE FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id))));
+DELETE FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR (handover.tender_id IS NULL AND handover.matched_tender_id = sqlc.arg(tender_id)))));
 
 -- name: PurgeStageRows :execrows
 DELETE FROM stage WHERE stage.tenant_id = sqlc.arg(tenant_id) AND stage.tender_id = sqlc.arg(tender_id);
@@ -157,10 +164,14 @@ DELETE FROM stage WHERE stage.tenant_id = sqlc.arg(tenant_id) AND stage.tender_i
 DELETE FROM package WHERE package.tenant_id = sqlc.arg(tenant_id) AND package.tender_id = sqlc.arg(tender_id);
 
 -- name: PurgeHandoverFileLinkRows :execrows
-DELETE FROM handover_file_link WHERE handover_file_link.tenant_id = sqlc.arg(tenant_id) AND handover_file_link.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id)));
+DELETE FROM handover_file_link WHERE handover_file_link.tenant_id = sqlc.arg(tenant_id) AND handover_file_link.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR (handover.tender_id IS NULL AND handover.matched_tender_id = sqlc.arg(tender_id))));
 
 -- name: PurgeHandoverRows :execrows
-DELETE FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id));
+DELETE FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR (handover.tender_id IS NULL AND handover.matched_tender_id = sqlc.arg(tender_id)));
+
+-- name: ClearPurgedMatches :exec
+-- A mail filed under another Tender keeps its row and loses the suggestion (§3.3).
+UPDATE handover SET matched_tender_id = NULL WHERE handover.tenant_id = sqlc.arg(tenant_id) AND handover.matched_tender_id = sqlc.arg(tender_id) AND handover.tender_id <> sqlc.arg(tender_id);
 
 -- name: PurgeTerminalFailureRows :execrows
 DELETE FROM terminal_failure WHERE terminal_failure.tenant_id = sqlc.arg(tenant_id) AND terminal_failure.tender_id = sqlc.arg(tender_id);

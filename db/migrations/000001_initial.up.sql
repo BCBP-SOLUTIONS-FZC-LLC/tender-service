@@ -1967,6 +1967,11 @@ BEGIN
   IF NEW.state = OLD.state AND OLD.purged_at IS NULL AND NEW.purged_at IS NOT NULL AND NEW.protected IS NULL THEN
     RETURN NEW;
   END IF;
+  -- The purge of the Tender a mail only suggested clears the suggestion (LLD §3.3).
+  IF current_user = 'tender_purge' AND NEW.matched_tender_id IS NULL
+     AND to_jsonb(NEW) - 'matched_tender_id' = to_jsonb(OLD) - 'matched_tender_id' THEN
+    RETURN NEW;
+  END IF;
   -- An erasure rewrites the sealed mail without its sender (LLD §19.4 step 5).
   IF OLD.protected IS NOT NULL AND NEW.protected IS NOT NULL AND to_jsonb(NEW) - 'protected' = to_jsonb(OLD) - 'protected' THEN
     RETURN NEW;
