@@ -23,6 +23,26 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 )
 
+// The reasons a limit's tenant role no longer qualifies (§7.6.14 step 8a).
+const (
+	RoleNotFound      = "not_found"
+	RoleRetired       = "retired"
+	RoleNotAssignable = "not_assignable"
+)
+
+// RoleWarning names a limit's tenant role that no longer qualifies.
+type RoleWarning struct {
+	ApproverRole string `json:"approver_role"`
+	Reason       string `json:"reason"`
+}
+
+// RoleCheck is the comparison of the limits' tenant roles with the Catalog. Checked is false when it was not made, so a
+// missing check is not shown as a clean one.
+type RoleCheck struct {
+	Checked  bool
+	Warnings []RoleWarning
+}
+
 // ApprovalLimit is the tenant setting the Sealing module reads when it makes a decision's approval slots (§2.18.9).
 type ApprovalLimit = sealing.ApprovalLimit
 

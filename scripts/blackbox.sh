@@ -27,12 +27,14 @@ PUSHGATEWAY_PORT="${BLACKBOX_PUSHGATEWAY_PORT:-29092}"
 WIREMOCK_PORT="${BLACKBOX_WIREMOCK_PORT:-28089}"
 ORG_MEMBERSHIP_PORT="${BLACKBOX_ORG_MEMBERSHIP_PORT:-28091}"
 CATALOG_PORT="${BLACKBOX_CATALOG_PORT:-28092}"
+SCANSTUB_PORT="${BLACKBOX_SCANSTUB_PORT:-23006}"
 READY_TRIES="${BLACKBOX_READY_TRIES:-60}"
 
 export BLACKBOX_POSTGRES_PORT="$POSTGRES_PORT" BLACKBOX_PGBOUNCER_PORT="$PGBOUNCER_PORT" BLACKBOX_VALKEY_PORT="$VALKEY_PORT" \
   BLACKBOX_FLOCI_PORT="$FLOCI_PORT" BLACKBOX_MINIO_PORT="$MINIO_PORT" BLACKBOX_OPENBAO_PORT="$OPENBAO_PORT" \
   BLACKBOX_TSA_PORT="$TSA_PORT" BLACKBOX_AUGMENTER_PORT="$AUGMENTER_PORT" BLACKBOX_PUSHGATEWAY_PORT="$PUSHGATEWAY_PORT" BLACKBOX_WIREMOCK_PORT="$WIREMOCK_PORT" \
-  BLACKBOX_ORG_MEMBERSHIP_PORT="$ORG_MEMBERSHIP_PORT" BLACKBOX_CATALOG_PORT="$CATALOG_PORT"
+  BLACKBOX_ORG_MEMBERSHIP_PORT="$ORG_MEMBERSHIP_PORT" BLACKBOX_CATALOG_PORT="$CATALOG_PORT" BLACKBOX_SCANSTUB_PORT="$SCANSTUB_PORT"
+export SCANSTUB_BIN="${SCANSTUB_BIN:-$PWD/build/scanstub}"
 
 # The test PKI writes its trust files under the blackbox directory; the TSA and the augmenter read them there. pkisrv
 # is the static binary of `make pkisrv`, run as the host user so the files stay removable on Linux.
@@ -104,6 +106,7 @@ QUEUE_URL_ENTITLEMENTS=$q/entitlements-tender-q
 QUEUE_URL_SERVICEACCOUNT=$q/serviceaccount-tender-q
 QUEUE_URL_DOMAINPROFILE=$q/domainprofile-tender-q
 QUEUE_URL_COMPANYRECORDS=$q/companyrecords-tender-q
+QUEUE_URL_DOCUMENTSCAN=$q/documentscan-tender-q
 AWS_REGION=ap-south-1
 AWS_ACCESS_KEY_ID=minioadmin
 AWS_SECRET_ACCESS_KEY=minioadmin
@@ -145,6 +148,7 @@ RENDERER_BASE_URL=$wm/renderer
 AUDIT_LOG_BASE_URL=$wm/audit-log
 COMPANY_RECORDS_BASE_URL=$wm/company-records
 TENDER_REPORTING_BASE_URL=$wm/tender-reporting
+DOCUMENT_SCAN_BASE_URL=http://localhost:$SCANSTUB_PORT
 TENANT_EXPORT_LINK_BASE_URL=https://app.example.test/tenant-export
 TENANT_EXPORT_WINDOW=720h
 CALLER_GATEWAY=gateway/envoy-gateway
@@ -154,6 +158,7 @@ CALLER_NOTIFICATION_DISPATCHER=notification/notification-dispatcher
 CALLER_OPERATOR=tender-ops/tender-operator
 CALLER_COMPANY_RECORDS=tender-app/company-records
 CALLER_TENDER_REPORTING=tender-app/tender-reporting
+CALLER_MAIL_INTAKE=tender-app/email-ingestion-service
 EOF
 }
 
@@ -182,7 +187,8 @@ up() {
   if ready; then echo "blackbox stack already up at $(url)"; return 0; fi
   [ -x bin/server ] && [ -x bin/worker ] && [ -x bin/migrate ] || { echo "bin/server, bin/worker or bin/migrate is missing: run make build" >&2; exit 1; }
   [ -f "$PKISRV_BIN" ] || { echo "$PKISRV_BIN is missing: run make pkisrv" >&2; exit 1; }
-  local services=(postgres pgbouncer valkey floci minio openbao pki tsa augmenter pushgateway wiremock)
+  [ -f "$SCANSTUB_BIN" ] || { echo "$SCANSTUB_BIN is missing: run make scanstub" >&2; exit 1; }
+  local services=(postgres pgbouncer valkey floci minio openbao pki tsa augmenter pushgateway wiremock scanstub)
   # Floci has exited during its first start on a fresh volume; one more start settles it.
   compose up -d --wait --wait-timeout 300 "${services[@]}" ||
     { echo "a dependency did not become healthy; starting once more" >&2; compose up -d --wait --wait-timeout 300 "${services[@]}"; }

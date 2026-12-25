@@ -22,6 +22,27 @@ func (s *Store) SetRoleByPerson(ctx context.Context, tenantID, versionID uuid.UU
 	return one(row, err)
 }
 
+// RetryScan returns the versions sharing a failed object to pending, none when the version cannot be retried.
+func (s *Store) RetryScan(ctx context.Context, tenantID, versionID uuid.UUID) ([]documents.Version, error) {
+	var rows []sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.RetryScan(ctx, sqlcgen.RetryScanParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	return many(rows), err
+}
+
+func (s *Store) TakeSharedScan(ctx context.Context, tenantID uuid.UUID, objectKey string) ([]documents.Version, error) {
+	var rows []sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.TakeSharedScan(ctx, sqlcgen.TakeSharedScanParams{TenantID: tenantID, ObjectKey: objectKey})
+		return e
+	})
+	return many(rows), err
+}
+
 func (s *Store) RetryQuarantined(ctx context.Context, tenantID, versionID uuid.UUID, archive bool) (documents.Version, error) {
 	var row sqlcgen.DocumentVersion
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

@@ -11,78 +11,98 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
+func roleJSON(id uuid.UUID, name string, active, assignable bool) string {
+	a, s := "false", "false"
+	if active {
+		a = "true"
+	}
+	if assignable {
+		s = "true"
+	}
+	return `{"id":"` + id.String() + `","name":"` + name + `","display_name":"x","tenant_id":null,"requires_mfa":false,"is_active":` + a + `,"is_assignable":` + s + `}`
+}
+
 func TestRolesReadsTheTenantsRolesAndCachesThem(t *testing.T) {
-	director, md, own := uuid.New(), uuid.New(), uuid.New()
+	director, retired, fixed := uuid.New(), uuid.New(), uuid.New()
 	tenant := uuid.New()
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		assert.Equal(t, "/api/v1/internal/tenants/"+tenant.String()+"/roles", r.URL.Path)
+		assert.Equal(t, "/api/v1/internal/roles", r.URL.Path)
+		assert.Equal(t, "tenant_id="+tenant.String(), r.URL.RawQuery)
 		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
 		assert.Equal(t, tenant.String(), r.Header.Get("x-tenant-id"))
-		_, _ = w.Write([]byte(`{"items":[{"role_id":"` + director.String() + `","code":"director","name":"Director"},` +
-			`{"role_id":"` + md.String() + `","code":"managing_director","name":"Managing Director"},` +
-			`{"role_id":"` + own.String() + `","code":"head_of_bids","name":"Head of bids"}]}`))
+		_, _ = w.Write([]byte(`{"roles":[` + roleJSON(director, "director", true, true) + `,` +
+			roleJSON(retired, "vp", false, true) + `,` + roleJSON(fixed, "tenant_owner", true, false) + `]}`))
 	}))
 	defer srv.Close()
 
 	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	r := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second, nil)
+	r := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second)
 	r.now = func() time.Time { return now }
-	want := map[string]uuid.UUID{"director": director, "managing_director": md, "head_of_bids": own}
+	want := map[string]port.TenantRole{
+		"director":     {ID: director, Active: true, Assignable: true},
+		"vp":           {ID: retired, Assignable: true},
+		"tenant_owner": {ID: fixed, Active: true},
+	}
 
-	got, served, err := r.Roles(context.Background(), tenant)
+	got, err := r.Roles(context.Background(), tenant)
 	require.NoError(t, err)
-	assert.True(t, served)
 	assert.Equal(t, want, got)
 
 	now = now.Add(RolesFresh - time.Second)
-	got, _, err = r.Roles(context.Background(), tenant)
+	got, err = r.Roles(context.Background(), tenant)
 	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	assert.Equal(t, want, got, "the cached entry keeps whether a role is active and assignable")
 	assert.EqualValues(t, 1, calls.Load(), "a read inside 600 s is served from the cache (§16.7)")
 
 	now = now.Add(2 * time.Second)
-	_, _, err = r.Roles(context.Background(), tenant)
+	_, err = r.Roles(context.Background(), tenant)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, calls.Load(), "an expired entry is read again")
 }
 
+func TestRolesKeepsTheUsableRoleOfARepeatedName(t *testing.T) {
+	usable, retired := uuid.New(), uuid.New()
+	for name, body := range map[string]string{
+		"retired first": roleJSON(retired, "vp", false, true) + `,` + roleJSON(usable, "vp", true, true),
+		"retired last":  roleJSON(usable, "vp", true, true) + `,` + roleJSON(retired, "vp", false, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"roles":[` + body + `]}`))
+			}))
+			defer srv.Close()
+			got, err := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second).Roles(context.Background(), uuid.New())
+			require.NoError(t, err)
+			assert.Equal(t, usable, got["vp"].ID)
+		})
+	}
+}
+
 func TestRolesAnswersEachFailureByItsKind(t *testing.T) {
 	cases := []struct {
-		name       string
-		status     int
-		wantServed bool
-		wantCode   *errcode.Code
+		name     string
+		status   int
+		wantCode errcode.Code
 	}{
-		{name: "the Catalog does not have the route yet", status: http.StatusNotFound},
-		{name: "the Catalog has not built the read", status: http.StatusNotImplemented},
-		{name: "an outage", status: http.StatusServiceUnavailable, wantCode: &errcode.DepartmentsUnavailable},
-		{name: "a refusal", status: http.StatusForbidden, wantCode: &errcode.InternalError},
+		{name: "a 404 is an unmapped refusal", status: http.StatusNotFound, wantCode: errcode.InternalError},
+		{name: "a refusal", status: http.StatusForbidden, wantCode: errcode.InternalError},
+		{name: "a 501", status: http.StatusNotImplemented, wantCode: errcode.DepartmentsUnavailable},
+		{name: "an outage", status: http.StatusServiceUnavailable, wantCode: errcode.DepartmentsUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls.Add(1)
-				w.WriteHeader(tc.status)
-			}))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
 			defer srv.Close()
-			r := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second, nil)
-			roles, served, err := r.Roles(context.Background(), uuid.New())
+			roles, err := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second).Roles(context.Background(), uuid.New())
 			assert.Nil(t, roles)
-			assert.Equal(t, tc.wantServed, served)
-			if tc.wantCode == nil {
-				assert.NoError(t, err, "an unserved read is no error (§16.7 rule 8)")
-				return
-			}
 			e, ok := errcode.As(err)
 			require.True(t, ok, "%v", err)
 			assert.Equal(t, tc.wantCode.Name(), e.Code.Name())
@@ -90,33 +110,26 @@ func TestRolesAnswersEachFailureByItsKind(t *testing.T) {
 	}
 }
 
-func TestRolesWarnsOnceWhileTheReadIsNotServed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
-	defer srv.Close()
-	log := mocks.NewMockLogger(gomock.NewController(t))
-	log.EXPECT().Warn(gomock.Any(), gomock.Any()).Times(1)
-	r := NewRoles(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second, log)
-	for range 3 {
-		_, served, err := r.Roles(context.Background(), uuid.New())
-		require.NoError(t, err)
-		assert.False(t, served)
-	}
-}
-
-func TestRolesOfAnUnreadableCacheEntryAreReadAgain(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		_, _ = w.Write([]byte(`{"items":[]}`))
-	}))
-	defer srv.Close()
-	cache := mapCache(t)
+func TestRolesAnEntryThatCannotBeUsedIsReadAgain(t *testing.T) {
 	tenant := uuid.New()
-	cache.Set(context.Background(), rolesKey(tenant), []byte("not json"), RolesFresh)
-	r := NewRoles(peer.New("catalog", srv.URL, nil), cache, time.Second, nil)
-	got, served, err := r.Roles(context.Background(), tenant)
-	require.NoError(t, err)
-	assert.True(t, served)
-	assert.Empty(t, got)
-	assert.EqualValues(t, 1, calls.Load())
+	for name, entry := range map[string][2]string{
+		"an unreadable entry": {rolesKey(tenant), "not json"},
+		// An entry of the earlier shape held no state, so reading it as this one would call every role retired.
+		"an entry of the earlier shape": {"tnd:roles:" + tenant.String(), `{"roles":{"vp":"` + uuid.NewString() + `"},"fetched_at":"2999-01-01T00:00:00Z"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				_, _ = w.Write([]byte(`{"roles":[]}`))
+			}))
+			defer srv.Close()
+			cache := mapCache(t)
+			cache.Set(context.Background(), entry[0], []byte(entry[1]), RolesFresh)
+			got, err := NewRoles(peer.New("catalog", srv.URL, nil), cache, time.Second).Roles(context.Background(), tenant)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+			assert.EqualValues(t, 1, calls.Load())
+		})
+	}
 }

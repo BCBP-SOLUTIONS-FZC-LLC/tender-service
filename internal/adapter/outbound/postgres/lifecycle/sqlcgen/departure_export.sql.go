@@ -84,6 +84,60 @@ func (q *Queries) ExportChainHeads(ctx context.Context, tenantID uuid.UUID) ([]E
 	return items, nil
 }
 
+const exportContentFiles = `-- name: ExportContentFiles :many
+SELECT id, object_key, object_version_id, wrapped_data_key, bound_version_id, size_bytes::bigint AS size_bytes, content_hash,
+       scan_state::text AS scan_state
+FROM content_version
+WHERE tenant_id = $1 AND id > $2 AND file_name IS NOT NULL
+ORDER BY id LIMIT $3::int
+`
+
+type ExportContentFilesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	AfterID  uuid.UUID `db:"after_id"`
+	Batch    int32     `db:"batch"`
+}
+
+type ExportContentFilesRow struct {
+	ID              uuid.UUID   `db:"id"`
+	ObjectKey       string      `db:"object_key"`
+	ObjectVersionID pgtype.Text `db:"object_version_id"`
+	WrappedDataKey  pgtype.Text `db:"wrapped_data_key"`
+	BoundVersionID  pgtype.UUID `db:"bound_version_id"`
+	SizeBytes       int64       `db:"size_bytes"`
+	ContentHash     string      `db:"content_hash"`
+	ScanState       string      `db:"scan_state"`
+}
+
+func (q *Queries) ExportContentFiles(ctx context.Context, arg ExportContentFilesParams) ([]ExportContentFilesRow, error) {
+	rows, err := q.db.Query(ctx, exportContentFiles, arg.TenantID, arg.AfterID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExportContentFilesRow{}
+	for rows.Next() {
+		var i ExportContentFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.BoundVersionID,
+			&i.SizeBytes,
+			&i.ContentHash,
+			&i.ScanState,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const exportCounterpartyResponseRows = `-- name: ExportCounterpartyResponseRows :many
 SELECT id, (to_jsonb(counterparty_response) - 'protected')::jsonb AS body, protected FROM counterparty_response
 WHERE tenant_id = $1 AND id > $2 ORDER BY id LIMIT $3::int
@@ -195,8 +249,10 @@ func (q *Queries) ExportDecisionRecordRows(ctx context.Context, arg ExportDecisi
 }
 
 const exportDocumentObjects = `-- name: ExportDocumentObjects :many
-SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes FROM document_version
-WHERE tenant_id = $1 AND id > $2 AND purged_at IS NULL AND wrapped_data_key IS NOT NULL
+SELECT id, tender_id, object_key, object_version_id, wrapped_data_key, duplicate_of_id, size_bytes, content_hash,
+       scan_state::text AS scan_state
+FROM document_version
+WHERE tenant_id = $1 AND id > $2 AND purged_at IS NULL
 ORDER BY id LIMIT $3::int
 `
 
@@ -214,9 +270,11 @@ type ExportDocumentObjectsRow struct {
 	WrappedDataKey  pgtype.Text `db:"wrapped_data_key"`
 	DuplicateOfID   pgtype.UUID `db:"duplicate_of_id"`
 	SizeBytes       int64       `db:"size_bytes"`
+	ContentHash     string      `db:"content_hash"`
+	ScanState       string      `db:"scan_state"`
 }
 
-// The versions whose bytes the export carries: encrypted and not purged.
+// The versions the export carries or lists as left out: every one that is not purged.
 func (q *Queries) ExportDocumentObjects(ctx context.Context, arg ExportDocumentObjectsParams) ([]ExportDocumentObjectsRow, error) {
 	rows, err := q.db.Query(ctx, exportDocumentObjects, arg.TenantID, arg.AfterID, arg.Batch)
 	if err != nil {
@@ -234,6 +292,8 @@ func (q *Queries) ExportDocumentObjects(ctx context.Context, arg ExportDocumentO
 			&i.WrappedDataKey,
 			&i.DuplicateOfID,
 			&i.SizeBytes,
+			&i.ContentHash,
+			&i.ScanState,
 		); err != nil {
 			return nil, err
 		}
@@ -421,9 +481,14 @@ func (q *Queries) ExportIntegrityChecks(ctx context.Context, arg ExportIntegrity
 }
 
 const exportSealedArtifacts = `-- name: ExportSealedArtifacts :many
-SELECT id, sealed_object_key::text AS object_key, COALESCE(sealed_hash, '')::text AS sealed_hash FROM artifact
-WHERE tenant_id = $1 AND id > $2 AND sealed_object_key IS NOT NULL
-ORDER BY id LIMIT $3::int
+SELECT a.id, a.sealed_object_key::text AS object_key, COALESCE(a.sealed_hash, '')::text AS sealed_hash,
+       COALESCE((SELECT c.scan_state::text FROM content_version c
+                 WHERE c.tenant_id = a.tenant_id AND c.file_name IS NOT NULL AND c.scan_state <> 'clean'
+                   AND jsonb_exists(a.source_versions, c.id::text)
+                 ORDER BY c.scan_state = 'pending', c.id LIMIT 1), '')::text AS file_state
+FROM artifact a
+WHERE a.tenant_id = $1 AND a.id > $2 AND a.sealed_object_key IS NOT NULL
+ORDER BY a.id LIMIT $3::int
 `
 
 type ExportSealedArtifactsParams struct {
@@ -436,8 +501,10 @@ type ExportSealedArtifactsRow struct {
 	ID         uuid.UUID `db:"id"`
 	ObjectKey  string    `db:"object_key"`
 	SealedHash string    `db:"sealed_hash"`
+	FileState  string    `db:"file_state"`
 }
 
+// A native file's artifact carries the file, so it is named with the state that closes it.
 func (q *Queries) ExportSealedArtifacts(ctx context.Context, arg ExportSealedArtifactsParams) ([]ExportSealedArtifactsRow, error) {
 	rows, err := q.db.Query(ctx, exportSealedArtifacts, arg.TenantID, arg.AfterID, arg.Batch)
 	if err != nil {
@@ -447,7 +514,12 @@ func (q *Queries) ExportSealedArtifacts(ctx context.Context, arg ExportSealedArt
 	items := []ExportSealedArtifactsRow{}
 	for rows.Next() {
 		var i ExportSealedArtifactsRow
-		if err := rows.Scan(&i.ID, &i.ObjectKey, &i.SealedHash); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ObjectKey,
+			&i.SealedHash,
+			&i.FileState,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

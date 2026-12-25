@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -41,8 +43,9 @@ type settingsEnv struct {
 	// active is the department list Org and Membership answers; down makes the read fail.
 	active map[uuid.UUID]string
 	down   bool
-	// roles are the codes the Catalog roles read answers; nil is a read the Catalog does not serve yet (§16.7 rule 8).
-	roles []string
+	// roles are the codes the Catalog roles read answers, active and assignable unless retired names them.
+	roles   []string
+	retired []string
 	// tenantAdmin, owner, tenderAdmin, approver, reviewer and nobody are the callers of the routes.
 	tenantAdmin, owner, tenderAdmin, approver, reviewer, nobody identity.Identity
 	deps                                                        svccomm.SettingsDeps
@@ -50,21 +53,18 @@ type settingsEnv struct {
 	noContracts bool
 }
 
-// settingsRoles answers the Catalog roles read from the env: not served while roles is nil, an outage while down.
+// settingsRoles answers the Catalog roles read from the env: an outage while down.
 type settingsRoles struct{ e *settingsEnv }
 
-func (r settingsRoles) Roles(context.Context, uuid.UUID) (map[string]uuid.UUID, bool, error) {
+func (r settingsRoles) Roles(context.Context, uuid.UUID) (map[string]port.TenantRole, error) {
 	if r.e.down {
-		return nil, false, errcode.New(errcode.DepartmentsUnavailable, "")
+		return nil, errcode.New(errcode.DepartmentsUnavailable, "")
 	}
-	if r.e.roles == nil {
-		return nil, false, nil
-	}
-	m := map[string]uuid.UUID{}
+	m := map[string]port.TenantRole{}
 	for _, c := range r.e.roles {
-		m[c] = uuid.New()
+		m[c] = port.TenantRole{ID: uuid.New(), Active: !slices.Contains(r.e.retired, c), Assignable: true}
 	}
-	return m, true, nil
+	return m, nil
 }
 
 func newSettingsEnv(t *testing.T) *settingsEnv {
@@ -88,7 +88,8 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 	prof, err := profile.Parse([]byte(`{"version":"7","compliance":{"risk_rules":{"rule_version":"r1","factors":[
 		{"key":"liability","field_keys":["liability_cap","indirect_loss"],"weight":2},{"key":"payment","field_keys":["payment_terms"],"weight":1}]}}}`))
 	require.NoError(t, err)
-	e = &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
+	e = &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{},
+		roles: []string{"director", "managing_director", "board", "board-member_1", "cfo"}}
 	dirs := mocks.NewMockDepartmentDirectory(ctrl)
 	dirs.EXPECT().Active(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (map[uuid.UUID]string, error) {
 		if e.down {
@@ -580,30 +581,54 @@ func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *test
 
 func TestApprovalLimitsRead(t *testing.T) {
 	e := newSettingsEnv(t)
-	got, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	got, _, err := e.svc.Limits(e.ctx, e.tenantAdmin)
 	require.NoError(t, err)
 	assert.Equal(t, defaultLimits(), got.ApprovalLimits, "the default limits (§2.18.9 item 15)")
 	assert.EqualValues(t, 1, got.RecordVersion)
 	var rows int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&rows))
 	assert.Equal(t, 1, rows, "the first read creates the tenant's row")
-	_, err = e.svc.Limits(e.ctx, e.tenderAdmin)
+	_, _, err = e.svc.Limits(e.ctx, e.tenderAdmin)
 	require.NoError(t, err, "a Tender Admin reads the limits")
-	_, err = e.svc.Limits(e.ctx, e.owner)
+	_, _, err = e.svc.Limits(e.ctx, e.owner)
 	require.NoError(t, err)
 
 	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, []commercial.ApprovalLimit{{DecisionKind: "bid", MinValue: new("5000000"), ApproverRole: new("board")}})
 	require.NoError(t, err)
-	got, err = e.svc.Limits(e.ctx, e.tenderAdmin)
+	got, _, err = e.svc.Limits(e.ctx, e.tenderAdmin)
 	require.NoError(t, err)
 	require.Len(t, got.ApprovalLimits, 1)
 	assert.Equal(t, "board", *got.ApprovalLimits[0].ApproverRole)
 	assert.EqualValues(t, 2, got.RecordVersion)
 
 	for name, id := range map[string]identity.Identity{"a Contracts approver": e.approver, "no role": e.nobody} {
-		_, err = e.svc.Limits(e.ctx, id)
+		_, _, err = e.svc.Limits(e.ctx, id)
 		codeIs(t, "ROLE_INSUFFICIENT", err, name)
 	}
+}
+
+func TestApprovalLimitsReadWarnsOfARoleRetiredAfterTheSave(t *testing.T) {
+	e := newSettingsEnv(t)
+	list := []commercial.ApprovalLimit{{DecisionKind: "bid", MinValue: new("1"), ApproverRole: new("cfo")}}
+	_, err := e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, list)
+	require.NoError(t, err)
+	e.retired = []string{"cfo"}
+
+	got, check, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, list, got.ApprovalLimits, "the limit stays in force until it is replaced (§7.6.14 step 8a)")
+	assert.EqualValues(t, 2, got.RecordVersion)
+	assert.True(t, check.Checked)
+	assert.Equal(t, []commercial.RoleWarning{{ApproverRole: "cfo", Reason: commercial.RoleRetired}}, check.Warnings)
+	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 2, list)
+	codeIs(t, "APPROVAL_LIMIT_INVALID", err, "the next replacement refuses the retired role (§7.6.14 step 8)")
+	assert.Len(t, e.changes(t), 1, "a warning is no part of the setting's value")
+
+	e.down = true
+	_, check, err = e.svc.Limits(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.False(t, check.Checked)
+	assert.Empty(t, check.Warnings)
 }
 
 func TestApprovalLimitsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
@@ -637,7 +662,7 @@ func TestApprovalLimitsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t 
 	require.NoError(t, errs[winner], "one write wins")
 	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
 	assert.EqualValues(t, 2, got[winner].RecordVersion)
-	stored, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	stored, _, err := e.svc.Limits(e.ctx, e.tenantAdmin)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
 	assert.Equal(t, lists[winner], stored.ApprovalLimits, "the refused list left no trace")

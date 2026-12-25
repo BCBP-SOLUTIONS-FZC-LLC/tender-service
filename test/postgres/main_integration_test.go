@@ -102,6 +102,17 @@ func admin(t *testing.T) *pgx.Conn {
 	return conn
 }
 
+// unguarded is an admin connection that skips the triggers, for a fixture that rewrites a column the schema keeps fixed.
+func unguarded(t *testing.T) *pgx.Conn {
+	t.Helper()
+	conn := admin(t)
+	_, err := conn.Exec(context.Background(), `SET session_replication_role = replica`)
+	if err != nil {
+		t.Fatalf("disable triggers: %v", err)
+	}
+	return conn
+}
+
 type nopLog struct{}
 
 func (nopLog) Debug(string, map[string]any) {}

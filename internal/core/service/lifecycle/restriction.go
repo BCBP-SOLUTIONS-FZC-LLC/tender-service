@@ -158,7 +158,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 			}
 		}
 	}
-	res.Tender, err = r.currentTender(ctx, id.TenantID, tenderID)
+	res.Tender, err = r.currentTender(ctx, id, tenderID)
 	return res, replayed, err
 }
 
@@ -172,16 +172,16 @@ func (r *Restriction) replay(ctx context.Context, id identity.Identity, t lifecy
 	}
 	res := RestrictionResult{Grants: r.outcomesFromList(ctx, id, t.ID, retained), OpenStepHoldersComplete: complete}
 	res.HoldersWithoutGrant = r.withoutGrant(steps, res.Grants)
-	res.Tender, err = r.currentTender(ctx, id.TenantID, t.ID)
+	res.Tender, err = r.currentTender(ctx, id, t.ID)
 	return res, true, err
 }
 
-func (r *Restriction) currentTender(ctx context.Context, tenantID, tenderID uuid.UUID) (Detail, error) {
-	after, err := r.tenders.store.Get(ctx, tenantID, tenderID)
+func (r *Restriction) currentTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (Detail, error) {
+	after, err := r.tenders.store.Get(ctx, id.TenantID, tenderID)
 	if err != nil {
 		return Detail{}, err
 	}
-	return r.tenders.detail(ctx, after)
+	return r.tenders.detail(ctx, id, after)
 }
 
 // apply is the restricting transaction (§7.1.27 steps 4 to 8). A Tender

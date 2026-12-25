@@ -1,7 +1,11 @@
 package sealing
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"testing"
 	"time"
 
@@ -11,14 +15,100 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
+
+// §7.4.13 steps 12 and 13: a native file is decrypted for the wrapper, and one that is not clean seals nothing.
+func TestNativeFileOfAnApproval(t *testing.T) {
+	plain := []byte("native file bytes")
+	setup := func(t *testing.T, state authoring.ScanState) (*ArtifactService, *portmocks.MockObjectStore, *portmocks.MockKeyService,
+		*datakey.Source, sealing.Artifact, map[uuid.UUID]authoring.ContentVersion,
+	) {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		source := datakey.NewSource(t)
+		name, size, wrapped := "boq.xlsx", int64(len(plain)), ""
+		tenant := uuid.New()
+		sum := sha256.Sum256(plain)
+		v := authoring.ContentVersion{ID: uuid.New(), TenantID: tenant, ObjectKey: "tenants/t/content/v", ContentHash: hex.EncodeToString(sum[:]),
+			FileName: &name, SizeBytes: &size, ScanState: state, WrappedDataKey: &wrapped}
+		a := sealing.Artifact{ID: uuid.New(), TenantID: tenant, RenderingTemplate: sealing.TemplateNativeFile,
+			RenderedObjectKey: v.ObjectKey, RenderedHash: v.ContentHash, SourceVersions: []uuid.UUID{v.ID}}
+		versions := map[uuid.UUID]authoring.ContentVersion{v.ID: v}
+		handoff := authoringmocks.NewMockApprovalHandoff(ctrl)
+		handoff.EXPECT().ContentVersions(gomock.Any(), tenant, a.SourceVersions).Return(versions, nil).AnyTimes()
+		objects, keys := portmocks.NewMockObjectStore(ctrl), portmocks.NewMockKeyService(ctrl)
+		return NewArtifactService(ArtifactDeps{Objects: objects, Keys: keys, Handoff: handoff}), objects, keys, source, a, versions
+	}
+
+	t.Run("the wrapper carries the decrypted file", func(t *testing.T) {
+		svc, objects, keys, source, a, versions := setup(t, authoring.ScanClean)
+		v := versions[a.SourceVersions[0]]
+		sealingKey := source.Key(v.ID)
+		object, err := envelope.SealAll(sealingKey, plain)
+		require.NoError(t, err)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), a.TenantID, "content_version", v.ID, "").Return(source.Unwrap(v.ID, sealingKey.Wrapped()), nil)
+		objects.EXPECT().Get(gomock.Any(), v.ObjectKey, "").Return(io.NopCloser(bytes.NewReader(object)), nil)
+
+		pdf, native, err := svc.sourcePDF(context.Background(), a, versions)
+
+		require.NoError(t, err)
+		assert.Equal(t, plain, native)
+		assert.Contains(t, string(pdf), "native file bytes")
+	})
+	t.Run("a missing object", func(t *testing.T) {
+		svc, objects, keys, source, a, versions := setup(t, authoring.ScanClean)
+		keys.EXPECT().UnwrapDataKey(gomock.Any(), a.TenantID, "content_version", a.SourceVersions[0], "").
+			Return(source.Key(a.SourceVersions[0]), nil)
+		objects.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, port.ErrObjectMissing)
+
+		_, _, err := svc.sourcePDF(context.Background(), a, versions)
+
+		assertArtifactCode(t, err, errcode.ArtifactNotFound)
+	})
+	for state, code := range map[authoring.ScanState]errcode.Code{
+		authoring.ScanPending: errcode.DocumentScanPending, authoring.ScanInfected: errcode.DocumentBlocked,
+	} {
+		t.Run(string(state)+" seals nothing", func(t *testing.T) {
+			svc, _, _, _, a, versions := setup(t, state)
+
+			_, _, err := svc.sourcePDF(context.Background(), a, versions)
+
+			assertArtifactCode(t, err, code)
+		})
+		t.Run(string(state)+" leaves no claim", func(t *testing.T) {
+			svc, _, _, _, a, _ := setup(t, state)
+			ctrl := gomock.NewController(t)
+			idem, store := portmocks.NewMockIdempotencyStore(ctrl), sealingmocks.NewMockArtifactStore(ctrl)
+			idem.EXPECT().SetPending(gomock.Any(), a.TenantID, "key", resultApproval, a.ID).Return(nil)
+			store.EXPECT().ArtifactForUpdate(gomock.Any(), a.TenantID, a.ID).Return(sealing.Artifact{State: sealing.ArtifactRendered}, nil)
+			svc.d.Idempotency, svc.d.Store = idem, store
+
+			// The refusal rolls the claim's transaction back, so no row stays.
+			err := svc.claimApproval(context.Background(), "key", a)
+
+			assertArtifactCode(t, err, code)
+		})
+	}
+}
+
+func assertArtifactCode(t *testing.T, err error, code errcode.Code) {
+	t.Helper()
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, code, e.Code)
+}
 
 func TestNativeWrapperCarriesTheFileAsAnAttachment(t *testing.T) {
 	pdf, err := NativeWrapper("bill-of-quantities.xlsx", "ab12", []byte("native file bytes"))

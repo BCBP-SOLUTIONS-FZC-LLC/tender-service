@@ -143,7 +143,7 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	a := newArtifactEnv(t)
 	e := &approvalEnv{artifactEnv: a, sealed: &memSealed{objects: map[string]sealedObject{}}, signed: &marker{}, keys: newKeyBook(t)}
-	e.deps.Sealed, e.deps.Keys, e.deps.Signatures, e.deps.PDF = e.sealed, e.keys, signatureImage{}, e.signed
+	e.deps.Sealed, e.deps.Keys, e.deps.RecordKeys, e.deps.Signatures, e.deps.PDF = e.sealed, e.keys, e.keys, signatureImage{}, e.signed
 	e.deps.Idempotency = pgidem.NewStore()
 	e.deps.Returnables = returnables{}
 	e.svc = svcseal.NewArtifactService(e.deps)
@@ -203,8 +203,9 @@ func insertDocumentVersion(t *testing.T, tenant, tender uuid.UUID) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`, id, tenant, tender, uuid.New(), "k-"+id.String(), id.String())
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'clean', now())`,
+		id, tenant, tender, uuid.New(), "k-"+id.String(), id.String())
 	require.NoError(t, err)
 	return id
 }
@@ -650,13 +651,13 @@ func useNativeFile(t *testing.T, e *approvalEnv) string {
 	sum := sha256.Sum256(native)
 	hash := hex.EncodeToString(sum[:])
 	key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
-	e.objects.put(key, native)
 	file := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-		author_subject_id, file_name, media_type)
-		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
-		file, hash, uuid.New(), e.deliverable)
+		author_subject_id, file_name, media_type, scan_state, size_bytes)
+		SELECT $1, tenant_id, id, 900, $5, $2, $3, 'bid-bond.docx', 'application/msword', 'pending', $6 FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
+		file, hash, uuid.New(), e.deliverable, key, len(native))
 	require.NoError(t, err)
+	e.sealFile(t, e.keys, file, native)
 	_, err = admin(t).Exec(context.Background(), `UPDATE section SET current_content_version_id = $2 WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`,
 		e.deliverable, file)
 	require.NoError(t, err)
@@ -1101,9 +1102,11 @@ func TestApproval_RenderedBytesChanged_Returns409AndSealsNothing(t *testing.T) {
 		native bool
 		// replacement is what the object store now holds under the rendered object's key.
 		replacement []byte
+		code        string
 	}{
-		{"a rendered PDF", false, []byte("vault:v1:" + base64.StdEncoding.EncodeToString([]byte("%PDF tampered")))},
-		{"a native file", true, []byte("PK native file bytes, altered")},
+		{"a rendered PDF", false, []byte("vault:v1:" + base64.StdEncoding.EncodeToString([]byte("%PDF tampered"))), "ARTIFACT_NOT_CURRENT"},
+		// A native file is stored encrypted, so altered bytes fail its integrity check before any hash is compared.
+		{"a native file", true, []byte("PK native file bytes, altered"), "INTERNAL_ERROR"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1116,7 +1119,7 @@ func TestApproval_RenderedBytesChanged_Returns409AndSealsNothing(t *testing.T) {
 			e.objects.put(live.RenderedObjectKey, tc.replacement)
 
 			_, _, err = e.approve(e.signer(), "tampered")
-			assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err))
+			assert.Equal(t, tc.code, codeName(t, err))
 			sealingAssertNothingSealed(t, e, "rendered")
 			assert.Zero(t, e.sealed.puts, "nothing is stored under object lock")
 			assert.NotContains(t, e.engine.completed, e.approveStep().ID, "the step is not completed")
@@ -1138,7 +1141,7 @@ func TestApproval_EnvelopeEncryptionFails_Returns503(t *testing.T) {
 			if tc.native {
 				useNativeFile(t, e)
 			}
-			e.deps.Keys = closedKeys{e.keys}
+			e.deps.RecordKeys = closedKeys{e.keys}
 			e.svc = svcseal.NewArtifactService(e.deps)
 
 			_, _, err := e.approve(e.signer(), "encrypt")

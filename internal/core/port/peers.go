@@ -22,10 +22,17 @@ type SystemDepartments interface {
 	Resolve(ctx context.Context, tenantID uuid.UUID) (access.SystemDepartments, error)
 }
 
-// TenantRoles is the Catalog roles read (§16.7): the tenant's roles by code. Served is false while the Catalog does not
-// serve the read (a 404 or 501, rule 8); an outage answers DEPARTMENTS_UNAVAILABLE.
+// TenantRole is one role of the Catalog roles read. A retired role is in the read with Active false.
+type TenantRole struct {
+	ID         uuid.UUID `json:"id"`
+	Active     bool      `json:"active"`
+	Assignable bool      `json:"assignable"`
+}
+
+// TenantRoles is the Catalog roles read (§16.7): the tenant's roles by code, retired ones included. An outage answers
+// DEPARTMENTS_UNAVAILABLE.
 type TenantRoles interface {
-	Roles(ctx context.Context, tenantID uuid.UUID) (roles map[string]uuid.UUID, served bool, err error)
+	Roles(ctx context.Context, tenantID uuid.UUID) (map[string]TenantRole, error)
 }
 
 // RoleHolders is Org & Membership's members-by-role read (§16.4): the active members of the tenant who hold the role.

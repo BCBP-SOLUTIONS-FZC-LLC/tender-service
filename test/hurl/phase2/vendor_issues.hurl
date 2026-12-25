@@ -71,6 +71,7 @@ add_upload: jsonpath "$.slots[0].upload_id"
 
 PUT {{add_url}}
 X-Amz-Checksum-Sha256: +zfGIjI+GUAB5IA4dgSdc+EGCgF3E4oNe3MVvu6d2YA=
+x-amz-tagging: recorded=false
 `site drawing`
 HTTP 200
 
@@ -83,7 +84,19 @@ Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{add_upload}}", "name": "addendum.pdf", "size_bytes": 12, "media_type": "application/pdf", "sha256": "fb37c622323e194001e4803876049d73e1060a0177138a0d7b7315beee9dd980", "document_role": "addendum"}]}
 HTTP 201
 [Captures]
+add_doc: jsonpath "$.versions[0].document_id"
 add_version: jsonpath "$.versions[0].version_id"
+
+# A record cites only a file that is scanned clean (LLD §7.2.22 step 18).
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{add_version}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+[Options]
+retry: 60
+retry-interval: 1000
+HTTP 200
 
 # The pair of the addendum and the open Package is proposed.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/proposed-vendor-issues

@@ -84,14 +84,32 @@ type pkgCrypto struct {
 
 func newPkgCrypto(t *testing.T) *pkgCrypto { return &pkgCrypto{src: datakey.NewSource(t)} }
 
-func (c *pkgCrypto) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) (*libenv.DataKey, error) {
+// pkgDocumentTable refuses a records object asked for under the document key, which Ingestion can decrypt (LLD §3.10).
+func pkgDocumentTable(table string) error {
+	if table != "document_version" && table != "content_version" {
+		return fmt.Errorf("table %q does not use the document key", table)
+	}
+	return nil
+}
+
+func (c *pkgCrypto) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	if err := pkgDocumentTable(table); err != nil {
+		return nil, err
+	}
+	return c.UnwrapRecordsDataKey(ctx, tenant, table, row, wrapped)
+}
+
+func (c *pkgCrypto) RecordsDataKey(_ context.Context, _ uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	if pkgDocumentTable(table) == nil {
+		return nil, fmt.Errorf("table %q does not use the erasure key", table)
+	}
 	if c.dataErr != nil {
 		return nil, c.dataErr
 	}
 	return c.src.Key(row), nil
 }
 
-func (c *pkgCrypto) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (c *pkgCrypto) UnwrapRecordsDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if c.unwrapErr != nil {
 		return nil, c.unwrapErr
 	}
@@ -243,6 +261,8 @@ type pkgRig struct {
 	listLimit    int
 	nativeOK     []uuid.UUID
 	nativeErr    error
+	unclean      []string
+	uncleanErr   error
 	checkErr     error
 	infoVersion  documents.KeyVersion
 	info         documents.KeyInformation
@@ -333,6 +353,10 @@ func newPkgRig(t *testing.T) *pkgRig {
 		func(context.Context, uuid.UUID, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
 			return r.nativeOK, r.nativeErr
 		}).AnyTimes()
+	r.store.EXPECT().UncleanFileStates(gomock.Any(), r.id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID, []uuid.UUID) ([]string, error) {
+			return r.unclean, r.uncleanErr
+		}).AnyTimes()
 	r.checks.EXPECT().CheckPackageRequest(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, lifecycle.Tender, string, *string, []uuid.UUID) error { return r.checkErr }).AnyTimes()
 	r.kti.EXPECT().LatestKeyInformation(gomock.Any(), r.id.TenantID, r.tender).DoAndReturn(
@@ -362,7 +386,7 @@ func newPkgRig(t *testing.T) *pkgRig {
 		return evidence.Entry{Draft: d}, nil
 	}).AnyTimes()
 	r.svc = NewPackaging(PackagingDeps{
-		Tx: tx, Store: r.store, Tenders: r.tenders, Checks: r.checks, Keys: r.kti, Profiles: r.profiles, Objects: r.objects, Crypto: r.crypto,
+		Tx: tx, Store: r.store, Tenders: r.tenders, Checks: r.checks, Keys: r.kti, Profiles: r.profiles, Objects: r.objects, RecordKeys: r.crypto,
 		Evidence: ev, Writes: write.NewRunner(tx, r.idem), Log: r.log, MaxFiles: 3, MaxBytes: 10 << 20,
 	})
 	r.svc.newID = func() uuid.UUID { return r.pkgID }
@@ -617,6 +641,14 @@ func TestPackagingRequest(t *testing.T) {
 		{name: "native version not current", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.SubmissionReferenceInvalid},
 		{name: "native check fails", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantIs: io.ErrClosedPipe,
 			setup: func(r *pkgRig) { r.nativeErr = io.ErrClosedPipe }},
+		{name: "native file the scan blocked", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.DocumentBlocked,
+			setup: func(r *pkgRig) { r.nativeOK, r.unclean = []uuid.UUID{n1}, []string{"pending", "infected"} }},
+		{name: "native file that waits for its scan", in: NewPackage{Kind: "main_offer", NativeFileVersionIDs: []uuid.UUID{n1}}, wantCode: errcode.DocumentScanPending,
+			setup: func(r *pkgRig) { r.nativeOK, r.unclean = []uuid.UUID{n1}, []string{"pending"} }},
+		{name: "sealed artifact of a blocked native file", in: NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{a1}}, wantCode: errcode.DocumentBlocked,
+			setup: func(r *pkgRig) { r.unclean = []string{"infected"} }},
+		{name: "scan states unreadable", in: NewPackage{Kind: "main_offer", ArtifactIDs: []uuid.UUID{a1}}, wantIs: io.ErrClosedPipe,
+			setup: func(r *pkgRig) { r.uncleanErr = io.ErrClosedPipe }},
 		{name: "rule sets unreadable", in: NewPackage{Kind: "main_offer"}, wantCode: errcode.PackagingRulesInvalid,
 			setup: func(r *pkgRig) { r.rules.Client = []byte(`{"bogus":1}`) }},
 		{name: "supersede fails", in: NewPackage{Kind: "main_offer"}, wantIs: io.ErrClosedPipe, setup: func(r *pkgRig) { r.supersedeErr = io.ErrClosedPipe }},
@@ -766,7 +798,6 @@ func TestPackagingOpen(t *testing.T) {
 	plain := bytes.Repeat([]byte("0123456789"), 10)
 	const (
 		integrity = "package archive failed its integrity check"
-		differs   = "package archive differs from its recorded hash"
 	)
 	tests := []struct {
 		name     string
@@ -791,6 +822,12 @@ func TestPackagingOpen(t *testing.T) {
 		{name: "no size", setup: func(r *pkgRig) { r.held.SizeBytes = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no hash", setup: func(r *pkgRig) { r.held.PackageHash = nil }, wantCode: errcode.SubmissionPackageNotReady},
 		{name: "no such package", setup: func(r *pkgRig) { r.getErr = commercial.ErrPackageNotFound }, wantCode: errcode.SubmissionPackageNotFound},
+		{name: "holds a file blocked since its assembly", setup: func(r *pkgRig) {
+			r.held.NativeFileVersionIDs, r.unclean = []uuid.UUID{uuid.New()}, []string{"infected"}
+		}, wantCode: errcode.DocumentBlocked},
+		{name: "scan states unreadable", setup: func(r *pkgRig) {
+			r.held.ArtifactIDs, r.uncleanErr = []uuid.UUID{uuid.New()}, io.ErrClosedPipe
+		}, wantIs: io.ErrClosedPipe},
 		{name: "tender access check refuses", setup: func(r *pkgRig) { r.loadErr = errcode.New(errcode.TenderNotFound, "") }, wantCode: errcode.TenderNotFound},
 		{name: "object missing at head", setup: func(r *pkgRig) { r.objects.headErr = port.ErrObjectMissing }, wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "object store down at head", setup: func(r *pkgRig) { r.objects.headErr = io.ErrClosedPipe }, wantCode: errcode.ObjectStoreUnavailable},
@@ -804,12 +841,13 @@ func TestPackagingOpen(t *testing.T) {
 			wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "range read with the object store down", rng: &ByteRange{Start: 10, Length: 10}, setup: func(r *pkgRig) { r.objects.rangeErr = io.ErrClosedPipe },
 			wantCode: errcode.ObjectStoreUnavailable},
-		{name: "recorded hash differs", setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h }, want: plain, wantLog: differs},
+		{name: "recorded hash differs", setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h },
+			wantCode: errcode.PackageIntegrityFailed, wantLog: integrity},
 		{name: "recorded hash differs, no logger", setup: func(r *pkgRig) {
 			h := pkgHex([]byte("other"))
 			r.held.PackageHash = &h
 			r.svc.d.Log = nil
-		}, want: plain},
+		}, wantCode: errcode.PackageIntegrityFailed},
 		{name: "missing object, no logger", setup: func(r *pkgRig) { r.objects.headErr, r.svc.d.Log = port.ErrObjectMissing, nil }, wantCode: errcode.PackageIntegrityFailed},
 		{name: "range does not check the whole-archive hash", rng: &ByteRange{Start: 10, Length: 10}, want: plain[10:20],
 			setup: func(r *pkgRig) { h := pkgHex([]byte("other")); r.held.PackageHash = &h }},
@@ -893,10 +931,83 @@ func TestPackagingOpenRefusesAnArchiveThatLostItsTrailingParts(t *testing.T) {
 	m.EXPECT().DecryptFailure("tampered").Times(1)
 	r.svc.d.Metrics = m
 	*r.held.SizeBytes += envelope.PartSize
+	_, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
+	assertCode(t, err, errcode.PackageIntegrityFailed)
+	assert.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+}
+
+// §7.4.27 step 5, §7.2.19: an archive of more than one part that fails the check ends in an error before its last part,
+// is logged, and its data key is closed with the body.
+func TestPackagingOpenWithholdsTheLastPartOfAWrongArchive(t *testing.T) {
+	r := newPkgRig(t)
+	r.storeArchive(t, bytes.Repeat([]byte("a"), envelope.PartSize+5))
+	other := pkgHex([]byte("other"))
+	r.held.PackageHash = &other
+	var handed []*libenv.DataKey
+	r.svc.d.RecordKeys = pkgHanded{RecordKeys: r.svc.d.RecordKeys, handed: &handed}
+
 	got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, nil)
 	require.NoError(t, err)
-	_, err = io.ReadAll(got.Body)
-	assert.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
+	sent, err := io.ReadAll(got.Body)
+	require.ErrorIs(t, err, envelope.ErrTampered)
+	assert.Len(t, sent, envelope.PartSize)
+	require.NoError(t, got.Body.Close())
+
+	require.Len(t, r.log.lines, 1)
+	assert.Equal(t, "package archive failed its integrity check", r.log.lines[0].msg)
+	require.Len(t, handed, 1)
+	assert.True(t, datakey.Closed(handed[0]))
+}
+
+func TestPackagingOpenClosesTheDataKeyOnEveryPath(t *testing.T) {
+	plain := bytes.Repeat([]byte("0123456789"), 10)
+	cases := map[string]struct {
+		rng   *ByteRange
+		setup func(r *pkgRig)
+		fails bool
+	}{
+		"a whole download":                    {},
+		"a ranged one":                        {rng: &ByteRange{Start: 10, Length: 10}},
+		"an open that fails":                  {setup: func(r *pkgRig) { r.objects.openErr = io.ErrClosedPipe }, fails: true},
+		"a tampered archive":                  {setup: func(r *pkgRig) { r.objects.objs[*r.held.ObjectKey].data[0] ^= 1 }, fails: true},
+		"a recorded hash that cannot be read": {setup: func(r *pkgRig) { h := "not hex"; r.held.PackageHash = &h }, fails: true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newPkgRig(t)
+			r.storeArchive(t, plain)
+			if c.setup != nil {
+				c.setup(r)
+			}
+			var handed []*libenv.DataKey
+			r.svc.d.RecordKeys = pkgHanded{RecordKeys: r.svc.d.RecordKeys, handed: &handed}
+			got, err := r.svc.Open(context.Background(), r.id, r.tender, r.pkgID, c.rng)
+			if c.fails {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				_, err = io.ReadAll(got.Body)
+				require.NoError(t, err)
+				require.NoError(t, got.Body.Close())
+			}
+			require.Len(t, handed, 1)
+			assert.True(t, datakey.Closed(handed[0]))
+		})
+	}
+}
+
+// pkgHanded keeps every data key the key service handed out.
+type pkgHanded struct {
+	port.RecordKeys
+	handed *[]*libenv.DataKey
+}
+
+func (k pkgHanded) UnwrapRecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	key, err := k.RecordKeys.UnwrapRecordsDataKey(ctx, tenant, table, row, wrapped)
+	if key != nil {
+		*k.handed = append(*k.handed, key)
+	}
+	return key, err
 }
 
 func TestPackagingOpen_FailedOpenClosesTheObject(t *testing.T) {

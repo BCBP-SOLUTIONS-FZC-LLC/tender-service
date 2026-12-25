@@ -729,7 +729,7 @@ func TestAddendumQueuePagingAndRestrictedTenders(t *testing.T) {
 	require.NoError(t, err)
 	base := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 	for i, v := range []documents.Version{oldest, hidden, newest} {
-		_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'], received_at = $2 WHERE id = $1`,
+		_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'], received_at = $2 WHERE id = $1`,
 			v.ID, base.Add(time.Duration(i)*time.Hour))
 		require.NoError(t, err)
 	}

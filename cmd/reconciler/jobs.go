@@ -49,7 +49,7 @@ func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		batch = documentPurgeBatch
 	}
 	n, err := svcdoc.NewPurge(postgres.NewTransactor(pool), pgdoc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
-		postgres.NewOutbox(), log, batch).RunOnce(ctx)
+		postgres.NewOutbox(), log, batch).WithHandoverText(pglc.NewStore(pool)).RunOnce(ctx)
 	log.Info("document purge finished", map[string]any{"cronjob": "document_purge", "purged": n})
 	return n, err
 }

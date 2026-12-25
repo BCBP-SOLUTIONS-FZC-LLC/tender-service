@@ -10,6 +10,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
@@ -36,6 +37,7 @@ type SourceNative struct {
 	ObjectKey      string
 	ContentHash    string
 	FileName       string
+	Stored         envelope.StoredFile
 }
 
 // PackageRef is a package the packaging job claimed.
@@ -90,6 +92,9 @@ type PackageStore interface {
 	// NativeVersionsOK lists the ids of the content versions that are the current version of an approved native-file
 	// Deliverable of the Tender (§7.4.25 step 4).
 	NativeVersionsOK(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
+	// UncleanFileStates lists the scan states of the files that are not clean among the content versions, and among
+	// those the artifacts were made from (§7.3.7 step 16).
+	UncleanFileStates(ctx context.Context, tenantID uuid.UUID, artifactIDs, nativeIDs []uuid.UUID) ([]string, error)
 }
 
 // PackageReader reads a package for the Submission record that names it (§7.4.15 step 9).

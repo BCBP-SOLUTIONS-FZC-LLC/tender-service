@@ -40,7 +40,7 @@ func TestMigrationsCreateTheVerifiedSchema(t *testing.T) {
 		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT c.relispartition
 		  AND c.relname NOT LIKE '%migrations' AND c.relname NOT LIKE 'outbox%'
 		  AND c.relname NOT LIKE 'inbox%' AND c.relname <> 'processed_events'`).Scan(&tables))
-	assert.Equal(t, 49, tables, "the 47 tables of LLD §1.3, the two-person rule waiver table of §3.8 and the bid cost item table of migration 4")
+	assert.Equal(t, 51, tables, "the 48 tables of LLD §1.3, the two-person rule waiver table of §3.8, the bid cost item table and the handover link table")
 
 	version, dirty, err := postgres.SchemaVersion(ctx, suite.adminDSN, migrations.FS)
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestEveryTenantTableForcesRowLevelSecurity(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	sort.Strings(without)
-	assert.Equal(t, 46, scoped)
+	assert.Equal(t, 48, scoped)
 	assert.Subset(t, unscoped, without, "only the move and departure tables go without row-level security")
 }
 
@@ -480,6 +480,455 @@ func TestIndexesKeepTheirLLDShape(t *testing.T) {
 		"the pruning job reads old verifications across tenants (§15.2)")
 	assert.Contains(t, def("evidence_log_entry_type_idx"), "(tenant_id, chain_key, entry_type)",
 		"a lookup by entry type reads the entries of one type in a chain, not the whole chain")
+	for index, shape := range map[string][]string{
+		"document_version_scan_due_idx":       {"(scan_next_attempt_at NULLS FIRST, created_at) WHERE", "'pending'"},
+		"document_version_content_hash_idx":   {"(tenant_id, content_hash)"},
+		"document_version_byte_sweep_idx":     {"(sweep_next_attempt_at NULLS FIRST, created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
+		"document_version_encryption_due_idx": {"'clean'"},
+		"document_tender_hash_uq":             {"'pending'", "'clean'", "staging_hash_mismatch"},
+		"document_tenant_hash_uq":             {"'pending'", "'clean'", "staging_hash_mismatch"},
+		"content_version_scan_due_idx":        {"(scan_next_attempt_at NULLS FIRST, created_at) WHERE", "scan_cleared_at IS NULL"},
+		"content_version_encryption_due_idx":  {"(encryption_next_attempt_at NULLS FIRST, created_at) WHERE", "scan_cleared_at IS NOT NULL"},
+		"content_version_content_hash_idx":    {"(tenant_id, content_hash)"},
+		"content_version_byte_sweep_idx":      {"(sweep_next_attempt_at NULLS FIRST, created_at) WHERE", "bytes_removed_at IS NULL", "'unscannable'"},
+		"content_version_object_idx":          {"(tenant_id, object_key)"},
+		"scan_request_hash_idx":               {"(tenant_id, content_hash)"},
+	} {
+		got := def(index)
+		for _, part := range shape {
+			assert.Contains(t, got, part, "%s keeps its shape of §3.4 and §3.5", index)
+		}
+	}
+}
+
+// scanDocument inserts a pending document version whose object key is its own.
+func scanDocument(t *testing.T, tenant, tender uuid.UUID, hash string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), insertScanDocument, id, tenant, tender, uuid.New(), "t/"+id.String(), hash)
+	require.NoError(t, err)
+	return id
+}
+
+const insertScanDocument = `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash,
+	size_bytes, media_type, received_at, document_role, role_source, role_confidence)
+	VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`
+
+const insertScanFile = `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
+	file_name, media_type, size_bytes, scan_state, created_at)
+	VALUES ($1, $2, $3, $4, $5, 'h', $6, 'boq.xlsx', 'application/pdf', 4, 'pending', now() + make_interval(secs => $4::integer))`
+
+// scanFile inserts a pending file version of the Section. A higher version number is a later version.
+func scanFile(t *testing.T, tenant, section uuid.UUID, versionNo int, objectKey string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), insertScanFile, id, tenant, section, versionNo, objectKey, uuid.New())
+	require.NoError(t, err)
+	return id
+}
+
+const encryptedFile = `wrapped_data_key = 'k', data_key_version = 1, encrypted_at = now(), object_version_id = 'ov', bound_version_id = id`
+
+func TestDocumentScanMoveTable(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	a, b, c := scanDocument(t, tenant, tender, "a"), scanDocument(t, tenant, tender, "b"), scanDocument(t, tenant, tender, "c")
+	move := func(table string, id uuid.UUID, name, set, refusedBy string) moveStep {
+		return moveStep{name: table + " " + name, sql: "UPDATE " + table + " SET " + set + " WHERE id = $1", args: []any{id}, refusedBy: refusedBy}
+	}
+	doc := func(id uuid.UUID, name, set, refusedBy string) moveStep {
+		return move("document_version", id, name, set, refusedBy)
+	}
+	insert := func(state string) moveStep {
+		id := uuid.New()
+		return moveStep{name: "document inserted " + state, sql: `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no,
+			object_key, content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+			VALUES ($1, $2, $3, $4, 1, 'k', $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, $6::document_scan_state, now())`,
+			args: []any{id, tenant, tender, uuid.New(), id.String(), state}}
+	}
+	refusedInsert := insert("infected")
+	refusedInsert.refusedBy = "document_scan"
+	const done = `, scan_completed_at = now()`
+	walkMachine(t, []moveStep{
+		insert("clean"),
+		refusedInsert,
+		doc(a, "pending to failed", `scan_state = 'failed'`+done, ""),
+		doc(a, "failed to clean", `scan_state = 'clean'`, "document_scan"),
+		doc(a, "failed to pending", `scan_state = 'pending', scan_completed_at = NULL`, ""),
+		doc(a, "pending to clean", `scan_state = 'clean'`+done, ""),
+		doc(a, "clean to pending", `scan_state = 'pending', scan_completed_at = NULL`, "document_scan"),
+		doc(a, "clean to infected", `scan_state = 'infected'`, ""),
+		doc(a, "infected to clean", `scan_state = 'clean'`, "document_scan"),
+		doc(b, "pending to unscannable", `scan_state = 'unscannable'`+done, ""),
+		doc(b, "unscannable to failed", `scan_state = 'failed'`, "document_scan"),
+		doc(b, "unscannable to infected", `scan_state = 'infected'`, ""),
+		doc(c, "pending to infected", `scan_state = 'infected'`+done, ""),
+	})
+
+	section, typed := reviewFixture(t, uuid.New(), uuid.New())
+	owner := uuid.MustParse(schemaScalar(t, `SELECT tenant_id::text FROM section WHERE id = $1`, section))
+	d, e := scanFile(t, owner, section, 2, "d"), scanFile(t, owner, section, 3, "e")
+	file := func(id uuid.UUID, name, set, refusedBy string) moveStep {
+		return move("content_version", id, name, set, refusedBy)
+	}
+	walkMachine(t, []moveStep{
+		file(d, "pending to clean", `scan_state = 'clean', `+encryptedFile+done, ""),
+		file(d, "clean to unscannable", `scan_state = 'unscannable'`, "document_scan"),
+		file(d, "clean to infected", `scan_state = 'infected'`, ""),
+		file(e, "pending to failed", `scan_state = 'failed'`+done, ""),
+		file(e, "failed to infected", `scan_state = 'infected'`, ""),
+		file(e, "infected to pending", `scan_state = 'pending', scan_completed_at = NULL`, "document_scan"),
+	})
+	assert.Equal(t, "true", schemaScalar(t, `SELECT (scan_state IS NULL)::text FROM content_version WHERE id = $1`, typed),
+		"typed text carries no scan state (§3.5)")
+}
+
+func TestScanColumnsHoldTheirShape(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	doc := scanDocument(t, tenant, tender, "shape")
+	section, _ := reviewFixture(t, uuid.New(), uuid.New())
+	owner := uuid.MustParse(schemaScalar(t, `SELECT tenant_id::text FROM section WHERE id = $1`, section))
+	file := scanFile(t, owner, section, 2, "shape")
+	refused := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		_, err := admin(t).Exec(context.Background(), sql, args...)
+		require.ErrorContains(t, err, "violates check constraint", sql)
+	}
+	set := func(table, columns string) string { return "UPDATE " + table + " SET " + columns + " WHERE id = $1" }
+
+	refused(t, set("document_version", `wrapped_data_key = 'k', data_key_version = 1, encrypted_at = now(), object_version_id = 'ov'`), doc)
+	refused(t, set("document_version", `scan_completed_at = now()`), doc)
+	refused(t, set("document_version", `scan_state = 'clean'`), doc)
+	refused(t, set("document_version", `scan_threats = '{eicar}'`), doc)
+	refused(t, set("document_version", `scan_state = 'infected', scan_completed_at = now(), scan_threats = array_fill('x'::text, ARRAY[21])`), doc)
+
+	refused(t, set("content_version", `scan_state = 'clean', scan_completed_at = now()`), file)
+	refused(t, set("content_version", `wrapped_data_key = 'k', data_key_version = 1, encrypted_at = now(), object_version_id = 'ov'`), file)
+	refused(t, set("content_version", encryptedFile), file)
+	refused(t, set("content_version", `scan_completed_at = now()`), file)
+
+	insert := `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, %s)
+		VALUES ($1, $2, $3, $4, 'k', 'h', $5, %s)`
+	for i, c := range [][2]string{
+		{"file_name, media_type, size_bytes", "'a', 'b', 4"},
+		{"file_name, media_type, scan_state", "'a', 'b', 'pending'"},
+		{"scan_state", "'pending'"},
+		{"size_bytes", "4"},
+	} {
+		refused(t, fmt.Sprintf(insert, c[0], c[1]), uuid.New(), owner, section, 10+i, uuid.New())
+	}
+
+	refused(t, `INSERT INTO scan_request (tenant_id, request_id, target_kind, target_id, object_key, object_version_id, content_hash,
+		attempt, requested_at, verdict) VALUES ($1, $2, 'document_version', $3, 'k', 'v', 'h', 1, now(), 'clean')`, tenant, uuid.New(), doc)
+}
+
+func TestABlockedVersionIsNoLiveOriginal(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	again := func() error {
+		id := uuid.New()
+		_, err := admin(t).Exec(ctx, insertScanDocument, id, tenant, tender, uuid.New(), "t/"+id.String(), "same")
+		return err
+	}
+	first := scanDocument(t, tenant, tender, "same")
+	require.ErrorContains(t, again(), "document_tender_hash_uq", "a pending version is a live original")
+	_, err := admin(t).Exec(ctx, `UPDATE document_version SET scan_state = 'unscannable', scan_completed_at = now() WHERE id = $1`, first)
+	require.NoError(t, err)
+	require.NoError(t, again(), "a blocked version holds no usable bytes of that hash (§3.4)")
+}
+
+func TestContentVersionStaysImmutableOutsideItsFileColumns(t *testing.T) {
+	ctx := context.Background()
+	tenant := uuid.New()
+	section, typed := reviewFixture(t, tenant, uuid.New())
+	file := scanFile(t, tenant, section, 2, "guard")
+	app := tenantPool(t, postgres.RoleApp)
+	exec := func(sql string, args ...any) error {
+		return pgcommon.RunInTx(asTenant(tenant), app, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
+	}
+	require.NoError(t, exec(`UPDATE content_version SET scan_attempts = 1, scan_request_id = $2 WHERE id = $1`, file, uuid.New()))
+	require.NoError(t, exec(`UPDATE content_version SET scan_state = 'clean', scan_completed_at = now(), `+encryptedFile+` WHERE id = $1`, file))
+	require.ErrorContains(t, exec(`UPDATE content_version SET content_hash = 'x' WHERE id = $1`, file), "permission denied")
+
+	for name, sql := range map[string]string{
+		"a fixed column":      `UPDATE content_version SET content_hash = 'x' WHERE id = $1`,
+		"the object version":  `UPDATE content_version SET object_version_id = 'other' WHERE id = $1`,
+		"the data key":        `UPDATE content_version SET wrapped_data_key = 'other' WHERE id = $1`,
+		"the key version":     `UPDATE content_version SET data_key_version = 2 WHERE id = $1`,
+		"the encryption time": `UPDATE content_version SET encrypted_at = now() + interval '1 second' WHERE id = $1`,
+		"the bound version":   `UPDATE content_version SET bound_version_id = gen_random_uuid() WHERE id = $1`,
+		"a delete":            `DELETE FROM content_version WHERE id = $1`,
+	} {
+		_, err := admin(t).Exec(ctx, sql, file)
+		require.ErrorContains(t, err, "immutable table content_version", name)
+	}
+	_, err := admin(t).Exec(ctx, `UPDATE content_version SET scan_attempts = 1 WHERE id = $1`, typed)
+	require.ErrorContains(t, err, "immutable table content_version", "typed text has no column that changes")
+}
+
+func TestScanRequestIsTenantScoped(t *testing.T) {
+	ctx := context.Background()
+	a, b := uuid.New(), uuid.New()
+	pool := tenantPool(t, postgres.RoleApp)
+	id := uuid.New()
+	require.NoError(t, pgcommon.RunInTx(asTenant(a), pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO scan_request (tenant_id, request_id, target_kind, target_id, object_key, object_version_id,
+			content_hash, attempt, requested_at) VALUES ($1, $2, 'document_version', $3, 'k', 'v', 'h', 1, now())`, a, id, uuid.New())
+		return err
+	}))
+	for tenant, want := range map[uuid.UUID]int{a: 1, b: 0} {
+		require.NoError(t, pgcommon.RunInTx(asTenant(tenant), pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			var n int
+			require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM scan_request WHERE request_id = $1`, id).Scan(&n))
+			assert.Equal(t, want, n)
+			return nil
+		}))
+	}
+	var app string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT privilege_type FROM information_schema.role_table_grants
+		WHERE grantee = 'tender_system' AND table_name = 'scan_request'`).Scan(&app))
+	assert.Equal(t, "SELECT", app)
+}
+
+// claimedScans runs a claim function as the loop login and returns the rows of the tenant, as kind:id. A claim reads
+// across tenants, so its limit is wide enough that rows other tests left behind cannot crowd these out.
+func claimedScans(t *testing.T, loop *pgcommon.Pool, tenant uuid.UUID, call string) []string {
+	t.Helper()
+	var out []string
+	require.NoError(t, pgcommon.RunInTx(context.Background(), loop, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		out = nil
+		rows, err := tx.Query(ctx, `SELECT target_kind::text || ':' || version_id::text FROM `+call+` WHERE tenant_id = $1`, tenant)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return err
+			}
+			out = append(out, s)
+		}
+		return rows.Err()
+	}))
+	return out
+}
+
+func documentTarget(id uuid.UUID) string { return "document_version:" + id.String() }
+func contentTarget(id uuid.UUID) string  { return "content_version:" + id.String() }
+
+func TestScanClaimsReadAcrossTenants(t *testing.T) {
+	ctx := context.Background()
+	tenant := uuid.New()
+	section, _ := reviewFixture(t, tenant, uuid.New())
+	tender := uuid.MustParse(schemaScalar(t, `SELECT tender_id::text FROM section WHERE id = $1`, section))
+	exec := func(sql string, args ...any) {
+		_, err := admin(t).Exec(ctx, sql, args...)
+		require.NoError(t, err, sql)
+	}
+	loop := tenantPool(t, postgres.RoleLoop)
+
+	due := scanDocument(t, tenant, tender, "due")
+	later := scanDocument(t, tenant, tender, "later")
+	exec(`UPDATE document_version SET scan_next_attempt_at = now() + interval '1 day' WHERE id = $1`, later)
+	quarantined := scanDocument(t, tenant, tender, "engine")
+	exec(`UPDATE document_version SET scan_state = 'failed', scan_completed_at = now(), ingest_state = 'quarantined',
+		quarantine_reason = 'engine_error' WHERE id = $1`, quarantined)
+	blocked := scanDocument(t, tenant, tender, "blocked")
+	exec(`UPDATE document_version SET scan_state = 'infected', scan_completed_at = now() WHERE id = $1`, blocked)
+	unencrypted := scanDocument(t, tenant, tender, "clean")
+	exec(`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now() WHERE id = $1`, unencrypted)
+	sealed := scanDocument(t, tenant, tender, "sealed")
+	exec(`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = 'k', data_key_version = 1,
+		encrypted_at = now(), object_version_id = 'ov' WHERE id = $1`, sealed)
+	// A copy of the due version's object belongs to that version.
+	exec(insertScanDocument, uuid.New(), tenant, tender, uuid.New(), "t/"+due.String(), "copy")
+
+	first := scanFile(t, tenant, section, 2, "file")
+	scanFile(t, tenant, section, 3, "file")
+	cleared := scanFile(t, tenant, section, 4, "cleared")
+	exec(`UPDATE content_version SET scan_cleared_at = now() WHERE id = $1`, cleared)
+	clearedToo := scanFile(t, tenant, section, 5, "cleared")
+	exec(`UPDATE content_version SET scan_cleared_at = now() WHERE id = $1`, clearedToo)
+	gone := scanFile(t, tenant, section, 6, "gone")
+	exec(`UPDATE content_version SET scan_state = 'unscannable', scan_completed_at = now() WHERE id = $1`, gone)
+
+	claim := "claim_document_scans(100000, interval '1 hour')"
+	got := claimedScans(t, loop, tenant, claim)
+	assert.Contains(t, got, documentTarget(due))
+	assert.Contains(t, got, contentTarget(first), "the earliest pending version of a stored file is the one scanned")
+	assert.Len(t, got, 2, "due, own-object, uncleared versions only")
+	assert.Empty(t, claimedScans(t, loop, tenant, claim), "a claimed row is leased")
+	assert.Equal(t, "true", schemaScalar(t, `SELECT (scan_next_attempt_at > clock_timestamp())::text FROM content_version WHERE id = $1`, first))
+
+	assert.ElementsMatch(t, []string{documentTarget(blocked), documentTarget(sealed), contentTarget(gone)},
+		claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"),
+		"blocked or encrypted rows lose their plain bytes; an engine error keeps them for the rescan (§7.2.22)")
+	exec(`UPDATE document_version SET bytes_removed_at = now() WHERE id = $1`, blocked)
+	assert.NotContains(t, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"), documentTarget(blocked))
+
+	encrypt := claimedScans(t, loop, tenant, "claim_document_encryptions(100000, interval '1 hour')")
+	assert.ElementsMatch(t, []string{documentTarget(unencrypted), contentTarget(cleared)}, encrypt,
+		"a clean document version and the earliest cleared file of each stored object")
+
+	var appCan bool
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT has_function_privilege('tender_app', 'claim_document_scans(int, interval)', 'EXECUTE')
+		OR has_function_privilege('tender_app', 'claim_swept_bytes(int)', 'EXECUTE')`).Scan(&appCan))
+	assert.False(t, appCan, "the application role holds no claim function (§3.2)")
+}
+
+func TestSweepClaimIsLeased(t *testing.T) {
+	ctx := context.Background()
+	tenant := uuid.New()
+	section, _ := reviewFixture(t, tenant, uuid.New())
+	tender := uuid.MustParse(schemaScalar(t, `SELECT tender_id::text FROM section WHERE id = $1`, section))
+	loop := tenantPool(t, postgres.RoleLoop)
+	doc := scanDocument(t, tenant, tender, "swept")
+	file := scanFile(t, tenant, section, 2, "swept")
+	for _, table := range []string{"document_version", "content_version"} {
+		_, err := admin(t).Exec(ctx, "UPDATE "+table+" SET scan_state = 'unscannable', scan_completed_at = now() WHERE tenant_id = $1 AND scan_state = 'pending'", tenant)
+		require.NoError(t, err)
+	}
+	both := []string{documentTarget(doc), contentTarget(file)}
+
+	assert.ElementsMatch(t, both, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"))
+	assert.Empty(t, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"), "a claimed row is leased")
+	for table, id := range map[string]uuid.UUID{"document_version": doc, "content_version": file} {
+		assert.Equal(t, "true", schemaScalar(t, `SELECT (sweep_next_attempt_at > clock_timestamp() + interval '14 minutes'
+			AND sweep_next_attempt_at <= clock_timestamp() + interval '15 minutes')::text FROM `+table+` WHERE id = $1`, id), table)
+		_, err := admin(t).Exec(ctx, "UPDATE "+table+" SET sweep_next_attempt_at = now() WHERE id = $1", id)
+		require.NoError(t, err)
+	}
+	assert.ElementsMatch(t, both, claimedScans(t, loop, tenant, "claim_swept_bytes(100000)"), "a lease that passed is claimed again")
+}
+
+func TestDocumentVersionBytesNeverChange(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	doc := scanDocument(t, tenant, tender, "fixed")
+	exec := func(set string) error {
+		_, err := admin(t).Exec(ctx, "UPDATE document_version SET "+set+" WHERE id = $1", doc)
+		return err
+	}
+	for _, set := range []string{
+		`object_key = 'other'`, `content_hash = 'other'`, `size_bytes = 5`, `media_type = 'text/plain'`,
+		`document_id = gen_random_uuid()`, `version_no = 2`, `received_at = received_at + interval '1 second'`,
+	} {
+		require.ErrorContains(t, exec(set), "a document version never changes its bytes", set)
+	}
+	require.NoError(t, exec(`scan_state = 'clean', scan_completed_at = now()`))
+	require.NoError(t, exec(`wrapped_data_key = 'k', data_key_version = 1, encrypted_at = now(), object_version_id = 'ov'`))
+	for _, set := range []string{
+		`object_version_id = 'other'`, `wrapped_data_key = 'other'`, `data_key_version = 2`, `encrypted_at = encrypted_at + interval '1 second'`,
+	} {
+		require.ErrorContains(t, exec(set), "a document version never changes its bytes", set)
+	}
+}
+
+// LLD §3.4: duplicate_of_id is set from null only by a restore, a scan retry or the filing of a held version.
+func TestDuplicateOfChangesOnlyInTheThreeMovesThatSetIt(t *testing.T) {
+	ctx := context.Background()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	original, other := scanDocument(t, tenant, tender, "original"), scanDocument(t, tenant, tender, "other")
+	exec := func(doc uuid.UUID, set string, args ...any) error {
+		_, err := admin(t).Exec(ctx, "UPDATE document_version SET "+set+" WHERE id = $1", append([]any{doc}, args...)...)
+		return err
+	}
+	link := func(doc uuid.UUID, set string) error { return exec(doc, set+"duplicate_of_id = $2", original) }
+	const refused = "duplicate_of_id is set only by"
+
+	plain := scanDocument(t, tenant, tender, "plain")
+	require.ErrorContains(t, link(plain, ""), refused, "no other move sets it")
+
+	deleted := scanDocument(t, tenant, tender, "restored")
+	require.NoError(t, exec(deleted, `deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'`))
+	require.ErrorContains(t, link(deleted, ""), refused, "a deleted version that stays deleted")
+	require.NoError(t, link(deleted, "deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL, "), "a restore")
+	require.ErrorContains(t, exec(deleted, "duplicate_of_id = $2", other), refused, "a set value never changes")
+	require.ErrorContains(t, exec(deleted, "duplicate_of_id = NULL"), refused)
+
+	retried := scanDocument(t, tenant, tender, "retried")
+	require.NoError(t, exec(retried, `scan_state = 'failed', scan_completed_at = now()`))
+	require.NoError(t, link(retried, "scan_state = 'pending', scan_completed_at = NULL, "), "a scan retry")
+
+	handover, held := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false)`, handover, tenant, "m-"+handover.String())
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, source)
+		VALUES ($1, $2, $3, $1, 1, $4, 'held', 1, 'application/pdf', now(), 'unknown', 'claim', 0, 'mail_attachment')`, held, tenant, handover, "h/"+held.String())
+	require.NoError(t, err)
+	require.NoError(t, exec(held, "tender_id = $2, duplicate_of_id = $3", tender, original), "the filing of a held version")
+}
+
+func TestHandoverLinksAndVersionSources(t *testing.T) {
+	ctx := context.Background()
+	tenant, handover, person := uuid.New(), uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p', 'passed', 'unsure', 'none', false)`, handover, tenant, "m-"+handover.String())
+	require.NoError(t, err)
+	link := func(no int, state string, reason, by any) error {
+		_, err := admin(t).Exec(ctx, `INSERT INTO handover_file_link (tenant_id, handover_id, link_no, state, reason, state_changed_at,
+			state_changed_by_subject_id) VALUES ($1, $2, $3, $4, $5, now(), $6)`, tenant, handover, no, state, reason, by)
+		return err
+	}
+	require.NoError(t, link(1, "fetched", nil, nil))
+	require.NoError(t, link(2, "needs_download", "folder", nil))
+	require.Error(t, link(3, "fetched", "folder", nil), "a fetched link has no reason")
+	require.Error(t, link(3, "needs_download", nil, nil), "a link left out has a reason")
+	require.Error(t, link(3, "uploaded", "folder", nil), "a link never starts uploaded")
+	require.Error(t, link(101, "fetched", nil, nil))
+	require.Error(t, link(1, "fetched", nil, nil), "one row per link number")
+
+	move := func(no int, state string, by any) error {
+		_, err := admin(t).Exec(ctx, `UPDATE handover_file_link SET state = $3, state_changed_by_subject_id = $4
+			WHERE handover_id = $1 AND link_no = $2`, handover, no, state, by)
+		return err
+	}
+	require.Error(t, move(1, "needs_download", person), "a fetched link does not move")
+	require.Error(t, move(2, "not_needed", nil), "a person marks a link")
+	require.NoError(t, move(2, "not_needed", person))
+	require.Error(t, move(2, "uploaded", person))
+	require.NoError(t, move(2, "needs_download", person))
+	require.NoError(t, move(2, "uploaded", person))
+	require.Error(t, move(2, "needs_download", person), "an upload is final")
+
+	version := func(source string, handoverID, linkNo, uploader any) error {
+		id := uuid.New()
+		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
+			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, source, mail_link_no, uploaded_by_subject_id)
+			VALUES ($1, $2, $3, $1, 1, $4, $4, 1, 'application/pdf', now(), 'unknown', 'claim', 0, $5, $6, $7)`,
+			id, tenant, handoverID, "v/"+id.String(), source, linkNo, uploader)
+		return err
+	}
+	require.NoError(t, version("mail_attachment", handover, nil, nil))
+	require.NoError(t, version("mail_link", handover, 1, nil))
+	require.NoError(t, version("mail_link", handover, 2, person))
+	require.Error(t, version("upload", handover, nil, nil), "a handover's file came by mail")
+	require.Error(t, version("mail_link", handover, nil, nil), "a linked file names its link")
+	require.Error(t, version("mail_link", handover, 9, nil), "the link exists")
+	require.Error(t, version("mail_attachment", handover, 1, nil))
+	require.Error(t, version("mail_attachment", handover, nil, person))
+}
+
+func TestScanClaimSkipsADepartingTenant(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	scanDocument(t, tenant, tender, "departing")
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_departure (departing_tenant_id, state, destruction_started_at)
+		VALUES ($1, 'destroying', now())`, tenant)
+	require.NoError(t, err)
+	assert.Empty(t, claimedScans(t, tenantPool(t, postgres.RoleLoop), tenant, "claim_document_scans(100000, interval '1 hour')"))
 }
 
 func TestArtifactKeepsOnlyIndexesAQueryReads(t *testing.T) {
@@ -881,10 +1330,10 @@ func TestPricingHandoffMoveTable(t *testing.T) {
 		{name: "insert the KTI version", sql: `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
 			VALUES ($1, $2, $3, 1, 'v1', 'p')`, args: []any{kti, tenant, tender}},
 		{name: "insert as returned", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key,
-			bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency)
-			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', now(), $6, 1, 1, 1, 'USD')`, args: []any{uuid.New(), tenant, tender, author, kti, deliverable}, refusedBy: "pricing_handoff"},
-		{name: "insert as sent", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key, bundle_hash)
-			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h')`, args: []any{id, tenant, tender, author, kti}},
+			bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency)
+			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', 1, '{}', now(), $6, 1, 1, 1, 'USD')`, args: []any{uuid.New(), tenant, tender, author, kti, deliverable}, refusedBy: "pricing_handoff"},
+		{name: "insert as sent", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key, bundle_hash,
+			bundle_size_bytes, bundle_version_ids) VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', 1, '{}')`, args: []any{id, tenant, tender, author, kti}},
 		{name: "sent to returned", sql: `UPDATE pricing_handoff SET returned_at = now(), priced_deliverable_id = $2, direct_cost = 1, indirect_cost = 1,
 			risk_cost = 1, currency = 'USD' WHERE id = $1`, args: []any{id, deliverable}},
 		{name: "returned to sent", sql: `UPDATE pricing_handoff SET returned_at = NULL, priced_deliverable_id = NULL, direct_cost = NULL, indirect_cost = NULL,

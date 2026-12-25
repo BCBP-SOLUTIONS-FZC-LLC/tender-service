@@ -318,3 +318,17 @@ func (mr *MockOfferDocumentsMockRecorder) Get(ctx, tenantID, versionID any) *gom
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockOfferDocuments)(nil).Get), ctx, tenantID, versionID)
 }
+
+// LockCitable mocks base method.
+func (m *MockOfferDocuments) LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockCitable indicates an expected call of LockCitable.
+func (mr *MockOfferDocumentsMockRecorder) LockCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockCitable", reflect.TypeOf((*MockOfferDocuments)(nil).LockCitable), ctx, tenantID, versionIDs)
+}

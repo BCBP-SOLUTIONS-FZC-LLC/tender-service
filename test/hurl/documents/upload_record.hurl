@@ -41,11 +41,13 @@ site_upload: jsonpath "$.slots[1].upload_id"
 
 PUT {{boq_url}}
 X-Amz-Checksum-Sha256: HjYtLSSMF8Teh2ela3y2beldWGBSgcVl7yn4xTKLa94=
+x-amz-tagging: recorded=false
 `bill of quantities`
 HTTP 200
 
 PUT {{site_url}}
 X-Amz-Checksum-Sha256: 7Hs06ZoOiAzHESK5T/EwZXX89BE9yhiDETE9RvGgnj0=
+x-amz-tagging: recorded=false
 `drawing sheet`
 HTTP 200
 
@@ -155,6 +157,7 @@ jsonpath "$.errorCode" == "ARCHIVE_TOO_LARGE"
 
 PUT {{zip_url}}
 X-Amz-Checksum-Sha256: W3onVLOJEw4TjVe6g/Hq5/BaQcZr7Kz6LdIGAUOuZts=
+x-amz-tagging: recorded=false
 `zip bytes`
 HTTP 200
 

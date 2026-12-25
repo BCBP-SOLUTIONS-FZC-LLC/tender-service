@@ -172,6 +172,9 @@ func (a *Authoring) reviewed(ctx context.Context, id identity.Identity, tg targe
 			return nil, errcode.New(errcode.ContentVersionNotCurrent, "")
 		}
 		if in.Approve {
+			if err := a.requireCleanFiles(ctx, id.TenantID, tg.deliverable, s); err != nil {
+				return nil, err
+			}
 			has, err := a.d.Store.HasApprove(ctx, id.TenantID, r.ContentVersionID, in.Tier)
 			if err != nil {
 				return nil, err
@@ -236,6 +239,9 @@ func (a *Authoring) approve(ctx context.Context, id identity.Identity, d authori
 	}
 	sec, err := a.lockReviewed(ctx, id, d, r.section.ID, in.SectionRecordVersion, in.Tier)
 	if err != nil {
+		return OutcomeResult{}, err
+	}
+	if err := a.requireCleanFiles(ctx, id.TenantID, locked, sec); err != nil {
 		return OutcomeResult{}, err
 	}
 	if target == nil {

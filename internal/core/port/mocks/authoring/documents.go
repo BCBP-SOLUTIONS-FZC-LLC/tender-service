@@ -59,6 +59,58 @@ func (mr *MockKeySupplierMockRecorder) Supply(ctx, id, tenderID, fieldKey, value
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Supply", reflect.TypeOf((*MockKeySupplier)(nil).Supply), ctx, id, tenderID, fieldKey, value)
 }
 
+// MockCitations is a mock of Citations interface.
+type MockCitations struct {
+	ctrl     *gomock.Controller
+	recorder *MockCitationsMockRecorder
+	isgomock struct{}
+}
+
+// MockCitationsMockRecorder is the mock recorder for MockCitations.
+type MockCitationsMockRecorder struct {
+	mock *MockCitations
+}
+
+// NewMockCitations creates a new mock instance.
+func NewMockCitations(ctrl *gomock.Controller) *MockCitations {
+	mock := &MockCitations{ctrl: ctrl}
+	mock.recorder = &MockCitationsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockCitations) EXPECT() *MockCitationsMockRecorder {
+	return m.recorder
+}
+
+// CheckCitable mocks base method.
+func (m *MockCitations) CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckCitable indicates an expected call of CheckCitable.
+func (mr *MockCitationsMockRecorder) CheckCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckCitable", reflect.TypeOf((*MockCitations)(nil).CheckCitable), ctx, tenantID, versionIDs)
+}
+
+// LockCitable mocks base method.
+func (m *MockCitations) LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockCitable indicates an expected call of LockCitable.
+func (mr *MockCitationsMockRecorder) LockCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockCitable", reflect.TypeOf((*MockCitations)(nil).LockCitable), ctx, tenantID, versionIDs)
+}
+
 // MockGapTerms is a mock of GapTerms interface.
 type MockGapTerms struct {
 	ctrl     *gomock.Controller

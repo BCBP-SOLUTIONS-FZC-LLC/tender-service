@@ -286,7 +286,9 @@ func settingsRead(t *testing.T, path string, row domaincomm.Settings) *httptest.
 	store := commercialmocks.NewMockSettingsStore(ctrl)
 	store.EXPECT().Ensure(gomock.Any(), tenant).Return(nil)
 	store.EXPECT().Settings(gomock.Any(), tenant).Return(row, nil)
-	svc := svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: store})
+	roles := mocks.NewMockTenantRoles(ctrl)
+	roles.EXPECT().Roles(gomock.Any(), tenant).Return(map[string]port.TenantRole{}, nil).AnyTimes()
+	svc := svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: store, Roles: roles})
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
@@ -316,6 +318,12 @@ func TestSettingsGetLimitsAndPositionsAnswerTheirListAndTheRecordVersion(t *test
 	assert.EqualValues(t, 4, got["record_version"])
 	require.Len(t, got["limits"], 1)
 	assert.Equal(t, "go_no_go", got["limits"].([]any)[0].(map[string]any)["decision_kind"])
+	assert.Equal(t, true, got["roles_checked"])
+	assert.Equal(t, []any{map[string]any{"approver_role": "tender_admin", "reason": "not_found"}}, got["role_warnings"])
+
+	clean := decodeBody(t, settingsRead(t, "/approval-limits", domaincomm.Settings{RecordVersion: 4}))
+	assert.Equal(t, true, clean["roles_checked"])
+	assert.Equal(t, []any{}, clean["role_warnings"], "no warning is an empty list, not null")
 
 	rates := settingsRead(t, "/exchange-rates", domaincomm.Settings{RecordVersion: 4})
 	require.Equal(t, http.StatusOK, rates.Code, rates.Body.String())

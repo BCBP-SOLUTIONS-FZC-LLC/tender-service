@@ -38,6 +38,14 @@ type KeyService interface {
 		wrapped string) (rewrapped string, keyVersion int, err error)
 }
 
+// RecordKeys issues and unwraps the data keys of stored objects the service alone may read, such as a pricing package
+// or a tenant export: they are under the tenant's erasure key, which Ingestion cannot decrypt (LLD §12.11).
+type RecordKeys interface {
+	// RecordsDataKey is refused for a departing tenant (LLD §3.10).
+	RecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error)
+	UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error)
+}
+
 // SigningKeys signs a SHA-256 digest with the tenant's sealing key in the key service and reads the public key of a
 // key version for verification; the private key never leaves the key service (LLD §7.4.1, §16.16).
 type SigningKeys interface {

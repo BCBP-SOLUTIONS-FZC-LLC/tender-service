@@ -26,5 +26,11 @@ type AddendumAcknowledger interface {
 // CitedMarker sets `cited` on document versions of the Tender, and on tenant-level versions, in the caller's
 // transaction, so a retention purge never removes a version a sealed record cites (§7.4.2 step 20, §7.4.13 step 24).
 type CitedMarker interface {
+	// CheckCitable refuses a named version that is not clean, before anything is sealed (§7.2.22 step 18).
+	CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+	// LockCitable is CheckCitable in the caller's transaction with the versions locked, for a record that does not yet
+	// mark them cited.
+	LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+	// MarkCited refuses as LockCitable does before it marks.
 	MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error
 }

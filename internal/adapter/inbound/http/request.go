@@ -35,11 +35,16 @@ const headerIdempotencyKey = "Idempotency-Key"
 const maxIdempotencyKey = 255
 
 func ReadBody(c *gin.Context) ([]byte, error) {
+	return ReadBodyUpTo(c, maxJSONBody)
+}
+
+// ReadBodyUpTo reads a JSON body for a route with its own bound (LLD §12.10).
+func ReadBodyUpTo(c *gin.Context, limit int64) ([]byte, error) {
 	media, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 	if err != nil || media != "application/json" {
 		return nil, errcode.New(errcode.UnsupportedMediaType, "")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBody))
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return nil, errcode.New(errcode.PayloadTooLarge, "")

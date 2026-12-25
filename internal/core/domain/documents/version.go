@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -71,11 +73,29 @@ func ObjectKey(tenantID, tenderID, versionID uuid.UUID) string {
 	return "tenants/" + tenantID.String() + "/tenders/" + tenderID.String() + "/documents/" + versionID.String()
 }
 
+// Source is how a version's file arrived (§2.7).
+type Source string
+
+const (
+	SourceUpload         Source = "upload"
+	SourceMailAttachment Source = "mail_attachment"
+	SourceMailLink       Source = "mail_link"
+)
+
+// HandoverObjectKey is the key of a version recorded on a handover that has no Tender (§3.4).
+func HandoverObjectKey(tenantID, handoverID, versionID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/handovers/" + handoverID.String() + "/documents/" + versionID.String()
+}
+
 type Version struct {
-	ID               uuid.UUID
-	TenantID         uuid.UUID
-	TenderID         *uuid.UUID
-	HandoverID       *uuid.UUID
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	TenderID   *uuid.UUID
+	HandoverID *uuid.UUID
+	// Source says how the file arrived; empty records as an upload (§2.7).
+	Source           Source
+	MailLinkNo       *int
+	UploadedBy       *uuid.UUID
 	TenantLevel      bool
 	TenantPurpose    *string
 	DocumentID       uuid.UUID
@@ -123,7 +143,65 @@ type Version struct {
 	DuplicateOfID        *uuid.UUID
 	RecordVersion        int64
 	Cited                bool
+	// The scan columns of §3.4. ScanRequestedAt is nil while no attempt is open.
+	ScanState           ScanState
+	ScanRequestID       *uuid.UUID
+	ScanRequestedAt     *time.Time
+	ScanAcceptedAt      *time.Time
+	ScanObjectVersionID *string
+	ScanAttempts        int
+	ScanCompletedAt     *time.Time
+	ScanEngine          *string
+	// File marks a Deliverable file version as the scan and encryption jobs see it; ScanClearedAt is when its scan
+	// answered clean, which leaves it pending until its object is stored (§7.3.7 step 12).
+	File          bool
+	ScanClearedAt *time.Time
 }
+
+// Table is the table of the row, which the data key is bound to (§3.10).
+func (v Version) Table() string {
+	if v.File {
+		return TargetContentVersion
+	}
+	return TargetDocumentVersion
+}
+
+// Readable is nil when the version's bytes may be opened: clean and stored encrypted, so nothing is read from the
+// staging area (LLD §7.2.22 steps 1 and 11).
+func (v Version) Readable() ScanGate {
+	switch {
+	case v.ScanState.Blocked() || (v.QuarantineReason != nil && *v.QuarantineReason == ReasonStagingMismatch):
+		return ScanGateBlocked
+	case v.ScanState != ScanClean || !v.Encrypted():
+		return ScanGatePending
+	}
+	return ScanGateOpen
+}
+
+// Citable refuses a record that names a version the scan has not cleared; blocked wins over pending. Every record that
+// takes a version as evidence or attachment passes through it (§7.2.22 step 18).
+func Citable(versions ...Version) error {
+	pending := false
+	for _, v := range versions {
+		if v.Readable() == ScanGateBlocked {
+			return errcode.New(errcode.DocumentBlocked, "")
+		}
+		pending = pending || v.ScanState != ScanClean
+	}
+	if pending {
+		return errcode.New(errcode.DocumentScanPending, "")
+	}
+	return nil
+}
+
+// ScanGate is whether the scan lets a version be read.
+type ScanGate int
+
+const (
+	ScanGateOpen ScanGate = iota
+	ScanGatePending
+	ScanGateBlocked
+)
 
 func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }
 
@@ -170,6 +248,7 @@ type TenantView struct {
 	IngestState IngestState
 	Deleted     bool
 	ReceivedAt  time.Time
+	ScanState   ScanState
 }
 
 // Upload is one file of an upload-URL request, or of a recording.

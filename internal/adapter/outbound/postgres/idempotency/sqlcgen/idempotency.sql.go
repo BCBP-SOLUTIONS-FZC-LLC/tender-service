@@ -98,8 +98,8 @@ const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE idempotency_key
 SET response_status = $1, result_type = $2,
     result_id = $3, result_artifact_id = $4,
-    result_user_id = $5, lease_until = NULL, pending_protected = NULL
-WHERE tenant_id = $6 AND idempotency_key = $7
+    result_user_id = $5, result_count = $6, lease_until = NULL, pending_protected = NULL
+WHERE tenant_id = $7 AND idempotency_key = $8
   AND response_status IS NULL
 `
 
@@ -109,6 +109,7 @@ type CompleteIdempotencyKeyParams struct {
 	ResultID         pgtype.UUID `db:"result_id"`
 	ResultArtifactID pgtype.UUID `db:"result_artifact_id"`
 	ResultUserID     pgtype.UUID `db:"result_user_id"`
+	ResultCount      pgtype.Int4 `db:"result_count"`
 	TenantID         uuid.UUID   `db:"tenant_id"`
 	IdempotencyKey   string      `db:"idempotency_key"`
 }
@@ -121,6 +122,7 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 		arg.ResultID,
 		arg.ResultArtifactID,
 		arg.ResultUserID,
+		arg.ResultCount,
 		arg.TenantID,
 		arg.IdempotencyKey,
 	)
@@ -169,7 +171,7 @@ func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, batchLimit i
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, result_count, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
   AND (expires_at >= now() OR (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL))
@@ -188,6 +190,7 @@ type GetIdempotencyKeyRow struct {
 	ResultID         pgtype.UUID        `db:"result_id"`
 	ResultArtifactID pgtype.UUID        `db:"result_artifact_id"`
 	ResultUserID     pgtype.UUID        `db:"result_user_id"`
+	ResultCount      pgtype.Int4        `db:"result_count"`
 	RecordVersion    int64              `db:"record_version"`
 	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
@@ -204,6 +207,7 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 		&i.ResultID,
 		&i.ResultArtifactID,
 		&i.ResultUserID,
+		&i.ResultCount,
 		&i.RecordVersion,
 		&i.PendingProtected,
 	)
@@ -211,7 +215,7 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 }
 
 const getIdempotencyKeyForUpdate = `-- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, result_user_id, result_count, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
 FOR UPDATE
@@ -230,6 +234,7 @@ type GetIdempotencyKeyForUpdateRow struct {
 	ResultID         pgtype.UUID        `db:"result_id"`
 	ResultArtifactID pgtype.UUID        `db:"result_artifact_id"`
 	ResultUserID     pgtype.UUID        `db:"result_user_id"`
+	ResultCount      pgtype.Int4        `db:"result_count"`
 	RecordVersion    int64              `db:"record_version"`
 	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
@@ -245,6 +250,7 @@ func (q *Queries) GetIdempotencyKeyForUpdate(ctx context.Context, arg GetIdempot
 		&i.ResultID,
 		&i.ResultArtifactID,
 		&i.ResultUserID,
+		&i.ResultCount,
 		&i.RecordVersion,
 		&i.PendingProtected,
 	)

@@ -362,6 +362,9 @@ func (a *Authoring) renderSourceOf(ctx context.Context, tenantID uuid.UUID, d au
 	src := portauth.RenderSource{Title: d.Title, TenderID: d.TenderID, DeliverableKey: d.Key, ProfileVersion: d.ProfileVersion}
 	for _, r := range renderedSections(d, rows) {
 		v := r.version
+		if err := v.FileRefusal(); err != nil {
+			return src, err
+		}
 		src.Versions = append(src.Versions, v.ID)
 		if d.NativeFile && v.IsFile() {
 			src.File = &v
@@ -471,6 +474,10 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	}
 	sections, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
 	if err != nil {
+		return Moved{}, false, err
+	}
+	// Ahead of the unsubmitted check: a Section whose file waits for its scan is still Drafting.
+	if err := a.requireCleanFiles(ctx, id.TenantID, d, sections...); err != nil {
 		return Moved{}, false, err
 	}
 	var unsubmitted []string
@@ -596,6 +603,14 @@ func (a *Authoring) prepared(ctx context.Context, id identity.Identity, d author
 	}
 	if locked.State != authoring.DeliverableInPreparation {
 		return Moved{}, errcode.New(errcode.DeliverableStateConflict, "")
+	}
+	sections, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
+	if err != nil {
+		return Moved{}, err
+	}
+	// A late verdict locks the Deliverable first, so what is read here cannot change before the commit.
+	if err := a.requireCleanFiles(ctx, id.TenantID, locked, sections...); err != nil {
+		return Moved{}, err
 	}
 	out := Moved{}
 	if rendered != nil {

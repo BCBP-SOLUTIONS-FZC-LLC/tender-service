@@ -47,16 +47,19 @@ letter_upload: jsonpath "$.slots[2].upload_id"
 
 PUT {{itt_url}}
 X-Amz-Checksum-Sha256: F/vkN45uRvp+FH8cxFpY/Wi5mcUVu60fvjlMI9ldDc4=
+x-amz-tagging: recorded=false
 `invitation to tender`
 HTTP 200
 
 PUT {{add_url}}
 X-Amz-Checksum-Sha256: +zfGIjI+GUAB5IA4dgSdc+EGCgF3E4oNe3MVvu6d2YA=
+x-amz-tagging: recorded=false
 `site drawing`
 HTTP 200
 
 PUT {{letter_url}}
 X-Amz-Checksum-Sha256: nhehdABktGvKQZ8GkW2iV2+gMPu7CxYa/eVzis0cz2o=
+x-amz-tagging: recorded=false
 `sheet one`
 HTTP 200
 

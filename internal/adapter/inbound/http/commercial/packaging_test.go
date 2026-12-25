@@ -45,7 +45,7 @@ type pkgh struct {
 	checks  *commercialmocks.MockPackageRequestChecks
 	keys    *commercialmocks.MockKeyInfoReader
 	objects *mocks.MockPackageObjects
-	crypto  *mocks.MockKeyService
+	crypto  *mocks.MockRecordKeys
 	tender  uuid.UUID
 	tenant  uuid.UUID
 }
@@ -56,7 +56,7 @@ func newPkgh(t *testing.T) *pkgh {
 	h := &pkgh{
 		store: commercialmocks.NewMockPackageStore(ctrl), tenders: lifecyclemocks.NewMockTenderAccess(ctrl),
 		checks: commercialmocks.NewMockPackageRequestChecks(ctrl), keys: commercialmocks.NewMockKeyInfoReader(ctrl),
-		objects: mocks.NewMockPackageObjects(ctrl), crypto: mocks.NewMockKeyService(ctrl), tender: uuid.New(), tenant: uuid.New(),
+		objects: mocks.NewMockPackageObjects(ctrl), crypto: mocks.NewMockRecordKeys(ctrl), tender: uuid.New(), tenant: uuid.New(),
 	}
 	tx := mocks.NewMockTransactor(ctrl)
 	run := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
@@ -72,7 +72,7 @@ func newPkgh(t *testing.T) *pkgh {
 		return evidence.Entry{}, nil
 	}).AnyTimes()
 	svc := svccomm.NewPackaging(svccomm.PackagingDeps{
-		Tx: tx, Store: h.store, Tenders: h.tenders, Checks: h.checks, Keys: h.keys, Objects: h.objects, Crypto: h.crypto,
+		Tx: tx, Store: h.store, Tenders: h.tenders, Checks: h.checks, Keys: h.keys, Objects: h.objects, RecordKeys: h.crypto,
 		Evidence: log, Writes: write.NewRunner(tx, idem), MaxFiles: 10, MaxBytes: 1 << 30,
 	})
 	router, err := web.NewRouter(web.Config{
@@ -226,6 +226,7 @@ func TestPackagingRequestAnswers202WithThePackage(t *testing.T) {
 	h.loads(lifecycle.StateActive)
 	art := uuid.New()
 	h.checks.EXPECT().CheckPackageRequest(gomock.Any(), gomock.Any(), kindMainOffer, gomock.Nil(), []uuid.UUID{art}).Return(nil)
+	h.store.EXPECT().UncleanFileStates(gomock.Any(), h.tenant, []uuid.UUID{art}, gomock.Any()).Return(nil, nil)
 	h.store.EXPECT().Rules(gomock.Any(), h.tenant, h.tender).Return(portcomm.RulesInForce{}, nil)
 	h.store.EXPECT().Supersede(gomock.Any(), h.tenant, h.tender, kindMainOffer, gomock.Nil()).Return(nil)
 	h.store.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, p commercial.SubmissionPackage) (commercial.SubmissionPackage, error) {
@@ -395,7 +396,7 @@ func (h *pkgh) archive(t *testing.T, plain []byte) commercial.SubmissionPackage 
 	p.ObjectKey, p.SizeBytes, p.PackageHash = &objectKey, &size, &hash
 	h.store.EXPECT().Get(gomock.Any(), h.tenant, h.tender, p.ID).Return(p, nil).AnyTimes()
 	h.objects.EXPECT().Head(gomock.Any(), objectKey).Return(port.PackageObjectInfo{Size: int64(len(sealed)), Metadata: map[string]string{"wrapped-data-key": "w"}}, nil).AnyTimes()
-	h.crypto.EXPECT().UnwrapDataKey(gomock.Any(), h.tenant, svccomm.TablePackage, p.ID, "w").Return(key, nil).AnyTimes()
+	h.crypto.EXPECT().UnwrapRecordsDataKey(gomock.Any(), h.tenant, svccomm.TablePackage, p.ID, "w").Return(key, nil).AnyTimes()
 	h.objects.EXPECT().Open(gomock.Any(), objectKey).DoAndReturn(func(context.Context, string) (io.ReadCloser, map[string]string, error) {
 		return io.NopCloser(bytes.NewReader(sealed)), nil, nil
 	}).AnyTimes()

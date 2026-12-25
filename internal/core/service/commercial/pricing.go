@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
@@ -25,24 +27,28 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
 	resultHandoff = "pricing_handoff"
-	// bundleLinkTTL is the life of the presigned link to a package (§16.15).
-	bundleLinkTTL = 5 * time.Minute
+	// handoffTable is the row kind a package's data key is bound to (LLD §3.10).
+	handoffTable = "pricing_handoff"
 )
 
 type PricingDeps struct {
 	Tx        port.Transactor
 	Store     portcomm.PricingStore
 	Documents portcomm.PricingDocuments
+	Cited     portcomm.VersionLocks
 	Keys      portcomm.KeyVersions
-	Objects   port.ObjectStore
-	Tenders   portlc.TenderAccess
-	Evidence  port.EvidenceLog
-	Writes    *write.Runner
+	// RecordKeys seals and opens the packages.
+	RecordKeys port.RecordKeys
+	Objects    port.ObjectStore
+	Tenders    portlc.TenderAccess
+	Evidence   port.EvidenceLog
+	Writes     *write.Runner
 	// Lease is how long a keyed create holds its key row before another request may take it over.
 	Lease time.Duration
 }
@@ -91,20 +97,61 @@ func (p *Pricing) List(ctx context.Context, id identity.Identity, tenderID uuid.
 	return page, more, nil
 }
 
-// Get reads one hand-off with the link to download its package.
-func (p *Pricing) Get(ctx context.Context, id identity.Identity, tenderID, handoffID uuid.UUID) (commercial.Handoff, string, error) {
+// Get reads one hand-off. A packed version the scan has blocked since closes it (§7.6.7 step 6).
+func (p *Pricing) Get(ctx context.Context, id identity.Identity, tenderID, handoffID uuid.UUID) (commercial.Handoff, error) {
 	if _, err := p.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
-		return commercial.Handoff{}, "", err
+		return commercial.Handoff{}, err
 	}
 	h, err := p.read(ctx, id.TenantID, tenderID, handoffID)
 	if err != nil {
-		return commercial.Handoff{}, "", err
+		return commercial.Handoff{}, err
 	}
-	url, err := p.d.Objects.PresignGet(ctx, h.BundleObjectKey, "", bundleLinkTTL)
+	if err := p.unblocked(ctx, h); err != nil {
+		return commercial.Handoff{}, err
+	}
+	return h, nil
+}
+
+// Content opens the package of a hand-off, decrypted and checked, its first bytes already read (§5.2.6.3.6).
+func (p *Pricing) Content(ctx context.Context, id identity.Identity, tenderID, handoffID uuid.UUID) (commercial.Handoff, io.ReadCloser, error) {
+	h, err := p.Get(ctx, id, tenderID, handoffID)
 	if err != nil {
-		return commercial.Handoff{}, "", errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+		return commercial.Handoff{}, nil, err
 	}
-	return h, url, nil
+	info, err := p.d.Objects.Head(ctx, h.BundleObjectKey)
+	if err != nil {
+		return commercial.Handoff{}, nil, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	body, err := filecontent.OpenWith(ctx, p.d.Objects, p.d.RecordKeys.UnwrapRecordsDataKey, handoffTable, envelope.StoredFile{
+		TenantID: h.TenantID, ObjectKey: h.BundleObjectKey, ObjectVersionID: info.VersionID, WrappedKey: info.Metadata[metaWrappedKey],
+		BoundRowID: h.ID, Size: h.BundleSizeBytes, SHA256: h.BundleHash,
+	})
+	if err == nil {
+		body, err = envelope.Primed(body)
+	}
+	var coded *errcode.Error
+	switch {
+	case errors.As(err, &coded):
+		return commercial.Handoff{}, nil, err
+	case errors.Is(err, envelope.ErrTampered):
+		return commercial.Handoff{}, nil, errcode.Wrap(errcode.InternalError, "", err)
+	case err != nil:
+		return commercial.Handoff{}, nil, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	return h, body, nil
+}
+
+func (p *Pricing) unblocked(ctx context.Context, h commercial.Handoff) error {
+	for _, id := range h.BundleVersionIDs {
+		v, err := p.d.Documents.Get(ctx, h.TenantID, id)
+		if err != nil {
+			return err
+		}
+		if v.ScanState.Blocked() {
+			return errcode.New(errcode.DocumentBlocked, "")
+		}
+	}
+	return nil
 }
 
 // Status compares the latest hand-off with the selected vendor prices (§7.6.8). The flags are computed at read time and
@@ -192,6 +239,10 @@ func (p *Pricing) Create(ctx context.Context, id identity.Identity, key *write.K
 	h := commercial.Handoff{
 		ID: handoffID, TenantID: id.TenantID, TenderID: tenderID, SentAt: p.now().UTC().Truncate(time.Microsecond),
 		SentByID: id.UserID, KTIVersionID: kti.ID, BundleObjectKey: commercial.BundleObjectKey(id.TenantID, handoffID),
+		BundleVersionIDs: []uuid.UUID{boq.ID},
+	}
+	if estimate != nil {
+		h.BundleVersionIDs = append(h.BundleVersionIDs, estimate.ID)
 	}
 	res, replayed, err := p.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease:   p.d.Lease,
@@ -210,11 +261,14 @@ func (p *Pricing) Create(ctx context.Context, id identity.Identity, key *write.K
 				return err
 			}
 			sum := sha256.Sum256(body)
-			h.BundleHash = hex.EncodeToString(sum[:])
-			return p.put(ctx, h.BundleObjectKey, body)
+			h.BundleHash, h.BundleSizeBytes = hex.EncodeToString(sum[:]), int64(len(body))
+			return p.store(ctx, h, body)
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			if err := p.lockOpen(ctx, id.TenantID, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
+			if err := p.d.Cited.LockCitable(ctx, id.TenantID, h.BundleVersionIDs); err != nil {
 				return idempotency.Result{}, err
 			}
 			if err := p.d.Store.InsertHandoff(ctx, h); err != nil {
@@ -306,8 +360,9 @@ func (p *Pricing) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) er
 	return nil
 }
 
-// filed reads a document version the request names and refuses one that is not a live version of the Tender. A
-// quarantined version is refused too, because the package leaves the platform by a presigned download (LLD §2.7, §7.6.7).
+// filed reads a document version the request names and refuses one that is not a live, clean and encrypted version of
+// the Tender. A quarantined version is refused too, because the package leaves the platform (LLD §2.7, §7.6.7 steps 2
+// and 3).
 func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, field string) (documents.Version, error) {
 	bad := errcode.New(errcode.DocumentReferenceInvalid, "").WithFields(errcode.FieldError{
 		Field: field, Message: "is not a filed document version of the Tender",
@@ -318,9 +373,17 @@ func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.
 		return v, bad
 	case err != nil:
 		return v, err
-	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil ||
-		v.IngestState == documents.IngestQuarantined:
+	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil:
 		return v, bad
+	}
+	if err := documents.Citable(v); err != nil {
+		return v, err
+	}
+	switch {
+	case v.IngestState == documents.IngestQuarantined:
+		return v, bad
+	case !v.Encrypted():
+		return v, errcode.New(errcode.DocumentScanPending, "")
 	}
 	return v, nil
 }
@@ -412,11 +475,24 @@ func fileName(v documents.Version) string {
 	return v.ID.String()
 }
 
-// put stores bytes as one object (§7.6.7 step 4).
-func (p *Pricing) put(ctx context.Context, key string, body []byte) error {
-	upload, err := p.d.Objects.StartUpload(ctx, key, nil)
+// store seals the package under a new data key of the erasure key, bound to the hand-off, and stores it as one object
+// whose metadata carries the wrapped key (§7.6.7 step 4).
+func (p *Pricing) store(ctx context.Context, h commercial.Handoff, body []byte) error {
+	dataKey, err := p.d.RecordKeys.RecordsDataKey(ctx, h.TenantID, handoffTable, h.ID)
+	if err != nil {
+		return err
+	}
+	defer dataKey.Close()
+	sealed, err := envelope.SealAll(dataKey, body)
+	if err != nil {
+		return errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	key := h.BundleObjectKey
+	upload, err := p.d.Objects.StartUpload(ctx, key, map[string]string{
+		metaWrappedKey: string(dataKey.Wrapped()), "data-key-version": strconv.Itoa(dataKey.Version()),
+	})
 	if err == nil {
-		err = p.d.Objects.UploadPart(ctx, key, upload, 1, body)
+		err = p.d.Objects.UploadPart(ctx, key, upload, 1, sealed)
 	}
 	if err == nil {
 		_, err = p.d.Objects.CompleteUpload(ctx, key, upload)

@@ -558,8 +558,9 @@ func (s *Decisions) planRevision(ctx context.Context, id identity.Identity, t li
 	return s.d.Starts.PlanService(ctx, id, t, portlc.ServiceStart{StageType: "bid_preparation", Cause: "revised_offer", Reopen: reopen})
 }
 
-// inputRefs checks each document version an input reference names (§7.4.2 step 11).
+// inputRefs checks each document version an input reference names (§7.4.2 step 11, §7.2.22 step 18).
 func (s *Decisions) inputRefs(ctx context.Context, tenantID, tenderID uuid.UUID, refs []InputRef) error {
+	var versions []uuid.UUID
 	for _, r := range refs {
 		if r.Kind != inputKindDocumentVersion {
 			continue
@@ -571,8 +572,12 @@ func (s *Decisions) inputRefs(ctx context.Context, tenantID, tenderID uuid.UUID,
 		if !live {
 			return refInvalid("an input reference is not a live document version of the Tender")
 		}
+		versions = append(versions, r.ID)
 	}
-	return nil
+	if len(versions) == 0 {
+		return nil
+	}
+	return s.d.Cited.CheckCitable(ctx, tenantID, versions)
 }
 
 // roledDeliverable checks the named Deliverable holds the role in a Stage of the type, approved when asked.
@@ -851,6 +856,8 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, citedDocuments(rec.Inputs)); err != nil {
 			return idempotency.Result{}, err
 		}
+	} else if err := s.d.Cited.LockCitable(ctx, id.TenantID, citedDocuments(rec.Inputs)); err != nil {
+		return idempotency.Result{}, err
 	}
 	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now(), recordedRecipients(rec, cur.Restricted, dr.holders, dr.roleHolders))); err != nil {
 		return idempotency.Result{}, err
@@ -925,7 +932,8 @@ func recordedRecipients(d sealing.Decision, restricted bool, holders, roleHolder
 }
 
 // roleHolders reads, before the transaction, the active holders of each open slot's tenant role on an ordinary Tender,
-// each once (§6.2.4.1). A failed or unserved read adds no one (§16.4 rule 3, §16.7 rule 8).
+// each once (§6.2.4.1). A failed read adds no one (§16.4 rule 3, §16.7 rule 8). A retired role the read holds is still
+// looked up: its holders are the people the open slot waits for.
 func (s *Decisions) roleHolders(ctx context.Context, tenantID uuid.UUID, restricted bool, slots []sealing.Slot) []uuid.UUID {
 	if restricted || s.d.TenantRoles == nil || s.d.RoleHolders == nil {
 		return nil
@@ -939,17 +947,17 @@ func (s *Decisions) roleHolders(ctx context.Context, tenantID uuid.UUID, restric
 	if len(codes) == 0 {
 		return nil
 	}
-	roles, served, err := s.d.TenantRoles.Roles(ctx, tenantID)
-	if err != nil || !served {
+	roles, err := s.d.TenantRoles.Roles(ctx, tenantID)
+	if err != nil {
 		return nil
 	}
 	var out []uuid.UUID
 	for _, code := range codes {
-		roleID, ok := roles[code]
+		role, ok := roles[code]
 		if !ok {
 			continue
 		}
-		users, err := s.d.RoleHolders.Holders(ctx, tenantID, roleID)
+		users, err := s.d.RoleHolders.Holders(ctx, tenantID, role.ID)
 		if err != nil {
 			continue
 		}

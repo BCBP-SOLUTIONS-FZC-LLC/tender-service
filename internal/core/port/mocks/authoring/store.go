@@ -987,6 +987,21 @@ func (mr *MockStoreMockRecorder) LockSections(ctx, tenantID, deliverableID any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockSections", reflect.TypeOf((*MockStore)(nil).LockSections), ctx, tenantID, deliverableID)
 }
 
+// LockUploadVersion mocks base method.
+func (m *MockStore) LockUploadVersion(ctx context.Context, tenantID, sectionID uuid.UUID, objectKey string) (authoring.ContentVersion, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockUploadVersion", ctx, tenantID, sectionID, objectKey)
+	ret0, _ := ret[0].(authoring.ContentVersion)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockUploadVersion indicates an expected call of LockUploadVersion.
+func (mr *MockStoreMockRecorder) LockUploadVersion(ctx, tenantID, sectionID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockUploadVersion", reflect.TypeOf((*MockStore)(nil).LockUploadVersion), ctx, tenantID, sectionID, objectKey)
+}
+
 // MaxClarificationRound mocks base method.
 func (m *MockStore) MaxClarificationRound(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID) (int, error) {
 	m.ctrl.T.Helper()

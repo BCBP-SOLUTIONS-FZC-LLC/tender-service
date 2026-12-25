@@ -19,11 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	docmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -65,7 +67,8 @@ func TestEncryptionReportsItsItemResults(t *testing.T) {
 		return map[string]int{port.ItemSkipped: 0, port.ItemRetry: 0, port.ItemTerminal: 0, result: 1}
 	}
 	purged := time.Now()
-	unencrypted := documents.Version{ID: uuid.New(), TenantID: uuid.New()}
+	scanned := "s1"
+	unencrypted := documents.Version{ID: uuid.New(), TenantID: uuid.New(), ScanState: documents.ScanClean, ScanObjectVersionID: &scanned}
 	failDataKey := func(keys *mocks.MockKeyService, _ *docmocks.MockEncryptionStore, _ *lifecyclemocks.MockFailureRecorder) {
 		keys.EXPECT().DataKey(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
 	}
@@ -175,6 +178,53 @@ func TestEncryptionFinishAnnouncesATenantLevelLibraryItemWithNoTender(t *testing
 			assert.False(t, unused)
 		})
 	}
+}
+
+// §7.2.19 steps 5 and 8: a mail filed after the job read its version is committed with that Tender locked, so the event
+// says it is restricted and names no uploader.
+func TestEncryptionRunsAgainWhenTheMailIsFiledMeanwhile(t *testing.T) {
+	tenant, tender, uploader, handover := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	wrapped := "vault:v1:k"
+	read := documents.Version{ID: uuid.New(), TenantID: tenant, HandoverID: &handover, WrappedDataKey: &wrapped, ObjectKey: "k"}
+	filed := read
+	filed.TenderID = &tender
+
+	setup := func(t *testing.T) (*docmocks.MockEncryptionStore, *lifecyclemocks.MockTenderAccess, *[]port.Event, *Encryption) {
+		ctrl := gomock.NewController(t)
+		store, tx, out := docmocks.NewMockEncryptionStore(ctrl), mocks.NewMockTransactor(ctrl), mocks.NewMockOutbox(ctrl)
+		tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+		tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+			func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).Times(2)
+		var sent []port.Event
+		out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+			sent = append(sent, evs...)
+			return nil
+		})
+		tenders.EXPECT().Lock(gomock.Any(), tenant, tender).Return(lifecycle.Tender{ID: tender, Restricted: true}, nil)
+		return store, tenders, &sent, NewEncryption(EncryptionConfig{}, tx, store, tenders, nil, nil, out, nil, nil)
+	}
+
+	t.Run("the commit", func(t *testing.T) {
+		store, _, sent, e := setup(t)
+		store.EXPECT().CompleteEncryption(gomock.Any(), tenant, read.ID, "up", "ov", 1).Return(filed, nil, nil).Times(2)
+
+		_, err := e.finish(context.Background(), read, "up", "ov", 1)
+
+		require.NoError(t, err)
+		require.Len(t, *sent, 1)
+		assert.Equal(t, true, (*sent)[0].Payload.(map[string]any)["tender_restricted"])
+	})
+
+	t.Run("the quarantine", func(t *testing.T) {
+		store, _, sent, e := setup(t)
+		store.EXPECT().QuarantineMismatch(gomock.Any(), tenant, read.ID).Return(filed, nil).Times(2)
+		store.EXPECT().Uploader(gomock.Any(), tenant, tender, read.ID).Return(&uploader, nil)
+
+		require.NoError(t, e.quarantine(context.Background(), read))
+
+		require.Len(t, *sent, 1)
+		assert.Empty(t, (*sent)[0].Payload.(map[string]any)["recipients"])
+	})
 }
 
 func TestEncryptionFinishCountsEachRecordedVersionWithItsWaitSinceReceipt(t *testing.T) {
@@ -355,6 +405,8 @@ type encStore struct {
 	dups        []documents.Version
 	failed      int
 	quarantined bool
+	// What the writes of a version no longer clean answer.
+	startErr, advanceErr, completeErr, failErr, quarantineErr, uploaderErr error
 }
 
 func (s *encStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
@@ -362,6 +414,9 @@ func (s *encStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version
 }
 
 func (s *encStore) StartEncryption(_ context.Context, _, _ uuid.UUID, uploadID, wrapped, staging string) error {
+	if s.startErr != nil {
+		return s.startErr
+	}
 	next := 1
 	s.v.UploadID, s.v.PendingKey, s.v.StagingVersion, s.v.NextPart = &uploadID, &wrapped, &staging, &next
 	s.started = append(s.started, staging)
@@ -378,10 +433,13 @@ func (s *encStore) ClearEncryption(_ context.Context, _, _ uuid.UUID, uploadID s
 
 func (s *encStore) AdvanceEncryption(_ context.Context, _, _ uuid.UUID, _ string, next int) error {
 	s.v.NextPart = &next
-	return nil
+	return s.advanceErr
 }
 
 func (s *encStore) CompleteEncryption(_ context.Context, _, _ uuid.UUID, uploadID, objectVersion string, keyVersion int) (documents.Version, []documents.Version, error) {
+	if s.completeErr != nil {
+		return documents.Version{}, nil, s.completeErr
+	}
 	if s.v.UploadID == nil || *s.v.UploadID != uploadID {
 		return documents.Version{}, nil, documents.ErrNotFound
 	}
@@ -395,13 +453,20 @@ func (s *encStore) CompleteEncryption(_ context.Context, _, _ uuid.UUID, uploadI
 }
 
 func (s *encStore) FailEncryption(context.Context, uuid.UUID, uuid.UUID, time.Time) (int, error) {
+	if s.failErr != nil {
+		return 0, s.failErr
+	}
 	s.failed++
 	return s.failed, nil
 }
 
 func (s *encStore) QuarantineMismatch(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
 	s.quarantined = true
-	return s.v, nil
+	return s.v, s.quarantineErr
+}
+
+func (s *encStore) Uploader(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*uuid.UUID, error) {
+	return nil, s.uploaderErr
 }
 
 // sourceKeys issues and unwraps the data keys of one tenant's document key on a test transit server.
@@ -435,16 +500,204 @@ func newEncryptionRun(t *testing.T, plain []byte) *encryptionRun {
 	ctrl := gomock.NewController(t)
 	src := datakey.NewSource(t)
 	hash := sha256.Sum256(plain)
+	scanned := "s1"
 	v := documents.Version{ID: uuid.New(), TenantID: src.Tenant, TenantLevel: true, ObjectKey: "final/key",
-		ContentHash: hex.EncodeToString(hash[:]), SizeBytes: int64(len(plain))}
+		ContentHash: hex.EncodeToString(hash[:]), SizeBytes: int64(len(plain)), ScanState: documents.ScanClean, ScanObjectVersionID: &scanned}
 	tx, log := mocks.NewMockTransactor(ctrl), mocks.NewMockLogger(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), v.TenantID, gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
 	r := &encryptionRun{bucket: newBucket(v, plain), store: &encStore{v: v}, keys: &sourceKeys{src: src}, plain: plain}
 	cfg := EncryptionConfig{Batch: 1, Lease: time.Minute, Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}}
-	r.job = NewEncryption(cfg, tx, r.store, nil, r.bucket, r.keys, nil, nil, log)
+	outbox := mocks.NewMockOutbox(ctrl)
+	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).AnyTimes()
+	r.job = NewEncryption(cfg, tx, r.store, nil, r.bucket, r.keys, outbox, nil, log)
 	return r
+}
+
+// fileStore is the content version row the job reads and writes, for a Deliverable file of §7.3.7.
+type fileStore struct {
+	portdoc.FileStore
+	enc       *encStore
+	sharers   []documents.Version
+	completed []uuid.UUID
+	blocked   []portdoc.Block
+	reset     bool
+}
+
+func (f *fileStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+	return f.enc.v, nil
+}
+
+func (f *fileStore) StartEncryption(ctx context.Context, t, v uuid.UUID, uploadID, wrapped, staging string) error {
+	return f.enc.StartEncryption(ctx, t, v, uploadID, wrapped, staging)
+}
+
+func (f *fileStore) ClearEncryption(ctx context.Context, t, v uuid.UUID, uploadID string) error {
+	return f.enc.ClearEncryption(ctx, t, v, uploadID)
+}
+
+func (f *fileStore) AdvanceEncryption(ctx context.Context, t, v uuid.UUID, uploadID string, next int) error {
+	return f.enc.AdvanceEncryption(ctx, t, v, uploadID, next)
+}
+
+func (f *fileStore) FailEncryption(ctx context.Context, t, v uuid.UUID, next time.Time) (int, error) {
+	return f.enc.FailEncryption(ctx, t, v, next)
+}
+
+func (f *fileStore) LockPendingSharers(context.Context, uuid.UUID, string) ([]documents.Version, error) {
+	return f.sharers, nil
+}
+
+func (f *fileStore) CompleteFileEncryption(context.Context, uuid.UUID, uuid.UUID, string, string, int) ([]uuid.UUID, error) {
+	if f.enc.completeErr != nil {
+		return nil, f.enc.completeErr
+	}
+	for _, v := range f.sharers {
+		f.completed = append(f.completed, v.ID)
+	}
+	return f.completed, nil
+}
+
+func (f *fileStore) Block(_ context.Context, _, _ uuid.UUID, b portdoc.Block) error {
+	f.blocked = append(f.blocked, b)
+	return nil
+}
+
+func (f *fileStore) ResetEncryption(context.Context, uuid.UUID, uuid.UUID) error {
+	f.reset = true
+	return nil
+}
+
+type fileEncryptionRun struct {
+	*encryptionRun
+	files *fileStore
+	hooks *docmocks.MockFileHooks
+}
+
+// newFileEncryptionRun is the job over one cleared, pending file of a Tender.
+func newFileEncryptionRun(t *testing.T, plain []byte) *fileEncryptionRun {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := newEncryptionRun(t, plain)
+	tender, upload := uuid.New(), uuid.New()
+	cleared := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	r.store.v.File, r.store.v.TenantLevel, r.store.v.TenderID = true, false, &tender
+	r.store.v.ScanState, r.store.v.ScanClearedAt = documents.ScanPending, &cleared
+	r.store.v.ObjectKey = "tenants/t/content/" + upload.String()
+	r.bucket.stagingKey, r.bucket.finalKey = documents.StagingKey(r.store.v.TenantID, upload), r.store.v.ObjectKey
+	files := &fileStore{enc: r.store, sharers: []documents.Version{r.store.v}}
+	hooks := docmocks.NewMockFileHooks(ctrl)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Lock(gomock.Any(), gomock.Any(), tender).Return(lifecycle.Tender{ID: tender}, nil).AnyTimes()
+	hooks.EXPECT().PrepareFiles(gomock.Any(), gomock.Any(), tender, []uuid.UUID{r.store.v.ID}).Return(authoring.FileNotice{}, nil).AnyTimes()
+	hooks.EXPECT().LockFiles(gomock.Any(), gomock.Any(), tender, []uuid.UUID{r.store.v.ID}).Return(nil).AnyTimes()
+	r.job.tenders = tenders
+	r.job.WithFiles(files, hooks)
+	return &fileEncryptionRun{encryptionRun: r, files: files, hooks: hooks}
+}
+
+func (r *fileEncryptionRun) process() (string, error) {
+	return r.job.process(context.Background(), portdoc.VersionRef{
+		TenantID: r.store.v.TenantID, VersionID: r.store.v.ID, Kind: documents.TargetContentVersion,
+	})
+}
+
+// §7.3.7 step 12: the file becomes clean only once its encrypted object is stored under its own key.
+func TestEncryptionOfAFile(t *testing.T) {
+	plain := []byte("technical response")
+
+	t.Run("a cleared file is stored sealed and its Section moves", func(t *testing.T) {
+		r := newFileEncryptionRun(t, plain)
+		r.hooks.EXPECT().FilesCleared(gomock.Any(), r.store.v.TenantID, *r.store.v.TenderID, []uuid.UUID{r.store.v.ID},
+			authoring.FileNotice{}).Return(nil)
+
+		result, err := r.process()
+
+		require.NoError(t, err)
+		assert.Empty(t, result)
+		assert.NotContains(t, string(r.bucket.final), string(plain))
+		assert.Equal(t, r.store.v.ID.String(), r.bucket.finalMeta["bound-version-id"])
+		assert.Equal(t, r.store.v.ContentHash, r.bucket.finalMeta["content-sha256"])
+		assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@*")
+	})
+	t.Run("a file whose scan has not answered is skipped", func(t *testing.T) {
+		r := newFileEncryptionRun(t, plain)
+		r.store.v.ScanClearedAt = nil
+
+		result, err := r.process()
+
+		require.NoError(t, err)
+		assert.Equal(t, port.ItemSkipped, result)
+		assert.Zero(t, r.bucket.started)
+	})
+	t.Run("a file blocked while it was written is not made clean", func(t *testing.T) {
+		r := newFileEncryptionRun(t, plain)
+		r.files.sharers = nil
+
+		result, err := r.process()
+
+		require.NoError(t, err)
+		assert.Equal(t, port.ItemSkipped, result)
+		assert.Empty(t, r.files.completed)
+	})
+	t.Run("staged bytes that are not the recorded ones block the file", func(t *testing.T) {
+		r := newFileEncryptionRun(t, plain)
+		r.store.v.ContentHash = hex.EncodeToString(make([]byte, sha256.Size))
+		r.files.sharers = []documents.Version{r.store.v}
+		r.hooks.EXPECT().FilesBlocked(gomock.Any(), r.store.v.TenantID, *r.store.v.TenderID, []uuid.UUID{r.store.v.ID},
+			[]uuid.UUID(nil), documents.ReasonStagingMismatch, authoring.FileNotice{}).Return(nil)
+
+		result, err := r.process()
+
+		require.NoError(t, err)
+		assert.Equal(t, port.ItemTerminal, result)
+		assert.Equal(t, []portdoc.Block{{State: documents.ScanFailed, Reason: documents.ReasonStagingMismatch}}, r.files.blocked)
+		assert.Empty(t, r.bucket.final)
+	})
+	t.Run("the last failure names the content version", func(t *testing.T) {
+		r := newFileEncryptionRun(t, plain)
+		r.bucket.failPart = 1
+		r.store.failed = 23
+		failures := lifecyclemocks.NewMockFailureRecorder(gomock.NewController(t))
+		r.job.failures = failures
+		failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+			assert.Equal(t, map[string]any{"content_version_id": r.store.v.ID}, f.Inputs)
+			return nil
+		})
+
+		result, err := r.process()
+
+		assert.Equal(t, port.ItemTerminal, result)
+		require.Error(t, err)
+	})
+}
+
+// §7.2.19 step 5: a version blocked while the job writes it is skipped, its upload aborted and no failure counted.
+func TestEncryptionSkipsAVersionThatStopsBeingClean(t *testing.T) {
+	plain := []byte("bill of quantities")
+	for name, c := range map[string]struct {
+		refuse  func(*encStore)
+		open    int // uploads left for the sweep
+		outcome string
+	}{
+		"at the start":          {refuse: func(s *encStore) { s.startErr = documents.ErrNotFound }},
+		"after a part":          {refuse: func(s *encStore) { s.advanceErr = documents.ErrNotFound }},
+		"at the completion":     {refuse: func(s *encStore) { s.completeErr = documents.ErrNotFound }},
+		"when a failure counts": {refuse: func(s *encStore) { s.advanceErr, s.failErr = assert.AnError, documents.ErrNotFound }, open: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newEncryptionRun(t, plain)
+			c.refuse(r.store)
+
+			result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+
+			require.NoError(t, err)
+			assert.Equal(t, port.ItemSkipped, result)
+			assert.Zero(t, r.store.failed)
+			assert.Len(t, r.bucket.uploads, c.open)
+		})
+	}
 }
 
 // pending leaves an upload of an earlier pass: its data key sealed the given parts of the source.
@@ -484,7 +737,37 @@ func TestEncryptionReadsTheStagingVersionItRecorded(t *testing.T) {
 	assert.Equal(t, r.plain, r.opened(t), "the object holds the recorded version, not a later write")
 	assert.Equal(t, "ov-up-1", *r.store.done.ObjectVersionID)
 	assert.Equal(t, *r.store.done.WrappedDataKey, r.bucket.finalMeta["wrapped-data-key"])
+	proof, ok := envelope.ProofOf(r.bucket.finalMeta, r.store.v.ContentHash)
+	require.True(t, ok, "a document's object proves its key, its row and its bytes, so a restore can rebuild the row")
+	assert.Equal(t, r.store.v.ID, proof.BoundVersion)
 	assert.Contains(t, r.bucket.deleted, r.bucket.stagingKey+"@*", "the staging object is deleted after the commit")
+}
+
+// §7.2.22 step 7: the job reads exactly the version the scan answered clean for, never a later write.
+func TestEncryptionReadsNoOtherVersionWhenTheScannedOneIsGone(t *testing.T) {
+	r := newEncryptionRun(t, []byte("tender pack"))
+	r.bucket.staging["s2"], r.bucket.latest = []byte("a later write"), "s2"
+	delete(r.bucket.staging, "s1")
+
+	err := r.job.encrypt(context.Background(), r.store.v)
+
+	require.ErrorIs(t, err, port.ErrObjectMissing)
+	assert.Nil(t, r.store.done, "nothing is recorded as encrypted")
+}
+
+func TestEncryptionSkipsAVersionThatIsNotClean(t *testing.T) {
+	for _, state := range []documents.ScanState{documents.ScanPending, documents.ScanInfected, documents.ScanUnscannable, documents.ScanFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			r := newEncryptionRun(t, []byte("unscanned"))
+			r.store.v.ScanState = state
+
+			result, err := r.job.process(context.Background(), portdoc.VersionRef{TenantID: r.store.v.TenantID, VersionID: r.store.v.ID})
+
+			require.NoError(t, err)
+			assert.Equal(t, port.ItemSkipped, result)
+			assert.Zero(t, r.bucket.started, "no upload of bytes that are not clean")
+		})
+	}
 }
 
 func TestEncryptionResumesFromTheListedPartsWhenTheyMatchTheSource(t *testing.T) {
@@ -506,10 +789,6 @@ func TestEncryptionStartsAgainWhenTheUploadCannotBeResumed(t *testing.T) {
 		name  string
 		spoil func(r *encryptionRun)
 	}{
-		{"the recorded staging version is gone", func(r *encryptionRun) {
-			r.bucket.staging["s2"], r.bucket.latest = r.plain, "s2"
-			delete(r.bucket.staging, "s1")
-		}},
 		{"the pending key is missing", func(r *encryptionRun) { r.store.v.PendingKey = nil }},
 		{"a listed part differs from the source sealed again", func(r *encryptionRun) {
 			r.bucket.uploads["up-0"][1] = append(r.bucket.uploads["up-0"][1][:10:10], r.bucket.uploads["up-0"][1][11:]...)

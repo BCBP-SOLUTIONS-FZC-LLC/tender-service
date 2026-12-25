@@ -1,0 +1,18 @@
+{
+  "mappings": [
+    {
+      "name": "company-records: no client has a contact with the sender",
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/company-records/api/v1/internal/tenants/[0-9a-f-]{36}/clients:match",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } },
+        "bodyPatterns": [ { "matchesJsonPath": "$.address" } ]
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "client_ids": [] }
+      }
+    }
+  ]
+}

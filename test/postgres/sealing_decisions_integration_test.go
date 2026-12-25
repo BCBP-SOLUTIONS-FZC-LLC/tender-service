@@ -67,9 +67,15 @@ type decisionKeys struct {
 	digest []byte
 	// down fails every signature.
 	down error
+	// onSign runs once, at the start of a signature, between the claim of the key and the effect.
+	onSign func()
 }
 
 func (k *decisionKeys) Sign(_ context.Context, _ uuid.UUID, _ int, digest []byte) ([]byte, int, error) {
+	if f := k.onSign; f != nil {
+		k.onSign = nil
+		f()
+	}
 	if k.down != nil {
 		return nil, 0, k.down
 	}
@@ -1623,6 +1629,42 @@ func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, documentCited(t, cited), "a sealed decision marks the document versions its inputs name (§7.4.2 step 20)")
 	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
+}
+
+func decisionRows(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_record WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// §7.2.22 step 18: a decision's inputs are checked when it is taken.
+func TestDecisionTakesOnlyCleanInputs(t *testing.T) {
+	take := func(e *decisionEnv, doc uuid.UUID) error {
+		_, _, err := e.take("withdraw", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw",
+			InputRefs: []svcseal.InputRef{{Kind: "document_version", ID: doc}}})
+		return err
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			doc := insertDocumentVersion(t, e.id.TenantID, e.tender)
+			setScan(t, doc, state)
+
+			assert.Equal(t, code, codeName(t, take(e, doc)))
+			assert.Zero(t, decisionRows(t, e.tender))
+			assert.Zero(t, e.keys.signs)
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e := newDecisionEnv(t, "")
+		doc := insertDocumentVersion(t, e.id.TenantID, e.tender)
+		e.hook.before = func() { setScan(t, doc, "infected") }
+
+		assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, take(e, doc)))
+		assert.Nil(t, e.hook.before)
+		assert.Zero(t, decisionRows(t, e.tender))
+	})
 }
 
 // otherTender is a second Tender of the environment's tenant.

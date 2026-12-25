@@ -3,9 +3,6 @@
   "title": "TenderDocumentQuarantinedPayload",
   "type": "object",
   "required": [
-    "tender_id",
-    "document_id",
-    "document_version_id",
     "failure_count",
     "recipients"
   ],
@@ -20,6 +17,14 @@
       "format": "uuid"
     },
     "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "content_version_id": {
       "type": "string",
       "format": "uuid"
     },

@@ -66,8 +66,10 @@ type move struct {
 	settle bool
 	cause  string
 	text   map[string]string
-	apply  func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error)
-	event  func(before, after lifecycle.Tender) (string, map[string]any)
+	// check refuses the request before the entry text is sealed.
+	check func(ctx context.Context, cur lifecycle.Tender) error
+	apply func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error)
+	event func(before, after lifecycle.Tender) (string, map[string]any)
 }
 
 var holdable = []lifecycle.State{lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon}
@@ -171,19 +173,31 @@ func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Ident
 	if in.Note != nil {
 		text = map[string]string{"note": *in.Note}
 	}
+	var check func(context.Context, lifecycle.Tender) error
+	if in.DocumentVersionID != nil {
+		check = func(ctx context.Context, cur lifecycle.Tender) error {
+			// A Tender that cannot take the record is answered by the transaction, ahead of its document.
+			if cur.State != lifecycle.StateWon {
+				return nil
+			}
+			if err := s.liveDocument(ctx, id.TenantID, tenderID, *in.DocumentVersionID); err != nil {
+				return err
+			}
+			return s.citations.CheckCitable(ctx, id.TenantID, []uuid.UUID{*in.DocumentVersionID})
+		}
+	}
 	return s.runMove(ctx, id, key, tenderID, move{
-		cause: lifecycle.CauseContractExecuted, text: text,
+		cause: lifecycle.CauseContractExecuted, text: text, check: check,
 		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
 			if cur.State != lifecycle.StateWon {
 				return lifecycle.Tender{}, nil, errcode.New(errcode.TenderStateConflict, "")
 			}
 			if in.DocumentVersionID != nil {
-				live, err := s.store.IsLiveDocumentVersion(ctx, id.TenantID, cur.ID, *in.DocumentVersionID)
-				if err != nil {
+				if err := s.liveDocument(ctx, id.TenantID, cur.ID, *in.DocumentVersionID); err != nil {
 					return lifecycle.Tender{}, nil, err
 				}
-				if !live {
-					return lifecycle.Tender{}, nil, errcode.New(errcode.DocumentVersionNotFound, "")
+				if err := s.citations.LockCitable(ctx, id.TenantID, []uuid.UUID{*in.DocumentVersionID}); err != nil {
+					return lifecycle.Tender{}, nil, err
 				}
 			}
 			t, _, err := s.close(ctx, id, cur, lifecycle.StateContracted, &in.ExecutedOn, lifecycle.OutcomeFacts{}, func(st lifecycle.LiveStage) (string, string, bool) {
@@ -203,6 +217,14 @@ func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Ident
 	})
 }
 
+func (s *Tenders) liveDocument(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) error {
+	live, err := s.store.IsLiveDocumentVersion(ctx, tenantID, tenderID, versionID)
+	if err == nil && !live {
+		err = errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	return err
+}
+
 // runMove is the standard write of a lifecycle move: the entry text is encrypted
 // before the transaction (§8.1 rule 3), the Tender row is locked first, and the
 // move, its entries and its event commit together.
@@ -210,8 +232,19 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 	if err := s.access.RequireTenderAdmin(id); err != nil {
 		return MoveResult{}, false, err
 	}
-	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+	before, err := s.load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
 		return MoveResult{}, false, err
+	}
+	// A repeat of a committed move answers its stored result, whatever its document became since.
+	if m.check != nil {
+		if _, done, err := s.writes.Replay(ctx, id.TenantID, key); err != nil {
+			return MoveResult{}, false, err
+		} else if !done {
+			if err := m.check(ctx, before); err != nil {
+				return MoveResult{}, false, err
+			}
+		}
 	}
 	entryID := s.newID()
 	text, err := write.EntryText(ctx, s.crypto, id, entryID, m.text)

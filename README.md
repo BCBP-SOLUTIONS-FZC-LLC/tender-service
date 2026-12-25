@@ -73,6 +73,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Full CI gate | `make ci` |
 | Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the end-to-end, Hurl and Schemathesis suites, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
 | Build the test PKI the local and blackbox stacks mount | `make pkisrv` (`make docker-up` runs it first) |
+| Build the Document Scan Service stub those stacks mount | `make scanstub` (`make docker-up` runs it first) |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
@@ -119,7 +120,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 ## API overview
 
-`api/openapi.yaml` holds 206 operations on 165 paths.
+`api/openapi.yaml` holds 212 operations on 171 paths.
 
 | Class | Prefix | Caller | Identity |
 | :--- | :--- | :--- | :--- |
@@ -131,7 +132,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - Every reconciler job of release phases 1 and 2 is built. A CronJob whose logic is not built exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
 - Six routes require a recent sign-in through `x-auth-time`, the six of LLD §12.8: rejection, decision creation, decision approval and Deliverable approval in release phase 1, and the erasure request and the subject access request in release phase 2.
-- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 137 release phase 1 routes are built: Lifecycle 35, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12. Of release phase 2, 55 routes are built: Procurement and Registers 12, Commercial Records 28 (invitations 6, securities 6, pricing hand-offs 5, the outcome read 1, joint-venture partners 4, Client Packaging 6), Lifecycle 10 (privacy requests 5, tenant export and departure 4, the internal reporting export 1), Documents 3 (tenant-level upload URLs, recording and the internal version read), library promotion in Authoring and Review, and the Package issue in Sealing and Decisions; they are served, as `config.DeployedPhase` is 2.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 146 release phase 1 routes are built: Lifecycle 39, Documents 19, Authoring and Review 49, Sealing and Decisions 25 and Commercial Records 14. Of release phase 2, 57 routes are built: Procurement and Registers 12, Commercial Records 29 (invitations 6, securities 6, pricing hand-offs 6, the outcome read 1, joint-venture partners 4, Client Packaging 6), Lifecycle 11 (privacy requests 5, tenant export 4, the key destructions read 1, the internal reporting export 1), Documents 3 (tenant-level upload URLs, recording and the internal version read), library promotion in Authoring and Review, and the Package issue in Sealing and Decisions; they are served. Of release phase 3, the 9 mail handover routes are built (held list, detail, decision, reopening, the three link routes, and the intake's delivery and upload slots); `config.DeployedPhase` is 3.
 
 ## Input validation
 
@@ -148,7 +149,7 @@ The checks are in [request.go](internal/adapter/inbound/http/request.go) and [id
 Every error is an RFC 9457 problem built by the platform HTTP library.
 
 - The type URI is `https://errors.company.com/tender/<code>`, with the code in lower case and `-` for `_`.
-- The catalogue holds 263 codes, one per row of LLD Appendix A, in [internal/core/domain/errcode](internal/core/domain/errcode). A test checks the catalogue against the LLD.
+- The catalogue holds 273 codes, one per row of LLD Appendix A, in [internal/core/domain/errcode](internal/core/domain/errcode). A test checks the catalogue against the LLD.
 - A validation failure lists each field in `validationErrors`.
 - A `500` carries no detail and no extension member.
 - A `429`, and a `503` that carries a retry interval, set `Retry-After`.
@@ -156,12 +157,12 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 ## Integrating with other services
 
 - **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry. The outbox stores plain JSON; the relay frames each payload with the 18-byte Glue header of its schema version and names that version in `dataschema` ([internal/adapter/outbound/eventbus](internal/adapter/outbound/eventbus)). The worker looks up the version of every produced event type once, by the schema definition it embeds, when it starts, and stops with the type named when the registry does not hold it. The registry must therefore hold the release's schemas before the worker starts (`make schema-verify` checks it), and the worker's IAM role needs `glue:GetSchemaByDefinition` on the registry and its schemas, with the Glue endpoint reachable as SNS is.
-- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records, and the membership events `TenantStateChanged` and `TenantMembershipsPurged`, which move a departing tenant's record). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
+- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records, the Document Scan Service's verdicts on `documentscan-tender-q`, and the membership events `TenantStateChanged` and `TenantMembershipsPurged`, which move a departing tenant's record). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
 - **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
 
 ## Configuration
 
-Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant and is 2: the settings of release phases 1 and 2 are required, and the routes, jobs and queues of both are served.
+Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant and is 3: the settings of release phases 1 to 3 are required, and the routes, jobs and queues of all three are served.
 
 ## Environment variables
 
@@ -174,8 +175,9 @@ Configuration comes from environment variables, read and validated per workload 
 | Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
-| Keys and timestamps | `OPENBAO_ADDR` (https outside a local environment), `OPENBAO_CA_FILE`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, platform-encryption's `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_DOCUMENT_KEY_TEMPLATE`, `ENCRYPTION_TRANSIT_TIMEOUT`, `ENCRYPTION_TRANSIT_RETRIES`, `ENCRYPTION_PROBE_TENANT_ID` (optional, Platform's probe tenant for the `/readyz` key check and for confirming an absent key at departure), and the platform-sealing library's own `TRANSIT_SEALING_KEY_TEMPLATE`, `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, `TSA_URL`, `TSA_POLICY_OID`, `TSA_TRUST_BUNDLE_ROOTS_FILE`, `SEALING_TRUST_BUNDLE_ROOTS_FILE`, `AUGMENTER_URL` (see the library's ARCHITECTURE.md for the rest) |
-| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL`, `CONVERTER_BASE_URL` (reconciler) and `RENDERER_BASE_URL` (API and reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
+| Keys and timestamps | `OPENBAO_ADDR` (https outside a local environment), `OPENBAO_AUTH_ROLE`, `OPENBAO_DEPARTURE_AUTH_ROLE` (default `tender-departure`, the key destroyer's role), `OPENBAO_CA_FILE`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, platform-encryption's `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_DOCUMENT_KEY_TEMPLATE`, `ENCRYPTION_TRANSIT_TIMEOUT`, `ENCRYPTION_TRANSIT_RETRIES`, `ENCRYPTION_PROBE_TENANT_ID` (optional, Platform's probe tenant for the `/readyz` key check and for confirming an absent key at departure), and the platform-sealing library's own `TRANSIT_SEALING_KEY_TEMPLATE`, `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, `TSA_URL`, `TSA_POLICY_OID`, `TSA_TRUST_BUNDLE_ROOTS_FILE`, `SEALING_TRUST_BUNDLE_ROOTS_FILE`, `AUGMENTER_URL` (see the library's ARCHITECTURE.md for the rest) |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL`, `CONVERTER_BASE_URL` (reconciler) and `RENDERER_BASE_URL` (API and reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API; `DOCUMENT_SCAN_BASE_URL` for the worker (the Document Scan Service; `DOCUMENT_SCAN_TIMEOUT`, 2s by default); from release phase 3, `CALLER_MAIL_INTAKE` for the API, and `EMAIL_INGESTION_BASE_URL` (the Email Intake Service), which is optional; `AUDIT_LOG_BASE_URL` is optional and only the `restore_reconciliation` job requires it |
+| Malware scan | `SCAN_STATUS_AFTER` (5m, the wait before the status route is read and between reads), `SCAN_ATTEMPT_TIMEOUT` (60m, the end of an attempt with no answer), `SCAN_MAX_ATTEMPTS` (5, then the file is quarantined with `engine_error`) |
 | Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |
 
 ## Cross-service dependencies
@@ -193,11 +195,13 @@ Configuration comes from environment variables, read and validated per workload 
 | Tender ACL Service | Grants on restricted Tenders | §16.3 |
 | IAM Audit Log | The tenant entry read of the `restore_reconciliation` job, which replays restrictions and erasure requests after a restore (`AUDIT_LOG_BASE_URL`, required by that job only) | §16.8, §20.6 |
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
+| Document Scan Service | The malware verdict of every stored file; a file is not opened until it is clean | §16.14, §7.2.22 |
+| Email Intake Service | Delivers mail handovers, and deletes a departed tenant's mail records, from release phase 3 | §16.14, §19.6 |
 | LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
 | Domain Profile Service | The tenant's domain profile, the files of its Word templates, and the delete of its overrides at departure | §16.12 |
 | Converter (Gotenberg) | PDF and PDF/A conversion for Client Packaging, from release phase 2 | §7.4.26, §12.11 |
 | Renderer (Gotenberg) | PDF of a Deliverable filled into the company's Word template | §7.4.10, §12.11 |
-| Company Records and Tender Reporting services | Phase 2 copies, library promotion, the tenant document version read, the reporting export and the tenant data delete at departure | §16.19, §16.20 |
+| Company Records and Tender Reporting services | Phase 2 copies, library promotion, the tenant document version read, the reporting export, the tenant data delete at departure and, from phase 3, the match of a mail's sender to a client | §16.19, §16.20 |
 
 Readiness depends on the database only. A peer outage degrades the routes that need that peer (LLD §16.1.5).
 
@@ -205,7 +209,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every image the repository runs (the Dockerfile bases, the compose services and the testcontainers images) is pinned by exact tag and digest and listed in `.docker-digests`; `check-image-pins.sh` fails otherwise.
 - The build needs the secret `go_private_token`: `docker build --secret id=go_private_token,src=<token-file> .`
-- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the PAdES augmenter 3005, the test PKI 8091, the Pushgateway 9092. `make docker-up` first builds `build/pkisrv`, the test PKI of `test/e2e/pkisrv`, which the `pki` container runs; it writes the trust files the service reads (`.env-example`) to `build/pki` at each start, and the timestamp server signs with a key it issues. `openbao-init` creates the dev tenant's keys and has the PKI certify its sealing key, writing the chain to OpenBao KV (`secret/data/tender-sealing/{tenant_id}`), so a PDF seal on the local stack finds it; after a PKI restart (a new root), restart the timestamp server and the augmenter and run `docker compose up openbao-init` again. The `augmenter` is the private `platform-pades-augmenter` image, so `docker login ghcr.io` with a token that has `read:packages` first. The image is `linux/amd64` only: on Apple Silicon it runs emulated, starts in a minute or more, and the stack raises its queue wait to 1500 ms (`AUGMENTER_QUEUE_WAIT`) so a seal does not answer `503 busy`.
+- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the PAdES augmenter 3005, the test PKI 8091, the Document Scan Service stub 8096, the Pushgateway 9092. The `scanstub` container runs `test/e2e/scanstub`: it reads the stored object, chooses its verdict from the content (the EICAR test file is `infected`; a file starting `SCAN-STUB:` picks the other answers, as the document scan contract lists), publishes to `documentscan-events`, and answers `503` while `PUT /control/unavailable` holds `{"unavailable":true}`. `make docker-up` first builds `build/pkisrv`, the test PKI of `test/e2e/pkisrv`, which the `pki` container runs; it writes the trust files the service reads (`.env-example`) to `build/pki` at each start, and the timestamp server signs with a key it issues. `openbao-init` creates the dev tenant's keys and has the PKI certify its sealing key, writing the chain to OpenBao KV (`secret/data/tender-sealing/{tenant_id}`), so a PDF seal on the local stack finds it; after a PKI restart (a new root), restart the timestamp server and the augmenter and run `docker compose up openbao-init` again. The `augmenter` is the private `platform-pades-augmenter` image, so `docker login ghcr.io` with a token that has `read:packages` first. The image is `linux/amd64` only: on Apple Silicon it runs emulated, starts in a minute or more, and the stack raises its queue wait to 1500 ms (`AUGMENTER_QUEUE_WAIT`) so a seal does not answer `503 busy`.
 
 ## Deployment
 
@@ -247,7 +251,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
 - The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci, the test PKI, the timestamp server (signing with a key the PKI issues) and the real augmenter in containers, and answers for every peer with in-test fakes. Each tenant's sealing certificate comes from the test PKI, and the approval flow checks the stored PDF offline with the library's `pades.Verifier` and asserts PAdES-B-LT. The augmenter image is private: log in to `ghcr.io` before the first run, and in CI the job's own `GITHUB_TOKEN` does it. It walks one flow per module and one Tender from creation to Won, then purge and restore.
-- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), the real Catalog Admin and Org & Membership from their published images (private: log in to `ghcr.io` with a token that has `read:packages`; `scripts/blackbox.sh tenant <id>` creates a tenant in them), WireMock answering for the other peers from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter (`make blackbox` builds `build/pkisrv` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
+- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), the real Catalog Admin and Org & Membership from their published images (private: log in to `ghcr.io` with a token that has `read:packages`; `scripts/blackbox.sh tenant <id>` creates a tenant in them), WireMock answering for the other peers from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter, the Document Scan Service stub (`make blackbox` builds `build/pkisrv` and `build/scanstub` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
 - `make schemathesis` runs the examples, coverage, fuzzing and stateful phases over the deployed operations of `api/openapi.yaml` against the same stack, with the seed, one worker and the expected statuses of `schemathesis.toml`, and writes a JUnit report to `build/schemathesis/`. `test/schemathesis/baseline.json` holds the failures recorded as findings, each with its reason; any other failure fails the run.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
@@ -279,7 +283,7 @@ Other workflows: `schema-registry.yml` (registers the event schemas), `schema-pr
 - The Tender HLD and the other Tender services: Company Records, Tender Reporting, Domain Profile.
 - Identity and access, which belong to IAM and the gateway.
 - Workflow execution, which belongs to the Workflow Engine.
-- Mail intake, which belongs to its own service (phase 3), and the Notification Service, which reads the Tender through the notification-context route.
+- Reading mailboxes, which belongs to the email intake service (it delivers to the handover routes), and the Notification Service, which reads the Tender through the notification-context route.
 
 ## Contributing
 

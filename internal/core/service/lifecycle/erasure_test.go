@@ -29,6 +29,8 @@ import (
 // ersRig is the erasure job over in-memory ports. A value is "enc:" plus its plain text, so each case reads back what the
 // job sealed and under which table and row.
 type ersRig struct {
+	handovers *lifecyclemocks.MockErasureHandovers
+
 	job      *Erasure
 	store    *lifecyclemocks.MockErasureStore
 	partners *commercialmocks.MockPartnerStore
@@ -226,7 +228,9 @@ func newErsRig(t *testing.T, req lifecycle.PrivacyRequest) *ersRig {
 	r.versions.EXPECT().EraseVersion(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return r.versionOK, r.versionErr }).AnyTimes()
 
-	r.job = NewErasure(ErasureDeps{Tx: tx, Store: r.store, Partners: r.partners, Versions: r.versions, Crypto: crypto, Evidence: log, Outbox: outbox, Log: logger})
+	r.handovers = lifecyclemocks.NewMockErasureHandovers(ctrl)
+	r.job = NewErasure(ErasureDeps{Tx: tx, Store: r.store, Partners: r.partners, Handovers: r.handovers, Versions: r.versions, Crypto: crypto,
+		Evidence: log, Outbox: outbox, Log: logger})
 	r.job.now = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
 	return r
 }
@@ -422,6 +426,73 @@ func ersPartners(t *testing.T, entry uuid.UUID, contact *string) *string {
 	require.NoError(t, err)
 	s := ersPlain(string(b))
 	return &s
+}
+
+func TestErasureRemovesTheSenderOfAHandover(t *testing.T) {
+	sealed := func(content lifecycle.HandoverContent) *string {
+		b, err := content.Encode()
+		require.NoError(t, err)
+		s := ersPlain(string(b))
+		return &s
+	}
+	withSender := sealed(lifecycle.HandoverContent{Subject: "Enquiry", Sender: prvPtr("jane@example.com"), Text: "Please bid"})
+	cases := []struct {
+		name    string
+		stored  lifecycle.Handover
+		missing error
+		written bool
+	}{
+		{name: "the sender is removed and the mail stays", stored: lifecycle.Handover{Protected: withSender}, written: true},
+		{name: "no sender is left", stored: lifecycle.Handover{Protected: sealed(lifecycle.HandoverContent{Subject: "Enquiry"})}},
+		{name: "the text is cleared"},
+		{name: "the handover is gone", missing: lifecycle.ErrNotFound},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req, handover, _ := ersContactRequest()
+			kind := lifecycle.OwnerHandoverSender
+			req.ContactOwnerKind = &kind
+			r := newErsRig(t, req)
+			c.stored.ID = handover
+			r.handovers.EXPECT().GetHandover(gomock.Any(), r.tenant, handover).Return(c.stored, c.missing)
+			var written string
+			if c.written {
+				r.handovers.EXPECT().Protected(gomock.Any(), r.tenant, handover, gomock.Any()).DoAndReturn(
+					func(_ context.Context, _, _ uuid.UUID, ciphertext string) error {
+						written = ciphertext
+						return nil
+					})
+			}
+
+			done, err := r.job.RunOnce(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, done)
+			if !c.written {
+				assert.Empty(t, r.completed[0])
+				return
+			}
+			got, err := lifecycle.DecodeHandoverContent([]byte(strings.TrimPrefix(written, "enc:")))
+			require.NoError(t, err)
+			assert.Nil(t, got.Sender)
+			assert.Equal(t, "Please bid", got.Text)
+			assert.Equal(t, []string{handover.String()}, r.sealedAs["handover"])
+			assert.Equal(t, int64(1), r.completed[0]["handover"])
+		})
+	}
+}
+
+func TestErasureOfAHandoverSenderStaysPendingWhenItFails(t *testing.T) {
+	req, _, _ := ersContactRequest()
+	kind := lifecycle.OwnerHandoverSender
+	req.ContactOwnerKind = &kind
+	r := newErsRig(t, req)
+	r.handovers.EXPECT().GetHandover(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.Handover{}, assert.AnError)
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Zero(t, done)
 }
 
 func TestErasureBlanksThePartnerContactAndKeepsTheEntry(t *testing.T) {

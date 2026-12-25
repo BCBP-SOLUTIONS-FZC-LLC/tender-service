@@ -22,6 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 )
 
 const (
@@ -31,16 +32,18 @@ const (
 )
 
 type PackagingJobDeps struct {
-	Tx        port.Transactor
-	Store     portcomm.PackageStore
-	Sealed    port.SealedObjects
-	Files     portcomm.NativeFiles
-	Objects   port.PackageObjects
-	Crypto    port.KeyService
-	Converter portcomm.Converter
-	Profiles  port.ProfileSource
-	Evidence  port.EvidenceLog
-	Log       port.Logger
+	Tx      port.Transactor
+	Store   portcomm.PackageStore
+	Sealed  port.SealedObjects
+	Files   portcomm.NativeFiles
+	Objects port.PackageObjects
+	// Crypto reads the Deliverable files; RecordKeys opens sealed artifacts and keys the packages (§3.10).
+	Crypto     port.KeyService
+	RecordKeys port.RecordKeys
+	Converter  portcomm.Converter
+	Profiles   port.ProfileSource
+	Evidence   port.EvidenceLog
+	Log        port.Logger
 	// MaxBytes is PACKAGE_MAX_BYTES, the largest archive.
 	MaxBytes int64
 	// Policy is the backoff of §15.1 rule 9.
@@ -265,13 +268,20 @@ func (b built) storedKeys() []string {
 func (j *PackagingJob) sources(ctx context.Context, p commercial.SubmissionPackage) ([]source, error) {
 	var arts []portcomm.SourceArtifact
 	var natives []portcomm.SourceNative
+	var unclean []string
 	err := j.d.Tx.RunInTenantTx(ctx, p.TenantID, func(ctx context.Context) error {
 		var e error
+		if unclean, e = j.d.Store.UncleanFileStates(ctx, p.TenantID, p.ArtifactIDs, p.NativeFileVersionIDs); e != nil {
+			return e
+		}
 		arts, natives, e = j.d.Store.Sources(ctx, p.TenantID, p.TenderID, p.ArtifactIDs, p.NativeFileVersionIDs)
 		return e
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(unclean) > 0 {
+		return nil, terminal(commercial.FailSourceUnread, errors.New("the scan has blocked a file since the request"))
 	}
 	out := make([]source, 0, len(p.ArtifactIDs)+len(p.NativeFileVersionIDs))
 	for _, id := range p.ArtifactIDs {
@@ -310,10 +320,11 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		if err != nil {
 			return nil, objectFailure(err)
 		}
-		key, err := j.d.Crypto.UnwrapDataKey(ctx, p.TenantID, commercial.TableArtifact, s.artifact.ID, meta[metaWrappedKey])
+		key, err := j.d.RecordKeys.UnwrapRecordsDataKey(ctx, p.TenantID, commercial.TableArtifact, s.artifact.ID, meta[metaWrappedKey])
 		if err != nil {
 			return nil, transient(commercial.FailObjectStore, err)
 		}
+		defer key.Close()
 		plain, err = io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 		if errors.Is(err, envelope.ErrTampered) {
 			_ = port.CountTampered(j.d.Metrics, err)
@@ -324,13 +335,14 @@ func (j *PackagingJob) fetch(ctx context.Context, p commercial.SubmissionPackage
 		}
 		want = s.artifact.SealedHash
 	} else {
-		obj, err := j.d.Files.Get(ctx, s.native.ObjectKey, "")
+		var err error
+		plain, err = filecontent.Read(ctx, j.d.Files, j.d.Crypto, s.native.Stored)
+		if errors.Is(err, envelope.ErrTampered) {
+			_ = port.CountTampered(j.d.Metrics, envelope.ErrTampered)
+			return nil, terminal(commercial.FailSourceUnread, err)
+		}
 		if err != nil {
 			return nil, objectFailure(err)
-		}
-		defer func() { _ = obj.Close() }()
-		if plain, err = io.ReadAll(obj); err != nil {
-			return nil, transient(commercial.FailObjectStore, err)
 		}
 		want = s.native.ContentHash
 	}
@@ -461,7 +473,7 @@ func (j *PackagingJob) convert(ctx context.Context, p commercial.SubmissionPacka
 // store encrypts the bytes under a data key of the tenant's erasure key and writes them with a conditional put. An object
 // an earlier attempt left under the key is removed and written again (§7.4.26 step 10).
 func (j *PackagingJob) store(ctx context.Context, p commercial.SubmissionPackage, key string, size int64, plainHash string, open func() (io.Reader, error)) error {
-	dataKey, err := j.d.Crypto.DataKey(ctx, p.TenantID, TablePackage, p.ID)
+	dataKey, err := j.d.RecordKeys.RecordsDataKey(ctx, p.TenantID, TablePackage, p.ID)
 	if err != nil {
 		return transient(commercial.FailObjectStore, err)
 	}

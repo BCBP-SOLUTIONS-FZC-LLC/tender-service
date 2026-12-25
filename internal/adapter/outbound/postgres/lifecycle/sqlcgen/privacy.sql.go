@@ -946,12 +946,21 @@ func (q *Queries) ListRestrictedOfTenders(ctx context.Context, arg ListRestricte
 }
 
 const listUploadedVersions = `-- name: ListUploadedVersions :many
-SELECT e.id AS entry_id, e.occurred_at, v.id AS version_id, v.name, v.tender_id
-FROM evidence_log e
-JOIN document_version v ON v.tenant_id = e.tenant_id AND v.id = (e.payload->>'document_version_id')::uuid
-WHERE e.tenant_id = $1 AND e.actor_subject_id = $2 AND e.entry_type = 'DocumentVersionReceived'
-  AND (e.occurred_at, e.id) > ($3::timestamptz, $4::uuid)
-ORDER BY e.occurred_at, e.id LIMIT $5
+SELECT u.entry_id, u.recorded, u.occurred_at, u.version_id, u.name, u.tender_id FROM (
+  SELECT e.id AS entry_id, true AS recorded, e.occurred_at, v.id AS version_id, v.name, v.tender_id
+  FROM evidence_log e
+  JOIN document_version v ON v.tenant_id = e.tenant_id AND v.id = (e.payload->>'document_version_id')::uuid
+  WHERE e.tenant_id = $1 AND e.actor_subject_id = $2 AND e.entry_type = 'DocumentVersionReceived'
+  UNION ALL
+  SELECT d.id, false, d.received_at, d.id, d.name, d.tender_id
+  FROM document_version d
+  WHERE d.tenant_id = $1 AND d.uploaded_by_subject_id = $2
+    AND NOT EXISTS (SELECT 1 FROM evidence_log r
+      WHERE r.tenant_id = d.tenant_id AND r.actor_subject_id = d.uploaded_by_subject_id AND r.entry_type = 'DocumentVersionReceived'
+        AND r.payload->>'document_version_id' = d.id::text)
+) u
+WHERE (u.occurred_at, u.entry_id) > ($3::timestamptz, $4::uuid)
+ORDER BY u.occurred_at, u.entry_id LIMIT $5
 `
 
 type ListUploadedVersionsParams struct {
@@ -964,13 +973,16 @@ type ListUploadedVersionsParams struct {
 
 type ListUploadedVersionsRow struct {
 	EntryID    uuid.UUID   `db:"entry_id"`
+	Recorded   bool        `db:"recorded"`
 	OccurredAt time.Time   `db:"occurred_at"`
 	VersionID  uuid.UUID   `db:"version_id"`
 	Name       pgtype.Text `db:"name"`
 	TenderID   pgtype.UUID `db:"tender_id"`
 }
 
-// The versions the person recorded, read from the DocumentVersionReceived entries (LLD section 19.5 step 5).
+// The versions the person recorded, read from the DocumentVersionReceived entries, and those uploaded against a mail
+// link that no entry of theirs records, such as a file of a held handover (LLD section 19.5 step 5). The second kind
+// pages by its version id and receipt time.
 func (q *Queries) ListUploadedVersions(ctx context.Context, arg ListUploadedVersionsParams) ([]ListUploadedVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listUploadedVersions,
 		arg.TenantID,
@@ -988,6 +1000,7 @@ func (q *Queries) ListUploadedVersions(ctx context.Context, arg ListUploadedVers
 		var i ListUploadedVersionsRow
 		if err := rows.Scan(
 			&i.EntryID,
+			&i.Recorded,
 			&i.OccurredAt,
 			&i.VersionID,
 			&i.Name,

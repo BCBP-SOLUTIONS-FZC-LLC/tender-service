@@ -20,6 +20,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -64,7 +65,7 @@ func tenderServiceWith(t *testing.T, f *faults) *svclc.Tenders {
 	writes := write.NewRunner(postgres.NewTransactor(pool), wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
 	return svclc.NewTenders(access, store, wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
 		wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes,
-		wrapped[port.Encrypter](t, f, "Crypto", mocks.NewMockEncrypter, port.Encrypter(crypto)))
+		wrapped[port.Encrypter](t, f, "Crypto", mocks.NewMockEncrypter, port.Encrypter(crypto))).WithCitations(pgdoc.NewStore(pool))
 }
 
 func insertStage(t *testing.T, tenant, tender uuid.UUID, stageType string, instance bool) uuid.UUID {
@@ -192,6 +193,46 @@ func movedTender(t *testing.T, svc *svclc.Tenders, id identity.Identity, states 
 		require.NoError(t, err)
 	}
 	return d.ID
+}
+
+// §7.2.22 step 18: the executed contract copy is a clean document.
+func TestContractExecutionTakesOnlyACleanCopy(t *testing.T) {
+	arrange := func(t *testing.T) (identity.Identity, uuid.UUID, uuid.UUID, *afterCheck) {
+		id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+		tender := movedTender(t, tenderServiceWith(t, nil), id, "assessing", "active", "submitted", "won")
+		insertStage(t, id.TenantID, tender, "post_bid_award", true)
+		return id, tender, insertDocumentVersion(t, id.TenantID, tender), &afterCheck{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp))}
+	}
+	execute := func(t *testing.T, c *afterCheck, id identity.Identity, tender, doc uuid.UUID) error {
+		_, _, err := tenderServiceWith(t, nil).WithCitations(c).RecordContractExecution(asTenant(id.TenantID), id,
+			&write.Key{Value: "x", Fingerprint: "x"}, tender,
+			svclc.ContractExecution{ExecutedOn: "2026-12-01", DocumentVersionID: &doc, Note: new("Signed.")})
+		return err
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			id, tender, doc, c := arrange(t)
+			setScan(t, doc, state)
+
+			assert.Equal(t, code, codeName(t, execute(t, c, id, tender, doc)))
+			assert.Equal(t, "won", tenderState(t, tender))
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		id, tender, doc, c := arrange(t)
+		c.after = func() { setScan(t, doc, "infected") }
+
+		assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, execute(t, c, id, tender, doc)))
+		assert.Nil(t, c.after)
+		assert.Equal(t, "won", tenderState(t, tender))
+	})
+	t.Run("a repeated key replays whatever the copy became", func(t *testing.T) {
+		id, tender, doc, c := arrange(t)
+		require.NoError(t, execute(t, c, id, tender, doc))
+		setScan(t, doc, "infected")
+
+		require.NoError(t, execute(t, c, id, tender, doc))
+	})
 }
 
 func TestTenderMovesReturnEveryStoreAndPeerFailure(t *testing.T) {

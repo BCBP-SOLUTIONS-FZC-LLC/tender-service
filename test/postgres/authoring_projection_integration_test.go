@@ -146,7 +146,8 @@ func TestProjectionPassFailuresAndRefusedRebuilds(t *testing.T) {
 	asReplica(t, `DELETE FROM content_version WHERE id = '`+methodVersion.String()+`'`)
 	var failedInsert svcauth.ProjectionReport
 	fi := newArmedFaults(t)
-	fi.spare("Tx.RunInTenantTx")
+	// A failed Head is counted like a failed insert, so it does not end the pass either.
+	fi.spare("Tx.RunInTenantTx", "Objects.Head")
 	err = failNamedCall(t, fi, "Store.InsertContentVersion", func() error {
 		var err error
 		failedInsert, err = pass(fi, 50, true)

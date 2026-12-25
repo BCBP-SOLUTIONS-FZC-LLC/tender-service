@@ -36,11 +36,11 @@ type flakyDataKeys struct {
 	down atomic.Bool
 }
 
-func (k *flakyDataKeys) DataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+func (k *flakyDataKeys) RecordsDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
 	if k.down.Load() {
 		return nil, errors.New("key service down")
 	}
-	return k.keyBook.DataKey(ctx, tenant, table, row)
+	return k.keyBook.RecordsDataKey(ctx, tenant, table, row)
 }
 
 type connectorEnv struct {
@@ -62,7 +62,7 @@ func newConnectorEnv(t *testing.T) *connectorEnv {
 	c := &connectorEnv{subEnv: e, keys: &flakyDataKeys{keyBook: e.dataKeys}, principal: uuid.New()}
 	c.intake = svcseal.NewConnectorIntake(svcseal.ConnectorIntakeDeps{Idem: pgidem.NewStore(), Profiles: fixedProfile{prof}, Crypto: openCrypto{}, Failures: recorder})
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
-		Tx: tx, Store: pgseal.NewStore(app), Tenders: e.lock, Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: c.keys, Sealed: e.sealed,
+		Tx: tx, Store: pgseal.NewStore(app), Tenders: e.lock, Sealer: newRecordSealer(e.stamps, decisionStamps{}), RecordKeys: c.keys, Sealed: e.sealed,
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), LockYears: 10,
 		Authoring: svcauth.New(svcauth.Deps{Store: pgauth.NewStore(app), Reads: pgauth.NewStore(app)}),
 	})
@@ -92,7 +92,7 @@ func TestConnectorRecordSealsTheOpenGapsItemsAndPartners(t *testing.T) {
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(loop), Store: pgseal.NewStore(loop), Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
 		Authoring: svcauth.New(svcauth.Deps{Store: store, Reads: store}), Partners: fixedPartners{{ID: partner, Role: "consortium_member"}},
-		Sealer: newRecordSealer(c.stamps, decisionStamps{}), KeyService: c.keys, Sealed: c.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(c.stamps, decisionStamps{}), RecordKeys: c.keys, Sealed: c.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), LockYears: 10,
 	})
 	records := svcseal.NewConnectorRecords(svcseal.ConnectorRecordsDeps{Tx: postgres.NewTransactor(loop), Claims: pgidem.NewClaims(loop),

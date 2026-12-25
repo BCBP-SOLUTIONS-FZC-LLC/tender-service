@@ -192,6 +192,35 @@ services:
       timeout: 3s
       retries: 30
 
+  scanstub:
+    # The Document Scan Service stub (test/e2e/scanstub, document scan contract §9): a static binary built by
+    # `make scanstub` and mounted into a shell-less image. It reads the object store and publishes its answers to
+    # documentscan-events. PUT /control/unavailable {"unavailable":true} makes it answer 503.
+    image: gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+    entrypoint: ["/scanstub"]
+    depends_on:
+      floci:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      SCAN_LISTEN: 0.0.0.0:8080
+      SCAN_TOPIC_ARN: arn:aws:sns:ap-south-1:000000000000:documentscan-events
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_ENDPOINT_URL_S3: http://minio:9000
+      AWS_ENDPOINT_URL_SNS: http://floci:4566
+    volumes:
+      - ${SCANSTUB_BIN:-./build/scanstub}:/scanstub:ro
+    ports:
+      - "8096:8080"
+    healthcheck:
+      test: ["CMD", "/scanstub", "-healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   tsa:
     # RFC 3161 timestamp authority (sigstore timestamp-authority) with the file signer: the key and chain come from
     # pki, so the certificates carry the OCSP address the augmenter needs and the chain ends in the test root.

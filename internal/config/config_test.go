@@ -41,6 +41,7 @@ func apiEnv() map[string]string {
 		"CALLER_OPERATOR":                "ops/operator",
 		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
 		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
+		"CALLER_MAIL_INTAKE":             "tender-app/email-ingestion-service",
 		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
 		"RENDERER_BASE_URL":              "http://tender-renderer:3000",
 		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
@@ -121,6 +122,19 @@ func TestLoadReadsTheEncryptionSettings(t *testing.T) {
 	assert.Equal(t, 3, cfg.Storage.EncryptionRetries)
 }
 
+func TestLoadReadsTheDepartureRole(t *testing.T) {
+	cfg, err := Load(Reconciler, MapSource(apiEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "tender-departure", cfg.Storage.OpenBaoDepartureAuthRole, "LLD §17.7 default")
+
+	env := apiEnv()
+	env["OPENBAO_DEPARTURE_AUTH_ROLE"] = "tender-departure-eu"
+	cfg, err = Load(Reconciler, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, "tender-departure-eu", cfg.Storage.OpenBaoDepartureAuthRole)
+	assert.Equal(t, "tender-service", cfg.Storage.OpenBaoAuthRole, "the encryption clients keep their own role")
+}
+
 func TestLoadReadsTheProbeTenant(t *testing.T) {
 	const id = "00000000-0000-4000-8000-0000000000b0"
 	for w, env := range map[Workload]map[string]string{API: apiEnv(), Worker: workerEnv(), Reconciler: apiEnv()} {
@@ -194,7 +208,7 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Len(t, cfg.Events.Queues, 8)
+	assert.Len(t, cfg.Events.Queues, 9)
 
 	_, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev"}))
 	require.Error(t, err)
@@ -216,13 +230,12 @@ func TestLocalEnvironmentIsALocalStack(t *testing.T) {
 	assert.Equal(t, 1.0, cfg.Process.TraceSampleRatio)
 }
 
-func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
+func TestPhase2And3SettingsAreRequired(t *testing.T) {
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
 	assert.Equal(t, "http://COMPANY_RECORDS", cfg.Peers["COMPANY_RECORDS"].BaseURL)
 	assert.Equal(t, "http://TENDER_REPORTING", cfg.Peers["TENDER_REPORTING"].BaseURL)
 	assert.Contains(t, cfg.Events.Queues, "QUEUE_URL_COMPANYRECORDS")
-	assert.Empty(t, cfg.Callers.MailIntake, "a phase 3 caller is not required")
 
 	for _, name := range []string{"COMPANY_RECORDS_BASE_URL", "TENDER_REPORTING_BASE_URL"} {
 		env := apiEnv()
@@ -235,10 +248,64 @@ func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
 	_, err = Load(Worker, MapSource(env))
 	require.ErrorContains(t, err, "QUEUE_URL_COMPANYRECORDS")
 
-	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING"} {
+	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING", "CALLER_MAIL_INTAKE"} {
 		env := apiEnv()
 		delete(env, name)
 		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+}
+
+// §17.7, §19.6: the departure delete at the Email Intake Service is made only where its address is set.
+func TestTheEmailIntakeServiceAddressIsOptional(t *testing.T) {
+	env := apiEnv()
+	delete(env, "EMAIL_INGESTION_BASE_URL")
+	cfg, err := Load(API, MapSource(env))
+	require.NoError(t, err, "a deployment without the service starts")
+	assert.Empty(t, cfg.Peers["EMAIL_INGESTION"].BaseURL)
+	assert.Equal(t, 10*time.Second, cfg.Peers["EMAIL_INGESTION"].Timeout(""))
+
+	env = apiEnv()
+	env["EMAIL_INGESTION_BASE_URL"], env["EMAIL_INGESTION_TIMEOUT"] = "http://email-ingestion", "3s"
+	cfg, err = Load(Reconciler, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, "http://email-ingestion", cfg.Peers["EMAIL_INGESTION"].BaseURL)
+	assert.Equal(t, 3*time.Second, cfg.Peers["EMAIL_INGESTION"].Timeout(""))
+}
+
+func TestOnlyTheWorkerNeedsTheDocumentScanService(t *testing.T) {
+	env := apiEnv()
+	delete(env, "DOCUMENT_SCAN_BASE_URL")
+	_, err := Load(API, MapSource(env))
+	require.NoError(t, err, "the API makes no scan call")
+
+	for _, name := range []string{"DOCUMENT_SCAN_BASE_URL", "QUEUE_URL_DOCUMENTSCAN"} {
+		env := workerEnv()
+		delete(env, name)
+		_, err := Load(Worker, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+
+	cfg, err := Load(Worker, MapSource(workerEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "http://DOCUMENT_SCAN", cfg.Peers["DOCUMENT_SCAN"].BaseURL)
+	assert.Equal(t, 2*time.Second, cfg.Peers["DOCUMENT_SCAN"].Timeout(""), "LLD §17.7 default")
+	assert.Equal(t, 5*time.Minute, cfg.Rules.ScanStatusAfter, "LLD §17.7 default")
+	assert.Equal(t, time.Hour, cfg.Rules.ScanAttemptTimeout, "LLD §17.7 default")
+	assert.Equal(t, int64(5), cfg.Rules.ScanMaxAttempts, "LLD §17.7 default")
+
+	env = workerEnv()
+	env["SCAN_STATUS_AFTER"], env["SCAN_ATTEMPT_TIMEOUT"], env["SCAN_MAX_ATTEMPTS"] = "1s", "2s", "3"
+	cfg, err = Load(Worker, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, time.Second, cfg.Rules.ScanStatusAfter)
+	assert.Equal(t, 2*time.Second, cfg.Rules.ScanAttemptTimeout)
+	assert.Equal(t, int64(3), cfg.Rules.ScanMaxAttempts)
+
+	for _, name := range []string{"SCAN_STATUS_AFTER", "SCAN_ATTEMPT_TIMEOUT", "SCAN_MAX_ATTEMPTS", "DOCUMENT_SCAN_TIMEOUT"} {
+		env := workerEnv()
+		env[name] = "0"
+		_, err := Load(Worker, MapSource(env))
 		require.ErrorContains(t, err, name)
 	}
 }
@@ -313,7 +380,7 @@ func TestLoadRefusesAZeroThatStopsTheWorkOrLiftsALimit(t *testing.T) {
 		"INBOX_RETENTION": "0s", "OUTBOX_PRUNE_AFTER": "0s",
 		"LOOP_INTERVAL": "0s", "LOOP_PASS_BUDGET": "0s", "OBJECT_PART_TIMEOUT": "0s", "PACKAGE_CONVERSION_TIMEOUT": "0s", "RENDER_CONVERSION_TIMEOUT": "0s",
 		"ENCRYPTION_LEASE": "0s", "EXTRACTION_LEASE": "0s", "STAGE_RETRY_LEASE": "0s",
-		"PRESIGN_PUT_TTL": "0s", "PRESIGN_GET_TTL": "0s", "EXPORT_PRESIGN_GET_TTL": "0s",
+		"PRESIGN_PUT_TTL":             "0s",
 		"WORKFLOW_DEFINITION_TIMEOUT": "0s", "TENDER_ACL_CHECK_TIMEOUT": "0s",
 	}
 	for name, zero := range zeros {

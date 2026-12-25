@@ -107,6 +107,13 @@ type ServiceStages interface {
 	EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string, cause string) error
 }
 
+// Citations refuses a document version that is not clean: CheckCitable before anything is sealed, LockCitable in the
+// citing transaction (§7.2.22 step 18).
+type Citations interface {
+	CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+	LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+}
+
 // AddendumFlagger flags the latest live version that arrived since the Tender left Received, and appends
 // AddendumFlagged, inside the caller's transaction (§7.1.7 step 6).
 type AddendumFlagger interface {

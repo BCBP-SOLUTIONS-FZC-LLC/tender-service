@@ -68,6 +68,7 @@ help:
 	@echo "make clean             remove bin and coverage output"
 	@echo "make docker-up | down  start | stop the local stack (builds pkisrv, the test PKI, first)"
 	@echo "make pkisrv            build the test PKI binary the local and blackbox stacks mount (build/pkisrv)"
+	@echo "make scanstub          build the Document Scan Service stub those stacks mount (build/scanstub)"
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
 	@echo "make run               migrate, then start the server (reads .env)"
@@ -314,10 +315,18 @@ pkisrv:
 	@chmod 755 build/pki
 	CGO_ENABLED=0 GOOS=linux $(GO) build -o $(PKISRV_BIN) ./test/e2e/pkisrv
 
+# The Document Scan Service stub of the local and blackbox stacks (test/e2e/scanstub), mounted as pkisrv is.
+SCANSTUB_BIN ?= build/scanstub
+
+.PHONY: scanstub
+scanstub:
+	@mkdir -p build
+	CGO_ENABLED=0 GOOS=linux $(GO) build -o $(SCANSTUB_BIN) ./test/e2e/scanstub
+
 # PKI_USER makes the files the PKI writes the host user's.
 .PHONY: docker-up
-docker-up: pkisrv
-	PKI_USER=$$(id -u):$$(id -g) PKISRV_BIN=$(abspath $(PKISRV_BIN)) docker compose up -d
+docker-up: pkisrv scanstub
+	PKI_USER=$$(id -u):$$(id -g) PKISRV_BIN=$(abspath $(PKISRV_BIN)) SCANSTUB_BIN=$(abspath $(SCANSTUB_BIN)) docker compose up -d
 
 .PHONY: docker-down
 docker-down:
@@ -357,15 +366,16 @@ BLACKBOX_PUSHGATEWAY_PORT    ?= 29092
 BLACKBOX_WIREMOCK_PORT       ?= 28089
 BLACKBOX_ORG_MEMBERSHIP_PORT ?= 28091
 BLACKBOX_CATALOG_PORT        ?= 28092
+BLACKBOX_SCANSTUB_PORT       ?= 23006
 BLACKBOX_URL                 ?= http://localhost:$(BLACKBOX_HTTP_PORT)
 HURL_REPORT_DIR              ?= build/hurl
 export BLACKBOX_PROJECT BLACKBOX_DIR BLACKBOX_HTTP_PORT BLACKBOX_METRICS_PORT BLACKBOX_WORKER_METRICS_PORT \
 	BLACKBOX_POSTGRES_PORT BLACKBOX_PGBOUNCER_PORT BLACKBOX_VALKEY_PORT BLACKBOX_FLOCI_PORT BLACKBOX_MINIO_PORT \
 	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_AUGMENTER_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT \
-	BLACKBOX_ORG_MEMBERSHIP_PORT BLACKBOX_CATALOG_PORT BLACKBOX_URL HURL_REPORT_DIR
+	BLACKBOX_ORG_MEMBERSHIP_PORT BLACKBOX_CATALOG_PORT BLACKBOX_SCANSTUB_PORT BLACKBOX_URL HURL_REPORT_DIR
 
 .PHONY: blackbox
-blackbox: build pkisrv
+blackbox: build pkisrv scanstub
 	bash scripts/blackbox.sh up
 
 .PHONY: blackbox-down

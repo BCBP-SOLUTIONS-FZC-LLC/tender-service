@@ -162,8 +162,8 @@ func (e *invsEnv) offerDocument(t *testing.T, pkg, vendor uuid.UUID, received ti
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, package_id, vendor_id)
-		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', $7, 'vendor_offer', 'claim', 0, $8, $9)`,
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, package_id, vendor_id, scan_state, scan_completed_at)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', $7, 'vendor_offer', 'claim', 0, $8, $9, 'clean', now())`,
 		id, e.tenant, e.tender, uuid.New(), "k-"+id.String(), id.String(), received, pkg, vendor)
 	require.NoError(t, err)
 	return id
@@ -422,6 +422,42 @@ func TestInvitationsSetStatusRefusals(t *testing.T) {
 			assert.Equal(t, cur.Status, e.current(t, inv.ID).Status)
 		})
 	}
+}
+
+// §7.2.22 step 18: an invitation's offer document is a clean one.
+func TestInvitationOfferDocumentIsClean(t *testing.T) {
+	due := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	arrange := func(t *testing.T) (*invsEnv, commercial.Invitation, uuid.UUID) {
+		e := newInvsEnv(t)
+		vendor := e.vendor(t, "A", false)
+		inv := e.invite(t, vendor)
+		e.issue(t, inv.ID, due)
+		return e, e.current(t, inv.ID), e.offerDocument(t, e.pkg, vendor, due)
+	}
+	refused := func(t *testing.T, e *invsEnv, inv commercial.Invitation, doc uuid.UUID, code string) {
+		_, err := e.svc.SetStatus(e.ctx, e.proc, e.tender, e.pkg, inv.ID, inv.RecordVersion,
+			svccomm.StatusChange{To: commercial.InvitationOfferReceived, DocumentID: &doc})
+
+		assert.Equal(t, code, codeName(t, err))
+		assert.Equal(t, inv.RecordVersion, e.current(t, inv.ID).RecordVersion, "nothing is written")
+	}
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e, inv, doc := arrange(t)
+			setScan(t, doc, state)
+
+			refused(t, e, inv, doc, code)
+		})
+	}
+	t.Run("blocked after the first check", func(t *testing.T) {
+		e, inv, doc := arrange(t)
+		raced := &afterCheck{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), after: func() { setScan(t, doc, "infected") }}
+		e.deps.Documents = raced
+		e.svc = svccomm.NewInvitations(e.deps)
+
+		refused(t, e, inv, doc, "DOCUMENT_BLOCKED")
+		assert.Nil(t, raced.after)
+	})
 }
 
 func TestInvitationsOfferAfterTheDueDateIsLate(t *testing.T) {

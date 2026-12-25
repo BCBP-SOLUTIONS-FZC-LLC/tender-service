@@ -90,15 +90,15 @@ func newSarRig(t *testing.T) *sarRig {
 			}
 			return out, nil
 		}).AnyTimes()
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().DataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID).DoAndReturn(
+	keys := mocks.NewMockRecordKeys(ctrl)
+	keys.EXPECT().RecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID).DoAndReturn(
 		func(context.Context, uuid.UUID, string, uuid.UUID) (*libenv.DataKey, error) {
 			if err := r.fail["datakey"]; err != nil {
 				return nil, err
 			}
 			return r.src.Key(r.req.ID), nil
 		}).AnyTimes()
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, gomock.Any()).DoAndReturn(
+	keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 			return r.src.Unwrap(r.req.ID, libkeys.WrappedKey(wrapped)), nil
 		}).AnyTimes()
@@ -262,7 +262,7 @@ func newSarRig(t *testing.T) *sarRig {
 	r.store.EXPECT().ExpireExport(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, r.expireErr }).AnyTimes()
 
-	r.job = NewSubjectAccess(SubjectAccessDeps{Tx: tx, Store: r.store, Grants: grants, Crypto: crypto, Keys: keys, Objects: objects, Removal: removal,
+	r.job = NewSubjectAccess(SubjectAccessDeps{Tx: tx, Store: r.store, Grants: grants, Crypto: crypto, RecordKeys: keys, Objects: objects, Removal: removal,
 		Evidence: log, Log: logger, Days: 30})
 	r.job.now = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
 	return r
@@ -275,7 +275,7 @@ func (r *sarRig) export(t *testing.T) map[string]any {
 	require.NotEmpty(t, body, "the job put the export")
 	n := int(uint32(body[0])<<24 | uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3]))
 	wrapped := string(body[4 : 4+n])
-	plain, err := r.job.d.Keys.UnwrapDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
+	plain, err := r.job.d.RecordKeys.UnwrapRecordsDataKey(context.Background(), r.tenant, exportKeyTable, r.req.ID, wrapped)
 	require.NoError(t, err)
 	got, err := io.ReadAll(envelope.NewDecryptReader(plain, envelope.PlainSize(int64(len(body[4+n:]))), bytes.NewReader(body[4+n:])))
 	require.NoError(t, err)
@@ -310,7 +310,9 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	name := "bid.pdf"
 	r.uploads = []portlc.UploadedVersion{
 		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &hidden},
-		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &shown},
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name, TenderID: &shown, Recorded: true},
+		// A file of a held handover has no entry and no Tender.
+		{EntryID: uuid.New(), OccurredAt: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC), VersionID: uuid.New(), Name: &name},
 	}
 	r.prefs = []portlc.Preference{{Capability: "summarise", Automation: true}}
 	r.restricted = []uuid.UUID{hidden, shown}
@@ -323,7 +325,10 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	doc := r.export(t)
 	assert.Equal(t, r.req.SubjectUserID.String(), doc["subject_id"])
 	assert.Len(t, doc["evidence_entries"], 1)
-	assert.Len(t, doc["uploaded_versions"], 1, "the version of the restricted Tender without a grant is withheld")
+	require.Len(t, doc["uploaded_versions"], 2, "the version of the restricted Tender without a grant is withheld")
+	uploaded := doc["uploaded_versions"].([]any)
+	assert.Contains(t, uploaded[0], "entry_id")
+	assert.NotContains(t, uploaded[1], "entry_id", "no entry records the held file")
 	assert.Len(t, doc["drafting_preferences"], 1)
 	var kinds []string
 	for _, x := range doc["texts"].([]any) {
@@ -528,7 +533,7 @@ func TestSubjectExportDownload(t *testing.T) {
 			}
 			store := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
 			store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
-			svc := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Now: r.job.now})
+			svc := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, RecordKeys: r.job.d.RecordKeys, Objects: r.job.d.Objects, Now: r.job.now})
 			id := admin(r)
 			if c.id != nil {
 				id = c.id(r)
@@ -567,7 +572,7 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		keys    func() port.KeyService
+		keys    func() port.RecordKeys
 		objects func() port.ObjectStore
 		reqID   uuid.UUID
 		want    errcode.Code
@@ -601,25 +606,25 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 			o.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(strings.NewReader("ab")), nil)
 			return o
 		}},
-		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: errKeysDown, keys: func() port.KeyService {
-			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errKeysDown)
+		{name: "a key the key service cannot unwrap", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: errKeysDown, keys: func() port.RecordKeys {
+			k := mocks.NewMockRecordKeys(ctrl)
+			k.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errKeysDown)
 			return k
 		}},
-		{name: "an unwrap the key service refuses as a service defect", reqID: r.req.ID, want: errcode.InternalError, cause: errKeysDown, keys: func() port.KeyService {
-			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errcode.Wrap(errcode.InternalError, "", errKeysDown))
+		{name: "an unwrap the key service refuses as a service defect", reqID: r.req.ID, want: errcode.InternalError, cause: errKeysDown, keys: func() port.RecordKeys {
+			k := mocks.NewMockRecordKeys(ctrl)
+			k.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(nil, errcode.Wrap(errcode.InternalError, "", errKeysDown))
 			return k
 		}},
-		{name: "a key that does not open the document", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: envelope.ErrTampered, keys: func() port.KeyService {
-			k := mocks.NewMockKeyService(ctrl)
-			k.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
+		{name: "a key that does not open the document", reqID: r.req.ID, want: errcode.EncryptionUnavailable, cause: envelope.ErrTampered, keys: func() port.RecordKeys {
+			k := mocks.NewMockRecordKeys(ctrl)
+			k.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
 			return k
 		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			keys, objects := r.job.d.Keys, r.job.d.Objects
+			keys, objects := r.job.d.RecordKeys, r.job.d.Objects
 			if c.keys != nil {
 				keys = c.keys()
 			}
@@ -645,7 +650,7 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 				st = failing
 			}
 
-			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: st, Keys: keys, Objects: objects}).Download(context.Background(), caller, c.reqID)
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: tx, Store: st, RecordKeys: keys, Objects: objects}).Download(context.Background(), caller, c.reqID)
 
 			require.Error(t, err)
 			if c.storeErr != nil {
@@ -690,9 +695,9 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 	t.Run("a tampered export is counted once", func(t *testing.T) {
 		m := mocks.NewMockMetrics(gomock.NewController(t))
 		m.EXPECT().DecryptFailure("tampered").Times(1)
-		keys := mocks.NewMockKeyService(ctrl)
-		keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
-		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		keys := mocks.NewMockRecordKeys(ctrl)
+		keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(r.src.Key(uuid.New()), nil)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, RecordKeys: keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.ErrorIs(t, err, envelope.ErrTampered)
 	})
 	t.Run("an export that lost its trailing parts is counted once", func(t *testing.T) {
@@ -703,7 +708,7 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 		row.ExportPlainSize = &cut
 		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
 		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
-		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, RecordKeys: r.job.d.RecordKeys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.ErrorIs(t, err, envelope.ErrTampered, "the row records more plain bytes than the object holds (LLD §7.2.19)")
 	})
 	t.Run("an export that differs from the hash of its row is counted once", func(t *testing.T) {
@@ -714,7 +719,7 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 		row.ExportPlainHash = &other
 		st := lifecyclemocks.NewMockPrivacyStore(ctrl)
 		st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
-		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, RecordKeys: r.job.d.RecordKeys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.ErrorIs(t, err, envelope.ErrTampered)
 	})
 	t.Run("an export too short to hold its wrapped key is counted once", func(t *testing.T) {
@@ -723,15 +728,44 @@ func TestSubjectExportDownloadCountsATamperedObjectOnce(t *testing.T) {
 			m.EXPECT().DecryptFailure("tampered").Times(1)
 			objects := mocks.NewMockObjectStore(ctrl)
 			objects.EXPECT().Get(gomock.Any(), key, "").Return(io.NopCloser(strings.NewReader(body)), nil)
-			_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+			_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, RecordKeys: r.job.d.RecordKeys, Objects: objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 			require.ErrorIs(t, err, errcode.New(errcode.EncryptionUnavailable, ""))
 		}
 	})
 	t.Run("a clean export is not counted", func(t *testing.T) {
 		m := mocks.NewMockMetrics(gomock.NewController(t))
-		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
+		_, err := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, RecordKeys: r.job.d.RecordKeys, Objects: r.job.d.Objects, Metrics: m}).Download(context.Background(), id, r.req.ID)
 		require.NoError(t, err)
 	})
+}
+
+func TestSubjectExportDownloadClosesTheDataKey(t *testing.T) {
+	r := newSarRig(t)
+	_, err := r.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
+	header := r.objects[key]
+	wrappedKey := string(header[4 : 4+int(binary.BigEndian.Uint32(header))])
+	completed := r.req
+	completed.State, completed.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
+	noHash := completed
+	noHash.ExportPlainHash = nil
+
+	for name, row := range map[string]lifecycle.PrivacyRequest{"a served export": completed, "a row with no hash": noHash} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store := lifecyclemocks.NewMockPrivacyStore(ctrl)
+			store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
+			opened := r.src.Unwrap(r.req.ID, libkeys.WrappedKey(wrappedKey))
+			keys := mocks.NewMockRecordKeys(ctrl)
+			keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, exportKeyTable, r.req.ID, wrappedKey).Return(opened, nil)
+
+			_, _ = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, RecordKeys: keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
+
+			assert.True(t, datakey.Closed(opened))
+		})
+	}
 }
 
 func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
@@ -744,7 +778,7 @@ func TestSubjectExportDownloadRefusesARowWithoutSizeAndHash(t *testing.T) {
 	st := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
 	st.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(row, nil)
 	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
-	_, err = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, Keys: r.job.d.Keys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
+	_, err = NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: st, RecordKeys: r.job.d.RecordKeys, Objects: r.job.d.Objects}).Download(context.Background(), id, r.req.ID)
 	assert.ErrorContains(t, err, "keeps no size or hash")
 	_, isCode := errcode.As(err)
 	assert.False(t, isCode, "a damaged row is a 500")

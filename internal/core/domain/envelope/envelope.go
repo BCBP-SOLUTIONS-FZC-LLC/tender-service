@@ -3,7 +3,9 @@
 package envelope
 
 import (
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
@@ -150,6 +152,38 @@ func (d *decryptReader) checkSize() {
 	if d.done && d.total != d.size {
 		d.err = ErrTampered
 	}
+}
+
+var errRecordedHash = errors.New("envelope: the recorded SHA-256 is not 32 bytes of hex")
+
+type verifiedReader struct{ *libenv.Reader }
+
+// NewVerifiedReader opens a sealed object and holds its last part back until the whole plaintext has matched the size and
+// hex SHA-256 that its row keeps (LLD §7.2.19). A mismatch is ErrTampered, a failed read of r stays r's own error. Close
+// releases the reader's buffers; the key and r stay the caller's.
+func NewVerifiedReader(key *libenv.DataKey, size int64, sha256Hex string, r io.Reader) (io.ReadCloser, error) {
+	if err := CheckKey(key); err != nil {
+		return nil, err
+	}
+	want := libenv.Expect{Size: size}
+	sum, err := hex.DecodeString(sha256Hex)
+	if err != nil || len(sum) != len(want.SHA256) {
+		return nil, errRecordedHash
+	}
+	copy(want.SHA256[:], sum)
+	reader, err := libenv.NewReader(key, r, want)
+	if err != nil {
+		return nil, err
+	}
+	return verifiedReader{reader}, nil
+}
+
+func (v verifiedReader) Read(p []byte) (int, error) {
+	n, err := v.Reader.Read(p)
+	if errors.Is(err, encerr.ErrTampered) {
+		err = fmt.Errorf("%w: %w", ErrTampered, err)
+	}
+	return n, err
 }
 
 // RangeFunc reads length bytes of the sealed object from offset.

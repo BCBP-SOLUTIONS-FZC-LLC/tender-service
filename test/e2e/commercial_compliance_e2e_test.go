@@ -46,13 +46,21 @@ func TestCommercialComplianceAndSettingsThroughTheRunningServer(t *testing.T) {
 	}).ok(t, http.StatusOK).JSON(t)
 	assert.EqualValues(t, 60, changed["won_review_days"])
 	limits := tn.call(tn.admin, http.MethodGet, "/api/v1/approval-limits", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, limits["roles_checked"], "the defaults' roles are compared with the Catalog")
+	assert.Equal(t, []any{}, limits["role_warnings"])
+	tn.call(tn.admin, http.MethodPut, "/api/v1/approval-limits", map[string]any{
+		"record_version": limits["record_version"], "limits": []any{map[string]any{
+			"decision_kind": "bid", "min_value": "1", "approver_role": "former_head",
+		}},
+	}).refused(t, http.StatusUnprocessableEntity, "APPROVAL_LIMIT_INVALID")
 	put := tn.call(tn.admin, http.MethodPut, "/api/v1/approval-limits", map[string]any{
 		"record_version": limits["record_version"], "limits": []any{map[string]any{
 			"decision_kind": "price", "min_value": "1000000", "approver_department_id": e2eFinDept, "approver_role_level": "approver",
-		}},
+		}, map[string]any{"decision_kind": "bid", "min_value": "5", "approver_role": "director"}},
 	}).ok(t, http.StatusOK).JSON(t)
-	require.Len(t, put["limits"], 1)
+	require.Len(t, put["limits"], 2)
 	assert.Equal(t, e2eFinDept.String(), put["limits"].([]any)[0].(map[string]any)["approver_department_id"])
+	assert.Equal(t, true, put["roles_checked"])
 
 	assert.Subset(t, e2eSuite.db.strings(t, `SELECT entry_type FROM evidence_log WHERE tenant_id = $1 ORDER BY entry_type`, tn.id),
 		[]string{"ComplianceItemWithdrawn", "ComplianceItemRestored", "TenantSettingChanged"})

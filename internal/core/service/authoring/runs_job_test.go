@@ -456,6 +456,8 @@ func (r *sweepRig) request(t *testing.T) {
 
 // moves expects the Deliverable to be locked and moved to the state.
 func (r *sweepRig) moves(to authoring.DeliverableState) {
+	// The move reads the Sections for files the scan has not cleared (§7.3.7 step 16).
+	r.reads.EXPECT().Sections(gomock.Any(), r.tenant, r.d.ID, 0, sectionReadLimit).Return(nil, nil).AnyTimes()
 	r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.d.TenderID).Return(lifecycle.Tender{ID: r.d.TenderID}, nil)
 	r.store.EXPECT().LockDeliverable(gomock.Any(), r.tenant, r.d.TenderID, r.d.ID).Return(r.d, nil)
 	r.store.EXPECT().MoveDeliverable(gomock.Any(), r.d, to).Return(r.d, nil)

@@ -72,6 +72,21 @@ func (mr *MockRoleStoreMockRecorder) RetryQuarantined(ctx, tenantID, versionID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RetryQuarantined", reflect.TypeOf((*MockRoleStore)(nil).RetryQuarantined), ctx, tenantID, versionID, archive)
 }
 
+// RetryScan mocks base method.
+func (m *MockRoleStore) RetryScan(ctx context.Context, tenantID, versionID uuid.UUID) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RetryScan", ctx, tenantID, versionID)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RetryScan indicates an expected call of RetryScan.
+func (mr *MockRoleStoreMockRecorder) RetryScan(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RetryScan", reflect.TypeOf((*MockRoleStore)(nil).RetryScan), ctx, tenantID, versionID)
+}
+
 // SetRoleByPerson mocks base method.
 func (m *MockRoleStore) SetRoleByPerson(ctx context.Context, tenantID, versionID uuid.UUID, role string, expectedRoleVersion int) (documents.Version, error) {
 	m.ctrl.T.Helper()
@@ -85,6 +100,21 @@ func (m *MockRoleStore) SetRoleByPerson(ctx context.Context, tenantID, versionID
 func (mr *MockRoleStoreMockRecorder) SetRoleByPerson(ctx, tenantID, versionID, role, expectedRoleVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetRoleByPerson", reflect.TypeOf((*MockRoleStore)(nil).SetRoleByPerson), ctx, tenantID, versionID, role, expectedRoleVersion)
+}
+
+// TakeSharedScan mocks base method.
+func (m *MockRoleStore) TakeSharedScan(ctx context.Context, tenantID uuid.UUID, objectKey string) ([]documents.Version, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TakeSharedScan", ctx, tenantID, objectKey)
+	ret0, _ := ret[0].([]documents.Version)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TakeSharedScan indicates an expected call of TakeSharedScan.
+func (mr *MockRoleStoreMockRecorder) TakeSharedScan(ctx, tenantID, objectKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TakeSharedScan", reflect.TypeOf((*MockRoleStore)(nil).TakeSharedScan), ctx, tenantID, objectKey)
 }
 
 // MockIngestion is a mock of Ingestion interface.

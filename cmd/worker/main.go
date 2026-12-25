@@ -19,6 +19,7 @@ import (
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -94,7 +95,12 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		closeAll()
 		return nil, err
 	}
-	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, crypto, m, log), m, log)
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	delivery, err := eventDelivery(ctx, cfg, pools[1], pools[3], cache, moduleEventHandlers(cfg, pools[1], cache, crypto, sealed, m, log), m, log)
 	if err != nil {
 		closeAll()
 		return nil, err
@@ -114,11 +120,24 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		closeAll()
 		return nil, err
 	}
+	scanAge, err := metrics.NewScanBacklog(gincommon.MetricsRegisterer())
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	scans := pgdoc.NewStore(pools[2])
 	purgeBacklog := svclc.NewPurgeBacklog(pglc.NewStore(pools[2]), backlog)
 	openFailures := svclc.NewFailureGauges(pglc.NewStore(pools[2]), failureGauges)
 	proc.Background = append(proc.Background,
 		refreshGauge("purge_oldest_due_age", gaugeInterval, purgeBacklog.Refresh, log),
-		refreshGauge("open_failures", gaugeInterval, openFailures.Refresh, log))
+		refreshGauge("open_failures", gaugeInterval, openFailures.Refresh, log),
+		refreshGauge("document_scan_oldest_pending_age", gaugeInterval, func(ctx context.Context) error {
+			age, err := scans.OldestPendingScanAge(ctx)
+			if err == nil {
+				scanAge.OldestPendingScanAge(age)
+			}
+			return err
+		}, log))
 	beats := make([]httpadapter.Heartbeat, len(loops))
 	for i, l := range loops {
 		beats[i] = l

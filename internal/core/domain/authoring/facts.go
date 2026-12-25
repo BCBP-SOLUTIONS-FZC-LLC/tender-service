@@ -14,6 +14,8 @@ const (
 	EntryAssigned           = "DeliverableAssigned"
 	EntryDepartmentDeclined = "DepartmentDeclined"
 	EntryContentSubmitted   = "ContentSubmitted"
+	EntryContentCleared     = "ContentVersionCleared"
+	EntryContentBlocked     = "ContentVersionBlocked"
 	EntryGapOpened          = "GapOpened"
 	EntryGapClosed          = "GapClosed"
 	EntryGapMoved           = "GapMoved"
@@ -58,7 +60,22 @@ func AssignedFacts(after Deliverable, from *uuid.UUID, cause string) map[string]
 	}
 }
 
+// ClearedFacts is the ContentVersionCleared payload, written when a clean verdict moves a Section (§7.3.27).
+func ClearedFacts(v ContentVersion, tenderID uuid.UUID, s Section) map[string]any {
+	return map[string]any{
+		"content_version_id": v.ID, "section_id": s.ID, "tender_id": tenderID, "section_state": string(s.State),
+		"tier_reached": int(s.TierReached),
+	}
+}
+
+// BlockedFacts is the ContentVersionBlocked payload (§7.3.27).
+func BlockedFacts(v ContentVersion, tenderID uuid.UUID, reason string) map[string]any {
+	return map[string]any{"content_version_id": v.ID, "section_id": v.SectionID, "tender_id": tenderID, "reason": reason}
+}
+
 func init() {
+	evidence.RegisterShape(EntryContentCleared, "content_version_id", "section_id", "tender_id", "section_state", "tier_reached")
+	evidence.RegisterShape(EntryContentBlocked, "content_version_id", "section_id", "tender_id", "reason")
 	evidence.RegisterShape(EntryLibraryPromotion, "content_version_id", "section_id", "library_item_id", "library_item_version_id",
 		"library_item_version_no", "text_replaced", "text_sha256")
 	evidence.RegisterShape(EntryReviewRecorded, "id", "tenant_id", "section_id", "content_version_id", "tier", "approved",
@@ -66,7 +83,7 @@ func init() {
 		"two_person_rule_waiver_id")
 	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",
 		"author_subject_id", "generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name",
-		"media_type", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
+		"media_type", "size_bytes", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
 }
 
 // SubmittedFacts is the ContentSubmitted payload: every column of the content version row and the Section's state and
@@ -76,7 +93,7 @@ func SubmittedFacts(v ContentVersion, s Section, draftVersion *int64) map[string
 		"id": v.ID, "tenant_id": v.TenantID, "section_id": v.SectionID, "version_no": v.VersionNo, "object_key": v.ObjectKey,
 		"content_hash": v.ContentHash, "author_subject_id": v.AuthorID, "generation_id": OptString(v.GenerationID),
 		"generation_section_version": OptString(v.GenerationSectionVersion), "kti_version_id": optID(v.KTIVersionID),
-		"caused_by_comment_id": optID(v.CausedByCommentID), "file_name": OptString(v.FileName), "media_type": OptString(v.MediaType),
+		"caused_by_comment_id": optID(v.CausedByCommentID), "file_name": OptString(v.FileName), "media_type": OptString(v.MediaType), "size_bytes": optInt(v.SizeBytes),
 		"cited_document_version_ids": idStrings(v.CitedDocumentVersions), "created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
 		"section_state": string(s.State), "tier_reached": int(s.TierReached),
 	}
@@ -175,6 +192,13 @@ func OptString(s *string) any {
 		return nil
 	}
 	return *s
+}
+
+func optInt(n *int64) any {
+	if n == nil {
+		return nil
+	}
+	return *n
 }
 
 func optTime(t *time.Time) any {

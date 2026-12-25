@@ -527,6 +527,7 @@ upload_id: jsonpath "$.slots[0].upload_id"
 
 PUT {{put_url}}
 X-Amz-Checksum-Sha256: nhehdABktGvKQZ8GkW2iV2+gMPu7CxYa/eVzis0cz2o=
+x-amz-tagging: recorded=false
 `sheet one`
 HTTP 200
 

@@ -17,16 +17,17 @@ const (
 	deadlineBatchSize = 100
 )
 
-// Deadlines is the 5-minute deadline job's date warnings (§7.1.33). The Package and security passes of the same job
-// live in their own modules; held handover expiry (§7.1.19) comes with mail handovers in release phase 3.
+// Deadlines is the 5-minute deadline job's date warnings (§7.1.33) and held handover expiry (§7.1.19). The Package
+// and security passes of the same job live in their own modules.
 type Deadlines struct {
-	tx      port.Transactor
-	store   portlc.DeadlineStore
-	outbox  port.OnceOutbox
-	log     port.Logger
-	batch   int
-	now     func() time.Time
-	metrics portlc.DeadlineMetrics
+	handovers portlc.HandoverExpiry
+	tx        port.Transactor
+	store     portlc.DeadlineStore
+	outbox    port.OnceOutbox
+	log       port.Logger
+	batch     int
+	now       func() time.Time
+	metrics   portlc.DeadlineMetrics
 }
 
 type noDeadlineMetrics struct{}
@@ -50,9 +51,26 @@ func (d *Deadlines) WithMetrics(m portlc.DeadlineMetrics) *Deadlines {
 	return d
 }
 
-// RunOnce publishes the warnings due in the 10 minutes before now, a page of Tenders at a time, and returns how
-// many it published. A Tender that fails is left for the next run, and the run reports the failure.
+// WithHandovers names the expiry of held mail.
+func (d *Deadlines) WithHandovers(h portlc.HandoverExpiry) *Deadlines {
+	d.handovers = h
+	return d
+}
+
+// RunOnce publishes the due warnings and expires the held handovers past their hold time, and returns how many of
+// both it did. Neither part stops the other.
 func (d *Deadlines) RunOnce(ctx context.Context) (int, error) {
+	n, err := d.warnDue(ctx)
+	if d.handovers == nil {
+		return n, err
+	}
+	expired, xerr := d.handovers.ExpireDue(ctx)
+	return n + expired, errors.Join(err, xerr)
+}
+
+// warnDue publishes the warnings due in the 10 minutes before now, a page of Tenders at a time. A Tender that fails
+// is left for the next run, and the run reports the failure.
+func (d *Deadlines) warnDue(ctx context.Context) (int, error) {
 	until := d.now()
 	since := until.Add(-lifecycle.WarningWindow)
 	var after *portlc.TenderKey

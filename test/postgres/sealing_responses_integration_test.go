@@ -26,6 +26,7 @@ import (
 
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -128,7 +129,7 @@ func newRespEnvWith(t *testing.T, f *faults, state ...string) *respEnv {
 	deps := svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
 		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
-		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
+		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Cited: pgdoc.NewStore(pool),
 	}
 	if f != nil {
 		faultDeps(t, f, &deps)
@@ -165,6 +166,58 @@ func respAward(favourable bool) svcseal.ResponseInput {
 		in.AwardKind, in.ContractValue, in.Currency = new("letter_of_award"), new("2500000.50"), new("AED")
 	}
 	return in
+}
+
+func respRows(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// §7.2.22 step 18: a response and its correction name only a clean document.
+func TestResponseTakesOnlyACleanDocument(t *testing.T) {
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newRespEnv(t, "active", "submitted")
+			doc := insertDocumentVersion(t, e.id.TenantID, e.tender)
+			setScan(t, doc, state)
+			in := respAward(true)
+			in.DocumentVersionID = &doc
+
+			_, _, err := e.record("unclean", in)
+
+			assert.Equal(t, code, codeName(t, err))
+			assert.Zero(t, respRows(t, e.tender))
+			assert.Empty(t, e.engine.calls)
+
+			first, _, err := e.record("first", respAward(true))
+			require.NoError(t, err)
+			_, _, err = e.correct("unclean-correction", first.ID, svcseal.CorrectInput{ResponseInput: in})
+			assert.Equal(t, code, codeName(t, err))
+			assert.Equal(t, 1, respRows(t, e.tender))
+		})
+	}
+}
+
+func TestResponseMarksItsDocumentCitedAndRefusesOneBlockedAfterItsFirstCheck(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	doc, late := insertDocumentVersion(t, e.id.TenantID, e.tender), insertDocumentVersion(t, e.id.TenantID, e.tender)
+	in := respAward(true)
+	in.DocumentVersionID = &late
+	e.lock.before = func() { setScan(t, late, "infected") }
+
+	_, _, err := e.record("raced", in)
+
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
+	assert.Nil(t, e.lock.before, "the verdict landed inside the recording")
+	assert.Zero(t, respRows(t, e.tender))
+	assert.False(t, documentCited(t, late))
+
+	in.DocumentVersionID = &doc
+	_, _, err = e.record("clean", in)
+	require.NoError(t, err)
+	assert.True(t, documentCited(t, doc), "a response document is cited (§3.4)")
 }
 
 func TestRecordFavourableAwardWinsAndAnswersTheWorkflow(t *testing.T) {
@@ -2085,7 +2138,7 @@ func respRetryEnv(t *testing.T, mutate func(d *svcseal.ResponseDeps)) *respEnv {
 	deps := svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
 		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
-		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
+		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Cited: pgdoc.NewStore(pool),
 	}
 	mutate(&deps)
 	e.svc = svcseal.NewResponses(deps)

@@ -102,7 +102,14 @@ func (e *docsHTTP) recordOver(t *testing.T, name string, content []byte, extra m
 	require.Len(t, versions, 1)
 	v := versions[0].(map[string]any)
 	e.objects.put(documents.StagingKey(e.id.TenantID, uuid.MustParse(v["version_id"].(string))), content)
+	scanClean(t, e.id.TenantID)
 	return v
+}
+
+// encryptRecorded encrypts a version recordOver returned, so that the download route serves it.
+func (e *docsHTTP) encryptRecorded(t *testing.T, v map[string]any, content []byte) {
+	t.Helper()
+	e.encrypt(t, e.tender, documents.Version{ID: uuid.MustParse(v["version_id"].(string))}, content)
 }
 
 func TestDocumentRoutesUploadRecordAndList(t *testing.T) {
@@ -430,6 +437,7 @@ func TestDocumentRoutesVersionsAndContent(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions")+"?cursor=@@", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
 	e.api.do(e.id, http.MethodGet, e.path("documents", "nope", "versions"), nil).refused(t, http.StatusNotFound, "DOCUMENT_NOT_FOUND")
 
+	e.encryptRecorded(t, first, []byte("plan, first issue"))
 	content := e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", first["version_id"].(string), "content"), nil).ok(t, http.StatusOK)
 	assert.Equal(t, "plan, first issue", string(content.Body))
 	assert.Equal(t, `attachment; filename=plan.pdf`, content.Header.Get("Content-Disposition"))
@@ -635,7 +643,8 @@ func TestDocumentRoutesViews_LiveVersionsDeletedOrderPagesAndTenancy(t *testing.
 	assert.ElementsMatch(t, []any{second["version_id"], bills["version_id"]}, ids(""), "only the newest live version of a document")
 	assert.Equal(t, []any{first["version_id"]}, ids("?name=TERM"), "a name search covers every live version")
 
-	exec(`UPDATE document_version SET received_at = '2026-01-01T00:00:00Z' WHERE tender_id = $1`, e.tender)
+	_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET received_at = '2026-01-01T00:00:00Z' WHERE tender_id = $1`, e.tender)
+	require.NoError(t, err)
 	current := []any{second["version_id"], bills["version_id"]}
 	slices.SortFunc(current, func(a, b any) int { return strings.Compare(b.(string), a.(string)) })
 	assert.Equal(t, current, walk(e.path("documents")+"?limit=1"), "equal received times page by id, newest id first")
@@ -674,18 +683,17 @@ func TestDocumentRoutesViews_LiveVersionsDeletedOrderPagesAndTenancy(t *testing.
 		e.api.do(foreign, http.MethodGet, path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 	}
 
-	// A duplicate that is not yet encrypted is served from the original's staged bytes.
+	// A duplicate that is not yet encrypted is closed, though its original's bytes are still staged.
 	original := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)
 	copied := e.recordOver(t, "copy.pdf", []byte("site drawing"), nil)
 	require.Equal(t, original["version_id"], copied["duplicate_of_version_id"])
-	delete(e.objects.objects, documents.StagingKey(e.id.TenantID, uuid.MustParse(copied["version_id"].(string))))
-	got := e.api.do(e.id, http.MethodGet, version(copied, "content"), nil).ok(t, http.StatusOK)
-	assert.Equal(t, "site drawing", string(got.Body))
+	e.api.do(e.id, http.MethodGet, version(copied, "content"), nil).refused(t, http.StatusConflict, "DOCUMENT_SCAN_PENDING")
+	e.encryptRecorded(t, original, []byte("site drawing"))
 
 	// A stored name cannot break out of its header.
 	name := "a \"quoted\"\r\nx-injected: 1 é.pdf"
 	exec(`UPDATE document_version SET name = $2 WHERE id = $1`, original["version_id"], name)
-	got = e.api.do(e.id, http.MethodGet, version(original, "content"), nil).ok(t, http.StatusOK)
+	got := e.api.do(e.id, http.MethodGet, version(original, "content"), nil).ok(t, http.StatusOK)
 	disposition := got.Header.Get("Content-Disposition")
 	assert.NotContains(t, disposition, "\n")
 	assert.Empty(t, got.Header.Get("x-injected"))
@@ -781,13 +789,14 @@ func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
 	e.api.keyed(tenantAdmin, http.MethodPost, "/api/v1/documents/"+uuid.NewString()+"/versions/y/purge", nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
 
 	handover := uuid.New()
-	_, err = admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	foreign, foreignDoc := uuid.New(), uuid.New()
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, scan_state, scan_completed_at, source)
+		VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf', 'clean', now(), 'mail_attachment')`,
 		foreign, e.id.TenantID, handover, foreignDoc, "foreign-"+foreign.String())
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, foreign), []byte("foreign"))

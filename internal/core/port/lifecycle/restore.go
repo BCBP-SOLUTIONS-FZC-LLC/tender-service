@@ -65,6 +65,25 @@ type SealedRecoverer interface {
 	RecoverSealed(ctx context.Context, tenantID uuid.UUID, since time.Time) (SealedRecovery, error)
 }
 
+// ScanRecovery is what one tenant's scan states needed: the files asked for again, those set clean from their stored
+// object, those left because their object proves too little, those quarantined with neither object, the first of the
+// last two, and the sealed copies that carry a blocked file.
+type ScanRecovery struct {
+	Asked       int
+	Restored    int
+	Unproven    int
+	Missing     int
+	Listed      []UnrecreatedObject
+	Blocked     int
+	BlockedList []UnrecreatedObject
+}
+
+// ScanRecoverer brings the scan states of a restored tenant back to what its objects prove (§20.6 rows Scan states and
+// blocked files under object lock).
+type ScanRecoverer interface {
+	RecoverScans(ctx context.Context, tenantID uuid.UUID) (ScanRecovery, error)
+}
+
 // AuditEntry is one entry of the Audit Log's tenant read: the Tender event's payload as the service published it, and
 // the entry's id and time.
 type AuditEntry struct {

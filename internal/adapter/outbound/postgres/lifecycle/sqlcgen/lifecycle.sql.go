@@ -83,7 +83,7 @@ func (q *Queries) AddSharedDepartment(ctx context.Context, arg AddSharedDepartme
 const attachHandover = `-- name: AttachHandover :one
 UPDATE handover SET state = 'attached', tender_id = $1, decided_at = now(), decided_by_subject_id = $2
 WHERE tenant_id = $3 AND id = $4 AND state = 'held'
-RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
 `
 
 type AttachHandoverParams struct {
@@ -112,8 +112,14 @@ func (q *Queries) AttachHandover(ctx context.Context, arg AttachHandoverParams) 
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -173,6 +179,35 @@ type CancelStageInstanceParams struct {
 func (q *Queries) CancelStageInstance(ctx context.Context, arg CancelStageInstanceParams) error {
 	_, err := q.db.Exec(ctx, cancelStageInstance, arg.TenantID, arg.ID)
 	return err
+}
+
+const claimExpiredHandovers = `-- name: ClaimExpiredHandovers :many
+SELECT tenant_id::uuid AS tenant_id, handover_id::uuid AS handover_id FROM claim_expired_handovers($1::int)
+`
+
+type ClaimExpiredHandoversRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	HandoverID uuid.UUID `db:"handover_id"`
+}
+
+func (q *Queries) ClaimExpiredHandovers(ctx context.Context, batch int32) ([]ClaimExpiredHandoversRow, error) {
+	rows, err := q.db.Query(ctx, claimExpiredHandovers, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimExpiredHandoversRow{}
+	for rows.Next() {
+		var i ClaimExpiredHandoversRow
+		if err := rows.Scan(&i.TenantID, &i.HandoverID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const claimKtiExtractions = `-- name: ClaimKtiExtractions :many
@@ -436,6 +471,46 @@ func (q *Queries) CountPendingEngineCalls(ctx context.Context, arg CountPendingE
 	return pending, err
 }
 
+const countTenderMailLinks = `-- name: CountTenderMailLinks :many
+SELECT h.id, count(*) FILTER (WHERE l.state = 'needs_download') AS outstanding
+FROM handover h
+JOIN handover_file_link l ON l.tenant_id = h.tenant_id AND l.handover_id = h.id
+WHERE h.tenant_id = $1 AND h.tender_id = $2
+GROUP BY h.id, h.received_at
+ORDER BY h.received_at, h.id
+`
+
+type CountTenderMailLinksParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+type CountTenderMailLinksRow struct {
+	ID          uuid.UUID `db:"id"`
+	Outstanding int64     `db:"outstanding"`
+}
+
+// The handovers of one Tender that have file links, each with its outstanding count (LLD §7.2.23 step 10).
+func (q *Queries) CountTenderMailLinks(ctx context.Context, arg CountTenderMailLinksParams) ([]CountTenderMailLinksRow, error) {
+	rows, err := q.db.Query(ctx, countTenderMailLinks, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountTenderMailLinksRow{}
+	for rows.Next() {
+		var i CountTenderMailLinksRow
+		if err := rows.Scan(&i.ID, &i.Outstanding); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countTendersTowardLimit = `-- name: CountTendersTowardLimit :one
 SELECT count(*) AS active_count FROM tender
 WHERE tenant_id = $1 AND counts_toward_limit
@@ -487,7 +562,7 @@ func (q *Queries) DeleteBinding(ctx context.Context, arg DeleteBindingParams) (i
 const expireHandover = `-- name: ExpireHandover :one
 UPDATE handover SET state = 'rejected', rejection_reason = 'expired', decided_at = now()
 WHERE tenant_id = $1 AND id = $2 AND state = 'held' AND hold_expires_at <= now()
-RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
 `
 
 type ExpireHandoverParams struct {
@@ -510,8 +585,14 @@ func (q *Queries) ExpireHandover(ctx context.Context, arg ExpireHandoverParams) 
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -627,75 +708,29 @@ func (q *Queries) FailKtiExtraction(ctx context.Context, arg FailKtiExtractionPa
 	return kti_extraction_attempts, err
 }
 
-const findLiveTendersByClientReference = `-- name: FindLiveTendersByClientReference :many
-SELECT t.id, t.received_at, t.state, t.client_id
-FROM tender t
-WHERE t.tenant_id = $1 AND t.client_reference = $2
-  AND t.state IN ('received','assessing','active','submitted','won','on_hold')
-ORDER BY t.received_at DESC, t.id DESC
-`
-
-type FindLiveTendersByClientReferenceParams struct {
-	TenantID        uuid.UUID   `db:"tenant_id"`
-	ClientReference pgtype.Text `db:"client_reference"`
-}
-
-type FindLiveTendersByClientReferenceRow struct {
-	ID         uuid.UUID   `db:"id"`
-	ReceivedAt time.Time   `db:"received_at"`
-	State      TenderState `db:"state"`
-	ClientID   pgtype.UUID `db:"client_id"`
-}
-
-// Handover matching, second signal.
-func (q *Queries) FindLiveTendersByClientReference(ctx context.Context, arg FindLiveTendersByClientReferenceParams) ([]FindLiveTendersByClientReferenceRow, error) {
-	rows, err := q.db.Query(ctx, findLiveTendersByClientReference, arg.TenantID, arg.ClientReference)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []FindLiveTendersByClientReferenceRow{}
-	for rows.Next() {
-		var i FindLiveTendersByClientReferenceRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ReceivedAt,
-			&i.State,
-			&i.ClientID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const findTendersByMailThread = `-- name: FindTendersByMailThread :many
-SELECT DISTINCT t.id, t.received_at, t.state
+SELECT DISTINCT t.id, t.received_at, t.client_id
 FROM handover h
 JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
-WHERE h.tenant_id = $1 AND h.mail_thread_id = $2
+WHERE h.tenant_id = $1 AND h.internet_message_id = ANY($2::text[])
   AND t.state IN ('received','assessing','active','submitted','won','on_hold')
 ORDER BY t.received_at DESC, t.id DESC
 `
 
 type FindTendersByMailThreadParams struct {
-	TenantID     uuid.UUID   `db:"tenant_id"`
-	MailThreadID pgtype.Text `db:"mail_thread_id"`
+	TenantID   uuid.UUID `db:"tenant_id"`
+	ThreadRefs []string  `db:"thread_refs"`
 }
 
 type FindTendersByMailThreadRow struct {
 	ID         uuid.UUID   `db:"id"`
 	ReceivedAt time.Time   `db:"received_at"`
-	State      TenderState `db:"state"`
+	ClientID   pgtype.UUID `db:"client_id"`
 }
 
-// Handover matching, first signal. Live Tenders that an earlier handover on the same mail thread created or joined.
+// Handover matching, first signal. Live Tenders whose filed handover has a Message-ID the mail answers (LLD §7.1.15 step 9).
 func (q *Queries) FindTendersByMailThread(ctx context.Context, arg FindTendersByMailThreadParams) ([]FindTendersByMailThreadRow, error) {
-	rows, err := q.db.Query(ctx, findTendersByMailThread, arg.TenantID, arg.MailThreadID)
+	rows, err := q.db.Query(ctx, findTendersByMailThread, arg.TenantID, arg.ThreadRefs)
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +738,7 @@ func (q *Queries) FindTendersByMailThread(ctx context.Context, arg FindTendersBy
 	items := []FindTendersByMailThreadRow{}
 	for rows.Next() {
 		var i FindTendersByMailThreadRow
-		if err := rows.Scan(&i.ID, &i.ReceivedAt, &i.State); err != nil {
+		if err := rows.Scan(&i.ID, &i.ReceivedAt, &i.ClientID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -770,7 +805,7 @@ func (q *Queries) GetClientForTender(ctx context.Context, arg GetClientForTender
 }
 
 const getHandover = `-- name: GetHandover :one
-SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND id = $2
 `
 
 type GetHandoverParams struct {
@@ -792,8 +827,14 @@ func (q *Queries) GetHandover(ctx context.Context, arg GetHandoverParams) (Hando
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -805,7 +846,7 @@ func (q *Queries) GetHandover(ctx context.Context, arg GetHandoverParams) (Hando
 }
 
 const getHandoverByMessageRef = `-- name: GetHandoverByMessageRef :one
-SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND message_ref = $2
+SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND message_ref = $2
 `
 
 type GetHandoverByMessageRefParams struct {
@@ -827,8 +868,14 @@ func (q *Queries) GetHandoverByMessageRef(ctx context.Context, arg GetHandoverBy
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -840,7 +887,7 @@ func (q *Queries) GetHandoverByMessageRef(ctx context.Context, arg GetHandoverBy
 }
 
 const getHandoverForUpdate = `-- name: GetHandoverForUpdate :one
-SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetHandoverForUpdateParams struct {
@@ -862,14 +909,58 @@ func (q *Queries) GetHandoverForUpdate(ctx context.Context, arg GetHandoverForUp
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getHandoverHoldDays = `-- name: GetHandoverHoldDays :one
+SELECT handover_hold_days FROM tenant_settings WHERE tenant_id = $1
+`
+
+func (q *Queries) GetHandoverHoldDays(ctx context.Context, tenantID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, getHandoverHoldDays, tenantID)
+	var handover_hold_days int32
+	err := row.Scan(&handover_hold_days)
+	return handover_hold_days, err
+}
+
+const getHandoverLinkForUpdate = `-- name: GetHandoverLinkForUpdate :one
+SELECT tenant_id, handover_id, link_no, state, reason, state_changed_at, state_changed_by_subject_id FROM handover_file_link
+WHERE tenant_id = $1 AND handover_id = $2 AND link_no = $3
+FOR UPDATE
+`
+
+type GetHandoverLinkForUpdateParams struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	HandoverID uuid.UUID `db:"handover_id"`
+	LinkNo     int16     `db:"link_no"`
+}
+
+func (q *Queries) GetHandoverLinkForUpdate(ctx context.Context, arg GetHandoverLinkForUpdateParams) (HandoverFileLink, error) {
+	row := q.db.QueryRow(ctx, getHandoverLinkForUpdate, arg.TenantID, arg.HandoverID, arg.LinkNo)
+	var i HandoverFileLink
+	err := row.Scan(
+		&i.TenantID,
+		&i.HandoverID,
+		&i.LinkNo,
+		&i.State,
+		&i.Reason,
+		&i.StateChangedAt,
+		&i.StateChangedBySubjectID,
 	)
 	return i, err
 }
@@ -1446,31 +1537,43 @@ func (q *Queries) GetTerminalFailureForUpdate(ctx context.Context, arg GetTermin
 }
 
 const insertHandover = `-- name: InsertHandover :one
-INSERT INTO handover (id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id,
-                      mail_thread_id, client_reference, matched_tender_id, tender_id, protected)
-VALUES ($1, $2, $3, $4, $5,
-        $6, $7, NULL, $8, $9,
-        $10, $11, $12)
+INSERT INTO handover (id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, internet_message_id,
+                      thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable,
+                      hold_reasons, matched_tender_id, tender_id, protected)
+VALUES ($1, $2, $3, $4::handover_state, $5,
+        now() + make_interval(days => $6::int),
+        CASE WHEN $4::handover_state <> 'held' THEN now() END,
+        $7, $8::text[], $9::handover_sender_check,
+        $10::handover_mail_kind, $11::handover_mail_kind_source,
+        $12, $13,
+        $14::text[]::handover_hold_reason[], $15, $16,
+        $17)
 ON CONFLICT (tenant_id, message_ref) DO NOTHING
-RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
 `
 
 type InsertHandoverParams struct {
-	ID              uuid.UUID          `db:"id"`
-	TenantID        uuid.UUID          `db:"tenant_id"`
-	MessageRef      string             `db:"message_ref"`
-	State           HandoverState      `db:"state"`
-	ReceivedAt      time.Time          `db:"received_at"`
-	HoldExpiresAt   time.Time          `db:"hold_expires_at"`
-	DecidedAt       pgtype.Timestamptz `db:"decided_at"`
-	MailThreadID    pgtype.Text        `db:"mail_thread_id"`
-	ClientReference pgtype.Text        `db:"client_reference"`
-	MatchedTenderID pgtype.UUID        `db:"matched_tender_id"`
-	TenderID        pgtype.UUID        `db:"tender_id"`
-	Protected       pgtype.Text        `db:"protected"`
+	ID                 uuid.UUID              `db:"id"`
+	TenantID           uuid.UUID              `db:"tenant_id"`
+	MessageRef         string                 `db:"message_ref"`
+	State              HandoverState          `db:"state"`
+	ReceivedAt         time.Time              `db:"received_at"`
+	HoldDays           int32                  `db:"hold_days"`
+	InternetMessageID  pgtype.Text            `db:"internet_message_id"`
+	ThreadRefs         []string               `db:"thread_refs"`
+	SenderCheck        HandoverSenderCheck    `db:"sender_check"`
+	MailKind           HandoverMailKind       `db:"mail_kind"`
+	MailKindSource     HandoverMailKindSource `db:"mail_kind_source"`
+	MailKindConfidence pgtype.Numeric         `db:"mail_kind_confidence"`
+	Unreadable         bool                   `db:"unreadable"`
+	HoldReasons        []string               `db:"hold_reasons"`
+	MatchedTenderID    pgtype.UUID            `db:"matched_tender_id"`
+	TenderID           pgtype.UUID            `db:"tender_id"`
+	Protected          pgtype.Text            `db:"protected"`
 }
 
 // A repeated delivery inserts nothing.
+// The hold time is read on the database's clock, which also expires it.
 func (q *Queries) InsertHandover(ctx context.Context, arg InsertHandoverParams) (Handover, error) {
 	row := q.db.QueryRow(ctx, insertHandover,
 		arg.ID,
@@ -1478,10 +1581,15 @@ func (q *Queries) InsertHandover(ctx context.Context, arg InsertHandoverParams) 
 		arg.MessageRef,
 		arg.State,
 		arg.ReceivedAt,
-		arg.HoldExpiresAt,
-		arg.DecidedAt,
-		arg.MailThreadID,
-		arg.ClientReference,
+		arg.HoldDays,
+		arg.InternetMessageID,
+		arg.ThreadRefs,
+		arg.SenderCheck,
+		arg.MailKind,
+		arg.MailKindSource,
+		arg.MailKindConfidence,
+		arg.Unreadable,
+		arg.HoldReasons,
 		arg.MatchedTenderID,
 		arg.TenderID,
 		arg.Protected,
@@ -1498,8 +1606,14 @@ func (q *Queries) InsertHandover(ctx context.Context, arg InsertHandoverParams) 
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -1508,6 +1622,31 @@ func (q *Queries) InsertHandover(ctx context.Context, arg InsertHandoverParams) 
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const insertHandoverFileLink = `-- name: InsertHandoverFileLink :exec
+INSERT INTO handover_file_link (tenant_id, handover_id, link_no, state, reason, state_changed_at)
+VALUES ($1, $2, $3, $4::handover_link_state,
+        $5::handover_link_reason, now())
+`
+
+type InsertHandoverFileLinkParams struct {
+	TenantID   uuid.UUID              `db:"tenant_id"`
+	HandoverID uuid.UUID              `db:"handover_id"`
+	LinkNo     int16                  `db:"link_no"`
+	State      HandoverLinkState      `db:"state"`
+	Reason     NullHandoverLinkReason `db:"reason"`
+}
+
+func (q *Queries) InsertHandoverFileLink(ctx context.Context, arg InsertHandoverFileLinkParams) error {
+	_, err := q.db.Exec(ctx, insertHandoverFileLink,
+		arg.TenantID,
+		arg.HandoverID,
+		arg.LinkNo,
+		arg.State,
+		arg.Reason,
+	)
+	return err
 }
 
 const insertStage = `-- name: InsertStage :one
@@ -1847,11 +1986,54 @@ func (q *Queries) ListGenericBindings(ctx context.Context, tenantID uuid.UUID) (
 	return items, nil
 }
 
+const listHandoverLinks = `-- name: ListHandoverLinks :many
+SELECT tenant_id, handover_id, link_no, state, reason, state_changed_at, state_changed_by_subject_id FROM handover_file_link
+WHERE tenant_id = $1 AND handover_id = ANY($2::text[]::uuid[])
+ORDER BY handover_id, link_no
+`
+
+type ListHandoverLinksParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	HandoverIds []string  `db:"handover_ids"`
+}
+
+func (q *Queries) ListHandoverLinks(ctx context.Context, arg ListHandoverLinksParams) ([]HandoverFileLink, error) {
+	rows, err := q.db.Query(ctx, listHandoverLinks, arg.TenantID, arg.HandoverIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []HandoverFileLink{}
+	for rows.Next() {
+		var i HandoverFileLink
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.HandoverID,
+			&i.LinkNo,
+			&i.State,
+			&i.Reason,
+			&i.StateChangedAt,
+			&i.StateChangedBySubjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHandoversReadyToClear = `-- name: ListHandoversReadyToClear :many
 SELECT h.id, h.tenant_id FROM handover h
-WHERE h.purged_at IS NULL AND h.state IN ('rejected','attached','new_tender')
-  AND EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id)
-  AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id AND v.purged_at IS NULL)
+LEFT JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
+LEFT JOIN tenant_settings s ON s.tenant_id = h.tenant_id
+WHERE h.purged_at IS NULL AND h.state <> 'held'
+  AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.tenant_id = h.tenant_id AND v.handover_id = h.id AND v.purged_at IS NULL)
+  AND (t.terminal_at IS NOT NULL
+       OR (h.state = 'rejected' AND h.decided_at <= now() - make_interval(days => COALESCE(s.deleted_document_retention_days, 30))))
+ORDER BY h.decided_at
 LIMIT $1
 `
 
@@ -1860,7 +2042,8 @@ type ListHandoversReadyToClearRow struct {
 	TenantID uuid.UUID `db:"tenant_id"`
 }
 
-// Retention purge role. A handover whose versions are all purged has its message text cleared.
+// Retention purge role. A decided handover with no unpurged version has its message text cleared once its Tender is
+// terminal or, when rejected, once the deleted-document retention has passed since the decision (LLD §7.2.9 step 7).
 func (q *Queries) ListHandoversReadyToClear(ctx context.Context, batchLimit int32) ([]ListHandoversReadyToClearRow, error) {
 	rows, err := q.db.Query(ctx, listHandoversReadyToClear, batchLimit)
 	if err != nil {
@@ -1882,8 +2065,7 @@ func (q *Queries) ListHandoversReadyToClear(ctx context.Context, batchLimit int3
 }
 
 const listHeldHandovers = `-- name: ListHeldHandovers :many
-SELECT id, message_ref, received_at, hold_expires_at, mail_thread_id, client_reference, matched_tender_id, protected, record_version
-FROM handover
+SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover
 WHERE tenant_id = $1 AND state = 'held'
   AND ($2::timestamptz IS NULL
        OR (received_at, id) < ($2::timestamptz, $3::uuid))
@@ -1898,20 +2080,8 @@ type ListHeldHandoversParams struct {
 	PageLimit       int32              `db:"page_limit"`
 }
 
-type ListHeldHandoversRow struct {
-	ID              uuid.UUID   `db:"id"`
-	MessageRef      string      `db:"message_ref"`
-	ReceivedAt      time.Time   `db:"received_at"`
-	HoldExpiresAt   time.Time   `db:"hold_expires_at"`
-	MailThreadID    pgtype.Text `db:"mail_thread_id"`
-	ClientReference pgtype.Text `db:"client_reference"`
-	MatchedTenderID pgtype.UUID `db:"matched_tender_id"`
-	Protected       pgtype.Text `db:"protected"`
-	RecordVersion   int64       `db:"record_version"`
-}
-
 // Held list. Newest first. The service decrypts the page in one batch call.
-func (q *Queries) ListHeldHandovers(ctx context.Context, arg ListHeldHandoversParams) ([]ListHeldHandoversRow, error) {
+func (q *Queries) ListHeldHandovers(ctx context.Context, arg ListHeldHandoversParams) ([]Handover, error) {
 	rows, err := q.db.Query(ctx, listHeldHandovers,
 		arg.TenantID,
 		arg.AfterReceivedAt,
@@ -1922,19 +2092,75 @@ func (q *Queries) ListHeldHandovers(ctx context.Context, arg ListHeldHandoversPa
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListHeldHandoversRow{}
+	items := []Handover{}
 	for rows.Next() {
-		var i ListHeldHandoversRow
+		var i Handover
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.MessageRef,
+			&i.State,
 			&i.ReceivedAt,
 			&i.HoldExpiresAt,
-			&i.MailThreadID,
-			&i.ClientReference,
+			&i.DecidedAt,
+			&i.DecidedBySubjectID,
+			&i.RejectionReason,
+			&i.PurgedAt,
+			&i.InternetMessageID,
+			&i.ThreadRefs,
+			&i.SenderCheck,
+			&i.MailKind,
+			&i.MailKindSource,
+			&i.MailKindConfidence,
+			&i.Unreadable,
+			&i.HoldReasons,
 			&i.MatchedTenderID,
+			&i.TenderID,
 			&i.Protected,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveClientReferences = `-- name: ListLiveClientReferences :many
+SELECT t.id, t.received_at, t.client_id, t.client_reference::text AS client_reference
+FROM tender t
+WHERE t.tenant_id = $1 AND length(t.client_reference) >= 5
+  AND t.state IN ('received','assessing','active','submitted','won','on_hold')
+ORDER BY t.received_at DESC, t.id DESC
+`
+
+type ListLiveClientReferencesRow struct {
+	ID              uuid.UUID   `db:"id"`
+	ReceivedAt      time.Time   `db:"received_at"`
+	ClientID        pgtype.UUID `db:"client_id"`
+	ClientReference string      `db:"client_reference"`
+}
+
+// Handover matching, second signal: the service looks each reference up as a whole word in the mail.
+func (q *Queries) ListLiveClientReferences(ctx context.Context, tenantID uuid.UUID) ([]ListLiveClientReferencesRow, error) {
+	rows, err := q.db.Query(ctx, listLiveClientReferences, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLiveClientReferencesRow{}
+	for rows.Next() {
+		var i ListLiveClientReferencesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReceivedAt,
+			&i.ClientID,
+			&i.ClientReference,
 		); err != nil {
 			return nil, err
 		}
@@ -2079,8 +2305,7 @@ func (q *Queries) ListPackageRowsOfStageType(ctx context.Context, arg ListPackag
 }
 
 const listReopenableHandovers = `-- name: ListReopenableHandovers :many
-SELECT id, message_ref, received_at, decided_at, matched_tender_id, record_version
-FROM handover
+SELECT id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at FROM handover
 WHERE tenant_id = $1 AND state = 'rejected' AND rejection_reason = 'expired' AND purged_at IS NULL
   AND ($2::timestamptz IS NULL
        OR (decided_at, id) < ($2::timestamptz, $3::uuid))
@@ -2095,17 +2320,8 @@ type ListReopenableHandoversParams struct {
 	PageLimit      int32              `db:"page_limit"`
 }
 
-type ListReopenableHandoversRow struct {
-	ID              uuid.UUID          `db:"id"`
-	MessageRef      string             `db:"message_ref"`
-	ReceivedAt      time.Time          `db:"received_at"`
-	DecidedAt       pgtype.Timestamptz `db:"decided_at"`
-	MatchedTenderID pgtype.UUID        `db:"matched_tender_id"`
-	RecordVersion   int64              `db:"record_version"`
-}
-
 // Handovers closed by expiry whose documents are not purged.
-func (q *Queries) ListReopenableHandovers(ctx context.Context, arg ListReopenableHandoversParams) ([]ListReopenableHandoversRow, error) {
+func (q *Queries) ListReopenableHandovers(ctx context.Context, arg ListReopenableHandoversParams) ([]Handover, error) {
 	rows, err := q.db.Query(ctx, listReopenableHandovers,
 		arg.TenantID,
 		arg.AfterDecidedAt,
@@ -2116,16 +2332,34 @@ func (q *Queries) ListReopenableHandovers(ctx context.Context, arg ListReopenabl
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListReopenableHandoversRow{}
+	items := []Handover{}
 	for rows.Next() {
-		var i ListReopenableHandoversRow
+		var i Handover
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.MessageRef,
+			&i.State,
 			&i.ReceivedAt,
+			&i.HoldExpiresAt,
 			&i.DecidedAt,
+			&i.DecidedBySubjectID,
+			&i.RejectionReason,
+			&i.PurgedAt,
+			&i.InternetMessageID,
+			&i.ThreadRefs,
+			&i.SenderCheck,
+			&i.MailKind,
+			&i.MailKindSource,
+			&i.MailKindConfidence,
+			&i.Unreadable,
+			&i.HoldReasons,
 			&i.MatchedTenderID,
+			&i.TenderID,
+			&i.Protected,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2691,6 +2925,42 @@ func (q *Queries) MarkLapseProposed(ctx context.Context, arg MarkLapseProposedPa
 	return err
 }
 
+const moveHandoverLink = `-- name: MoveHandoverLink :one
+UPDATE handover_file_link SET state = $1::handover_link_state, state_changed_at = now(),
+                              state_changed_by_subject_id = $2
+WHERE tenant_id = $3 AND handover_id = $4 AND link_no = $5
+RETURNING tenant_id, handover_id, link_no, state, reason, state_changed_at, state_changed_by_subject_id
+`
+
+type MoveHandoverLinkParams struct {
+	State      HandoverLinkState `db:"state"`
+	SubjectID  pgtype.UUID       `db:"subject_id"`
+	TenantID   uuid.UUID         `db:"tenant_id"`
+	HandoverID uuid.UUID         `db:"handover_id"`
+	LinkNo     int16             `db:"link_no"`
+}
+
+func (q *Queries) MoveHandoverLink(ctx context.Context, arg MoveHandoverLinkParams) (HandoverFileLink, error) {
+	row := q.db.QueryRow(ctx, moveHandoverLink,
+		arg.State,
+		arg.SubjectID,
+		arg.TenantID,
+		arg.HandoverID,
+		arg.LinkNo,
+	)
+	var i HandoverFileLink
+	err := row.Scan(
+		&i.TenantID,
+		&i.HandoverID,
+		&i.LinkNo,
+		&i.State,
+		&i.Reason,
+		&i.StateChangedAt,
+		&i.StateChangedBySubjectID,
+	)
+	return i, err
+}
+
 const moveStage = `-- name: MoveStage :one
 UPDATE stage SET state = $1
 WHERE tenant_id = $2 AND id = $3 AND state = $4 AND ended_at IS NULL
@@ -3094,7 +3364,7 @@ func (q *Queries) RecordEngineStartAccepted(ctx context.Context, arg RecordEngin
 const recordHandoverAsNewTender = `-- name: RecordHandoverAsNewTender :one
 UPDATE handover SET state = 'new_tender', tender_id = $1, decided_at = now(), decided_by_subject_id = $2
 WHERE tenant_id = $3 AND id = $4 AND state = 'held'
-RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
 `
 
 type RecordHandoverAsNewTenderParams struct {
@@ -3123,8 +3393,14 @@ func (q *Queries) RecordHandoverAsNewTender(ctx context.Context, arg RecordHando
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -3166,7 +3442,7 @@ func (q *Queries) RecordKtiExtractionCall(ctx context.Context, arg RecordKtiExtr
 const rejectHandover = `-- name: RejectHandover :one
 UPDATE handover SET state = 'rejected', rejection_reason = 'declined', decided_at = now(), decided_by_subject_id = $1
 WHERE tenant_id = $2 AND id = $3 AND state = 'held'
-RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, mail_thread_id, client_reference, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id, rejection_reason, purged_at, internet_message_id, thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable, hold_reasons, matched_tender_id, tender_id, protected, record_version, created_at, updated_at
 `
 
 type RejectHandoverParams struct {
@@ -3189,8 +3465,14 @@ func (q *Queries) RejectHandover(ctx context.Context, arg RejectHandoverParams) 
 		&i.DecidedBySubjectID,
 		&i.RejectionReason,
 		&i.PurgedAt,
-		&i.MailThreadID,
-		&i.ClientReference,
+		&i.InternetMessageID,
+		&i.ThreadRefs,
+		&i.SenderCheck,
+		&i.MailKind,
+		&i.MailKindSource,
+		&i.MailKindConfidence,
+		&i.Unreadable,
+		&i.HoldReasons,
 		&i.MatchedTenderID,
 		&i.TenderID,
 		&i.Protected,
@@ -3270,7 +3552,7 @@ func (q *Queries) RemoveSharedDepartment(ctx context.Context, arg RemoveSharedDe
 const reopenHandover = `-- name: ReopenHandover :one
 WITH h AS (
   UPDATE handover SET state = 'held', rejection_reason = NULL, decided_at = NULL, decided_by_subject_id = NULL,
-                      hold_expires_at = $1
+                      hold_expires_at = now() + make_interval(days => $1::int)
   WHERE handover.tenant_id = $2 AND handover.id = $3 AND handover.state = 'rejected'
     AND handover.rejection_reason = 'expired'
   RETURNING handover.id
@@ -3285,9 +3567,9 @@ SELECT (SELECT count(*) FROM h) AS handovers_reopened, (SELECT count(*) FROM d) 
 `
 
 type ReopenHandoverParams struct {
-	NewHoldExpiresAt time.Time `db:"new_hold_expires_at"`
-	TenantID         uuid.UUID `db:"tenant_id"`
-	ID               uuid.UUID `db:"id"`
+	HoldDays int32     `db:"hold_days"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
 }
 
 type ReopenHandoverRow struct {
@@ -3296,9 +3578,10 @@ type ReopenHandoverRow struct {
 }
 
 // One statement moves the handover back to held and restores its documents, because the document trigger allows the
-// restore of an expired handover's versions only in the statement that reopens it.
+// restore of an expired handover's versions only in the statement that reopens it. The hold time runs on the database's
+// clock, which also expires it.
 func (q *Queries) ReopenHandover(ctx context.Context, arg ReopenHandoverParams) (ReopenHandoverRow, error) {
-	row := q.db.QueryRow(ctx, reopenHandover, arg.NewHoldExpiresAt, arg.TenantID, arg.ID)
+	row := q.db.QueryRow(ctx, reopenHandover, arg.HoldDays, arg.TenantID, arg.ID)
 	var i ReopenHandoverRow
 	err := row.Scan(&i.HandoversReopened, &i.VersionsRestored)
 	return i, err
@@ -3457,6 +3740,22 @@ func (q *Queries) SetEngineStatus(ctx context.Context, arg SetEngineStatusParams
 		arg.TenantID,
 		arg.ID,
 	)
+	return err
+}
+
+const setHandoverProtected = `-- name: SetHandoverProtected :exec
+UPDATE handover SET protected = $1
+WHERE tenant_id = $2 AND id = $3 AND protected IS NOT NULL
+`
+
+type SetHandoverProtectedParams struct {
+	Protected pgtype.Text `db:"protected"`
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	ID        uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) SetHandoverProtected(ctx context.Context, arg SetHandoverProtectedParams) error {
+	_, err := q.db.Exec(ctx, setHandoverProtected, arg.Protected, arg.TenantID, arg.ID)
 	return err
 }
 

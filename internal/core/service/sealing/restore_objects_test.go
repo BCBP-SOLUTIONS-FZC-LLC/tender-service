@@ -35,7 +35,7 @@ type restoreObjectsRig struct {
 	submissions *sealingmocks.MockSubmissionStore
 	sealed      *mocks.MockSealedObjects
 	listing     *mocks.MockSealedListing
-	keys        *mocks.MockKeyService
+	keys        *mocks.MockRecordKeys
 	log         *mocks.MockEvidenceLog
 	// issued is what the Audit Log holds; object adds the issue of the record it stores. auditErr fails the read.
 	issued     []portlc.AuditEntry
@@ -55,7 +55,7 @@ func newRestoreObjectsRig(t *testing.T) *restoreObjectsRig {
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	r := &restoreObjectsRig{
 		store: sealingmocks.NewMockRestoreStore(ctrl), submissions: sealingmocks.NewMockSubmissionStore(ctrl),
-		sealed: mocks.NewMockSealedObjects(ctrl), listing: mocks.NewMockSealedListing(ctrl), keys: mocks.NewMockKeyService(ctrl),
+		sealed: mocks.NewMockSealedObjects(ctrl), listing: mocks.NewMockSealedListing(ctrl), keys: mocks.NewMockRecordKeys(ctrl),
 		log: mocks.NewMockEvidenceLog(ctrl), tenant: uuid.New(), point: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC),
 		src: datakey.NewSource(t),
 	}
@@ -65,7 +65,7 @@ func newRestoreObjectsRig(t *testing.T) *restoreObjectsRig {
 			r.auditReads++
 			return r.issued, r.auditErr
 		}).AnyTimes()
-	r.job = NewRestoreObjects(RestoreDeps{Tx: tx, Store: r.store, Submissions: r.submissions, Sealed: r.sealed, Listing: r.listing, Keys: r.keys, Evidence: r.log,
+	r.job = NewRestoreObjects(RestoreDeps{Tx: tx, Store: r.store, Submissions: r.submissions, Sealed: r.sealed, Listing: r.listing, RecordKeys: r.keys, Evidence: r.log,
 		Audit: audit})
 	return r
 }
@@ -121,7 +121,7 @@ func (r *restoreObjectsRig) object(t *testing.T, id uuid.UUID, record map[string
 		metaSealedAt: r.after().Format(time.RFC3339Nano), metaSealedHash: plainHash,
 	}
 	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, meta, nil)
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, wrapped).Return(key, nil)
+	r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, wrapped).Return(key, nil)
 	r.issued = append(r.issued, issue(t, id, plainHash))
 }
 
@@ -426,12 +426,13 @@ func TestRestoreObjectsCountsATamperedObjectOnce(t *testing.T) {
 	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, map[string]string{metaWrappedKey: "w"}, nil)
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(key, nil)
+	r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(key, nil)
 
 	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.NotRecreated)
+	assert.True(t, datakey.Closed(key), "the object's data key is closed once it was read")
 }
 
 func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
@@ -493,7 +494,7 @@ func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
 			r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 			r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 			r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return([]byte("x"), map[string]string{metaWrappedKey: "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").
+			r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").
 				Return(nil, errcode.Wrap(errcode.EncryptionUnavailable, "", encerr.New(reason, nil)))
 
 			got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
@@ -509,7 +510,7 @@ func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
 		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 		r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return([]byte("x"), map[string]string{metaWrappedKey: "w"}, nil)
-		r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(nil, errcode.Wrap(errcode.EncryptionUnavailable, "", encerr.New(encerr.ReasonKeyMissing, nil)))
+		r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(nil, errcode.Wrap(errcode.EncryptionUnavailable, "", encerr.New(encerr.ReasonKeyMissing, nil)))
 		got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 		require.NoError(t, err, "a destroyed key is a finding, not a failure of the run")
 		assert.Equal(t, 1, got.NotRecreated)

@@ -32,6 +32,152 @@ channels:
     bindings:
       sns:
         name: tender-events
+    x-subscriber-queues:
+      tender-audit-q:
+      - TenderReceived
+      - TenderAccepted
+      - TenderRejected
+      - TenderClassified
+      - TenderHeld
+      - TenderResumed
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderAccessGranted
+      - TenderAccessRevoked
+      - TenderGrantRequired
+      - TenderStageStartFailed
+      - TenderDeadlineApproaching
+      - TenderPurged
+      - TenderErasureApplied
+      - TenderTenantKeyDestroyed
+      - TenderTenantKeyDestructionAuthorized
+      - TenderTenantExchangeRatesChanged
+      - TenderTenantExportDownloaded
+      - TenderActivated
+      - TenderDeclined
+      - TenderSubmitted
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderStageTriggerMet
+      - TenderTenantExportReady
+      - TenderErasureRequested
+      - TenderDetailsChanged
+      - TenderDocumentVersionReceived
+      - TenderDocumentClassified
+      - TenderDocumentRoleCorrected
+      - TenderDocumentDeleted
+      - TenderDocumentRestored
+      - TenderDocumentPurged
+      - TenderDocumentQuarantined
+      - TenderDocumentIndexed
+      - TenderAddendumReceived
+      - TenderKeyInformationExtracted
+      - TenderKeyInformationReExtracted
+      - TenderDeadlineMoved
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderSectionSourceRemoved
+      - TenderDeliverableAbandoned
+      - TenderGapRaised
+      - TenderGapResolved
+      - TenderGapAccepted
+      - TenderClarificationIssued
+      - TenderClarificationAnswered
+      - TenderDeliverableChanged
+      - TenderDecisionRecorded
+      - TenderDeliverableApproved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderRecommendationReady
+      - TenderOutcomeRecorded
+      - TenderMailLinksPending
+      tender-authz-q:
+      - TenderRestricted
+      - TenderAccessGranted
+      tender-gateway-q:
+      - TenderDocumentQuarantined
+      - TenderDocumentIndexed
+      - TenderKeyInformationExtracted
+      - TenderKeyInformationReExtracted
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderSectionSourceRemoved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      tender-llm-ingestion-q:
+      - TenderRestricted
+      - TenderPurged
+      - TenderDocumentVersionReceived
+      - TenderDocumentClassified
+      - TenderDocumentRoleCorrected
+      - TenderDocumentDeleted
+      - TenderDocumentRestored
+      - TenderDocumentPurged
+      tender-llm-retrieval-q:
+      - TenderRejected
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderPurged
+      - TenderDeclined
+      - TenderLost
+      tender-notification-q:
+      - TenderReceived
+      - TenderAccessGranted
+      - TenderGrantRequired
+      - TenderStageStartFailed
+      - TenderDeadlineApproaching
+      - TenderMailLinksPending
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderStageTriggerMet
+      - TenderTenantExportReady
+      - TenderAddendumReceived
+      - TenderDeadlineMoved
+      - TenderClarificationIssued
+      - TenderClarificationAnswered
+      - TenderDecisionRecorded
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderRecommendationReady
+      tender-reporting-q:
+      - TenderReceived
+      - TenderAccepted
+      - TenderRejected
+      - TenderHeld
+      - TenderResumed
+      - TenderWithdrawn
+      - TenderLapsed
+      - TenderContracted
+      - TenderRestricted
+      - TenderDepartmentsChanged
+      - TenderTenantExchangeRatesChanged
+      - TenderActivated
+      - TenderDeclined
+      - TenderSubmitted
+      - TenderWon
+      - TenderLost
+      - TenderRevisionStarted
+      - TenderDetailsChanged
+      - TenderSectionSubmitted
+      - TenderSectionReviewed
+      - TenderSectionReturned
+      - TenderDeliverableAbandoned
+      - TenderDeliverableChanged
+      - TenderDecisionRecorded
+      - TenderDeliverableApproved
+      - TenderSubmissionIssued
+      - TenderSubmissionResponseReceived
+      - TenderOutcomeRecorded
     messages:
       TenderReceived:
         $ref: '#/components/messages/TenderReceived'
@@ -77,6 +223,8 @@ channels:
         $ref: '#/components/messages/TenderTenantExchangeRatesChanged'
       TenderTenantExportDownloaded:
         $ref: '#/components/messages/TenderTenantExportDownloaded'
+      TenderMailLinksPending:
+        $ref: '#/components/messages/TenderMailLinksPending'
       TenderActivated:
         $ref: '#/components/messages/TenderActivated'
       TenderDeclined:
@@ -248,6 +396,23 @@ channels:
         $ref: '#/components/messages/DocumentPurged'
       DocumentSuperseded:
         $ref: '#/components/messages/DocumentSuperseded'
+  documentscan/events:
+    address: documentscan.events
+    title: Document Scan events
+    description: Consumed off `documentscan-tender-q`, inbox consumer key `documentscan`. The producer owns
+      the contract; the schema here is the fields the Tender Service reads.
+    bindings:
+      sqs:
+        queue:
+          name: documentscan-tender-q
+          fifoQueue: false
+          redrivePolicy:
+            deadLetterQueue:
+              name: documentscan-tender-q-dlq
+            maxReceiveCount: 5
+    messages:
+      DocumentScanCompleted:
+        $ref: '#/components/messages/DocumentScanCompleted'
   llm/generation/events:
     address: llm-generation-events
     title: Retrieval and Generation events
@@ -384,6 +549,7 @@ operations:
     - $ref: '#/channels/tender~1events/messages/TenderTenantKeyDestructionAuthorized'
     - $ref: '#/channels/tender~1events/messages/TenderTenantExchangeRatesChanged'
     - $ref: '#/channels/tender~1events/messages/TenderTenantExportDownloaded'
+    - $ref: '#/channels/tender~1events/messages/TenderMailLinksPending'
     - $ref: '#/channels/tender~1events/messages/TenderActivated'
     - $ref: '#/channels/tender~1events/messages/TenderDeclined'
     - $ref: '#/channels/tender~1events/messages/TenderSubmitted'
@@ -465,6 +631,13 @@ operations:
     - $ref: '#/channels/llm~1document~1events/messages/DocumentQuarantined'
     - $ref: '#/channels/llm~1document~1events/messages/DocumentPurged'
     - $ref: '#/channels/llm~1document~1events/messages/DocumentSuperseded'
+  consumeDocumentscanEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/documentscan~1events'
+    summary: Receive Document Scan Service events on `documentscan-tender-q`.
+    messages:
+    - $ref: '#/channels/documentscan~1events/messages/DocumentScanCompleted'
   consumeLlmGenerationEvents:
     action: receive
     channel:
@@ -986,6 +1159,27 @@ components:
       x-queues:
       - tender-audit-q
       - tender-reporting-q
+    TenderMailLinksPending:
+      name: TenderMailLinksPending
+      title: Tender mail links pending
+      summary: When a mail handover is recorded with a file link that needs a download. Once per handover.
+        Release phase 3 (§6.2.1.38).
+      contentType: application/json
+      traits:
+      - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TenderMailLinksPendingPayload'
+      x-audit-entry-type: tender.mail_links.pending
+      x-audit-tier: access_90d
+      x-ordering-key: tender_id, else handover_id
+      x-queues:
+      - tender-audit-q
+      - tender-notification-q
     TenderTenantExportDownloaded:
       name: TenderTenantExportDownloaded
       title: Tender tenant export downloaded
@@ -1282,7 +1476,8 @@ components:
     TenderDocumentDeleted:
       name: TenderDocumentDeleted
       title: Tender document deleted
-      summary: When a version of a Tender is deleted by a person or by a move.
+      summary: When a version of a Tender is deleted by a person or by a move, or a late scan answer blocks a
+        version already announced to ingestion.
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -1343,7 +1538,7 @@ components:
     TenderDocumentQuarantined:
       name: TenderDocumentQuarantined
       title: Tender document quarantined
-      summary: When ingestion quarantines a version, and Tender records the quarantine.
+      summary: When ingestion quarantines a version or the scan blocks a file, and Tender records the quarantine.
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -1470,7 +1665,9 @@ components:
       name: TenderSectionSubmitted
       title: Tender section submitted
       summary: The transaction that records a content version, by submission of a draft or generated text,
-        or by confirmation of an uploaded file (§7.3.6, §7.3.7). Written beside entry `ContentSubmitted`.
+        or by confirmation of an uploaded file (§7.3.6, §7.3.7), written beside entry `ContentSubmitted`. For
+        a file that waits for its scan, the transaction of the clean verdict, written beside entry `ContentVersionCleared`
+        (§7.3.7 step 15).
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -2076,6 +2273,17 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/DocumentQuarantinedPayload'
+    DocumentScanCompleted:
+      name: DocumentScanCompleted
+      title: Document scan completed
+      contentType: application/json
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/DocumentScanCompletedPayload'
     DocumentPurged:
       name: DocumentPurged
       title: Document purged
@@ -3949,8 +4157,9 @@ components:
           - moved
           - handover_rejected
           - handover_expired
-          description: Why it was deleted. Set with deleted_at, cleared on restore. Only person and handover_expired
-            can be restored.
+          - malware_found
+          description: Why ingestion drops the version. malware_found is sent when a late scan answer blocks
+            a version already announced, which stays recorded.
       required:
       - tender_id
       - document_id
@@ -4020,6 +4229,14 @@ components:
           type: string
           format: uuid
           description: Id of the Document version.
+        deliverable_id:
+          type: string
+          format: uuid
+          description: Id of the Deliverable of a blocked file version.
+        content_version_id:
+          type: string
+          format: uuid
+          description: Id of a blocked file version, sent in place of the two document ids.
         stage:
           type: string
           description: Last ingestion stage the version reached before quarantine.
@@ -4028,12 +4245,9 @@ components:
           description: Number of failure.
         reason:
           type: string
-          description: Why the person took the action, in their own words.
+          description: Why the version was quarantined.
         recipients: *id004
       required:
-      - tender_id
-      - document_id
-      - document_version_id
       - failure_count
       - recipients
       additionalProperties: true
@@ -6052,6 +6266,53 @@ components:
       - changed_at
       additionalProperties: true
       description: Payload of `TenderTenantExchangeRatesChanged`.
+    TenderMailLinksPendingPayload:
+      type: object
+      properties:
+        handover_id:
+          type: string
+          format: uuid
+          description: The handover whose files are waiting for a download.
+        tender_id:
+          type: string
+          format: uuid
+          description: Set when the handover was filed under a Tender.
+        link_count:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: File links that need a download.
+        occurred_at:
+          type: string
+          format: date-time
+        chain_seq:
+          type: integer
+          description: The sequence of the `HandoverReceived` evidence entry in its chain.
+        recipients:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                - user
+                - department
+              id:
+                type: string
+                format: uuid
+            required:
+            - kind
+            - id
+          description: The Tender/BD system department. Never null.
+      required:
+      - handover_id
+      - link_count
+      - occurred_at
+      - chain_seq
+      - recipients
+      additionalProperties: true
+      description: Payload of `TenderMailLinksPending`.
     ExchangeRateEntry:
       type: object
       properties:
@@ -7084,16 +7345,14 @@ components:
         user_id:
           type: string
           format: uuid
-          description: Id of the user.
-        status:
+          description: The user removed from the tenant.
+        actor_id:
           type: string
-          description: The current status.
-        changed_at:
-          type: string
-          format: date-time
-          description: When the record was changed.
+          format: uuid
+          description: Principal that performed the removal; absent for system-driven removals.
       required:
       - tenant_id
+      - user_id
       additionalProperties: true
       description: Payload of `MembershipRevoked`.
     TenantStateChangedPayload:
@@ -7103,21 +7362,55 @@ components:
           type: string
           format: uuid
           description: Id of the tenant.
-        user_id:
-          type: string
-          format: uuid
-          description: Id of the user.
         status:
           type: string
-          description: The current status.
+          enum:
+          - trial
+          - active
+          - past_due
+          - cancelled
+          - suspended
+          - trial_expired
+          - offboarded
+          description: New tenant status after the transition.
+        previous_status:
+          type: string
+          enum:
+          - trial
+          - active
+          - past_due
+          - cancelled
+          - suspended
+          - trial_expired
+          - offboarded
+          description: Prior tenant status.
+        plan:
+          type: string
+          enum:
+          - starter
+          - pro
+          - enterprise
+        previous_plan:
+          type: string
+          enum:
+          - starter
+          - pro
+          - enterprise
         changed_at:
           type: string
           format: date-time
-          description: When the record was changed.
+          description: UTC timestamp of the state mutation.
+        cause:
+          type: string
+          description: Source event type that triggered the transition.
       required:
       - tenant_id
       - status
+      - previous_status
+      - plan
+      - previous_plan
       - changed_at
+      - cause
       additionalProperties: true
       description: Payload of `TenantStateChanged`.
     TenantMembershipsPurgedPayload:
@@ -7270,6 +7563,67 @@ components:
       - document_version_id
       additionalProperties: true
       description: Payload of `DocumentReceived`.
+    DocumentScanCompletedPayload:
+      type: object
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          description: The id of the scan request.
+        object_key:
+          type: string
+          description: The staging key of the request.
+        object_version_id:
+          type: string
+          description: The storage version that was read.
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Computed from the bytes that were read. Absent when the engine does not compute it.
+        verdict:
+          type: string
+          enum:
+          - clean
+          - infected
+          - unscannable
+          - failed
+          description: The answer of the scan.
+        reason:
+          type: string
+          enum:
+          - malware_found
+          - password_protected
+          - too_large
+          - limits_exceeded
+          - unsupported
+          - object_missing
+          - hash_mismatch
+          - engine_error
+          description: Sent when the verdict is not clean.
+        threats:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+          description: Threat names, only with infected.
+        engine:
+          type: string
+          maxLength: 100
+          description: Engine name and version.
+        scanned_at:
+          type: string
+          format: date-time
+          description: When the scan ended, UTC.
+      required:
+      - request_id
+      - object_key
+      - object_version_id
+      - verdict
+      - engine
+      - scanned_at
+      additionalProperties: true
+      description: Payload of `DocumentScanCompleted`.
     DocumentQuarantinedPayload:
       type: object
       properties:

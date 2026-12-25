@@ -12,6 +12,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearPurgedMatches = `-- name: ClearPurgedMatches :exec
+UPDATE handover SET matched_tender_id = NULL WHERE handover.tenant_id = $1 AND handover.matched_tender_id = $2 AND handover.tender_id <> $2
+`
+
+type ClearPurgedMatchesParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+// A mail filed under another Tender keeps its row and loses the suggestion (§3.3).
+func (q *Queries) ClearPurgedMatches(ctx context.Context, arg ClearPurgedMatchesParams) error {
+	_, err := q.db.Exec(ctx, clearPurgedMatches, arg.TenantID, arg.TenderID)
+	return err
+}
+
 const clearReissuedTender = `-- name: ClearReissuedTender :exec
 UPDATE tender SET reissues_tender_id = NULL WHERE tender.tenant_id = $1 AND tender.reissues_tender_id = $2
 `
@@ -333,9 +348,15 @@ func (q *Queries) PurgeDeliverableRows(ctx context.Context, arg PurgeDeliverable
 
 const purgeDocumentObjectKeys = `-- name: PurgeDocumentObjectKeys :many
 SELECT k.key::text AS key FROM (
-  SELECT document_version.object_key AS key FROM document_version WHERE document_version.tenant_id = $1 AND (document_version.tender_id = $2 OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR handover.matched_tender_id = $2)))
+  SELECT document_version.object_key AS key FROM document_version WHERE document_version.tenant_id = $1 AND (document_version.tender_id = $2 OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR (handover.tender_id IS NULL AND handover.matched_tender_id = $2))))
+  UNION
+  SELECT 'staging/tenants/' || document_version.tenant_id::text || '/' || regexp_replace(document_version.object_key, '^.*/', '') FROM document_version WHERE document_version.tenant_id = $1 AND (document_version.tender_id = $2 OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR (handover.tender_id IS NULL AND handover.matched_tender_id = $2))))
+    AND (document_version.wrapped_data_key IS NULL OR document_version.bytes_removed_at IS NULL)
   UNION
   SELECT content_version.object_key FROM content_version WHERE content_version.tenant_id = $1 AND content_version.section_id IN (SELECT section.id FROM section WHERE section.tenant_id = $1 AND section.tender_id = $2)
+  UNION
+  SELECT 'staging/tenants/' || content_version.tenant_id::text || '/' || regexp_replace(content_version.object_key, '^.*/', '') FROM content_version WHERE content_version.tenant_id = $1 AND content_version.section_id IN (SELECT section.id FROM section WHERE section.tenant_id = $1 AND section.tender_id = $2)
+    AND content_version.file_name IS NOT NULL AND (content_version.scan_state IS DISTINCT FROM 'clean' OR content_version.bytes_removed_at IS NULL)
   UNION
   SELECT artifact.rendered_object_key FROM artifact WHERE artifact.tenant_id = $1 AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = $1 AND deliverable.tender_id = $2)
   UNION
@@ -349,7 +370,8 @@ type PurgeDocumentObjectKeysParams struct {
 }
 
 // Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts and pricing
-// bundles.
+// bundles. A file whose plain bytes may still be there names its staging object too (§19.2 step 2). A mail goes with a
+// Tender it is filed under, or with the Tender it only suggested while it is filed nowhere (§3.3).
 func (q *Queries) PurgeDocumentObjectKeys(ctx context.Context, arg PurgeDocumentObjectKeysParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, purgeDocumentObjectKeys, arg.TenantID, arg.TenderID)
 	if err != nil {
@@ -371,7 +393,7 @@ func (q *Queries) PurgeDocumentObjectKeys(ctx context.Context, arg PurgeDocument
 }
 
 const purgeDocumentVersionRows = `-- name: PurgeDocumentVersionRows :execrows
-DELETE FROM document_version WHERE document_version.tenant_id = $1 AND (document_version.tender_id = $2 OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR handover.matched_tender_id = $2)))
+DELETE FROM document_version WHERE document_version.tenant_id = $1 AND (document_version.tender_id = $2 OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR (handover.tender_id IS NULL AND handover.matched_tender_id = $2))))
 `
 
 type PurgeDocumentVersionRowsParams struct {
@@ -455,8 +477,25 @@ func (q *Queries) PurgeGenerationCitationRows(ctx context.Context, arg PurgeGene
 	return result.RowsAffected(), nil
 }
 
+const purgeHandoverFileLinkRows = `-- name: PurgeHandoverFileLinkRows :execrows
+DELETE FROM handover_file_link WHERE handover_file_link.tenant_id = $1 AND handover_file_link.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR (handover.tender_id IS NULL AND handover.matched_tender_id = $2)))
+`
+
+type PurgeHandoverFileLinkRowsParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+func (q *Queries) PurgeHandoverFileLinkRows(ctx context.Context, arg PurgeHandoverFileLinkRowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeHandoverFileLinkRows, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const purgeHandoverRows = `-- name: PurgeHandoverRows :execrows
-DELETE FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR handover.matched_tender_id = $2)
+DELETE FROM handover WHERE handover.tenant_id = $1 AND (handover.tender_id = $2 OR (handover.tender_id IS NULL AND handover.matched_tender_id = $2))
 `
 
 type PurgeHandoverRowsParams struct {

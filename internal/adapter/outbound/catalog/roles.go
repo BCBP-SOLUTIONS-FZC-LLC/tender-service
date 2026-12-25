@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,74 +22,62 @@ type Roles struct {
 	peer    *peer.Client
 	cache   port.Cache
 	timeout time.Duration
-	log     port.Logger
 	now     func() time.Time
-	// unserved guards the one warning of an unserved read.
-	unserved sync.Once
 }
 
 var _ port.TenantRoles = (*Roles)(nil)
 
-// NewRoles builds the read; log, when set, takes the one warning of an unserved read.
-func NewRoles(p *peer.Client, cache port.Cache, timeout time.Duration, log port.Logger) *Roles {
-	return &Roles{peer: p, cache: cache, timeout: timeout, log: log, now: time.Now}
+// NewRoles builds the read.
+func NewRoles(p *peer.Client, cache port.Cache, timeout time.Duration) *Roles {
+	return &Roles{peer: p, cache: cache, timeout: timeout, now: time.Now}
 }
 
-func rolesKey(tenant uuid.UUID) string { return "tnd:roles:" + tenant.String() }
+// The version in the key keeps an entry of an earlier shape from being read as this one.
+func rolesKey(tenant uuid.UUID) string { return "tnd:roles:v2:" + tenant.String() }
 
 type rolesEntry struct {
-	Roles     map[string]uuid.UUID `json:"roles"`
-	FetchedAt time.Time            `json:"fetched_at"`
+	Roles     map[string]port.TenantRole `json:"roles"`
+	FetchedAt time.Time                  `json:"fetched_at"`
 }
 
-// Roles answers the tenant's roles by code, from the cache inside 600 s. A 404 or 501 means the Catalog does not serve the
-// read yet: no roles, not served, and one warning per process; an outage answers DEPARTMENTS_UNAVAILABLE and any other
-// refusal INTERNAL_ERROR (§16.7 rule 8). The cache family is not counted: §11.1 rule 8 names none for it.
-func (r *Roles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]uuid.UUID, bool, error) {
+// Roles answers the tenant's roles by name, which is the role code, from the cache inside 600 s. An outage answers
+// DEPARTMENTS_UNAVAILABLE and any other refusal INTERNAL_ERROR (§16.7 rule 8). The cache family is not counted: §11.1
+// rule 8 names none for it.
+func (r *Roles) Roles(ctx context.Context, tenantID uuid.UUID) (map[string]port.TenantRole, error) {
 	now := r.now()
 	if raw, result := port.Lookup(ctx, r.cache, rolesKey(tenantID)); result == port.CacheHit {
 		var e rolesEntry
 		if json.Unmarshal(raw, &e) == nil && now.Sub(e.FetchedAt) < RolesFresh {
-			return e.Roles, true, nil
+			return e.Roles, nil
 		}
 	}
 	var resp struct {
-		Items []struct {
-			RoleID uuid.UUID `json:"role_id"`
-			Code   string    `json:"code"`
-		} `json:"items"`
+		Roles []struct {
+			ID           uuid.UUID `json:"id"`
+			Name         string    `json:"name"`
+			IsActive     bool      `json:"is_active"`
+			IsAssignable bool      `json:"is_assignable"`
+		} `json:"roles"`
 	}
 	err := r.peer.Do(ctx, peer.Call{
-		Operation: "roles", Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/roles", Tenant: tenantID, Caller: peer.System,
+		Operation: "roles", Method: http.MethodGet, Path: "/api/v1/internal/roles?tenant_id=" + tenantID.String(), Tenant: tenantID, Caller: peer.System,
 		Timeout: r.timeout, Retries: 1, Response: &resp,
 	})
 	if err != nil {
-		return r.failure(err)
+		var se *peer.StatusError
+		if errors.As(err, &se) {
+			return nil, r.peer.Unmapped(se)
+		}
+		return nil, errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
 	}
-	roles := make(map[string]uuid.UUID, len(resp.Items))
-	for _, it := range resp.Items {
-		roles[it.Code] = it.RoleID
+	roles := make(map[string]port.TenantRole, len(resp.Roles))
+	for _, it := range resp.Roles {
+		if held, ok := roles[it.Name]; ok && held.Active && held.Assignable {
+			continue
+		}
+		roles[it.Name] = port.TenantRole{ID: it.ID, Active: it.IsActive, Assignable: it.IsAssignable}
 	}
 	raw, _ := json.Marshal(rolesEntry{Roles: roles, FetchedAt: now})
 	r.cache.Set(ctx, rolesKey(tenantID), raw, RolesFresh)
-	return roles, true, nil
-}
-
-func (r *Roles) failure(err error) (map[string]uuid.UUID, bool, error) {
-	var se *peer.StatusError
-	var ue *peer.UnavailableError
-	switch {
-	case errors.As(err, &se) && se.Status == http.StatusNotFound, errors.As(err, &ue) && ue.Status == http.StatusNotImplemented:
-		r.unserved.Do(func() {
-			if r.log != nil {
-				r.log.Warn("the Catalog roles read is not served; limit roles are accepted on their form and no role holder is told",
-					map[string]any{"peer": "catalog"})
-			}
-		})
-		return nil, false, nil
-	case errors.As(err, &se):
-		return nil, false, r.peer.Unmapped(se)
-	default:
-		return nil, false, errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
-	}
+	return roles, nil
 }

@@ -4,6 +4,7 @@ package encryption
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
@@ -142,9 +143,39 @@ func (k *Keys) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.Pro
 // DataKey issues a new data key for one object under the tenant's document key. The plain key stays inside the
 // library's type; the caller persists Wrapped and Version before it seals the first part (LLD §7.2.19 step 2).
 func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
-	b, err := keys.NewBinding(tenantID, keys.PurposeDocuments, table, rowID)
+	return k.newDataKey(ctx, keys.PurposeDocuments, tenantID, table, rowID)
+}
+
+var _ port.RecordKeys = (*Keys)(nil)
+
+// RecordsDataKey is DataKey under the tenant's erasure key.
+func (k *Keys) RecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
+	return k.newDataKey(ctx, keys.PurposeRecords, tenantID, table, rowID)
+}
+
+func (k *Keys) UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	return k.unwrap(ctx, envelope.Unwrap, keys.PurposeRecords, tenantID, table, rowID, wrapped)
+}
+
+// documentTables hold the only objects under the document key, which Ingestion can decrypt: document versions and
+// Deliverable file versions (LLD §3.10).
+var documentTables = map[string]bool{"document_version": true, "content_version": true}
+
+func binding(tenantID uuid.UUID, purpose keys.Purpose, table string, rowID uuid.UUID) (keys.Binding, error) {
+	if purpose == keys.PurposeDocuments && !documentTables[table] {
+		return keys.Binding{}, errcode.Wrap(errcode.InternalError, "", fmt.Errorf("table %q does not use the document key", table))
+	}
+	b, err := keys.NewBinding(tenantID, purpose, table, rowID)
 	if err != nil {
-		return nil, answer(err)
+		return keys.Binding{}, answer(err)
+	}
+	return b, nil
+}
+
+func (k *Keys) newDataKey(ctx context.Context, purpose keys.Purpose, tenantID uuid.UUID, table string, rowID uuid.UUID) (*envelope.DataKey, error) {
+	b, err := binding(tenantID, purpose, table, rowID)
+	if err != nil {
+		return nil, err
 	}
 	if err := k.open(ctx, tenantID); err != nil {
 		return nil, err
@@ -161,19 +192,19 @@ func (k *Keys) DataKey(ctx context.Context, tenantID uuid.UUID, table string, ro
 // UnwrapDataKey opens the wrapped data key of the object of the row it was wrapped for. Decryption stays allowed for a
 // departing tenant (LLD §3.10).
 func (k *Keys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	return k.unwrap(ctx, envelope.Unwrap, tenantID, table, rowID, wrapped)
+	return k.unwrap(ctx, envelope.Unwrap, keys.PurposeDocuments, tenantID, table, rowID, wrapped)
 }
 
 func (k *Keys) UnwrapDataKeyForResume(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	return k.unwrap(ctx, envelope.UnwrapForResume, tenantID, table, rowID, wrapped)
+	return k.unwrap(ctx, envelope.UnwrapForResume, keys.PurposeDocuments, tenantID, table, rowID, wrapped)
 }
 
 type unwrapper func(context.Context, keys.Decrypter, keys.Binding, keys.WrappedKey) (*envelope.DataKey, error)
 
-func (k *Keys) unwrap(ctx context.Context, open unwrapper, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
-	b, err := keys.NewBinding(tenantID, keys.PurposeDocuments, table, rowID)
+func (k *Keys) unwrap(ctx context.Context, open unwrapper, purpose keys.Purpose, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) (*envelope.DataKey, error) {
+	b, err := binding(tenantID, purpose, table, rowID)
 	if err != nil {
-		return nil, answer(err)
+		return nil, err
 	}
 	started := time.Now()
 	key, err := open(ctx, k.tc, b, keys.WrappedKey(wrapped))
@@ -189,13 +220,13 @@ func (k *Keys) unwrap(ctx context.Context, open unwrapper, tenantID uuid.UUID, t
 func (k *Keys) Rebind(ctx context.Context, tenantID uuid.UUID, fromTable string, fromRow uuid.UUID, toTable string, toRow uuid.UUID,
 	wrapped string,
 ) (string, int, error) {
-	from, err := keys.NewBinding(tenantID, keys.PurposeDocuments, fromTable, fromRow)
+	from, err := binding(tenantID, keys.PurposeDocuments, fromTable, fromRow)
 	if err != nil {
-		return "", 0, answer(err)
+		return "", 0, err
 	}
-	to, err := keys.NewBinding(tenantID, keys.PurposeDocuments, toTable, toRow)
+	to, err := binding(tenantID, keys.PurposeDocuments, toTable, toRow)
 	if err != nil {
-		return "", 0, answer(err)
+		return "", 0, err
 	}
 	// The second half of a rebind is an encrypt, so the write gate applies (LLD §3.10).
 	if err := k.open(ctx, tenantID); err != nil {

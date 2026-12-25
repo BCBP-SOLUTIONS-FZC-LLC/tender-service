@@ -55,7 +55,7 @@ func dxpSeed(t *testing.T) *dxpTenant {
 			result = (SELECT enumlabel FROM pg_enum WHERE enumtypid = 'verification_result'::regtype ORDER BY enumsortorder LIMIT 1)::verification_result
 			WHERE tenant_id = $1`,
 		`UPDATE artifact SET sealed_object_key = 'sealed/artifact-' || id, sealed_hash = 'hash-' || id WHERE tenant_id = $1`,
-		`UPDATE document_version SET wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
+		`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = 'wrapped', object_version_id = 'v1', data_key_version = 1, encrypted_at = now(), purged_at = NULL WHERE tenant_id = $1`,
 		`UPDATE evidence_log SET chain_key = (SELECT chain_key FROM evidence_log WHERE tenant_id = $1 ORDER BY id LIMIT 1) WHERE tenant_id = $1`,
 		`UPDATE evidence_log e SET seq = r.rn FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM evidence_log WHERE tenant_id = $1) r WHERE e.id = r.id`,
 		`UPDATE chain_head SET chain_key = $2 WHERE ctid IN (SELECT ctid FROM chain_head WHERE tenant_id = $1 ORDER BY chain_key LIMIT 1)`,
@@ -188,7 +188,7 @@ func TestLifecycleExportReadsPageThroughATenantsRows(t *testing.T) {
 		return store.DocumentsPage(ctx, d.tenant, after, 1)
 	},
 		func(r portlc.ExportDocument) uuid.UUID { return r.ID })
-	assert.Equal(t, d.ids(t, `SELECT id FROM document_version WHERE tenant_id = $1 AND purged_at IS NULL AND wrapped_data_key IS NOT NULL ORDER BY id`, d.tenant), docIDs)
+	assert.Equal(t, d.ids(t, `SELECT id FROM document_version WHERE tenant_id = $1 AND purged_at IS NULL ORDER BY id`, d.tenant), docIDs)
 	for _, doc := range docs {
 		assert.Equal(t, "wrapped", doc.WrappedDataKey)
 		assert.Equal(t, "v1", doc.ObjectVersionID)
@@ -230,8 +230,8 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 	})
 	insert := func(id uuid.UUID, objectKey string, duplicateOf *uuid.UUID) {
 		_, err := db.Exec(ctx, `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash, size_bytes, media_type,
-			received_at, document_role, role_source, role_confidence, wrapped_data_key, object_version_id, data_key_version, encrypted_at, duplicate_of_id)
-			VALUES ($1, $2, $3, $4, 1, $5, $6, 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'wrapped', 'v1', 1, now(), $7)`,
+			received_at, document_role, role_source, role_confidence, wrapped_data_key, object_version_id, data_key_version, encrypted_at, duplicate_of_id, scan_state, scan_completed_at)
+			VALUES ($1, $2, $3, $4, 1, $5, $6, 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'wrapped', 'v1', 1, now(), $7, 'clean', now())`,
 			id, tenant, tender, uuid.New(), objectKey, id.String(), duplicateOf)
 		require.NoError(t, err)
 	}
@@ -253,8 +253,75 @@ func TestLifecycleExportDocumentsNameTheRowThatWrapsTheirKey(t *testing.T) {
 		require.NotNil(t, doc.TenderID)
 		assert.Equal(t, tender, *doc.TenderID)
 		assert.EqualValues(t, 7, doc.SizeBytes)
+		assert.Equal(t, doc.ID.String(), doc.ContentHash, "the export checks each file against the row's hash")
 	}
 	assert.Equal(t, map[uuid.UUID]uuid.UUID{original: original, shared: original, own: own, repointed: original}, keyRow)
+}
+
+// §19.6 export step 2: the Deliverable files with their scan state, and the sealed artifacts that carry a file that is not clean.
+func TestLifecycleExportReadsDeliverableFilesAndTheArtifactsTheyClose(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RolePurge))
+	tenant := uuid.New()
+	t.Cleanup(func() {
+		c := admin(t)
+		_, _ = c.Exec(ctx, `SET session_replication_role = replica`)
+		_, _ = c.Exec(ctx, `DELETE FROM content_version WHERE tenant_id = $1`, tenant)
+		_, _ = c.Exec(ctx, `DELETE FROM artifact WHERE tenant_id = $1`, tenant)
+		_, _ = c.Exec(ctx, `SET session_replication_role = DEFAULT`)
+	})
+	_, err := db.Exec(ctx, `SET session_replication_role = replica`) // the rows stand without their Sections
+	require.NoError(t, err)
+	version := func(fileName *string, state *string) uuid.UUID {
+		id := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
+			file_name, media_type, size_bytes, scan_state, scan_completed_at, wrapped_data_key, data_key_version, encrypted_at, object_version_id, bound_version_id)
+			VALUES ($1::uuid, $2, $3, 1, 'key-' || $1::uuid::text, 'hash', $4, $5, CASE WHEN $5::text IS NULL THEN NULL ELSE 'application/pdf' END,
+			CASE WHEN $5::text IS NULL THEN NULL ELSE 7 END, $6::document_scan_state, CASE WHEN $6::text <> 'pending' THEN now() END,
+			CASE WHEN $6::text = 'clean' THEN 'wrapped' END, CASE WHEN $6::text = 'clean' THEN 1 END, CASE WHEN $6::text = 'clean' THEN now() END,
+			CASE WHEN $6::text = 'clean' THEN 'v1' END, CASE WHEN $6::text = 'clean' THEN $7::uuid END)`,
+			id, tenant, uuid.New(), uuid.New(), fileName, state, uuid.New())
+		require.NoError(t, err)
+		return id
+	}
+	name := "drawing.pdf"
+	clean, pending, infected := version(&name, ptr("clean")), version(&name, ptr("pending")), version(&name, ptr("infected"))
+	version(nil, nil) // a text version is not a file
+	artifact := func(template string, source uuid.UUID) uuid.UUID {
+		id := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key,
+			rendered_hash, sealed_object_key, sealed_hash, approver_subject_id, sealed_at, auth_time)
+			VALUES ($1::uuid, $2, $3, $4, 'sealed', jsonb_build_array($5::text), 'r', 'h', 'sealed-' || $1::uuid::text, 'h', $6, now(), now())`,
+			id, tenant, uuid.New(), template, source.String(), uuid.New())
+		require.NoError(t, err)
+		return id
+	}
+	ofBlocked, ofPending, ofClean := artifact("native_file", infected), artifact("native_file", pending), artifact("native_file", clean)
+	_, err = db.Exec(ctx, `SET session_replication_role = DEFAULT`)
+	require.NoError(t, err)
+
+	files, fileIDs := dxpWalk(t, func(after uuid.UUID) ([]portlc.ExportDocument, error) { return store.FilesPage(ctx, tenant, after, 1) },
+		func(r portlc.ExportDocument) uuid.UUID { return r.ID })
+	assert.ElementsMatch(t, []uuid.UUID{clean, pending, infected}, fileIDs)
+	for _, f := range files {
+		assert.Equal(t, "key-"+f.ID.String(), f.ObjectKey)
+		assert.EqualValues(t, 7, f.SizeBytes)
+		if f.ID == clean {
+			assert.Equal(t, "clean", f.ScanState)
+			assert.Equal(t, "wrapped", f.WrappedDataKey)
+			assert.Equal(t, "v1", f.ObjectVersionID)
+			assert.NotEqual(t, f.ID, f.KeyRowID, "the key is bound to the row the metadata names")
+		}
+	}
+
+	sealed, err := store.SealedPage(ctx, lifecycle.SealedArtifact, tenant, uuid.Nil, 10)
+	require.NoError(t, err)
+	states := map[uuid.UUID]string{}
+	for _, s := range sealed {
+		states[s.ID] = s.FileState
+	}
+	assert.Equal(t, map[uuid.UUID]string{ofBlocked: "infected", ofPending: "pending", ofClean: ""}, states)
 }
 
 func TestLifecycleExportTendersCarryTheHeldState(t *testing.T) {
@@ -305,6 +372,7 @@ func TestLifecycleStoreReadsReportACanceledContext(t *testing.T) {
 		"ChecksPage":    func(ctx context.Context) error { _, err := store.ChecksPage(ctx, tenant, id, 1); return err },
 		"RowsPage":      func(ctx context.Context) error { _, err := store.RowsPage(ctx, "tender", tenant, id, 1); return err },
 		"DocumentsPage": func(ctx context.Context) error { _, err := store.DocumentsPage(ctx, tenant, id, 1); return err },
+		"FilesPage":     func(ctx context.Context) error { _, err := store.FilesPage(ctx, tenant, id, 1); return err },
 		"SealedPage": func(ctx context.Context) error {
 			_, err := store.SealedPage(ctx, lifecycle.SealedArtifact, tenant, id, 1)
 			return err

@@ -70,6 +70,8 @@ type e2eTenantFake struct {
 	extractions map[string]json.RawMessage
 	requested   []map[string]any
 	unhandled   []string
+	// contacts are the client ids Company Records answers for a sender's address.
+	contacts map[string][]uuid.UUID
 }
 
 // e2eNode is one node of a fake workflow version and the people its task goes to.
@@ -131,7 +133,7 @@ func e2eStartFakes() (*e2eFakes, error) {
 		"CATALOG": f.catalogRoutes, "ORG_MEMBERSHIP": f.orgRoutes, "USER_PROFILE": f.profileRoutes, "TOKEN_SERVICE": f.tokenRoutes,
 		"ENTITLEMENTS": f.entitlementRoutes, "LLM_GENERATION": f.generationRoutes, "INGESTION": f.ingestionRoutes,
 		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": f.auditLogRoutes,
-		"COMPANY_RECORDS": func(*http.ServeMux) {}, "TENDER_REPORTING": func(*http.ServeMux) {},
+		"COMPANY_RECORDS": f.companyRecordsRoutes, "TENDER_REPORTING": func(*http.ServeMux) {},
 	}
 	for _, name := range e2ePeers {
 		mux := http.NewServeMux()
@@ -268,6 +270,20 @@ func (f *e2eFakes) locked(peer string, h func(w http.ResponseWriter, r *http.Req
 		defer f.mu.Unlock()
 		h(w, r, tf)
 	}
+}
+
+func (f *e2eFakes) companyRecordsRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/internal/tenants/{tenant}/clients:match",
+		f.locked("COMPANY_RECORDS", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
+			address, _ := e2eDecode(r)["address"].(string)
+			e2eWrite(w, http.StatusOK, map[string]any{"client_ids": append([]uuid.UUID{}, tf.contacts[address]...)})
+		}))
+}
+
+func (tf *e2eTenantFake) contact(address string, client uuid.UUID) {
+	tf.f.mu.Lock()
+	defer tf.f.mu.Unlock()
+	tf.contacts = map[string][]uuid.UUID{address: {client}}
 }
 
 // workflow registers a published workflow of the tenant with the given nodes; a task of a node goes to its holders.
@@ -683,6 +699,17 @@ func (f *e2eFakes) aclRoutes(mux *http.ServeMux) {
 func (f *e2eFakes) catalogRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/internal/departments", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, tf *e2eTenantFake) {
 		e2eWrite(w, http.StatusOK, map[string]any{"departments": []map[string]any{{"id": tf.tenderBD, "code": "TENDER_BD"}}})
+	}))
+	mux.HandleFunc("GET /api/v1/internal/roles", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, _ *e2eTenantFake) {
+		role := func(id, name string, active bool) map[string]any {
+			return map[string]any{"id": id, "name": name, "display_name": name, "tenant_id": nil, "requires_mfa": false,
+				"is_active": active, "is_assignable": true}
+		}
+		e2eWrite(w, http.StatusOK, map[string]any{"roles": []map[string]any{
+			role("0e2e0000-0000-4000-8000-00000000d1d1", "director", true),
+			role("0e2e0000-0000-4000-8000-00000000d2d2", "managing_director", true),
+			role("0e2e0000-0000-4000-8000-00000000d3d3", "former_head", false),
+		}})
 	}))
 }
 

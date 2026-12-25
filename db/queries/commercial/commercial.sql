@@ -314,9 +314,11 @@ ORDER BY d.sealed_at DESC, d.id DESC
 LIMIT 1;
 
 -- name: InsertPricingHandoff :one
-INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash)
+INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash,
+                             bundle_size_bytes, bundle_version_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(sent_at), sqlc.arg(sent_by_subject_id),
-        sqlc.arg(kti_version_id), sqlc.arg(vendor_prices)::jsonb, sqlc.arg(bundle_object_key), sqlc.arg(bundle_hash))
+        sqlc.arg(kti_version_id), sqlc.arg(vendor_prices)::jsonb, sqlc.arg(bundle_object_key), sqlc.arg(bundle_hash),
+        sqlc.arg(bundle_size_bytes), sqlc.arg(bundle_version_ids)::text[]::uuid[])
 RETURNING id, record_version, created_at;
 
 -- name: ReturnPricingHandoff :one

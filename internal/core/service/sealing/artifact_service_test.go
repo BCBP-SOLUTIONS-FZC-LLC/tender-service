@@ -37,7 +37,7 @@ import (
 type artDownloadRig struct {
 	svc      *svcseal.ArtifactService
 	sealed   *mocks.MockSealedObjects
-	keys     *mocks.MockKeyService
+	keys     *mocks.MockRecordKeys
 	metrics  *mocks.MockMetrics
 	log      *mocks.MockLogger
 	id       identity.Identity
@@ -56,7 +56,7 @@ func newArtDownloadRig(t *testing.T) *artDownloadRig {
 	sum := sha256.Sum256(plain)
 	hash := hex.EncodeToString(sum[:])
 	r := &artDownloadRig{
-		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockKeyService(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
+		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockRecordKeys(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New()}, tender: tender, plain: plain, key: datakey.New(t),
 		artifact: sealing.Artifact{ID: uuid.New(), TenantID: tenant, DeliverableID: uuid.New(), State: sealing.ArtifactSealed, SealedObjectKey: &key, SealedHash: &hash},
 	}
@@ -66,7 +66,7 @@ func newArtDownloadRig(t *testing.T) *artDownloadRig {
 	handoff.EXPECT().Deliverable(gomock.Any(), tenant, tender, r.artifact.DeliverableID).Return(authoring.Deliverable{ID: r.artifact.DeliverableID}, nil)
 	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
 	tenders.EXPECT().Load(gomock.Any(), r.id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: tenant}, nil)
-	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Sealed: r.sealed, Keys: r.keys, Metrics: r.metrics, Log: r.log})
+	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Sealed: r.sealed, RecordKeys: r.keys, Metrics: r.metrics, Log: r.log})
 	return r
 }
 
@@ -78,7 +78,7 @@ func (r *artDownloadRig) ciphertext(t *testing.T, plain []byte) []byte {
 }
 
 func (r *artDownloadRig) unwrapped() {
-	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(r.key, nil)
+	r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(r.key, nil)
 }
 
 func (r *artDownloadRig) content() (svcseal.Content, error) {
@@ -236,11 +236,11 @@ func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t
 		}, errcode.ObjectStoreUnavailable},
 		{"the key service cannot unwrap the data key", func(t *testing.T, r *artDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+			r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
 		}, errcode.EncryptionUnavailable},
 		{"the key service answers no data key", func(t *testing.T, r *artDownloadRig) {
 			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
-			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, nil)
+			r.keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, nil)
 		}, errcode.EncryptionUnavailable},
 	}
 	for _, tc := range cases {
@@ -255,6 +255,25 @@ func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t
 	}
 }
 
+func TestArtifactServiceContent_SealedCopyOpened_ClosesTheDataKey(t *testing.T) {
+	for _, tampered := range []bool{false, true} {
+		r := newArtDownloadRig(t)
+		body := r.ciphertext(t, r.plain)
+		if tampered {
+			body[len(body)-1] ^= 1
+			r.metrics.EXPECT().DecryptFailure("tampered")
+			r.metrics.EXPECT().EvidenceIntegrityFailure(gomock.Any(), gomock.Any()).AnyTimes()
+			r.log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+		}
+		r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(body, map[string]string{"wrapped-data-key": "w"}, nil)
+		r.unwrapped()
+
+		_, _ = r.content()
+
+		assert.True(t, datakey.Closed(r.key), "tampered=%v", tampered)
+	}
+}
+
 func TestArtifactServiceContent_IntactSealedCopy_StreamsThePDF(t *testing.T) {
 	r := newArtDownloadRig(t)
 	r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
@@ -265,6 +284,72 @@ func TestArtifactServiceContent_IntactSealedCopy_StreamsThePDF(t *testing.T) {
 	body, err := io.ReadAll(got.Body)
 	require.NoError(t, err)
 	assert.Equal(t, r.plain, body)
+}
+
+// §7.4.11 step 4: a native file is decrypted with its bound version's key, and one the scan blocked serves nothing.
+func TestArtifactServiceContent_NativeFile(t *testing.T) {
+	plain := []byte("the bill of quantities")
+	for _, tc := range []struct {
+		name   string
+		state  authoring.ScanState
+		sealed bool
+		want   errcode.Code
+	}{
+		{name: "clean", state: authoring.ScanClean},
+		{name: "blocked", state: authoring.ScanInfected, want: errcode.DocumentBlocked},
+		{name: "blocked under an approved artifact", state: authoring.ScanInfected, sealed: true, want: errcode.DocumentBlocked},
+		{name: "waiting for its scan", state: authoring.ScanPending, want: errcode.DocumentScanPending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+			tender := uuid.New()
+			source := datakey.NewSource(t)
+			bound := uuid.New()
+			sealing1 := source.Key(bound)
+			object, err := envelope.SealAll(sealing1, plain)
+			require.NoError(t, err)
+			sum := sha256.Sum256(plain)
+			name, media, size, wrapped, objectVersion := "boq.xlsx", "application/vnd.ms-excel", int64(len(plain)), string(sealing1.Wrapped()), "v7"
+			v := authoring.ContentVersion{ID: uuid.New(), TenantID: id.TenantID, ObjectKey: "tenants/t/content/v", ContentHash: hex.EncodeToString(sum[:]),
+				FileName: &name, MediaType: &media, SizeBytes: &size, ScanState: tc.state, WrappedDataKey: &wrapped, BoundVersionID: &bound,
+				ObjectVersionID: &objectVersion}
+			a := sealing.Artifact{ID: uuid.New(), TenantID: id.TenantID, DeliverableID: uuid.New(), State: sealing.ArtifactRendered,
+				RenderingTemplate: sealing.TemplateNativeFile, RenderedObjectKey: v.ObjectKey, RenderedHash: v.ContentHash, SourceVersions: []uuid.UUID{v.ID}}
+			if tc.sealed {
+				key := "tenants/t/artifacts/a/sealed.pdf"
+				a.State, a.SealedObjectKey = sealing.ArtifactSealed, &key
+			}
+			store := sealingmocks.NewMockArtifactStore(ctrl)
+			store.EXPECT().Artifact(gomock.Any(), id.TenantID, a.ID).Return(a, nil)
+			handoff := authoringmocks.NewMockApprovalHandoff(ctrl)
+			handoff.EXPECT().Deliverable(gomock.Any(), id.TenantID, tender, a.DeliverableID).Return(authoring.Deliverable{ID: a.DeliverableID}, nil)
+			handoff.EXPECT().ContentVersions(gomock.Any(), id.TenantID, a.SourceVersions).Return(map[uuid.UUID]authoring.ContentVersion{v.ID: v}, nil)
+			tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+			tenders.EXPECT().Load(gomock.Any(), id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: id.TenantID}, nil)
+			objects, keys := mocks.NewMockObjectStore(ctrl), mocks.NewMockKeyService(ctrl)
+			var none errcode.Code
+			if tc.want == none {
+				keys.EXPECT().UnwrapDataKey(gomock.Any(), id.TenantID, "content_version", bound, wrapped).Return(source.Unwrap(bound, sealing1.Wrapped()), nil)
+				objects.EXPECT().Get(gomock.Any(), v.ObjectKey, objectVersion).Return(io.NopCloser(bytes.NewReader(object)), nil)
+			}
+			svc := svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Objects: objects, Keys: keys})
+
+			got, err := svc.Content(context.Background(), id, tender, a.ID)
+
+			if tc.want != none {
+				requireCode(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			body, err := io.ReadAll(got.Body)
+			require.NoError(t, err)
+			require.NoError(t, got.Body.Close())
+			assert.Equal(t, plain, body)
+			assert.Equal(t, media, got.MediaType)
+			assert.Equal(t, name, got.Name)
+		})
+	}
 }
 
 func TestArtifactServiceContent_RenderedObjectThatCannotBeRead_AnswersByTheCause(t *testing.T) {

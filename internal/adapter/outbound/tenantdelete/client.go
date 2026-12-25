@@ -1,5 +1,5 @@
-// Package tenantdelete calls the mesh-only deletion of a departing tenant's data at the Domain Profile, Company Records and
-// Tender Reporting services (LLD §19.6 destruction step 2, §16.12, §16.19, §16.20).
+// Package tenantdelete calls the mesh-only deletion of a departing tenant's data at the Domain Profile, Company Records,
+// Tender Reporting and Email Intake services (LLD §19.6 destruction step 2, §16.12, §16.14, §16.19, §16.20).
 package tenantdelete
 
 import (
@@ -12,17 +12,36 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
-var _ portlc.TenantDeleter = (*Client)(nil)
+var (
+	_ portlc.TenantDeleter = (*Client)(nil)
+	_ portlc.TenantDeleter = NotDeployed{}
+)
 
-// The deletion routes of the three peers, each `DELETE /api/v1/internal/tenants/{tenant_id}<suffix>`.
+// The deletion routes of the peers, each `DELETE /api/v1/internal/tenants/{tenant_id}<suffix>`.
 const (
 	DomainProfileOverrides = "/overrides"
 	CompanyRecordsRecords  = "/records"
 	ReportingReadModel     = "/read-model"
+	MailRecords            = "/records"
 )
+
+// NotDeployed stands for a peer that is not part of the deployment: its deletion is recorded as not applicable, so the
+// departure goes on to the key destruction (LLD §19.6 destruction step 2).
+type NotDeployed struct {
+	Peer string
+	Log  port.Logger
+}
+
+func (n NotDeployed) DeleteTenantData(_ context.Context, tenantID uuid.UUID) error {
+	n.Log.Info("departure delete not applicable", map[string]any{
+		"tenant_id": tenantID.String(), "peer": n.Peer, "outcome": "not_applicable",
+	})
+	return nil
+}
 
 type Client struct {
 	peer    *peer.Client

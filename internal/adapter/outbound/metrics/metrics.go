@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"time"
 
@@ -27,9 +28,10 @@ const (
 )
 
 type Metrics struct {
-	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes            *gincommon.CounterVec
+	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes, handovers *gincommon.CounterVec
 	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped, afterStepFailures *gincommon.CounterVec
 	decryptFailures, cacheRequests, evidenceFailures, rateLimited, packagesClosed                  *gincommon.CounterVec
+	scanRefused, scanVerdicts                                                                      *gincommon.CounterVec
 	approvalStages, profileResolution                                                              *gincommon.HistogramVec
 	quietRuns                                                                                      *gincommon.GaugeVec
 	stagingMismatches, resultStoreFailures, citationStoreFailures, moveCopyDeleteFailures          gincommon.Counter
@@ -65,7 +67,13 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	add(err)
 	m.moves, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_tender_moves_total", "Tender moves by target state.", "to_state"))
 	add(err)
+	m.scanRefused, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_document_scan_requests_refused_total", "Scan requests the Document Scan Service refused.", "status"))
+	add(err)
+	m.scanVerdicts, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_document_scan_verdicts_total", "Scan verdicts applied to files.", "verdict"))
+	add(err)
 	m.archives, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_archive_expansions_total", "Archive expansions by result.", "result"))
+	add(err)
+	m.handovers, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_handovers_total", "Mail handovers by result.", "result"))
 	add(err)
 	m.ingestionRetries, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_ingestion_retries_total", "Quarantine retries by outcome.", "outcome"))
 	add(err)
@@ -192,10 +200,15 @@ func (m *Metrics) TenderMoved(toState string) { m.moves.WithLabelValues(toState)
 func (m *Metrics) DocumentRecorded(d time.Duration) {
 	m.recorded.WithLabelValues().Observe(d.Seconds())
 }
-func (m *Metrics) ArchiveExpansion(result string)    { m.archives.WithLabelValues(result).Inc() }
-func (m *Metrics) IngestionRetry(outcome string)     { m.ingestionRetries.WithLabelValues(outcome).Inc() }
-func (m *Metrics) ExtractionCall(result string)      { m.extractionCalls.WithLabelValues(result).Inc() }
-func (m *Metrics) StagingHashMismatch()              { m.stagingMismatches.Inc() }
+func (m *Metrics) ArchiveExpansion(result string) { m.archives.WithLabelValues(result).Inc() }
+func (m *Metrics) HandoverResult(result string)   { m.handovers.WithLabelValues(result).Inc() }
+func (m *Metrics) IngestionRetry(outcome string)  { m.ingestionRetries.WithLabelValues(outcome).Inc() }
+func (m *Metrics) ExtractionCall(result string)   { m.extractionCalls.WithLabelValues(result).Inc() }
+func (m *Metrics) StagingHashMismatch()           { m.stagingMismatches.Inc() }
+func (m *Metrics) ScanRequestRefused(status int) {
+	m.scanRefused.WithLabelValues(strconv.Itoa(status)).Inc()
+}
+func (m *Metrics) ScanVerdict(verdict string)        { m.scanVerdicts.WithLabelValues(verdict).Inc() }
 func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValues(chain).Inc() }
 func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
 func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }

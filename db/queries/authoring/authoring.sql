@@ -343,12 +343,24 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
 -- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
                              generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
-                             cited_document_version_ids, created_at)
+                             cited_document_version_ids, created_at, size_bytes, scan_state, scan_engine, scan_cleared_at, scan_completed_at,
+                             object_version_id, wrapped_data_key, data_key_version, encrypted_at, bound_version_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(version_no), sqlc.arg(object_key), sqlc.arg(content_hash),
         sqlc.arg(author_subject_id), sqlc.narg(generation_id), sqlc.narg(generation_section_version), sqlc.narg(kti_version_id),
         sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type), sqlc.arg(cited_document_version_ids)::text[]::uuid[],
-        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()), sqlc.narg(size_bytes)::bigint,
+        CASE WHEN sqlc.narg(size_bytes)::bigint IS NOT NULL THEN COALESCE(sqlc.narg(scan_state)::text, 'pending')::document_scan_state END,
+        sqlc.narg(scan_engine)::text, sqlc.narg(scan_cleared_at)::timestamptz, sqlc.narg(scan_completed_at)::timestamptz,
+        sqlc.narg(object_version_id)::text, sqlc.narg(wrapped_data_key)::text, sqlc.narg(data_key_version)::int,
+        sqlc.narg(encrypted_at)::timestamptz, sqlc.narg(bound_version_id)::uuid)
 RETURNING *;
+
+-- name: LockUploadVersion :one
+-- The latest version of one upload, locked: a later confirmation takes its scan state, and a verdict waits (§7.3.7 step 6).
+SELECT * FROM content_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND object_key = sqlc.arg(object_key)
+ORDER BY version_no DESC LIMIT 1
+FOR UPDATE;
 
 -- name: ContentVersionExistsForGeneration :one
 SELECT id, section_id

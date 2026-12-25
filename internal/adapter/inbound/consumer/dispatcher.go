@@ -23,6 +23,7 @@ var QueueKeys = map[string]string{
 	"QUEUE_URL_SERVICEACCOUNT": "iam_serviceaccount",
 	"QUEUE_URL_DOMAINPROFILE":  "domainprofile",
 	"QUEUE_URL_COMPANYRECORDS": "companyrecords",
+	"QUEUE_URL_DOCUMENTSCAN":   "documentscan",
 }
 
 // futureLimit is how far ahead of now an envelope time may be (§6.3.2 step 2).

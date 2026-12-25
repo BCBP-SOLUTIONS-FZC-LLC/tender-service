@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -38,9 +39,42 @@ func New(client *s3.Client, cfg Config) *Store {
 	return &Store{client: client, presign: s3.NewPresignClient(client), cfg: cfg}
 }
 
+// unrecorded is the tag of a staging write until the service records the file (§16.15).
+func unrecorded(key string) *string {
+	if !strings.HasPrefix(key, "staging/") {
+		return nil
+	}
+	return aws.String("recorded=false")
+}
+
+// MarkRecorded sets the tag that keeps a staging object version from the lifecycle rule.
+func (s *Store) MarkRecorded(ctx context.Context, key, versionID string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	in := &s3.PutObjectTaggingInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key,
+		Tagging: &types.Tagging{TagSet: []types.Tag{{Key: aws.String("recorded"), Value: aws.String("true")}}},
+	}
+	if versionID != "" {
+		in.VersionId = &versionID
+	}
+	_, err := s.client.PutObjectTagging(ctx, in)
+	return classify(err)
+}
+
+// CheckBucket never answers ErrObjectMissing: a bucket that is not there says nothing about an object in it.
+func (s *Store) CheckBucket(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &s.cfg.DocumentBucket}); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
 func (s *Store) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
 	req, err := s.presign.PresignPutObject(ctx, &s3.PutObjectInput{
-		Bucket: &s.cfg.DocumentBucket, Key: &key, ChecksumSHA256: &sha256Base64, ContentLength: &size,
+		Bucket: &s.cfg.DocumentBucket, Key: &key, ChecksumSHA256: &sha256Base64, ContentLength: &size, Tagging: unrecorded(key),
 	}, s3.WithPresignExpires(ttl))
 	if err != nil {
 		return port.PresignedPut{}, unavailable(err)
@@ -52,18 +86,6 @@ func (s *Store) PresignPut(ctx context.Context, key, sha256Base64 string, size i
 		}
 	}
 	return port.PresignedPut{URL: req.URL, Headers: headers}, nil
-}
-
-func (s *Store) PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error) {
-	in := &s3.GetObjectInput{Bucket: &s.cfg.DocumentBucket, Key: &key}
-	if versionID != "" {
-		in.VersionId = &versionID
-	}
-	req, err := s.presign.PresignGetObject(ctx, in, s3.WithPresignExpires(ttl))
-	if err != nil {
-		return "", unavailable(err)
-	}
-	return req.URL, nil
 }
 
 func (s *Store) Head(ctx context.Context, key string) (port.ObjectInfo, error) {
@@ -154,6 +176,7 @@ func (s *Store) StartUpload(ctx context.Context, key string, metadata map[string
 	defer cancel()
 	out, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.cfg.DocumentBucket, Key: &key, Metadata: metadata, ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
+		Tagging: unrecorded(key),
 	})
 	if err != nil {
 		return "", classify(err)

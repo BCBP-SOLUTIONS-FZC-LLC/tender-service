@@ -249,6 +249,44 @@ func (mr *MockPricingDocumentsMockRecorder) Open(ctx, tenantID, v any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Open", reflect.TypeOf((*MockPricingDocuments)(nil).Open), ctx, tenantID, v)
 }
 
+// MockVersionLocks is a mock of VersionLocks interface.
+type MockVersionLocks struct {
+	ctrl     *gomock.Controller
+	recorder *MockVersionLocksMockRecorder
+	isgomock struct{}
+}
+
+// MockVersionLocksMockRecorder is the mock recorder for MockVersionLocks.
+type MockVersionLocksMockRecorder struct {
+	mock *MockVersionLocks
+}
+
+// NewMockVersionLocks creates a new mock instance.
+func NewMockVersionLocks(ctrl *gomock.Controller) *MockVersionLocks {
+	mock := &MockVersionLocks{ctrl: ctrl}
+	mock.recorder = &MockVersionLocksMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockVersionLocks) EXPECT() *MockVersionLocksMockRecorder {
+	return m.recorder
+}
+
+// LockCitable mocks base method.
+func (m *MockVersionLocks) LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockCitable indicates an expected call of LockCitable.
+func (mr *MockVersionLocksMockRecorder) LockCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockCitable", reflect.TypeOf((*MockVersionLocks)(nil).LockCitable), ctx, tenantID, versionIDs)
+}
+
 // MockKeyVersions is a mock of KeyVersions interface.
 type MockKeyVersions struct {
 	ctrl     *gomock.Controller

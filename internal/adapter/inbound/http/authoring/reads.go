@@ -1,9 +1,12 @@
 package authoring
 
 import (
+	"io"
 	"math"
+	"mime"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +21,30 @@ import (
 
 type readHandlers struct {
 	reads *svcauth.Reads
+	log   errorLogger
+}
+
+// content streams a clean file version (LLD §5.2.3.2.11).
+func (h *readHandlers) content(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "section_id", "version_id")
+	if !ok {
+		return
+	}
+	f, err := h.reads.Content(c.Request.Context(), web.Caller(c), ids[0], ids[1], ids[2])
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	defer func() { _ = f.Body.Close() }()
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}))
+	c.Header("Content-Length", strconv.FormatInt(f.Size, 10))
+	c.Status(http.StatusOK)
+	c.Header("Content-Type", f.MediaType)
+	if _, err := io.Copy(c.Writer, f.Body); err != nil && h.log != nil {
+		h.log.Error("content version stream ended early", map[string]any{
+			"tender_id": ids[0].String(), "section_id": ids[1].String(), "version_id": ids[2].String(), "error": err.Error(),
+		})
+	}
 }
 
 var deliverableStates = []authoring.DeliverableState{
@@ -196,8 +223,10 @@ func (h *readHandlers) version(c *gin.Context) {
 	}
 	out := versionJSON(v.VersionView)
 	out["content"] = v.Content
-	out["download_url"] = v.DownloadURL
-	out["expires_at"] = web.Time(v.ExpiresAt)
+	out["download_url"], out["expires_at"] = nil, nil
+	if v.IsFile() {
+		out["download_url"] = web.UserPrefix + "/tenders/" + ids[0].String() + "/sections/" + ids[1].String() + "/versions/" + ids[2].String() + "/content"
+	}
 	out["evidence_grade"] = v.Grade
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, out)
@@ -288,7 +317,12 @@ func sectionJSON(s svcauth.SectionView) gin.H {
 }
 
 func versionJSON(v svcauth.VersionView) gin.H {
+	var scan *authoring.ScanState
+	if v.ScanState != "" {
+		scan = &v.ScanState
+	}
 	return gin.H{
+		"scan_state": scan, "scan_reason": v.ScanReason,
 		"id": v.ID, "version_no": v.VersionNo, "content_hash": v.ContentHash, "author_subject_id": v.AuthorID,
 		"generation_id": v.GenerationID, "generation_section_version": v.GenerationSectionVersion, "kti_version_id": v.KTIVersionID,
 		"caused_by_comment_id": v.CausedByCommentID, "file_name": v.FileName, "media_type": v.MediaType,

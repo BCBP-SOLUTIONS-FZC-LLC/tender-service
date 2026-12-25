@@ -40,11 +40,13 @@ type ErasureDeps struct {
 	Tx       port.Transactor
 	Store    portlc.ErasureStore
 	Partners portcomm.PartnerStore
-	Versions portlc.VersionEraser
-	Crypto   port.Encrypter
-	Evidence port.EvidenceLog
-	Outbox   port.Outbox
-	Log      port.Logger
+	// Handovers holds the mail whose sender an erasure removes.
+	Handovers portlc.ErasureHandovers
+	Versions  portlc.VersionEraser
+	Crypto    port.Encrypter
+	Evidence  port.EvidenceLog
+	Outbox    port.Outbox
+	Log       port.Logger
 	// Requests is the requests one run takes; zero is the default.
 	Requests int
 	// Metrics receives the age of the oldest pending request after each run; nil sets no gauge.
@@ -107,6 +109,10 @@ func (e *Erasure) apply(ctx context.Context, c portlc.PrivacyClaim) (bool, error
 	case lifecycle.SubjectUser:
 		err = e.eraseUser(ctx, req, counts)
 	case lifecycle.SubjectContact:
+		if req.ContactOwnerKind != nil && *req.ContactOwnerKind == lifecycle.OwnerHandoverSender {
+			err = e.eraseSender(ctx, req, counts)
+			break
+		}
 		err = e.eraseContact(ctx, req, counts)
 	case lifecycle.SubjectDocumentVersion:
 		err = e.eraseVersion(ctx, req, counts)
@@ -325,6 +331,54 @@ func (e *Erasure) eraseContact(ctx context.Context, req lifecycle.PrivacyRequest
 		}
 	}
 	return errPartnerListMoved
+}
+
+// tableHandover is the table whose protected column holds a mail's sender.
+const tableHandover = "handover"
+
+// eraseSender removes the sender from the encrypted content of a handover, keeping the rest of the mail (§19.4 step 5).
+// A handover holds one sender, so the request's entry id selects nothing. Text already cleared stays cleared.
+func (e *Erasure) eraseSender(ctx context.Context, req lifecycle.PrivacyRequest, counts map[string]int64) error {
+	id := *req.ContactOwnerID
+	var h lifecycle.Handover
+	err := e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
+		var err error
+		h, err = e.d.Handovers.GetHandover(ctx, req.TenantID, id)
+		return err
+	})
+	if errors.Is(err, lifecycle.ErrNotFound) || (err == nil && h.Protected == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	plain, err := e.d.Crypto.Decrypt(ctx, req.TenantID, []port.Protected{{Table: tableHandover, RowID: id, Ciphertext: *h.Protected}})
+	if err != nil {
+		return err
+	}
+	content, err := lifecycle.DecodeHandoverContent(plain[0])
+	if err != nil {
+		return err
+	}
+	if content.Sender == nil {
+		return nil
+	}
+	content.Sender = nil
+	next, err := content.Encode()
+	if err != nil {
+		return err
+	}
+	sealed, err := e.d.Crypto.Encrypt(ctx, req.TenantID, tableHandover, id, next)
+	if err != nil {
+		return err
+	}
+	err = e.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
+		return e.d.Handovers.Protected(ctx, req.TenantID, id, sealed)
+	})
+	if err == nil {
+		counts[tableHandover]++
+	}
+	return err
 }
 
 // eraseVersion purges the version through the Documents module's version purge with the deleted reason erasure (§19.4 step 6).

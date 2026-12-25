@@ -31,6 +31,27 @@ type Detail struct {
 	BidCostItems []lifecycle.BidCostItem
 	// BidCostCategories are the categories the Tender can hold, set with BidCostItems (§5.2.1.1.3).
 	BidCostCategories []lifecycle.BidCostCategoryView
+	// MailLinks is set with BidCostItems, and empty for a caller outside Tender/BD (§7.2.23).
+	MailLinks []lifecycle.MailLinkCount
+}
+
+func (s *Tenders) mailLinksFor(ctx context.Context, id identity.Identity, t lifecycle.Tender) ([]lifecycle.MailLinkCount, error) {
+	none := []lifecycle.MailLinkCount{}
+	if s.mailLinks == nil {
+		return none, nil
+	}
+	err := s.access.RequireTenderBDOrAdmin(ctx, id)
+	if e, ok := errcode.As(err); ok && e.Code == errcode.RoleInsufficient {
+		return none, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	links, err := s.mailLinks.TenderMailLinks(ctx, t.TenantID, t.ID)
+	if err != nil || links == nil {
+		return none, err
+	}
+	return links, nil
 }
 
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
@@ -46,6 +67,7 @@ type Tenders struct {
 	evidence    port.EvidenceLog
 	outbox      port.Outbox
 	writes      *write.Runner
+	citations   portlc.Citations
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
 	outcome     OutcomeHook
@@ -57,6 +79,7 @@ type Tenders struct {
 	packages    portlc.TenderPackages
 	extraction  portlc.ExtractionTrigger
 	grantList   portlc.SystemGrantList
+	mailLinks   portlc.MailLinks
 	metrics     port.Metrics
 	now         func() time.Time
 	newID       func() uuid.UUID
@@ -69,6 +92,12 @@ func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Ou
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
+// WithMailLinks puts the handovers that have file links on the Tender detail.
+func (s *Tenders) WithMailLinks(m portlc.MailLinks) *Tenders {
+	s.mailLinks = m
+	return s
+}
+
 // EngineSettler makes a Tender's pending Stage calls inline after a hold or resume.
 type EngineSettler interface {
 	Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration)
@@ -76,6 +105,12 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+// WithCitations names the clean-files check of the executed contract copy (§7.2.22 step 18).
+func (s *Tenders) WithCitations(c portlc.Citations) *Tenders {
+	s.citations = c
 	return s
 }
 
@@ -185,7 +220,7 @@ func (s *Tenders) Get(ctx context.Context, id identity.Identity, tenderID uuid.U
 	if err != nil {
 		return Detail{}, err
 	}
-	return s.detail(ctx, t)
+	return s.detail(ctx, id, t)
 }
 
 func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListFilter) (Page, error) {
@@ -315,7 +350,7 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 	if err != nil {
 		return Detail{}, err
 	}
-	return s.detail(ctx, out)
+	return s.detail(ctx, id, out)
 }
 
 // sameClient reports whether a patch names the client the Tender already has, which is not checked again.
@@ -384,7 +419,7 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 	if err != nil {
 		return Detail{}, err
 	}
-	return s.detail(ctx, out)
+	return s.detail(ctx, id, out)
 }
 
 func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, note *string) (Detail, bool, error) {
@@ -472,7 +507,7 @@ func (s *Tenders) lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifec
 	return t, err
 }
 
-func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error) {
+func (s *Tenders) detail(ctx context.Context, id identity.Identity, t lifecycle.Tender) (Detail, error) {
 	if t.ClientID != nil && t.ClientName == nil {
 		c, err := s.store.Client(ctx, t.TenantID, *t.ClientID)
 		switch {
@@ -497,7 +532,13 @@ func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error
 	if err != nil {
 		return Detail{}, err
 	}
-	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items, BidCostCategories: lifecycle.BidCostCategoryViews(tenant, items)}, nil
+	mail, err := s.mailLinksFor(ctx, id, t)
+	if err != nil {
+		return Detail{}, err
+	}
+	return Detail{
+		Tender: t, LiveStages: live[t.ID], BidCostItems: items, BidCostCategories: lifecycle.BidCostCategoryViews(tenant, items), MailLinks: mail,
+	}, nil
 }
 
 func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) (portlc.Client, error) {

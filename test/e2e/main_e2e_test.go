@@ -55,7 +55,9 @@ var e2eSuite struct {
 	env    map[string]string
 	server *e2eProcess
 	worker *e2eProcess
-	db     *e2eDB
+	// scanStub is the Document Scan Service (test/e2e/scanstub); PUT its /control/unavailable for an outage.
+	scanStub *e2eProcess
+	db       *e2eDB
 	// verifier is the library's offline PDF verifier, over the suite's OpenBao and the test PKI's trust bundles.
 	verifier *pades.Verifier
 }
@@ -127,6 +129,13 @@ func e2eMain(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "e2e: migrate:", err)
 		return 1
 	}
+	e2eSuite.scanStub, err = e2eStartScanStub()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: scan stub:", err)
+		return 1
+	}
+	defer e2eSuite.scanStub.stop()
+	e2eSuite.env["DOCUMENT_SCAN_BASE_URL"] = e2eSuite.scanStub.base
 	e2eSuite.worker, err = e2eStartService("worker", false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: worker:", err)
@@ -150,6 +159,7 @@ const (
 	e2eBaoToken     = "e2e-root"
 	e2eDocuments    = "tender-documents"
 	e2eArtifacts    = "tender-artifacts"
+	e2eScanTopic    = "documentscan-events"
 )
 
 // e2eQueues are the inbound queues of LLD §6.3.1 the worker consumes, by variable, as scripts/init-floci.sh names them.
@@ -162,6 +172,7 @@ var e2eQueues = map[string]string{
 	"QUEUE_URL_SERVICEACCOUNT": "serviceaccount-tender-q",
 	"QUEUE_URL_DOMAINPROFILE":  "domainprofile-tender-q",
 	"QUEUE_URL_COMPANYRECORDS": "companyrecords-tender-q",
+	"QUEUE_URL_DOCUMENTSCAN":   "documentscan-tender-q",
 }
 
 // e2eInfra is the containers and how to reach them from the host.
@@ -332,7 +343,7 @@ func e2eOpenBao(ctx context.Context, infra *e2eInfra) (testcontainers.Container,
 }
 
 // e2eFlociSetup provisions what the worker needs of scripts/init-floci.sh: the tender-events topic with one raw
-// subscriber queue, and the eight inbound queues, each with its dead-letter queue and a redrive count of five. It
+// subscriber queue, and the nine inbound queues, each with its dead-letter queue and a redrive count of five. It
 // leaves out the stand-in source topics and the Glue registry, whose hundred CLI calls take minutes.
 const e2eFlociSetup = `set -eu
 export AWS_DEFAULT_REGION=` + e2eRegion + ` AWS_REGION=` + e2eRegion + `
@@ -346,6 +357,9 @@ queue tender-gateway-q
 aws sns subscribe --topic-arn arn:aws:sns:` + e2eRegion + `:` + e2eAccount + `:tender-events --protocol sqs \
   --notification-endpoint arn:aws:sqs:` + e2eRegion + `:` + e2eAccount + `:tender-gateway-q --attributes RawMessageDelivery=true >/dev/null
 for q in "$@"; do queue "$q"; done
+aws sns create-topic --name ` + e2eScanTopic + ` >/dev/null
+aws sns subscribe --topic-arn arn:aws:sns:` + e2eRegion + `:` + e2eAccount + `:` + e2eScanTopic + ` --protocol sqs \
+  --notification-endpoint arn:aws:sqs:` + e2eRegion + `:` + e2eAccount + `:documentscan-tender-q --attributes RawMessageDelivery=true >/dev/null
 `
 
 func e2eFloci(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
@@ -630,7 +644,7 @@ func TestServerMetricsListener_HealthzPath_Returns404(t *testing.T) {
 
 // TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503 starts a held worker (its loops tick and
 // claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so one
-// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
+// of 5 ns marks every loop stale, and either term alone, set to an hour, keeps every loop fresh. Loops tick
 // every interval plus a jitter of at most 3 s, far under the hour, so the answer does not depend on timing.
 func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503(t *testing.T) {
 	cases := []struct {
@@ -641,7 +655,7 @@ func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503
 		stale    []string
 	}{
 		{name: "a threshold of 5 ns marks every loop stale", interval: "1ns", budget: "1ns", want: http.StatusServiceUnavailable,
-			stale: []string{"stage_retry", "document_encryption", "extraction"}},
+			stale: []string{"stage_retry", "document_encryption", "extraction", "document_scan", "document_byte_sweep"}},
 		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "1ns", want: http.StatusOK},
 		{name: "pass budget alone keeps the loops fresh", interval: "1ns", budget: "1h", want: http.StatusOK},
 	}
@@ -783,12 +797,15 @@ func infraStartHeldWorker(t *testing.T, interval, budget string) (*e2eProcess, s
 	return p, strconv.Itoa(port)
 }
 
-// e2eBuild builds the four binaries once.
+// e2eBuild builds the four binaries and the scan stub once.
 func e2eBuild(ctx context.Context, repo, dir string) (map[string]string, error) {
 	bins := map[string]string{}
-	for _, name := range []string{"server", "worker", "reconciler", "migrate"} {
+	for name, pkg := range map[string]string{
+		"server": "./cmd/server", "worker": "./cmd/worker", "reconciler": "./cmd/reconciler", "migrate": "./cmd/migrate",
+		"scanstub": "./test/e2e/scanstub",
+	} {
 		out := filepath.Join(dir, "bin", name)
-		cmd := exec.CommandContext(ctx, "go", "build", "-o", out, "./cmd/"+name)
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", out, pkg)
 		cmd.Dir = repo
 		if b, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("go build %s: %w: %s", name, err, b)

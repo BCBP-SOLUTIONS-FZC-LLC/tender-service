@@ -355,6 +355,7 @@ env:
   QUEUE_URL_SERVICEACCOUNT: ""
   QUEUE_URL_DOMAINPROFILE: ""
   QUEUE_URL_COMPANYRECORDS: ""        # phase 2
+  QUEUE_URL_DOCUMENTSCAN: ""
   INBOX_MAX_RECEIVE_COUNT: "3"
   INBOX_VISIBILITY_TIMEOUT: 60s
   INBOX_RETENTION: 192h
@@ -402,6 +403,10 @@ env:
   COMPANY_RECORDS_DELETE_TIMEOUT: 10s
   TENDER_REPORTING_BASE_URL: ""       # phase 2
   TENDER_REPORTING_TIMEOUT: 10s
+  DOCUMENT_SCAN_BASE_URL: ""          # required on the worker
+  DOCUMENT_SCAN_TIMEOUT: 2s
+  EMAIL_INGESTION_BASE_URL: ""        # phase 3; unset records the departure delete as not applicable
+  EMAIL_INGESTION_TIMEOUT: 10s
   # Storage, keys and timestamps
   AWS_REGION: ""
   DOCUMENT_BUCKET: ""
@@ -412,10 +417,10 @@ env:
   REPLICA_ARTIFACT_BUCKET: ""
   OBJECT_STORE_SIGNATURE_HOST: ""
   PRESIGN_PUT_TTL: 15m
-  PRESIGN_GET_TTL: 5m
-  EXPORT_PRESIGN_GET_TTL: 15m
   OPENBAO_ADDR: ""
   OPENBAO_AUTH_ROLE: tender-service
+  # The key destroyer of the departure and destruction_reconciler jobs logs in under this role (LLD §17.6)
+  OPENBAO_DEPARTURE_AUTH_ROLE: tender-departure
   TRANSIT_MOUNT: ""
   TRANSIT_ERASURE_KEY_TEMPLATE: ""
   # The tenant's document key, which wraps each stored object's data key (LLD §16.16)
@@ -454,6 +459,9 @@ env:
   LOOP_INTERVAL: 15s
   LOOP_PASS_BUDGET: 30s
   ENCRYPTION_LEASE: 5m
+  SCAN_STATUS_AFTER: 5m
+  SCAN_ATTEMPT_TIMEOUT: 60m
+  SCAN_MAX_ATTEMPTS: "5"
   EXTRACTION_LEASE: 2m
   OBJECT_PART_TIMEOUT: 30s
   STAGE_RETRY_LEASE: 2m
@@ -570,7 +578,7 @@ mesh:
     delegation: ""
     notificationRouter: ""
     notificationDispatcher: ""
-    mailIntake: ""            # phase 3
+    mailIntake: ""            # phase 3: tender-app/email-ingestion-service
     operator: ""
     metricsScraper: ""
     companyRecords: ""        # phase 2: tender-app/company-records
@@ -598,7 +606,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-tender-acl
-      workloads: [api, worker, deadline, subject_access, approval_reconciler, archive_expansion]
+      workloads: [api, worker, deadline, subject_access, approval_reconciler, archive_expansion, restore_reconciliation]
     - name: catalog
       host: iam-catalog-admin.iam.svc.cluster.local
       port: 8080
@@ -652,7 +660,7 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler, authoring_runs]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging, deadline, approval_reconciler, authoring_runs, restore_reconciliation]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200
@@ -678,6 +686,19 @@ mesh:
       namespace: tender-app
       podLabel: tender-reporting
       workloads: [departure]
+    # Phase 3: called only where EMAIL_INGESTION_BASE_URL is set (§19.6).
+    - name: email-ingestion
+      host: email-ingestion-service.tender-app.svc.cluster.local   # confirm
+      port: 8080
+      namespace: tender-app
+      podLabel: email-ingestion-service
+      workloads: [departure]
+    - name: document-scan
+      host: document-scan.platform.svc.cluster.local   # confirm: Platform, open item B23
+      port: 8080
+      namespace: platform
+      podLabel: document-scan
+      workloads: [worker]
   # Outlier detection of §16.1.4 rule 2.
   outlier:
     consecutive5xxErrors: 5
@@ -703,7 +724,8 @@ network:
     delegation: {}
     notificationRouter: {}
     notificationDispatcher: {}
-    mailIntake: {}
+    mailIntake:
+      app.kubernetes.io/name: email-ingestion-service
     operator: {}
     metricsScraper: {}
     companyRecords:

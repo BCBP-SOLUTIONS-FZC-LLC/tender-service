@@ -1,8 +1,8 @@
 # Metric registry
 
-This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.13.0, the version `go.mod` pins.
+This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.13.1, the version `go.mod` pins.
 
-The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked phase 3 belongs to a release phase that is not deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
+The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. Release phases 1 to 3 are deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
 
 Two rows emit a subset of their values. `..._security_events_total` emits `tenancy_violation` for a path tenant that differs from the header, `caller_not_admitted` and `fresh_auth_refused`. `..._approval_stage_duration_seconds` emits the stages `step_read`, `checks`, `data_key`, `object_put`, `completion` and `total`.
 
@@ -96,7 +96,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-acl` | Tender ACL Service |
 | `org-membership` | Org & Membership |
 | `audit-log` | IAM Audit Log, tenant entry read of the restore reconciliation |
-| `catalog` | Catalog department list |
+| `catalog` | Catalog department list and role list |
 | `user-profile` | User Profile, signature and availability reads |
 | `signature-image` | Signature image fetch from object storage |
 | `token-service` | Token Service |
@@ -106,6 +106,8 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-reporting` | Tender Reporting Service, departure delete |
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
+| `document-scan` | Document Scan Service, scan request and status read |
+| `email-ingestion` | Email Intake Service, departure delete |
 | `converter` | File converter of Client Packaging and renderer of the artifacts |
 | `openbao` | Transit engine, erasure keys only (sealing keys are counted by platform-sealing) |
 | `s3` | Object storage |
@@ -125,7 +127,7 @@ Source: LLD §13.4.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._stage_engine_calls_total` | counter | `call`, `result` | `call`: `start`, `pause`, `resume`, `cancel`; `result`: `applied`, `retry`, `refused` | A rise of `retry` is an engine outage seen from the Stage retry job | yes |
 | `..._tender_moves_total` | counter | `to_state` | `to_state`: the states of §2.1 | Lapse, withdrawal and rejection rates as a product health signal | yes |
-| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls | phase 3 |
+| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls | yes |
 | `..._failed_operations` | gauge | `operation` | `operation`: the vocabulary of §9.7 rule 3 | Open terminal-failure records (Tender HLD §16.3) | yes |
 | `..._terminal_failure_oldest_age_seconds` | gauge | `operation` | - | Drives `TenderTerminalFailuresOpen` | yes |
 
@@ -139,6 +141,9 @@ Source: LLD §13.4.
 | `..._extraction_calls_total` | counter | `result` | `result`: `accepted`, `retry`, `terminal`, `skipped` | The coalesced extraction calls (§7.2.18) | yes |
 | `..._extraction_outcomes_total` | counter | `result` | `result`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression. The platform registry fixes `outcome` to `success`, `failure` and `error`, so this metric uses `result` where LLD §13.4 says `outcome` (TS-Q33) | yes |
 | `..._staging_hash_mismatches_total` | counter | none | - | A staging object that differs from its declaration (§7.2.19 step 8) | yes |
+| `..._document_scan_oldest_pending_age_seconds` | gauge | none | - | Age of the oldest file that waits for its scan verdict; drives `TenderScanBacklog` | yes |
+| `..._document_scan_verdicts_total` | counter | `verdict` | `verdict`: `clean`, `infected`, `unscannable`, `failed` | Verdicts applied; `infected` drives `TenderInfectedFileFound` | yes |
+| `..._document_scan_requests_refused_total` | counter | `status` | `status`: the HTTP status of the refusal | The Document Scan Service refused a request; drives `TenderScanRefused` | yes |
 | `..._move_copy_delete_failures_total` | counter | none | - | An object copied into the target Tender by a version move that did not commit, and not deleted afterwards, so it stays orphaned under the target key (§7.2.7 step 3). The service also logs an error line with the version id. No alert rule | yes |
 
 ### Authoring
@@ -217,7 +222,7 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
-| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
+| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the nine queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
 | `..._consumer_after_step_failures_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 that have an after-commit step | An after-commit step of an inbound event failed and the message was acknowledged without a retry (§6.3.2 step 10) | yes |
 
 ### Privacy

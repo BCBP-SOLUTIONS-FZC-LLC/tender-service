@@ -1022,6 +1022,7 @@ func TestSubmitForReview_ToApproval_RendersTheArtifactFromTheFileVersionAlone(t 
 	scope, method := e.section(t, "scope"), e.section(t, "method")
 	// The text version after the file is never read: its object cannot be decrypted.
 	file := e.version(t, scope, new("bond.pdf"))
+	e.cleanFile(t, file)
 	e.version(t, method, nil)
 	authoringExec(t, `UPDATE section SET state = 'in_review' WHERE id = $1`, scope)
 	authoringExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)

@@ -50,11 +50,13 @@ res_upload: jsonpath "$.slots[1].upload_id"
 
 PUT {{boq_url}}
 X-Amz-Checksum-Sha256: +zfGIjI+GUAB5IA4dgSdc+EGCgF3E4oNe3MVvu6d2YA=
+x-amz-tagging: recorded=false
 `site drawing`
 HTTP 200
 
 PUT {{res_url}}
 X-Amz-Checksum-Sha256: F/vkN45uRvp+FH8cxFpY/Wi5mcUVu60fvjlMI9ldDc4=
+x-amz-tagging: recorded=false
 `invitation to tender`
 HTTP 200
 
@@ -70,8 +72,31 @@ Idempotency-Key: {{newUuid}}
 ]}
 HTTP 201
 [Captures]
+boq_doc: jsonpath "$.versions[0].document_id"
 boq_version: jsonpath "$.versions[0].version_id"
+res_doc: jsonpath "$.versions[1].document_id"
 res_version: jsonpath "$.versions[1].version_id"
+
+# The hand-off takes only files that are scanned clean (LLD §7.2.22 step 18).
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{boq_doc}}/versions/{{boq_version}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+[Options]
+retry: 60
+retry-interval: 1000
+HTTP 200
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{res_doc}}/versions/{{res_version}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+[Options]
+retry: 60
+retry-interval: 1000
+HTTP 200
 
 # A Tender with no hand-off has none to list and nothing stale.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs
@@ -296,7 +321,7 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
-# The detail carries the download link of the package.
+# The detail names the service's content route of the package.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
@@ -306,7 +331,35 @@ HTTP 200
 jsonpath "$.id" == "{{first_id}}"
 jsonpath "$.state" == "sent"
 jsonpath "$.bundle_hash" == "{{first_hash}}"
-jsonpath "$.bundle_download_url" startsWith "http"
+jsonpath "$.bundle_download_url" == "/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content"
+
+# The package is streamed decrypted by the service.
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 200
+Content-Type: application/zip
+Content-Disposition: attachment; filename="pricing-{{first_id}}.zip"
+[Asserts]
+bytes startsWith hex,504b0304;
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{newUuid}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "PRICING_HANDOFF_NOT_FOUND"
+
+# Another tenant has no standing on the Tender.
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{first_id}}/content
+x-tenant-id: {{newUuid}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/pricing-handoffs/{{newUuid}}
 x-tenant-id: {{tenant}}

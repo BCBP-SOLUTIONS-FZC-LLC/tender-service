@@ -54,8 +54,12 @@ func DeletedFacts(v Version) map[string]any {
 	return p
 }
 
+// RestoredFacts is the DocumentVersionRestored payload. A version of a held handover has no Tender (§7.1.18).
 func RestoredFacts(v Version) map[string]any {
-	p := map[string]any{"document_version_id": v.ID, "document_id": v.DocumentID, "tender_id": *v.TenderID, "version_no": v.VersionNo}
+	p := map[string]any{"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo}
+	if v.TenderID != nil {
+		p["tender_id"] = *v.TenderID
+	}
 	if v.DuplicateOfID != nil {
 		p["duplicate_of_id"] = *v.DuplicateOfID
 	}

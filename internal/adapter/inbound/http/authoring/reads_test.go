@@ -1,12 +1,17 @@
 package authoring
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -20,14 +25,92 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	domauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
+
+// §5.2.3.2.11.
+func TestFileVersionRoutes(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	source := datakey.NewSource(t)
+	tenant, tender, user := uuid.New(), uuid.New(), uuid.New()
+	section := domauth.Section{ID: uuid.New(), TenderID: tender, DeliverableID: uuid.New()}
+	plain := []byte("the signed bond")
+	bound := uuid.New()
+	key := source.Key(bound)
+	sealed, err := envelope.SealAll(key, plain)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	name, media, size, wrapped := "bond.pdf", "application/pdf", int64(len(plain)), string(key.Wrapped())
+	clean := domauth.ContentVersion{ID: uuid.New(), TenantID: tenant, SectionID: section.ID, ObjectKey: "tenants/t/v",
+		ContentHash: hex.EncodeToString(sum[:]), FileName: &name, MediaType: &media, SizeBytes: &size, ScanState: domauth.ScanClean,
+		WrappedDataKey: &wrapped, BoundVersionID: &bound}
+	reason := "a virus was found"
+	blocked := clean
+	blocked.ID, blocked.ScanState, blocked.ScanReason = uuid.New(), domauth.ScanInfected, &reason
+
+	tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockReadStore(ctrl)
+	objects, keys := mocks.NewMockObjectStore(ctrl), mocks.NewMockKeyService(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender}, nil).AnyTimes()
+	store.EXPECT().Section(gomock.Any(), tenant, tender, section.ID).Return(section, nil).AnyTimes()
+	store.EXPECT().Deliverable(gomock.Any(), tenant, tender, section.DeliverableID).Return(domauth.Deliverable{}, nil).AnyTimes()
+	store.EXPECT().LatestKTI(gomock.Any(), tenant, tender).Return(nil, nil).AnyTimes()
+	store.EXPECT().ContentVersion(gomock.Any(), tenant, section.ID, clean.ID).Return(clean, nil).AnyTimes()
+	store.EXPECT().ContentVersions(gomock.Any(), tenant, section.ID, gomock.Any(), gomock.Any()).Return([]domauth.ContentVersion{blocked}, nil)
+	keys.EXPECT().UnwrapDataKey(gomock.Any(), tenant, "content_version", bound, wrapped).Return(source.Unwrap(bound, key.Wrapped()), nil)
+	objects.EXPECT().Get(gomock.Any(), clean.ObjectKey, "").Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Reads: svcauth.NewReads(svcauth.ReadsDeps{Store: store, Tenders: tenders, Objects: objects, Keys: keys})}),
+	})
+	require.NoError(t, err)
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders/"+tender.String()+"/sections/"+section.ID.String()+"/versions"+path, nil)
+		req.Header.Set("x-tenant-id", tenant.String())
+		req.Header.Set("x-user-id", user.String())
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	w := get("/" + clean.ID.String())
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "/api/v1/tenders/"+tender.String()+"/sections/"+section.ID.String()+"/versions/"+clean.ID.String()+"/content",
+		body["download_url"])
+	assert.Contains(t, body, "expires_at")
+	assert.Nil(t, body["expires_at"])
+	assert.Equal(t, "clean", body["scan_state"])
+	assert.Nil(t, body["scan_reason"])
+
+	w = get("/" + clean.ID.String() + "/content")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, string(plain), w.Body.String())
+	assert.Equal(t, "application/pdf", w.Header().Get("Content-Type"))
+	assert.Equal(t, strconv.Itoa(len(plain)), w.Header().Get("Content-Length"))
+	assert.Equal(t, "attachment; filename=bond.pdf", w.Header().Get("Content-Disposition"))
+
+	w = get("")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "infected", list.Items[0]["scan_state"])
+	assert.Equal(t, reason, list.Items[0]["scan_reason"])
+}
 
 func TestReadRouteRefusals(t *testing.T) {
 	d := "/tenders/{tender_id}/deliverables"
@@ -39,6 +122,7 @@ func TestReadRouteRefusals(t *testing.T) {
 		family(http.MethodGet, sec, false, false),
 		family(http.MethodGet, sec+"/versions", false, false),
 		family(http.MethodGet, sec+"/versions/{version_id}", false, false),
+		family(http.MethodGet, sec+"/versions/{version_id}/content", false, false),
 		[]refusal{
 			invalid("a Deliverable list in no state", http.MethodGet, d, "?state=ajar", "", "state"),
 			invalid("a Deliverable list with a Stage that is no id", http.MethodGet, d, "?stage_id=x", "", "stage_id"),

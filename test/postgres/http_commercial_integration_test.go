@@ -402,6 +402,18 @@ func TestApprovalLimitRoutes_PutChecksEachRoleAgainstTheTenantsRoles(t *testing.
 	e.down = false
 	put := e.api.do(e.tenantAdmin, http.MethodPut, path, body("director")).ok(t, http.StatusOK).JSON(t)
 	assert.EqualValues(t, 2, put["record_version"])
+	assert.Equal(t, true, put["roles_checked"])
+	assert.Equal(t, []any{}, put["role_warnings"])
+
+	e.retired = []string{"director"}
+	read := e.api.do(e.tenderAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, read["roles_checked"])
+	assert.Equal(t, []any{map[string]any{"approver_role": "director", "reason": "retired"}}, read["role_warnings"])
+	e.down = true
+	read = e.api.do(e.tenderAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	e.down = false
+	assert.Equal(t, false, read["roles_checked"], "a missing check is not shown as a clean one (§7.6.14 step 8a)")
+	assert.Equal(t, []any{}, read["role_warnings"])
 }
 
 func TestApprovalLimitRoutes_PutChangesOnlyTheCallersTenantRow(t *testing.T) {

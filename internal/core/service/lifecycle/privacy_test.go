@@ -32,9 +32,10 @@ type prvRig struct {
 	entries []evidence.Draft
 	events  []port.Event
 
-	known   bool
-	tender  bool
-	version struct{ found, cited bool }
+	known    bool
+	tender   bool
+	handover bool
+	version  struct{ found, cited bool }
 	// replayOf makes the idempotency store answer a completed key with this request.
 	replayOf uuid.UUID
 }
@@ -70,6 +71,8 @@ func newPrvRig(t *testing.T) *prvRig {
 		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return r.known, nil }).AnyTimes()
 	r.store.EXPECT().TenderExists(gomock.Any(), r.id.TenantID, gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return r.tender, nil }).AnyTimes()
+	r.store.EXPECT().HandoverExists(gomock.Any(), r.id.TenantID, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return r.handover, nil }).AnyTimes()
 	r.store.EXPECT().VersionCited(gomock.Any(), r.id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (bool, bool, error) {
 			return r.version.cited, r.version.found, nil
@@ -161,6 +164,19 @@ func TestRequestErasureFilesTheRequest(t *testing.T) {
 	}
 }
 
+func TestRequestErasureOfAHandoverSender(t *testing.T) {
+	r := newPrvRig(t)
+	r.handover = true
+	handover, entry := uuid.New(), uuid.New()
+
+	got, _, err := r.svc.RequestErasure(context.Background(), r.id, prvKey(), lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectContact,
+		OwnerKind: prvPtr(lifecycle.OwnerHandoverSender), OwnerID: &handover, EntryID: &entry, Basis: lifecycle.BasisDataSubject, Reference: "T-9"})
+
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.PrivacyPending, got.State)
+	assert.Equal(t, &handover, got.ContactOwnerID)
+}
+
 func TestRequestErasureRefusals(t *testing.T) {
 	user, tender, entry, version := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	userIn := lifecycle.ErasureInput{SubjectKind: lifecycle.SubjectUser, UserID: &user, Basis: lifecycle.BasisDataSubject, Reference: "T-1"}
@@ -180,7 +196,7 @@ func TestRequestErasureRefusals(t *testing.T) {
 	}{
 		{name: "an unknown user", in: userIn, want: errcode.ErasureSubjectUnknown},
 		{name: "a partner of an unknown Tender", in: partner, want: errcode.ErasureSubjectUnknown},
-		{name: "a handover sender, because handovers are not built", in: sender, setup: func(r *prvRig) { r.tender = true }, want: errcode.ErasureSubjectUnknown},
+		{name: "the sender of an unknown handover", in: sender, setup: func(r *prvRig) { r.tender = true }, want: errcode.ErasureSubjectUnknown},
 		{name: "a version the Tender does not hold", in: versionIn, want: errcode.ErasureSubjectUnknown},
 		{name: "a cited version", in: versionIn, setup: func(r *prvRig) { r.version.found, r.version.cited = true, true }, want: errcode.ErasureRefusedCited},
 		{name: "a caller who is no Tenant Admin", in: userIn, roles: []string{identity.RoleTenderAdmin}, want: errcode.RoleInsufficient},

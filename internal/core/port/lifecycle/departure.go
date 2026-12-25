@@ -172,8 +172,10 @@ type ExportRow struct {
 	Protected string
 }
 
-// ExportDocument is a document version whose bytes the export carries. KeyRowID is the row its data key is wrapped for.
+// ExportDocument is a document version or Deliverable file version. KeyRowID is the row its data key is wrapped for.
 type ExportDocument struct {
+	// ScanState is the file's scan state; only a clean file's bytes are exported.
+	ScanState       string
 	ID              uuid.UUID
 	TenderID        *uuid.UUID
 	ObjectKey       string
@@ -181,6 +183,8 @@ type ExportDocument struct {
 	WrappedDataKey  string
 	KeyRowID        uuid.UUID
 	SizeBytes       int64
+	// ContentHash is the hex SHA-256 of the plain bytes, kept by the row (LLD §7.2.19).
+	ContentHash string
 }
 
 // ExportSealed is a sealed artifact or Submission record of the artifact bucket.
@@ -189,6 +193,8 @@ type ExportSealed struct {
 	ObjectKey string
 	// SealedHash is the SHA-256 of the plain bytes, kept by the row (LLD §7.2.19).
 	SealedHash string
+	// FileState is the scan state of a file the sealed copy carries that is not clean, empty otherwise.
+	FileState string
 }
 
 // ExportReader reads the tenant's data for its export in keyset pages, under the retention purge role (§19.6 export).
@@ -199,6 +205,8 @@ type ExportReader interface {
 	// RowsPage reads one table of lifecycle.ExportTables.
 	RowsPage(ctx context.Context, table string, tenantID, after uuid.UUID, limit int) ([]ExportRow, error)
 	DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]ExportDocument, error)
+	// FilesPage reads the Deliverable file versions.
+	FilesPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]ExportDocument, error)
 	// SealedPage reads the sealed artifacts (kind lifecycle.SealedArtifact) or Submission records (lifecycle.SealedSubmission).
 	SealedPage(ctx context.Context, kind string, tenantID, after uuid.UUID, limit int) ([]ExportSealed, error)
 }

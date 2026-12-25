@@ -12,6 +12,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
@@ -23,6 +24,7 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/filecontent"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -44,14 +46,16 @@ type ArtifactDeps struct {
 	Artifacts   portauth.Artifacts
 	Returnables portdoc.ReturnableReader
 	// Pricing is set in release phase 2; without it no pricing check is raised.
-	Pricing     portcomm.PricingReads
-	Cited       portdoc.CitedMarker
-	Engine      portlc.WorkflowEngine
-	Steps       portlc.StepActions
-	Objects     port.ObjectStore
-	Sealed      port.SealedObjects
-	Crypto      port.Encrypter
-	Keys        port.KeyService
+	Pricing portcomm.PricingReads
+	Cited   portdoc.CitedMarker
+	Engine  portlc.WorkflowEngine
+	Steps   portlc.StepActions
+	Objects port.ObjectStore
+	Sealed  port.SealedObjects
+	Crypto  port.Encrypter
+	Keys    port.KeyService
+	// RecordKeys issues the data keys of sealed artifacts; Keys reads the Deliverable files they are made from (§3.10).
+	RecordKeys  port.RecordKeys
 	Signatures  port.Signatures
 	PDF         port.PDFSealer
 	Evidence    port.EvidenceLog
@@ -235,6 +239,13 @@ func (s *ArtifactService) Content(ctx context.Context, id identity.Identity, ten
 		return Content{}, errcode.New(errcode.ArtifactNotFound, "")
 	}
 	name := a.ID.String() + ".pdf"
+	// A blocked file closes the artifact that holds it, sealed or not (§7.4.11 step 4).
+	var file authoring.ContentVersion
+	if a.RenderingTemplate == sealing.TemplateNativeFile {
+		if file, err = s.nativeVersion(ctx, a); err != nil {
+			return Content{}, err
+		}
+	}
 	switch {
 	case a.SealedObjectKey != nil:
 		body, err := s.sealedBytes(ctx, a)
@@ -243,7 +254,7 @@ func (s *ArtifactService) Content(ctx context.Context, id identity.Identity, ten
 		}
 		return Content{MediaType: pdfMediaType, Name: name, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	case a.RenderingTemplate == sealing.TemplateNativeFile:
-		return s.nativeContent(ctx, a)
+		return s.nativeContent(ctx, a, file)
 	}
 	plain, err := s.renderedBytes(ctx, a)
 	if err != nil {
@@ -294,27 +305,45 @@ func (s *ArtifactService) sealedBytes(ctx context.Context, a sealing.Artifact) (
 	if a.SealedHash != nil {
 		c.hash = *a.SealedHash
 	}
-	return openSealedCopy(ctx, s.d.Keys, s.d.Metrics, s.d.Log, c, body)
+	return openSealedCopy(ctx, s.d.RecordKeys, s.d.Metrics, s.d.Log, c, body)
 }
 
-// nativeContent streams the file version a native-file artifact names, with the file's own media type.
-func (s *ArtifactService) nativeContent(ctx context.Context, a sealing.Artifact) (Content, error) {
-	raw, err := s.readObject(ctx, a.RenderedObjectKey)
-	if err != nil {
-		return Content{}, err
-	}
-	out := Content{MediaType: "application/octet-stream", Name: a.ID.String(), Body: io.NopCloser(bytes.NewReader(raw))}
+// nativeVersion is the file version a native-file artifact names, refused unless it is clean.
+func (s *ArtifactService) nativeVersion(ctx context.Context, a sealing.Artifact) (authoring.ContentVersion, error) {
 	versions, err := s.d.Handoff.ContentVersions(ctx, a.TenantID, a.SourceVersions)
 	if err != nil {
+		return authoring.ContentVersion{}, err
+	}
+	return fileAmong(versions)
+}
+
+func fileAmong(versions map[uuid.UUID]authoring.ContentVersion) (authoring.ContentVersion, error) {
+	for _, v := range versions {
+		if v.IsFile() {
+			return v, v.FileRefusal()
+		}
+	}
+	return authoring.ContentVersion{}, errcode.New(errcode.ArtifactNotFound, "")
+}
+
+// nativeContent streams the file, decrypted, with the file's own media type.
+func (s *ArtifactService) nativeContent(ctx context.Context, a sealing.Artifact, file authoring.ContentVersion) (Content, error) {
+	body, err := filecontent.Open(ctx, s.d.Objects, s.d.Keys, file.Stored())
+	if errors.Is(err, port.ErrObjectMissing) {
+		return Content{}, errcode.New(errcode.ArtifactNotFound, "")
+	}
+	if err != nil {
 		return Content{}, err
 	}
-	for _, v := range versions {
-		if v.MediaType != nil {
-			out.MediaType = *v.MediaType
-		}
-		if v.FileName != nil {
-			out.Name = *v.FileName
-		}
+	if body, err = envelope.Primed(body); err != nil {
+		return Content{}, errcode.Wrap(errcode.InternalError, "", err)
+	}
+	out := Content{MediaType: "application/octet-stream", Name: a.ID.String(), Body: body}
+	if file.MediaType != nil {
+		out.MediaType = *file.MediaType
+	}
+	if file.FileName != nil {
+		out.Name = *file.FileName
 	}
 	return out, nil
 }

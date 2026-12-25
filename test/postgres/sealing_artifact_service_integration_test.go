@@ -288,25 +288,34 @@ func TestArtifactContentOfANativeFile(t *testing.T) {
 		{"a file version names its media type and file", new("bid-bond.docx"),
 			new("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
 			"application/vnd.openxmlformats-officedocument.wordprocessingml.document", func(uuid.UUID) string { return "bid-bond.docx" }},
-		{"a version with no file facts serves a binary stream named by the artifact", nil, nil,
-			"application/octet-stream", func(a uuid.UUID) string { return a.String() }},
+		{"a source that is not a file has nothing to serve", nil, nil, "", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newArtifactEnv(t)
-			native := []byte("PK native file bytes, never decrypted")
+			native := []byte("PK native file bytes")
 			key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
-			e.objects.put(key, native)
+			keys := newKeyBook(t)
+			e.deps.Keys = keys
+			e.svc = svcseal.NewArtifactService(e.deps)
 			_, err := admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2 WHERE id = $1`, e.artifact, key)
 			require.NoError(t, err)
 			file := uuid.New()
 			_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-				author_subject_id, file_name, media_type)
-				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, $4 FROM section WHERE deliverable_id = $5 AND skeleton_entry_key = 'scope'`,
-				file, uuid.New(), tt.fileName, tt.mediaType, e.deliverable)
+				author_subject_id, file_name, media_type, scan_state, size_bytes)
+				SELECT $1, tenant_id, id, 900, $6, $7, $2, $3::text, $4,
+					CASE WHEN $3::text IS NOT NULL THEN 'pending'::document_scan_state END, CASE WHEN $3::text IS NOT NULL THEN $8::bigint END
+				FROM section WHERE deliverable_id = $5 AND skeleton_entry_key = 'scope'`,
+				file, uuid.New(), tt.fileName, tt.mediaType, e.deliverable, key, hexSum(native), len(native))
 			require.NoError(t, err)
 			_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
 			require.NoError(t, err)
+			if tt.fileName == nil {
+				_, err = e.svc.Content(e.ctx, e.id, e.tender, e.artifact)
+				assert.Equal(t, "ARTIFACT_NOT_FOUND", codeName(t, err))
+				return
+			}
+			e.sealFile(t, keys, file, native)
 
 			out, err := e.svc.Content(e.ctx, e.id, e.tender, e.artifact)
 			require.NoError(t, err)
@@ -361,15 +370,18 @@ func TestArtifactNativeFileContentReturnsEveryStoreFailure(t *testing.T) {
 	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 		e := newArtifactEnv(t)
 		key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
-		e.objects.put(key, []byte("native file bytes"))
+		keys := newKeyBook(t)
+		e.deps.Keys = keys
+		content := []byte("native file bytes")
 		_, err := admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2 WHERE id = $1`, e.artifact, key)
 		require.NoError(t, err)
 		file := uuid.New()
 		_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-			author_subject_id, file_name, media_type)
-			SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, 'bond.docx', 'application/msword' FROM section WHERE deliverable_id = $3 AND skeleton_entry_key = 'scope'`,
-			file, uuid.New(), e.deliverable)
+			author_subject_id, file_name, media_type, scan_state, size_bytes)
+			SELECT $1, tenant_id, id, 900, $4, $5, $2, 'bond.docx', 'application/msword', 'pending', $6 FROM section WHERE deliverable_id = $3 AND skeleton_entry_key = 'scope'`,
+			file, uuid.New(), e.deliverable, key, hexSum(content), len(content))
 		require.NoError(t, err)
+		e.sealFile(t, keys, file, content)
 		_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
 		require.NoError(t, err)
 		svc := faultyArtifacts(t, f, e.deps)
@@ -839,15 +851,15 @@ func (s *sealingContentSealed) GetSealed(ctx context.Context, key string) ([]byt
 
 // sealingContentKeys fails the data key unwrap with the error a test sets.
 type sealingContentKeys struct {
-	port.KeyService
+	port.RecordKeys
 	unwrapErr error
 }
 
-func (k *sealingContentKeys) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (k *sealingContentKeys) UnwrapRecordsDataKey(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	if k.unwrapErr != nil {
 		return nil, k.unwrapErr
 	}
-	return k.KeyService.UnwrapDataKey(ctx, tenantID, table, row, wrapped)
+	return k.RecordKeys.UnwrapRecordsDataKey(ctx, tenantID, table, row, wrapped)
 }
 
 // sealingContentHTTP is the approval env behind the real router. tune changes the service's dependencies before the
@@ -941,17 +953,17 @@ func TestArtifactContent_NativeFileNameWithQuotesOrNonASCII_AnswersAParseableDis
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := sealingContentHTTP(t, nil)
-			native := []byte("PK native file bytes, never decrypted")
+			native := []byte("PK native file bytes")
 			key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
-			e.objects.put(key, native)
 			_, err := admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2 WHERE id = $1`, e.artifact, key)
 			require.NoError(t, err)
 			file := uuid.New()
 			_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
-				author_subject_id, file_name, media_type)
-				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, 'application/octet-stream' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
-				file, uuid.New(), tc.fileName, e.deliverable)
+				author_subject_id, file_name, media_type, scan_state, size_bytes)
+				SELECT $1, tenant_id, id, 900, $5, $6, $2, $3, 'application/octet-stream', 'pending', $7 FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
+				file, uuid.New(), tc.fileName, e.deliverable, key, hexSum(native), len(native))
 			require.NoError(t, err)
+			e.sealFile(t, e.keys, file, native)
 			_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
 			require.NoError(t, err)
 
@@ -985,8 +997,8 @@ func TestArtifactContent_SealedArtifactReadFails_AnswersByFailure(t *testing.T) 
 			var keys *sealingContentKeys
 			e := sealingContentHTTP(t, func(e *approvalEnv) {
 				sealed = &sealingContentSealed{SealedObjects: e.deps.Sealed}
-				keys = &sealingContentKeys{KeyService: e.deps.Keys}
-				e.deps.Sealed, e.deps.Keys = sealed, keys
+				keys = &sealingContentKeys{RecordKeys: e.deps.RecordKeys}
+				e.deps.Sealed, e.deps.RecordKeys = sealed, keys
 			})
 			_, _, err := e.approve(e.signer(), uuid.NewString())
 			require.NoError(t, err)

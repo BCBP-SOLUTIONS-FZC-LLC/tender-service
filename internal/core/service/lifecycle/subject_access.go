@@ -35,15 +35,16 @@ const (
 )
 
 type SubjectAccessDeps struct {
-	Tx       port.Transactor
-	Store    portlc.SubjectAccessStore
-	Grants   port.Grants
-	Crypto   port.Encrypter
-	Keys     port.KeyService
-	Objects  port.ObjectStore
-	Removal  port.RetentionObjects
-	Evidence port.EvidenceLog
-	Log      port.Logger
+	Tx     port.Transactor
+	Store  portlc.SubjectAccessStore
+	Grants port.Grants
+	Crypto port.Encrypter
+	// RecordKeys keys the export document (§3.10).
+	RecordKeys port.RecordKeys
+	Objects    port.ObjectStore
+	Removal    port.RetentionObjects
+	Evidence   port.EvidenceLog
+	Log        port.Logger
 	// Requests is the requests one run takes; zero takes one, the chart's batch for this job.
 	Requests int
 	// Days is how long an export stays (SUBJECT_ACCESS_EXPORT_DAYS).
@@ -143,7 +144,7 @@ type exportEntry struct {
 }
 
 type exportVersion struct {
-	EntryID    uuid.UUID  `json:"entry_id"`
+	EntryID    *uuid.UUID `json:"entry_id,omitempty"`
 	OccurredAt string     `json:"occurred_at"`
 	VersionID  uuid.UUID  `json:"document_version_id"`
 	Name       *string    `json:"name"`
@@ -364,9 +365,11 @@ func (j *SubjectAccess) versions(ctx context.Context, req lifecycle.PrivacyReque
 			return err
 		}
 		for _, v := range page {
-			doc.UploadedVersions = append(doc.UploadedVersions, exportVersion{
-				EntryID: v.EntryID, OccurredAt: v.OccurredAt.UTC().Format(evidence.OccurredAtLayout), VersionID: v.VersionID, Name: v.Name, TenderID: v.TenderID,
-			})
+			out := exportVersion{OccurredAt: v.OccurredAt.UTC().Format(evidence.OccurredAtLayout), VersionID: v.VersionID, Name: v.Name, TenderID: v.TenderID}
+			if v.Recorded {
+				out.EntryID = &v.EntryID
+			}
+			doc.UploadedVersions = append(doc.UploadedVersions, out)
 		}
 		if len(page) < subjectAccessPage {
 			return nil
@@ -477,7 +480,7 @@ func (j *SubjectAccess) seal(ctx context.Context, req lifecycle.PrivacyRequest, 
 	if err != nil {
 		return nil, nil, err
 	}
-	key, err := j.d.Keys.DataKey(ctx, req.TenantID, exportKeyTable, req.ID)
+	key, err := j.d.RecordKeys.RecordsDataKey(ctx, req.TenantID, exportKeyTable, req.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -506,10 +509,10 @@ func (j *SubjectAccess) put(ctx context.Context, key string, body []byte) error 
 
 // SubjectExportDeps are what the export download needs.
 type SubjectExportDeps struct {
-	Tx      port.Transactor
-	Store   portlc.PrivacyStore
-	Keys    port.KeyService
-	Objects port.ObjectStore
+	Tx         port.Transactor
+	Store      portlc.PrivacyStore
+	RecordKeys port.RecordKeys
+	Objects    port.ObjectStore
 	// Now is the clock of the expiry check; zero reads the host clock.
 	Now func() time.Time
 	// Metrics counts a tampered object read; nil counts nothing.
@@ -574,7 +577,7 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 	}
 	n := int(binary.BigEndian.Uint32(body))
 	wrapped, sealed := string(body[4:4+n]), body[4+n:]
-	key, err := e.d.Keys.UnwrapDataKey(ctx, id.TenantID, exportKeyTable, requestID, wrapped)
+	key, err := e.d.RecordKeys.UnwrapRecordsDataKey(ctx, id.TenantID, exportKeyTable, requestID, wrapped)
 	if err != nil {
 		// The key port gives a refused call its own code, 500, which stands (§16.16 rule 5).
 		if _, coded := errcode.As(err); coded {
@@ -582,6 +585,7 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 		}
 		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
+	defer key.Close()
 	if req.ExportPlainSize == nil || req.ExportPlainHash == nil {
 		return nil, errors.New("subject access export: the request keeps no size or hash for its export")
 	}

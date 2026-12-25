@@ -190,3 +190,18 @@ func (mr *MockEncryptionStoreMockRecorder) StartEncryption(ctx, tenantID, versio
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartEncryption", reflect.TypeOf((*MockEncryptionStore)(nil).StartEncryption), ctx, tenantID, versionID, uploadID, wrappedKey, stagingVersion)
 }
+
+// Uploader mocks base method.
+func (m *MockEncryptionStore) Uploader(ctx context.Context, tenantID, chainKey, versionID uuid.UUID) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Uploader", ctx, tenantID, chainKey, versionID)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Uploader indicates an expected call of Uploader.
+func (mr *MockEncryptionStoreMockRecorder) Uploader(ctx, tenantID, chainKey, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Uploader", reflect.TypeOf((*MockEncryptionStore)(nil).Uploader), ctx, tenantID, chainKey, versionID)
+}

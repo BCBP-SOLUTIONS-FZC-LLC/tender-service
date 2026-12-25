@@ -44,6 +44,21 @@ func (m *MockPrivacyStore) EXPECT() *MockPrivacyStoreMockRecorder {
 	return m.recorder
 }
 
+// HandoverExists mocks base method.
+func (m *MockPrivacyStore) HandoverExists(ctx context.Context, tenantID, handoverID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HandoverExists", ctx, tenantID, handoverID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HandoverExists indicates an expected call of HandoverExists.
+func (mr *MockPrivacyStoreMockRecorder) HandoverExists(ctx, tenantID, handoverID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandoverExists", reflect.TypeOf((*MockPrivacyStore)(nil).HandoverExists), ctx, tenantID, handoverID)
+}
+
 // InsertPrivacyRequest mocks base method.
 func (m *MockPrivacyStore) InsertPrivacyRequest(ctx context.Context, r lifecycle.PrivacyRequest) (lifecycle.PrivacyRequest, error) {
 	m.ctrl.T.Helper()
@@ -211,6 +226,59 @@ func (m *MockAuthoredReader) AuthoredPage(ctx context.Context, table string, ten
 func (mr *MockAuthoredReaderMockRecorder) AuthoredPage(ctx, table, tenantID, subjectID, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AuthoredPage", reflect.TypeOf((*MockAuthoredReader)(nil).AuthoredPage), ctx, table, tenantID, subjectID, after, limit)
+}
+
+// MockErasureHandovers is a mock of ErasureHandovers interface.
+type MockErasureHandovers struct {
+	ctrl     *gomock.Controller
+	recorder *MockErasureHandoversMockRecorder
+	isgomock struct{}
+}
+
+// MockErasureHandoversMockRecorder is the mock recorder for MockErasureHandovers.
+type MockErasureHandoversMockRecorder struct {
+	mock *MockErasureHandovers
+}
+
+// NewMockErasureHandovers creates a new mock instance.
+func NewMockErasureHandovers(ctrl *gomock.Controller) *MockErasureHandovers {
+	mock := &MockErasureHandovers{ctrl: ctrl}
+	mock.recorder = &MockErasureHandoversMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockErasureHandovers) EXPECT() *MockErasureHandoversMockRecorder {
+	return m.recorder
+}
+
+// GetHandover mocks base method.
+func (m *MockErasureHandovers) GetHandover(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Handover, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetHandover", ctx, tenantID, id)
+	ret0, _ := ret[0].(lifecycle.Handover)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetHandover indicates an expected call of GetHandover.
+func (mr *MockErasureHandoversMockRecorder) GetHandover(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetHandover", reflect.TypeOf((*MockErasureHandovers)(nil).GetHandover), ctx, tenantID, id)
+}
+
+// Protected mocks base method.
+func (m *MockErasureHandovers) Protected(ctx context.Context, tenantID, id uuid.UUID, ciphertext string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Protected", ctx, tenantID, id, ciphertext)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Protected indicates an expected call of Protected.
+func (mr *MockErasureHandoversMockRecorder) Protected(ctx, tenantID, id, ciphertext any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Protected", reflect.TypeOf((*MockErasureHandovers)(nil).Protected), ctx, tenantID, id, ciphertext)
 }
 
 // MockErasureStore is a mock of ErasureStore interface.

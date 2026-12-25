@@ -123,6 +123,34 @@ func (m *MockCitedMarker) EXPECT() *MockCitedMarkerMockRecorder {
 	return m.recorder
 }
 
+// CheckCitable mocks base method.
+func (m *MockCitedMarker) CheckCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckCitable indicates an expected call of CheckCitable.
+func (mr *MockCitedMarkerMockRecorder) CheckCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckCitable", reflect.TypeOf((*MockCitedMarker)(nil).CheckCitable), ctx, tenantID, versionIDs)
+}
+
+// LockCitable mocks base method.
+func (m *MockCitedMarker) LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockCitable", ctx, tenantID, versionIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// LockCitable indicates an expected call of LockCitable.
+func (mr *MockCitedMarkerMockRecorder) LockCitable(ctx, tenantID, versionIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockCitable", reflect.TypeOf((*MockCitedMarker)(nil).LockCitable), ctx, tenantID, versionIDs)
+}
+
 // MarkCited mocks base method.
 func (m *MockCitedMarker) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
 	m.ctrl.T.Helper()

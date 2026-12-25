@@ -30,7 +30,6 @@ type PresignedPut struct {
 // ObjectStore is the document bucket (§16.15). Keys are tenant-prefixed by the caller.
 type ObjectStore interface {
 	PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (PresignedPut, error)
-	PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error)
 	Head(ctx context.Context, key string) (ObjectInfo, error)
 	Get(ctx context.Context, key, versionID string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)
@@ -47,6 +46,15 @@ type ObjectStore interface {
 	CompleteUpload(ctx context.Context, key, uploadID string) (versionID string, err error)
 	// AbortUpload drops the parts of an upload that will not be completed, so the bucket keeps no incomplete upload.
 	AbortUpload(ctx context.Context, key, uploadID string) error
+}
+
+// StagingTagger marks a staging object version as recorded, which keeps it from the lifecycle rule that removes
+// uploads nobody recorded (LLD §16.15).
+type StagingTagger interface {
+	MarkRecorded(ctx context.Context, key, versionID string) error
+	// CheckBucket answers nil when the document bucket answers. The storage says "missing" for an object of a bucket
+	// that is not there too, so a caller that acts on a missing object asks first (LLD §7.2.22 step 3).
+	CheckBucket(ctx context.Context) error
 }
 
 // ErrObjectExists is a conditional put that found an object under the key.

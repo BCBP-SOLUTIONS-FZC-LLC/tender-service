@@ -411,7 +411,9 @@ var tenantPurges = []struct {
 	run   func(q *sqlcgen.Queries, ctx context.Context, tenant uuid.UUID) (int64, error) //nolint:revive // a method expression takes its receiver first
 }{
 	{"document_version", (*sqlcgen.Queries).DeleteTenantLevelDocumentVersions},
+	{"scan_request", (*sqlcgen.Queries).DeleteTenantScanRequests},
 	{"terminal_failure", (*sqlcgen.Queries).DeleteTenantTerminalFailures},
+	{"handover_file_link", (*sqlcgen.Queries).DeleteTenantHandoverFileLinks},
 	{"handover", (*sqlcgen.Queries).DeleteTenantHandovers},
 	{"privacy_request", (*sqlcgen.Queries).DeleteTenantPrivacyRequests},
 	{"idempotency_key", (*sqlcgen.Queries).DeleteTenantIdempotencyKeys},

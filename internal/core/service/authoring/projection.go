@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 )
 
@@ -94,19 +96,22 @@ func (a *Authoring) projectEntry(ctx context.Context, ref portauth.Ref, e author
 			report.Failed++
 			return nil //nolint:nilerr // an unreadable entry is counted and reported; the pass goes on
 		}
+		missing := false
 		return a.projectRow(ctx, ref, repair, report,
 			func(ctx context.Context) (bool, error) {
 				live, err := a.d.Store.ContentVersionRow(ctx, ref.TenantID, want.ID)
 				return err == nil && authoring.SameContent(live, want), err
 			},
+			func(ctx context.Context) (err error) {
+				want, missing, err = a.restoredObject(ctx, want)
+				return err
+			},
 			func(ctx context.Context) error {
 				if _, err := a.d.Store.InsertContentVersion(ctx, want); err != nil {
 					return err
 				}
-				if a.d.Objects != nil {
-					if _, err := a.d.Objects.Head(ctx, want.ObjectKey); err != nil {
-						report.MissingObjects++
-					}
+				if missing {
+					report.MissingObjects++
 				}
 				return nil
 			})
@@ -120,17 +125,41 @@ func (a *Authoring) projectEntry(ctx context.Context, ref portauth.Ref, e author
 		func(ctx context.Context) (bool, error) {
 			live, err := a.d.Store.OutcomeRow(ctx, ref.TenantID, want.ID)
 			return err == nil && authoring.SameOutcome(live, want), err
-		},
+		}, nil,
 		func(ctx context.Context) error {
 			_, err := a.d.Store.InsertOutcome(ctx, want)
 			return err
 		})
 }
 
+// restoredObject gives a re-created file version the scan state its object proves: only a clean file reaches the final
+// key encrypted, so anything else leaves the version pending (§7.3.26 item 2). It reports an object that is missing.
+func (a *Authoring) restoredObject(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, bool, error) {
+	if a.d.Objects == nil {
+		return v, false, nil
+	}
+	info, err := a.d.Objects.Head(ctx, v.ObjectKey)
+	switch {
+	case errors.Is(err, port.ErrObjectMissing):
+		return v, true, nil
+	case err != nil:
+		return v, false, err
+	}
+	proof, ok := envelope.ProofOf(info.Metadata, v.ContentHash)
+	if !ok || !v.IsFile() || info.VersionID == "" {
+		return v, false, nil
+	}
+	at := v.CreatedAt
+	v.ScanState, v.ScanClearedAt, v.ScanCompletedAt, v.EncryptedAt = authoring.ScanClean, &at, &at, &at
+	v.WrappedDataKey, v.DataKeyVersion, v.BoundVersionID, v.ObjectVersionID = &proof.WrappedKey, &proof.KeyVersion, &proof.BoundVersion, &info.VersionID
+	return v, false, nil
+}
+
 // projectRow compares one row with its entry and, in a repair pass, re-creates it when absent. A row that differs is
-// counted and never changed; a re-creation the database refuses is counted as failed.
+// counted and never changed; a re-creation that is refused is counted as failed. prepare, when set, runs before the
+// transaction of the insert.
 func (a *Authoring) projectRow(ctx context.Context, ref portauth.Ref, repair bool, report *ProjectionReport,
-	same func(context.Context) (bool, error), insert func(context.Context) error,
+	same func(context.Context) (bool, error), prepare, insert func(context.Context) error,
 ) error {
 	var matches bool
 	err := a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
@@ -149,6 +178,12 @@ func (a *Authoring) projectRow(ctx context.Context, ref portauth.Ref, repair boo
 	case !repair:
 		report.Absent++
 		return nil
+	}
+	if prepare != nil {
+		if err := prepare(ctx); err != nil {
+			report.Failed++
+			return nil //nolint:nilerr // counted and reported; a later pass tries again
+		}
 	}
 	if err := a.d.Tx.RunInTenantTx(ctx, ref.TenantID, insert); err != nil {
 		report.Failed++

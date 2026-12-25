@@ -293,6 +293,11 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 	if v.VersionNo, err = a.d.Store.NextVersionNo(ctx, id.TenantID, sec.ID); err != nil {
 		return Submitted{}, err
 	}
+	if v.IsFile() {
+		if v, err = a.inheritUpload(ctx, v); err != nil {
+			return Submitted{}, err
+		}
+	}
 	if v, err = a.d.Store.InsertContentVersion(ctx, v); err != nil {
 		return Submitted{}, err
 	}
@@ -301,7 +306,11 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 			return Submitted{}, err
 		}
 	}
+	// A Section is In review or Approved on a file only once it is clean (§7.3.7 step 15).
 	state, tier := authoring.AfterContent(sec)
+	if v.Pending() {
+		state, tier = authoring.SectionDrafting, 0
+	}
 	if sec, err = a.d.Store.RecordContent(ctx, sec, v.ID, state, tier); err != nil {
 		return Submitted{}, err
 	}
@@ -310,11 +319,16 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 			return Submitted{}, err
 		}
 	}
-	if d, err = a.afterFirstContent(ctx, id, d, sec); err != nil {
-		return Submitted{}, err
+	if !v.Pending() || d.Nodes.Prepare != nil {
+		if d, err = a.afterFirstContent(ctx, id, d, sec); err != nil {
+			return Submitted{}, err
+		}
 	}
-	if err := a.factGaps(ctx, id, d, sec, p.text, p.missing); err != nil {
-		return Submitted{}, err
+	// A file holds no text to read facts from.
+	if !v.IsFile() {
+		if err := a.factGaps(ctx, id, d, sec, p.text, p.missing); err != nil {
+			return Submitted{}, err
+		}
 	}
 	if p.statement != nil {
 		if err := a.raiseGap(ctx, id, tenderID, &d.ID, authoring.NewGap{
@@ -327,13 +341,23 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 	if err != nil {
 		return Submitted{}, err
 	}
-	err = a.enqueue(ctx, id.TenantID, tenderID, authoring.EventSectionSubmitted, map[string]any{
-		"tender_id": tenderID, "deliverable_id": d.ID, "section_id": sec.ID, "content_version_id": v.ID, "version_no": v.VersionNo,
+	// A pending file is announced by the verdict that makes it clean.
+	if !v.Pending() {
+		err = a.enqueue(ctx, id.TenantID, tenderID, authoring.EventSectionSubmitted,
+			a.submittedEvent(v, d, sec, p.recipients, seq))
+	}
+	return Submitted{Version: v, SectionState: sec.State, TierReached: sec.TierReached, DeliverableState: d.State}, err
+}
+
+func (a *Authoring) submittedEvent(v authoring.ContentVersion, d authoring.Deliverable, sec authoring.Section,
+	recipients []map[string]any, seq int64,
+) map[string]any {
+	return map[string]any{
+		"tender_id": d.TenderID, "deliverable_id": d.ID, "section_id": sec.ID, "content_version_id": v.ID, "version_no": v.VersionNo,
 		"author_id": v.AuthorID, "tier_reached": int(sec.TierReached), "section_state": string(sec.State),
 		"from_generation": v.GenerationID != nil, "is_file": v.IsFile(), "kti_version_id": optID(v.KTIVersionID),
-		"recipients": p.recipients, "occurred_at": a.at(), "chain_seq": seq,
-	})
-	return Submitted{Version: v, SectionState: sec.State, TierReached: sec.TierReached, DeliverableState: d.State}, err
+		"recipients": recipients, "occurred_at": a.at(), "chain_seq": seq,
+	}
 }
 
 // deleteSubmittedDraft deletes the draft the submission read. A draft saved again or discarded since the read is not

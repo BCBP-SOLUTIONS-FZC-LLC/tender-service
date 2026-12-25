@@ -37,6 +37,8 @@ func tenantDocsRecord(t *testing.T, svc *svcdoc.Documents, objects *memObjects, 
 		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("answer.pdf", body), Purpose: purpose}})
 	require.NoError(t, err)
 	require.Len(t, got, 1)
+	scanClean(t, id.TenantID)
+	got[0].ScanState = documents.ScanClean
 	return got[0]
 }
 

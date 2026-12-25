@@ -156,7 +156,9 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 	switch {
 	case v.IngestState != documents.IngestQuarantined:
 		return v, errcode.New(errcode.VersionNotQuarantined, "")
-	case v.QuarantineReason != nil && *v.QuarantineReason == reasonHashMismatch:
+	case v.ScanState == documents.ScanFailed && v.QuarantineReason != nil && *v.QuarantineReason == documents.ReasonEngineError:
+		return r.retryScan(ctx, id, key, tenderID, versionID)
+	case v.ScanState.Blocked(), v.QuarantineReason != nil && *v.QuarantineReason == reasonHashMismatch:
 		return v, errcode.New(errcode.QuarantineNotRetryable, "")
 	}
 	archive := v.ArchiveExpansion != nil
@@ -193,6 +195,57 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 		return v, err
 	}
 	return r.store.Get(ctx, id.TenantID, versionID)
+}
+
+// retryScan gives the versions sharing an object the scan engine failed on a new scan: they go back to pending with no
+// attempts counted. Ingestion never had them, so no re-index is asked for (§7.2.11 step 8, §7.2.22 step 10).
+func (r *Roles) retryScan(ctx context.Context, id identity.Identity, key *write.Key, tenderID, versionID uuid.UUID) (documents.Version, error) {
+	_, _, err := r.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		t, err := r.tenders.Lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		out, err := r.store.RetryScan(ctx, id.TenantID, versionID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if len(out) == 0 {
+			return idempotency.Result{}, errcode.New(errcode.QuarantineNotRetryable, "")
+		}
+		for _, v := range out {
+			if err := r.append(ctx, id, tenderID, documents.EntryIngestMoved, map[string]any{
+				"document_version_id": v.ID, "from_state": string(documents.IngestQuarantined), "to_state": string(v.IngestState),
+			}); err != nil {
+				return idempotency.Result{}, err
+			}
+		}
+		return idempotency.Result{Status: 200, Type: resultQuarantineRetry, ID: versionID}, r.takeShared(ctx, t, out[0].ObjectKey)
+	})
+	if err != nil {
+		return documents.Version{}, err
+	}
+	return r.store.Get(ctx, id.TenantID, versionID)
+}
+
+// takeShared opens the retried versions whose object another version already had cleared, and announces those that are
+// encrypted, as a new duplicate is (§7.2.22 step 12).
+func (r *Roles) takeShared(ctx context.Context, t lifecycle.Tender, objectKey string) error {
+	taken, err := r.store.TakeSharedScan(ctx, t.TenantID, objectKey)
+	if err != nil {
+		return err
+	}
+	for _, v := range taken {
+		if v.AnnouncedAt == nil || v.DeletedAt != nil {
+			continue
+		}
+		if err := r.outbox.Enqueue(ctx, port.Event{
+			Type: documents.EventDocumentVersionReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+			Payload: documents.ReceivedEvent(v, t.Restricted),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RepairStale deletes the row of a quarantine retry whose request stopped, so the Tender Admin's retry runs from the

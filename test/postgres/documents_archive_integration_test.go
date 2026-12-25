@@ -111,6 +111,7 @@ func TestArchiveExpansionJob(t *testing.T) {
 	n, err := job.RunOnce(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, n, "an archive is expanded only once encrypted")
+	scanClean(t, e.id.TenantID)
 	_, err = encrypt.RunOnce(ctx)
 	require.NoError(t, err)
 	for range 2 {
@@ -143,6 +144,11 @@ func TestArchiveExpansionJob(t *testing.T) {
 	var count int
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM document_version WHERE archive_version_id = $1`, bundle.ID).Scan(&count))
 	assert.Equal(t, 3, count, "a repeated expansion skips the entries already recorded")
+	var pending int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM document_version WHERE archive_version_id = $1 AND scan_state = 'pending'`,
+		bundle.ID).Scan(&pending))
+	assert.Equal(t, 3, pending, "each unpacked file waits for its own scan (§7.2.22)")
+	scanClean(t, e.id.TenantID)
 
 	_, err = encrypt.RunOnce(ctx)
 	require.NoError(t, err)
@@ -236,6 +242,7 @@ func (x *archiveEnv) record(t *testing.T, name string, body []byte) documents.Ve
 	got, _, err := x.docs.Record(x.ctx, x.id, x.key(), x.tender, []documents.Recording{{UploadID: slots[0].UploadID, Upload: u, Archive: true}})
 	require.NoError(t, err)
 	ref := portdoc.VersionRef{TenantID: x.id.TenantID, VersionID: got[0].ID}
+	scanClean(t, x.id.TenantID)
 	encrypt := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 50, Lease: time.Minute,
 		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
 		x.tx, ownedClaims{EncryptionStore: x.store, refs: []portdoc.VersionRef{ref}}, svclc.NewLockGate(x.lc), x.objects, x.keys, postgres.NewOutbox(),

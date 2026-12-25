@@ -10,6 +10,7 @@ import (
 	"io"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -163,10 +164,17 @@ func (s *Documents) mintSlots(ctx context.Context, id identity.Identity, files [
 	if err := s.limiter.Allow(ctx, id.TenantID, id.UserID, uploadLimiter, s.limit); err != nil {
 		return nil, err
 	}
+	return s.slots(ctx, id.TenantID, files, original)
+}
+
+// slots signs one staging PUT per file and names the live original of equal bytes.
+func (s *Documents) slots(ctx context.Context, tenantID uuid.UUID, files []documents.Upload,
+	original func(hash string) (documents.Version, error),
+) ([]documents.Slot, error) {
 	slots := make([]documents.Slot, len(files))
 	for i, f := range files {
 		vid := s.newID()
-		put, err := s.objects.PresignPut(ctx, documents.StagingKey(id.TenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
+		put, err := s.objects.PresignPut(ctx, documents.StagingKey(tenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
 		if err != nil {
 			return nil, err
 		}
@@ -476,10 +484,12 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 	return out, dup, nil
 }
 
-// inherit gives a duplicate its original's object and the four encryption values (§7.2.19 step 5).
+// inherit gives a duplicate its original's object, the four encryption values and the scan state of the object they
+// share (§7.2.19 step 5, §7.2.22 step 12). The caller holds the original's row lock.
 func inherit(v *documents.Version, orig documents.Version) {
 	v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 	v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+	v.ScanState, v.ScanCompletedAt, v.ScanObjectVersionID, v.ScanEngine = orig.ScanState, orig.ScanCompletedAt, orig.ScanObjectVersionID, orig.ScanEngine
 }
 
 func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.Event {
@@ -603,7 +613,8 @@ func (s *Documents) Versions(ctx context.Context, id identity.Identity, tenderID
 	return page, nil
 }
 
-// Content opens a version's bytes (§7.2.4 step 4). A deleted or quarantined version is read by a Tender Admin only.
+// Content opens a version's bytes (§7.2.4 step 4). A deleted version, and one ingestion quarantined, is read by a Tender
+// Admin only. A version the scan blocked is read by nobody (§7.2.22 step 11).
 func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, io.ReadCloser, error) {
 	if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
 		return documents.Version{}, nil, err
@@ -617,29 +628,38 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		return v, nil, err
 	case v.PurgedAt != nil:
 		return v, nil, errcode.New(errcode.DocumentPurged, "")
-	case (v.DeletedAt != nil || v.IngestState == documents.IngestQuarantined) && !id.HasRole(identity.RoleTenderAdmin):
+	case v.DeletedAt != nil && !id.HasRole(identity.RoleTenderAdmin):
+		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
+	case v.ScanState.Blocked():
+		return v, nil, errcode.New(errcode.DocumentBlocked, "")
+	case v.IngestState == documents.IngestQuarantined && !id.HasRole(identity.RoleTenderAdmin):
 		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
 	body, err := s.openVersion(ctx, id.TenantID, v)
-	return v, body, err
+	if err != nil {
+		return v, nil, err
+	}
+	// Read ahead of the headers, so a check that fails at once is never a complete answer (§7.2.19).
+	body, err = envelope.Primed(body)
+	switch {
+	case errors.Is(err, envelope.ErrTampered):
+		return v, nil, errcode.Wrap(errcode.InternalError, "", err)
+	case err != nil:
+		return v, nil, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	return v, body, nil
 }
 
-// openVersion opens a version's bytes, decrypting them with the data key its row wraps. The encryption job deletes the
-// staging object once the final one is recorded, so a staging object that is gone has the row read once more (§7.2.19).
+// openVersion opens the bytes of a clean version, decrypting them with the data key its row wraps. Nothing is served
+// from the staging area: a version that is not yet scanned and encrypted answers that its scan is pending (§7.2.22).
+// The last part is released only once the whole file matched the row's size and hash (§7.2.19); Close closes the key.
 func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
-	if !v.Encrypted() {
-		body, err := s.objects.Get(ctx, stagedKey(tenantID, v), "")
-		if !errors.Is(err, port.ErrObjectMissing) {
-			return body, err
-		}
-		now, rerr := s.store.Get(ctx, tenantID, v.ID)
-		if rerr != nil {
-			return nil, rerr
-		}
-		if !now.Encrypted() {
-			return nil, objectGone(s.log, v, err)
-		}
-		v = now
+	switch v.Readable() {
+	case documents.ScanGateBlocked:
+		return nil, errcode.New(errcode.DocumentBlocked, "")
+	case documents.ScanGatePending:
+		return nil, errcode.New(errcode.DocumentScanPending, "")
+	case documents.ScanGateOpen:
 	}
 	key, err := s.keys.UnwrapDataKey(ctx, tenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
@@ -650,9 +670,16 @@ func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v docum
 	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
+		key.Close()
 		return nil, objectGone(s.log, v, err)
 	}
-	return decrypted{Reader: port.TamperCounting(s.metrics, envelope.NewDecryptReader(key, v.SizeBytes, object)), Closer: object}, nil
+	plain, err := envelope.NewVerifiedReader(key, v.SizeBytes, v.ContentHash, object)
+	if err != nil {
+		key.Close()
+		_ = object.Close()
+		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	return &decrypted{Reader: port.TamperCounting(s.metrics, plain), plain: plain, object: object, key: key}, nil
 }
 
 // stagedKey is the staging object that holds the bytes of a version not yet encrypted: that of the row its object key
@@ -692,7 +719,15 @@ func objectGone(log port.Logger, v documents.Version, err error) error {
 
 type decrypted struct {
 	io.Reader
-	io.Closer
+	plain  io.Closer
+	object io.Closer
+	key    *libenv.DataKey
+}
+
+func (d *decrypted) Close() error {
+	_ = d.plain.Close()
+	d.key.Close()
+	return d.object.Close()
 }
 
 func deref(s *string) string {

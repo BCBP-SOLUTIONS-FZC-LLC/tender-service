@@ -106,7 +106,17 @@ func (e *versionsEnv) tender(t *testing.T) uuid.UUID {
 	return d.ID
 }
 
+// record records a file whose scan answered clean.
 func (e *versionsEnv) record(t *testing.T, tender uuid.UUID, name string, content []byte) documents.Version {
+	t.Helper()
+	v := e.recordPending(t, tender, name, content)
+	scanClean(t, e.id.TenantID)
+	v.ScanState = documents.ScanClean
+	return v
+}
+
+// recordPending records a file that still waits for its scan.
+func (e *versionsEnv) recordPending(t *testing.T, tender uuid.UUID, name string, content []byte) documents.Version {
 	t.Helper()
 	slots, err := e.docs.UploadURLs(e.ctx, e.id, tender, []documents.Upload{upload(name, content)}, false)
 	require.NoError(t, err)
@@ -300,7 +310,7 @@ func TestVersionRestoredAsDuplicateOfALaterOriginalIsReadWithTheKeyOfItsObject(t
 
 	require.NoError(t, err)
 	require.NotNil(t, restored.DuplicateOfID)
-	require.Equal(t, later.ID, *restored.DuplicateOfID)
+	require.Equal(t, first.ID, *restored.DuplicateOfID, "a link that is set does not move (§3.4)")
 	assert.Equal(t, content, e.versionsContent(t, tid, restored), "the object and its key are still the first original's (§7.2.19 step 10)")
 	other := e.tender(t)
 	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), tid, restored.DocumentID, restored.ID, other, "")
@@ -339,7 +349,7 @@ func versionsDueForEncryption(t *testing.T, tenant uuid.UUID) []uuid.UUID {
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `UPDATE document_version SET encryption_next_attempt_at = 'infinity' WHERE tenant_id <> $1`, tenant)
 	require.NoError(t, err)
-	rows, err := tx.Query(ctx, `SELECT document_version_id FROM claim_document_encryptions(100, interval '1 minute')`)
+	rows, err := tx.Query(ctx, `SELECT version_id FROM claim_document_encryptions(100,interval '1 minute')`)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []uuid.UUID
@@ -1047,7 +1057,7 @@ func (e *versionsEnv) encrypt(t *testing.T, tender uuid.UUID, v documents.Versio
 	sealed, wrapped, keyVersion := e.dataKey.issue(t, v.ID, content)
 	e.objects.put(objectKey, sealed)
 	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-		wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, wrapped, keyVersion)
+		scan_state = 'clean', scan_completed_at = now(), wrapped_data_key = $3, data_key_version = $4, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, wrapped, keyVersion)
 	require.NoError(t, err)
 }
 
@@ -1089,14 +1099,15 @@ func TestVersionImmediatePurge(t *testing.T) {
 	admin1.Roles = []string{identity.RoleTenantAdmin}
 	ctx := context.Background()
 	handover := uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	insert := func(name, objectKey string) uuid.UUID {
 		id := uuid.New()
 		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, $6)`,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, $6, 'mail_attachment')`,
 			id, e.id.TenantID, handover, uuid.New(), objectKey, name)
 		require.NoError(t, err)
 		e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
@@ -1153,14 +1164,16 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
 	ctx := context.Background()
 	handover, id, document := uuid.New(), uuid.New(), uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', 'mail_attachment')`,
 		id, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now() + interval '30 days' WHERE id = $1`, id)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
@@ -1181,14 +1194,16 @@ func (e *versionsEnv) foreignVersion(t *testing.T) (document, version uuid.UUID)
 	ctx := context.Background()
 	handover := uuid.New()
 	document, version = uuid.New(), uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', 'mail_attachment')`,
 		version, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
 	return document, version
 }
@@ -1439,15 +1454,17 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	vers := e.failing(t, f)
 	ctx := context.Background()
 	handover := uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	version, document := uuid.New(), uuid.New()
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-		VALUES ($1, $2, $3, $4, 1, 'shared', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+		VALUES ($1, $2, $3, $4, 1, 'shared', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', 'mail_attachment')`,
 		version, e.id.TenantID, handover, document)
 	require.NoError(t, err)
+	scanClean(t, e.id.TenantID)
 	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
 	admin1 := e.id
 	admin1.Roles = []string{identity.RoleTenantAdmin}
@@ -1962,7 +1979,8 @@ func TestDocumentMoveCopiesTheStagingObjectOfTheOriginalBytes(t *testing.T) {
 			moved, _, err := e.documentsVersions(t, documentsMoveParts{objects: objects}).
 				Move(e.ctx, e.id, e.key(), src, source.DocumentID, source.ID, dst, "")
 			require.NoError(t, err)
-			assert.Equal(t, []documentsMoveCopy{{src: wantSrc, dst: documents.StagingKey(e.id.TenantID, moved.Target.ID)}}, objects.copied())
+			assert.Equal(t, []documentsMoveCopy{{src: wantSrc, srcVersion: "v1", dst: documents.StagingKey(e.id.TenantID, moved.Target.ID)}}, objects.copied(),
+				"the move copies the storage version the scan read")
 		})
 	}
 }
@@ -2333,12 +2351,13 @@ func TestDocumentMoveRefusals(t *testing.T) {
 		{name: "a version that belongs to no Tender", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
 			arrange: func(t *testing.T, e *versionsEnv, src, dst uuid.UUID, _ documents.Version) documentsMoveRequest {
 				handover, version, document := uuid.New(), uuid.New(), uuid.New()
-				_, err := admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-					VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+					sender_check, mail_kind, mail_kind_source, unreadable)
+					VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 				require.NoError(t, err)
 				_, err = admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key,
-					content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-					VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf')`,
+					content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+					VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf', 'mail_attachment')`,
 					version, e.id.TenantID, handover, document, "foreign-"+version.String())
 				require.NoError(t, err)
 				return documentsMoveRequest{tender: src, document: document, version: version, target: dst}
@@ -2949,16 +2968,18 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 	admin1 := e.id
 	admin1.Roles = []string{identity.RoleTenantAdmin}
 	handover := uuid.New()
-	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
-		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected,
+		sender_check, mail_kind, mail_kind_source, unreadable)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x', 'passed', 'unsure', 'none', false)`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	insert := func(objectKey, extra string) (version, document uuid.UUID) {
 		version, document = uuid.New(), uuid.New()
 		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
-			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, source)
+			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', 'mail_attachment')`,
 			version, e.id.TenantID, handover, document, objectKey)
 		require.NoError(t, err)
+		scanClean(t, e.id.TenantID)
 		if extra != "" {
 			_, err = admin(t).Exec(ctx, extra, version)
 			require.NoError(t, err)
@@ -2966,7 +2987,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 		return version, document
 	}
 
-	sealed, sealedDoc := insert("sealed-"+uuid.NewString(), `UPDATE document_version SET object_version_id = 'ov1', wrapped_data_key = 'vault:v1:k',
+	sealed, sealedDoc := insert("sealed-"+uuid.NewString(), `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov1', wrapped_data_key = 'vault:v1:k',
 		data_key_version = 1, encrypted_at = now() WHERE id = $1`)
 	var objectKey string
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, sealed).Scan(&objectKey))
@@ -2983,12 +3004,13 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 			VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 			version, e.id.TenantID, document, objectKey, version.String())
 		require.NoError(t, err)
+		scanClean(t, e.id.TenantID)
 		return version, document
 	}
 	sharedKey := "original-" + uuid.NewString()
 	original, _ := tenantLevel(sharedKey)
 	twin, twinDoc := tenantLevel(sharedKey)
-	_, err = admin(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
+	_, err = unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, original), []byte("foreign"))
 	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), twinDoc, twin, "")
@@ -3152,11 +3174,13 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
 		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
 		version, e.id.TenantID, document, r.objectKey, version.String())
+	scanClean(t, e.id.TenantID)
 	if r.duplicate != nil {
-		exec(`UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+		_, err := unguarded(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, version, *r.duplicate)
+		require.NoError(t, err)
 	}
 	if r.sealed {
-		exec(`UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
+		exec(`UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k', data_key_version = 1,
 			encrypted_at = now() WHERE id = $1`, version)
 	}
 	if r.deleted {
@@ -3500,7 +3524,7 @@ func TestDocumentPurge_EncryptionCommitsBeforeTheLock_DeletesTheFinalObjectToo(t
 			if locks++; locks != 2 {
 				return
 			}
-			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
+			_, err := admin(t).Exec(e.ctx, `UPDATE document_version SET scan_state = 'clean', scan_completed_at = now(), object_version_id = 'ov-1', wrapped_data_key = 'vault:v1:k',
 				data_key_version = 1, encrypted_at = now() WHERE id = $1`, version)
 			require.NoError(t, err)
 		}}

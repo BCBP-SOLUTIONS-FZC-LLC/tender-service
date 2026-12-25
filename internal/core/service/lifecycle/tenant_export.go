@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -29,9 +30,10 @@ type TenantExportDeps struct {
 	Tx      port.Transactor
 	Store   portlc.DepartureStore
 	Objects port.ObjectStore
-	Keys    port.KeyService
-	Crypto  port.Encrypter
-	Outbox  port.Outbox
+	// RecordKeys unwraps the data keys of the export objects, which lie under the erasure key.
+	RecordKeys port.RecordKeys
+	Crypto     port.Encrypter
+	Outbox     port.Outbox
 	// Limiter counts the downloads by link per export id and per client address; nil admits every call.
 	Limiter *ratelimit.Limiter
 	// PerMinute is the calls per minute of one export id and of one client address.
@@ -90,7 +92,11 @@ type PartContent struct {
 	// TenantID and ExportID name what a download event records.
 	TenantID uuid.UUID
 	ExportID uuid.UUID
+	key      *libenv.DataKey
 }
+
+// Close releases the data key; Content cannot be read afterwards.
+func (c PartContent) Close() { c.key.Close() }
 
 func exportNotFound() error { return errcode.New(errcode.TenantExportNotFound, "") }
 
@@ -301,7 +307,7 @@ func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name st
 	if err != nil {
 		return PartContent{}, objectError(err)
 	}
-	plainKey, err := e.d.Keys.UnwrapDataKey(ctx, d.TenantID, lifecycle.DepartureTable, *d.ExportID, string(wrapped))
+	plainKey, err := e.d.RecordKeys.UnwrapRecordsDataKey(ctx, d.TenantID, lifecycle.DepartureTable, *d.ExportID, string(wrapped))
 	if err != nil {
 		return PartContent{}, errcode.New(errcode.EncryptionUnavailable, "")
 	}
@@ -313,7 +319,7 @@ func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name st
 		}
 		return b, nil
 	}))
-	return PartContent{Content: at, Size: part.SizeBytes, Name: name, TenantID: d.TenantID, ExportID: *d.ExportID}, nil
+	return PartContent{Content: at, Size: part.SizeBytes, Name: name, TenantID: d.TenantID, ExportID: *d.ExportID, key: plainKey}, nil
 }
 
 func objectError(err error) error {

@@ -15,10 +15,16 @@ type Metrics interface {
 	TenderMoved(toState string)
 	DocumentRecorded(d time.Duration)
 	ArchiveExpansion(result string)
+	// HandoverResult counts what the mail intake path did (LLD §17.2).
+	HandoverResult(result string)
 	IngestionRetry(outcome string)
 	ExtractionCall(result string)
 	ExtractionOutcome(outcome string, n int)
 	StagingHashMismatch()
+	// ScanRequestRefused counts a 401 or 403 of the Document Scan Service (§13.4).
+	ScanRequestRefused(status int)
+	// ScanVerdict counts a scan verdict applied to files.
+	ScanVerdict(verdict string)
 	EvidenceAppend(chain string)
 	IdempotencyOutcome(result string)
 	InboundUnmatched(eventType string)
@@ -109,10 +115,13 @@ func (NopMetrics) StageEngineCall(string, string)          {}
 func (NopMetrics) TenderMoved(string)                      {}
 func (NopMetrics) DocumentRecorded(time.Duration)          {}
 func (NopMetrics) ArchiveExpansion(string)                 {}
+func (NopMetrics) HandoverResult(string)                   {}
 func (NopMetrics) IngestionRetry(string)                   {}
 func (NopMetrics) ExtractionCall(string)                   {}
 func (NopMetrics) ExtractionOutcome(string, int)           {}
 func (NopMetrics) StagingHashMismatch()                    {}
+func (NopMetrics) ScanRequestRefused(int)                  {}
+func (NopMetrics) ScanVerdict(string)                      {}
 func (NopMetrics) EvidenceAppend(string)                   {}
 func (NopMetrics) IdempotencyOutcome(string)               {}
 func (NopMetrics) InboundUnmatched(string)                 {}

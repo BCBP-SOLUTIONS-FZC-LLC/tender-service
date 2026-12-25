@@ -368,6 +368,71 @@ func TestARebindOfADamagedWrappedKeyIsCounted(t *testing.T) {
 	assert.Equal(t, []string{"tampered"}, r.metrics.reasons, "a malformed wrapped key is damaged data (§16.16 rule 5)")
 }
 
+func TestARecordsDataKeyIsUnderTheErasureKeyAndOpensForItsRowOnly(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	row := uuid.New()
+	key, err := r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", row)
+	require.NoError(t, err)
+	defer key.Close()
+	sealed, err := envelope.SealPart(key, 1, []byte("vendor prices"))
+	require.NoError(t, err)
+
+	again, err := r.keys.UnwrapRecordsDataKey(ctx, r.tenant, "pricing_handoff", row, string(key.Wrapped()))
+	require.NoError(t, err)
+	defer again.Close()
+	plain, err := envelope.OpenPart(again, 1, sealed)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("vendor prices"), plain)
+
+	_, err = r.keys.UnwrapRecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New(), string(key.Wrapped()))
+	requireCode(t, err, errcode.EncryptionUnavailable)
+}
+
+func TestARecordsDataKeyIsRefusedForADepartingTenantAndOnAnOutage(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	_, err := r.keys.RecordsDataKey(ctx, uuid.Nil, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.InternalError)
+	_, err = r.keys.UnwrapRecordsDataKey(ctx, uuid.Nil, "pricing_handoff", uuid.New(), "vault:v1:x")
+	requireCode(t, err, errcode.InternalError)
+	r.gate.closed[r.tenant] = true
+	_, err = r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.EncryptionUnavailable)
+	assert.Zero(t, r.fake.Count("datakey"))
+	delete(r.gate.closed, r.tenant)
+	r.fake.Inject(enctest.FaultOutage, 5, "datakey")
+	_, err = r.keys.RecordsDataKey(ctx, r.tenant, "pricing_handoff", uuid.New())
+	requireCode(t, err, errcode.EncryptionUnavailable)
+}
+
+// The Ingestion service holds decrypt on the document key, so only the files it may read use it (LLD §3.10).
+func TestOnlyDocumentVersionsAndDeliverableFileVersionsUseTheDocumentKey(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	for _, table := range []string{"document_version", "content_version"} {
+		key, err := r.keys.DataKey(ctx, r.tenant, table, uuid.New())
+		require.NoError(t, err, table)
+		key.Close()
+	}
+	issued := r.fake.Count("datakey")
+	records := []string{"artifact", "submission_record", "submission_package", "privacy_request", "pricing_handoff", "departure_record"}
+	for _, table := range records {
+		row := uuid.New()
+		_, err := r.keys.DataKey(ctx, r.tenant, table, row)
+		requireCode(t, err, errcode.InternalError)
+		_, err = r.keys.UnwrapDataKey(ctx, r.tenant, table, row, "vault:v1:AAAA")
+		requireCode(t, err, errcode.InternalError)
+		_, err = r.keys.UnwrapDataKeyForResume(ctx, r.tenant, table, row, "vault:v1:AAAA")
+		requireCode(t, err, errcode.InternalError)
+		_, _, err = r.keys.Rebind(ctx, r.tenant, table, row, "document_version", uuid.New(), "vault:v1:AAAA")
+		requireCode(t, err, errcode.InternalError)
+		_, _, err = r.keys.Rebind(ctx, r.tenant, "document_version", uuid.New(), table, row, "vault:v1:AAAA")
+		requireCode(t, err, errcode.InternalError)
+	}
+	assert.Equal(t, issued, r.fake.Count("datakey"), "no key is asked for under the document key")
+}
+
 func requireCode(t *testing.T, err error, code errcode.Code) {
 	t.Helper()
 	require.Error(t, err)

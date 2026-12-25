@@ -175,21 +175,6 @@ func (mr *MockObjectStoreMockRecorder) ListParts(ctx, key, uploadID any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListParts", reflect.TypeOf((*MockObjectStore)(nil).ListParts), ctx, key, uploadID)
 }
 
-// PresignGet mocks base method.
-func (m *MockObjectStore) PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PresignGet", ctx, key, versionID, ttl)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// PresignGet indicates an expected call of PresignGet.
-func (mr *MockObjectStoreMockRecorder) PresignGet(ctx, key, versionID, ttl any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PresignGet", reflect.TypeOf((*MockObjectStore)(nil).PresignGet), ctx, key, versionID, ttl)
-}
-
 // PresignPut mocks base method.
 func (m *MockObjectStore) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
 	m.ctrl.T.Helper()
@@ -232,6 +217,58 @@ func (m *MockObjectStore) UploadPart(ctx context.Context, key, uploadID string, 
 func (mr *MockObjectStoreMockRecorder) UploadPart(ctx, key, uploadID, part, body any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadPart", reflect.TypeOf((*MockObjectStore)(nil).UploadPart), ctx, key, uploadID, part, body)
+}
+
+// MockStagingTagger is a mock of StagingTagger interface.
+type MockStagingTagger struct {
+	ctrl     *gomock.Controller
+	recorder *MockStagingTaggerMockRecorder
+	isgomock struct{}
+}
+
+// MockStagingTaggerMockRecorder is the mock recorder for MockStagingTagger.
+type MockStagingTaggerMockRecorder struct {
+	mock *MockStagingTagger
+}
+
+// NewMockStagingTagger creates a new mock instance.
+func NewMockStagingTagger(ctrl *gomock.Controller) *MockStagingTagger {
+	mock := &MockStagingTagger{ctrl: ctrl}
+	mock.recorder = &MockStagingTaggerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockStagingTagger) EXPECT() *MockStagingTaggerMockRecorder {
+	return m.recorder
+}
+
+// CheckBucket mocks base method.
+func (m *MockStagingTagger) CheckBucket(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckBucket", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckBucket indicates an expected call of CheckBucket.
+func (mr *MockStagingTaggerMockRecorder) CheckBucket(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckBucket", reflect.TypeOf((*MockStagingTagger)(nil).CheckBucket), ctx)
+}
+
+// MarkRecorded mocks base method.
+func (m *MockStagingTagger) MarkRecorded(ctx context.Context, key, versionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkRecorded", ctx, key, versionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkRecorded indicates an expected call of MarkRecorded.
+func (mr *MockStagingTaggerMockRecorder) MarkRecorded(ctx, key, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkRecorded", reflect.TypeOf((*MockStagingTagger)(nil).MarkRecorded), ctx, key, versionID)
 }
 
 // MockSealedObjects is a mock of SealedObjects interface.

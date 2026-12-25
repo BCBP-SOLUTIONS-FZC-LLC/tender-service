@@ -703,6 +703,32 @@ groups:
         annotations:
           summary: "The service runs with RESTORE_HOLD set; user routes answer 503"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#restore-and-reconciliation
+  - name: tender-document-scan
+    rules:
+      - alert: TenderScanBacklog
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_document_scan_oldest_pending_age_seconds{service="tender-service"}) > 1800
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A file has waited for its scan verdict for more than 30 minutes"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan
+      - alert: TenderInfectedFileFound
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_document_scan_verdicts_total{service="tender-service",verdict="infected"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The scan found an infected file"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan
+      - alert: TenderScanRefused
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_document_scan_requests_refused_total{service="tender-service"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The Document Scan Service refused the service's scan request"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-scan
   - name: tender-messaging
     rules:
       - alert: TenderOutboxStuck

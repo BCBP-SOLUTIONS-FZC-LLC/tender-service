@@ -112,6 +112,9 @@ var purgeSteps = []purgeStep{
 	{"package", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgePackageRows(ctx, sqlcgen.PurgePackageRowsParams{TenantID: tenant, TenderID: tender})
 	}},
+	{"handover_file_link", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
+		return q.PurgeHandoverFileLinkRows(ctx, sqlcgen.PurgeHandoverFileLinkRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
+	}},
 	{"handover", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeHandoverRows(ctx, sqlcgen.PurgeHandoverRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
 	}},
@@ -218,6 +221,9 @@ func purgeRows(ctx context.Context, q *sqlcgen.Queries, tenantID, tenderID uuid.
 	}
 	if err := q.ClearReissuedTender(ctx, sqlcgen.ClearReissuedTenderParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
 		return fmt.Errorf("clear reissue references: %w", err)
+	}
+	if err := q.ClearPurgedMatches(ctx, sqlcgen.ClearPurgedMatchesParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)}); err != nil {
+		return fmt.Errorf("clear mail suggestions: %w", err)
 	}
 	n, err := q.PurgeTenderRow(ctx, sqlcgen.PurgeTenderRowParams{TenantID: tenantID, TenderID: tenderID})
 	if err != nil {

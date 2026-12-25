@@ -6,6 +6,11 @@ version: "2"
 overrides:
   go:
     overrides:
+      # The pool registers no codec for an enum's array, so pgx reads it as its text.
+      - column: handover.hold_reasons
+        go_type:
+          type: string
+          pointer: true
       - db_type: uuid
         go_type: github.com/google/uuid.UUID
       - db_type: timestamptz

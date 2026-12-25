@@ -68,7 +68,7 @@ func newAuthHTTP(t *testing.T) *authHTTP {
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
 		Generation: e.gen, Principals: fixedPrincipal{id: e.principal}, Entitlements: &fixedEntitlements{state: "active"},
 		Limiter: ratelimit.New(nil), GenerationLimit: ratelimit.Limit{PerUser: 10, PerTenant: 120},
-		Keys: keys, Terms: &fixedTerms{},
+		Keys: keys, Terms: &fixedTerms{}, Citations: pgdoc.NewStore(pool),
 	}
 	e.svc = svcauth.New(e.deps)
 	api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: e.svc}))
@@ -176,9 +176,14 @@ func TestAuthoringReadRoutes(t *testing.T) {
 	assert.Equal(t, "no-store", text.Header.Get("Cache-Control"))
 	assert.Equal(t, "Our method statement.", text.JSON(t)["content"], "a text version is returned inline")
 	assert.Nil(t, text.JSON(t)["download_url"])
-	file := e.api.do(e.id, http.MethodGet, e.path("sections", method.String(), "versions", fileVersion.String()), nil).ok(t, http.StatusOK).JSON(t)
-	assert.Contains(t, file["download_url"], "https://objects.test/", "a file version is a presigned link")
-	assert.NotNil(t, file["expires_at"])
+	filePath := e.path("sections", method.String(), "versions", fileVersion.String())
+	e.api.do(e.id, http.MethodGet, filePath, nil).refused(t, http.StatusConflict, "DOCUMENT_SCAN_PENDING")
+	e.api.do(e.id, http.MethodGet, filePath+"/content", nil).refused(t, http.StatusConflict, "DOCUMENT_SCAN_PENDING")
+	e.cleanFile(t, fileVersion)
+	file := e.api.do(e.id, http.MethodGet, filePath, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, filePath+"/content", file["download_url"], "a file version is read through its content route")
+	assert.Nil(t, file["expires_at"])
+	assert.Equal(t, "clean", file["scan_state"])
 	assert.Nil(t, file["content"])
 	e.api.do(e.id, http.MethodGet, e.path("sections", scope.String(), "versions", uuid.NewString()), nil).refused(t, http.StatusNotFound, "CONTENT_VERSION_NOT_FOUND")
 
@@ -271,7 +276,7 @@ func TestFileRoutes(t *testing.T) {
 	assert.Equal(t, "no-store", created.Header.Get("Cache-Control"))
 	slot := created.JSON(t)
 	assert.Equal(t, "PUT", slot["method"])
-	assert.Contains(t, slot["url"], section.String(), "the object lives under the Section")
+	assert.Contains(t, slot["url"], "staging/tenants/"+e.id.TenantID.String(), "the plain bytes wait under the tenant's staging prefix")
 	assert.NotEmpty(t, slot["headers"])
 	assert.NotZero(t, slot["max_bytes"])
 	assert.NotEmpty(t, slot["expires_at"])
@@ -282,15 +287,14 @@ func TestFileRoutes(t *testing.T) {
 	confirm := e.path("deliverables", deliverable.String(), "file")
 	confirmation := map[string]any{"upload_id": uploadID, "sha256": hexSum(content), "section_record_version": 1}
 	e.api.keyed(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusNotFound, "UPLOAD_NOT_FOUND")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploadID), []byte("%PDF tampered"))
+	e.stageUpload(section, uploadID, []byte("%PDF tampered"))
 	e.api.keyed(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusUnprocessableEntity, "UPLOAD_HASH_MISMATCH")
-	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploadID), content)
+	e.stageUpload(section, uploadID, content)
 	e.api.do(member, http.MethodPut, confirm, confirmation).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
 	got := e.api.keyed(member, http.MethodPut, confirm, confirmation).ok(t, http.StatusCreated).JSON(t)
 	assert.Equal(t, "bond.pdf", got["file_name"])
 	assert.Equal(t, hexSum(content), got["content_hash"])
-	assert.Equal(t, "approved", got["section_state"], "a Section declaring no tier is approved by its filed version")
-	assert.Equal(t, "approved", got["deliverable_state"])
+	assert.Equal(t, "drafting", got["section_state"], "the Section waits for the file's scan")
 	assert.EqualValues(t, 1, got["version_no"])
 }
 

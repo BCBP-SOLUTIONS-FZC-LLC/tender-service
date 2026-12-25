@@ -10,7 +10,7 @@ import (
 var Vocabulary = setOf(
 	// Lifecycle.
 	"TenderRecorded", "TenderUpdated", "TenderMoved", "StageStarted", "StageMoved", "StageCancelled",
-	"StageStartRefused", "HandoverReceived", "HandoverDecided", "HandoverReopened",
+	"StageStartRefused", "HandoverReceived", "HandoverDecided", "HandoverReopened", "HandoverLinkMarked",
 	"ClassificationCorrected", "DepartmentsShared", "DepartmentsUnshared", "RestrictionApplied",
 	"GrantRequested", "GrantRevoked", "TerminalFailureRecorded", "TerminalFailureResolved",
 	// Documents.
@@ -19,7 +19,8 @@ var Vocabulary = setOf(
 	"KeyInformationExtracted", "KeyInformationVerified", "ReturnableMarked", "AddendumFlagged",
 	"AddendumDecided",
 	// Authoring.
-	"DeliverableMoved", "DeliverableAssigned", "DeliverableProfileMoved", "ContentSubmitted", "ReviewRecorded", "ReviewForced",
+	"DeliverableMoved", "DeliverableAssigned", "DeliverableProfileMoved", "ContentSubmitted", "ContentVersionCleared", "ContentVersionBlocked", "ReviewRecorded",
+	"ReviewForced",
 	"CommentAdded", "CommentResolved", "CommentReopened", "GapOpened", "GapMoved", "GapClosed",
 	"ClarificationMoved", "AutomationRunStarted", "OutlineReleased", "AutomationRunEnded",
 	"DepartmentDeclined",

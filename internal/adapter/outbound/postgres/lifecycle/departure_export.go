@@ -161,12 +161,38 @@ func (s *Store) DocumentsPage(ctx context.Context, tenantID, after uuid.UUID, li
 	out := make([]portlc.ExportDocument, len(rows))
 	for i, r := range rows {
 		tender := pg.FromUUID(r.TenderID)
-		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, r.ObjectKey), SizeBytes: r.SizeBytes}
+		d := portlc.ExportDocument{ID: r.ID, TenderID: tender, ObjectKey: r.ObjectKey, KeyRowID: documentKeyRow(r.ID, r.ObjectKey), SizeBytes: r.SizeBytes,
+			ContentHash: r.ContentHash, ScanState: r.ScanState}
 		if s := pg.FromText(r.ObjectVersionID); s != nil {
 			d.ObjectVersionID = *s
 		}
 		if s := pg.FromText(r.WrappedDataKey); s != nil {
 			d.WrappedDataKey = *s
+		}
+		out[i] = d
+	}
+	return out, err
+}
+
+func (s *Store) FilesPage(ctx context.Context, tenantID, after uuid.UUID, limit int) ([]portlc.ExportDocument, error) {
+	var rows []sqlcgen.ExportContentFilesRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ExportContentFiles(ctx, sqlcgen.ExportContentFilesParams{TenantID: tenantID, AfterID: after, Batch: int32(limit)}) //nolint:gosec // a page size
+		return e
+	})
+	out := make([]portlc.ExportDocument, len(rows))
+	for i, r := range rows {
+		d := portlc.ExportDocument{ID: r.ID, ObjectKey: r.ObjectKey, KeyRowID: r.ID, SizeBytes: r.SizeBytes, ContentHash: r.ContentHash,
+			ScanState: r.ScanState}
+		if bound := pg.FromUUID(r.BoundVersionID); bound != nil {
+			d.KeyRowID = *bound
+		}
+		if v := pg.FromText(r.ObjectVersionID); v != nil {
+			d.ObjectVersionID = *v
+		}
+		if v := pg.FromText(r.WrappedDataKey); v != nil {
+			d.WrappedDataKey = *v
 		}
 		out[i] = d
 	}
@@ -181,7 +207,7 @@ func (s *Store) SealedPage(ctx context.Context, kind string, tenantID, after uui
 		case lifecycle.SealedArtifact:
 			rows, err := q.ExportSealedArtifacts(ctx, sqlcgen.ExportSealedArtifactsParams{TenantID: tenantID, AfterID: after, Batch: n})
 			for _, r := range rows {
-				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey, SealedHash: r.SealedHash})
+				out = append(out, portlc.ExportSealed{ID: r.ID, ObjectKey: r.ObjectKey, SealedHash: r.SealedHash, FileState: r.FileState})
 			}
 			return err
 		case lifecycle.SealedSubmission:

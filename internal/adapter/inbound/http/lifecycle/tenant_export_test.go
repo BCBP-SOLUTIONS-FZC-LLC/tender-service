@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,8 @@ type teAPI struct {
 	token  string
 	plain  []byte
 	events []port.Event
+	// keys are the data keys the service unwrapped.
+	keys []*libenv.DataKey
 	// enqueueErr, when set, fails every enqueue.
 	enqueueErr error
 }
@@ -60,7 +63,8 @@ func newTEAPI(t *testing.T) *teAPI {
 	store.EXPECT().DepartureByExport(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound).AnyTimes()
 	store.EXPECT().SetExportToken(gomock.Any(), a.tenant, a.export, gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
-	key := datakey.New(t)
+	source, row2 := datakey.NewSource(t), uuid.New()
+	key := source.Key(row2)
 	sealed, err := envelope.SealAll(key, a.plain)
 	require.NoError(t, err)
 	object := append(binary.BigEndian.AppendUint32(nil, 3), "key"...)
@@ -68,8 +72,13 @@ func newTEAPI(t *testing.T) *teAPI {
 	objects := mocks.NewMockObjectStore(ctrl)
 	objects.EXPECT().GetRange(gomock.Any(), lifecycle.ExportObjectKey(a.tenant, "part-0001.zip"), "", gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _ string, off, n int64) ([]byte, error) { return object[off : off+n], nil }).AnyTimes()
-	keys := mocks.NewMockKeyService(ctrl)
-	keys.EXPECT().UnwrapDataKey(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, "key").Return(key, nil).AnyTimes()
+	keys := mocks.NewMockRecordKeys(ctrl)
+	keys.EXPECT().UnwrapRecordsDataKey(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, "key").DoAndReturn(
+		func(context.Context, uuid.UUID, string, uuid.UUID, string) (*libenv.DataKey, error) {
+			opened := source.Unwrap(row2, key.Wrapped())
+			a.keys = append(a.keys, opened)
+			return opened, nil
+		}).AnyTimes()
 	crypto := mocks.NewMockEncrypter(ctrl)
 	var minted []byte
 	crypto.EXPECT().Decrypt(gomock.Any(), a.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
@@ -122,7 +131,7 @@ func newTEAPI(t *testing.T) *teAPI {
 
 	svc := svclc.NewTenantExports(svclc.TenantExportDeps{
 		Writes: write.NewRunner(tx, idem),
-		Tx:     tx, Store: store, Objects: objects, Keys: keys, Crypto: crypto, Outbox: outbox,
+		Tx:     tx, Store: store, Objects: objects, RecordKeys: keys, Crypto: crypto, Outbox: outbox,
 		LinkBaseURL: "https://app.example/export", Window: 24 * time.Hour, Now: func() time.Time { return opened.Add(time.Hour) },
 	})
 	router, err := web.NewRouter(web.Config{
@@ -206,6 +215,11 @@ func TestTenantExportRoutesStreamAPartAndRecordEveryCallWithItsRange(t *testing.
 	w = a.user(http.MethodGet, "/api/v1/tenant-export/parts/part-0009.zip/content", "tenant_admin")
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), "TENANT_EXPORT_NOT_FOUND")
+
+	require.NotEmpty(t, a.keys)
+	for i, key := range a.keys {
+		assert.True(t, datakey.Closed(key), "the data key of call %d is closed with its response", i)
+	}
 }
 
 func TestTenantExportRoutesStreamToTheHolderOfTheLinkWithNoSession(t *testing.T) {

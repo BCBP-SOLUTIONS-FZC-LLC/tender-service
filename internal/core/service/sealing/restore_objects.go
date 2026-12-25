@@ -43,7 +43,7 @@ type RestoreDeps struct {
 	Submissions portseal.SubmissionStore
 	Sealed      port.SealedObjects
 	Listing     port.SealedListing
-	Keys        port.KeyService
+	RecordKeys  port.RecordKeys
 	Evidence    port.EvidenceLog
 	// Audit confirms which Submission records were issued.
 	Audit portlc.AuditLog
@@ -271,13 +271,14 @@ func (r *RestoreObjects) recreate(ctx context.Context, tenantID uuid.UUID, rec s
 // open decrypts the sealed record with the data key its metadata wraps and checks it against the hash the metadata keeps.
 // A reason answers a key or an object that is refused or damaged; a key service that cannot answer is an error.
 func (r *RestoreObjects) open(ctx context.Context, tenantID, id uuid.UUID, body []byte, meta map[string]string) ([]byte, string, error) {
-	key, err := r.d.Keys.UnwrapDataKey(ctx, tenantID, sealing.TableSubmission, id, meta[metaWrappedKey])
+	key, err := r.d.RecordKeys.UnwrapRecordsDataKey(ctx, tenantID, sealing.TableSubmission, id, meta[metaWrappedKey])
 	if keyRefused(err) {
 		return nil, "the data key of the object cannot be opened: " + err.Error(), nil
 	}
 	if err != nil {
 		return nil, "", err
 	}
+	defer key.Close()
 	plain, err := io.ReadAll(envelope.NewDecryptReader(key, envelope.PlainSize(int64(len(body))), bytes.NewReader(body)))
 	if err != nil {
 		_ = port.CountTampered(r.d.Metrics, err)

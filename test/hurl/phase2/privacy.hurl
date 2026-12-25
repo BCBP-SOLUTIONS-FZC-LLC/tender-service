@@ -203,7 +203,7 @@ HTTP 422
 [Asserts]
 jsonpath "$.errorCode" == "ERASURE_SUBJECT_UNKNOWN"
 
-# A handover sender is unknown until mail handovers are built.
+# The sender of a handover the tenant does not hold.
 POST {{base_url}}/api/v1/privacy/erasure-requests
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}

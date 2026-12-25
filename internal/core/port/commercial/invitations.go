@@ -58,4 +58,6 @@ type InvitationStore interface {
 // OfferDocuments reads the document version an offer_received move names (§7.6.2 step 11).
 type OfferDocuments interface {
 	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	// LockCitable refuses a version that is not clean, locked for the caller's transaction (§7.2.22 step 18).
+	LockCitable(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
 }

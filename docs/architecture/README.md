@@ -15,7 +15,7 @@ The Tender Service is one Go module with four binaries and six modules. Its desi
 
 - Neither the API nor the worker holds a purge or migration credential.
 - Each workload refuses to start when a pool's connected role differs from the role that pool expects (LLD §17.2 rule 3).
-- The CronJob list and the phase of each job are in [cmd/reconciler/main.go](../../cmd/reconciler/main.go). The phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging`; the packaging job reaches the converter through `CONVERTER_BASE_URL`.
+- The CronJob list and the phase of each job are in [cmd/reconciler/main.go](../../cmd/reconciler/main.go). The phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging`; the packaging job reaches the converter through `CONVERTER_BASE_URL`. The `departure` job deletes the tenant's records at the Domain Profile, Company Records, Tender Reporting and Email Intake services.
 - The `restore_reconciliation` job reads the IAM Audit Log through `AUDIT_LOG_BASE_URL` ([internal/adapter/outbound/auditlog](../../internal/adapter/outbound/auditlog)) and stops at start without it. Every other workload leaves the variable optional.
 - The chart is [deploy/helm/tender-service](../../deploy/helm/tender-service).
 
@@ -57,7 +57,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 
 - Each module has one component per layer: `domain_<module>`, `port_<module>`, `service_<module>`, `http_<module>` and `pg_<module>`.
 - A module's service may depend on another module's port and domain, never on its service or adapters.
-- The shared kernel serves every module: `domain/{access,errcode,evidence,idempotency,identity}`, the interfaces directly in `internal/core/port`, and `service/write`. The evidence tables belong to Lifecycle, and the other modules append through the `EvidenceLog` port.
+- The shared kernel serves every module: `domain/{access,errcode,evidence,idempotency,identity}`, the interfaces directly in `internal/core/port`, `service/write` and `service/filecontent`, the decrypting read of a clean file version. The evidence tables belong to Lifecycle, and the other modules append through the `EvidenceLog` port.
 - A module's HTTP package exports `Routes(Services)`. `cmd/server/wire.go` builds each module's services and joins the route lists.
 
 ## Release phases
@@ -66,9 +66,9 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | :--- | :--- |
 | 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction and grants, documents and Key Tender Information, authoring and review, decisions, artifacts and sealing, Submission records, the evidence log and its integrity jobs, the dashboard batch read, the notification-context read |
 | 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
-| 3, waiting on another team | Mail handovers with client matching |
+| 3, mail handover | Deliveries from the email intake service, filed for a known contact or held for a person, client matching, and the files behind a mail's links |
 
-- The initial migration creates all 49 tables, so the schema is the same in every phase.
+- The initial migration creates all 51 tables, so the schema is the same in every phase.
 - `config.DeployedPhase` is the phase a build serves. It decides which routes, reconciler jobs, inbound queues, peers and callers run.
 - A route of a later phase is absent from the router of an earlier phase.
 - The exact route list of each phase is LLD §1.3.

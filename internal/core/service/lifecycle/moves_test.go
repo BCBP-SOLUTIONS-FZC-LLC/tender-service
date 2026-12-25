@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -179,7 +181,8 @@ func TestContractExecutionMovesThePostBidStageToContracted(t *testing.T) {
 			c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateWon}, false)
 			c.succeedsContracted(t)
 			doc := uuid.New()
-			c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), c.id.TenantID, c.tid, doc).Return(true, nil)
+			c.cites(t, nil).EXPECT().LockCitable(gomock.Any(), c.id.TenantID, []uuid.UUID{doc}).Return(nil)
+			c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), c.id.TenantID, c.tid, doc).Return(true, nil).Times(2)
 			postBid := lifecycle.LiveStage{ID: uuid.New(), Type: "post_bid_award", State: tc.state}
 			c.f.store.EXPECT().LockLiveStages(gomock.Any(), c.id.TenantID, c.tid).Return([]lifecycle.LiveStage{postBid}, nil)
 			if tc.moved {
@@ -188,6 +191,50 @@ func TestContractExecutionMovesThePostBidStageToContracted(t *testing.T) {
 			c.f.store.EXPECT().CancelInstancesOfEndedStages(gomock.Any(), c.id.TenantID, c.tid).Return(nil)
 			_, _, err := c.f.svc.RecordContractExecution(context.Background(), c.id, moveKey, c.tid, ContractExecution{ExecutedOn: "2026-12-01", DocumentVersionID: &doc})
 			require.NoError(t, err, "the post-bid Stage moves to Contracted from Awarded or In progress and is never cancelled (§7.1.12 steps 5 and 7)")
+		})
+	}
+}
+
+// cites wires the clean-files check of a move whose key holds no stored result; its first read answers first.
+func (c *moveCase) cites(t *testing.T, first error) *lifecyclemocks.MockCitations {
+	t.Helper()
+	m := lifecyclemocks.NewMockCitations(gomock.NewController(t))
+	c.f.keys.EXPECT().Lookup(gomock.Any(), c.id.TenantID, "k").Return(nil, nil)
+	m.EXPECT().CheckCitable(gomock.Any(), c.id.TenantID, gomock.Any()).Return(first)
+	c.f.svc.WithCitations(m)
+	return m
+}
+
+// §7.2.22 step 18: nothing is sealed or locked for a contract copy the scan has not cleared.
+func TestContractExecutionRefusesAnUncleanCopyBeforeItWrites(t *testing.T) {
+	down := errors.New("database down")
+	for name, tc := range map[string]struct {
+		lookup, live, scan error
+		missing            bool
+		want               errcode.Code
+	}{
+		"still being scanned":    {scan: errcode.New(errcode.DocumentScanPending, ""), want: errcode.DocumentScanPending},
+		"no such version":        {missing: true, want: errcode.DocumentVersionNotFound},
+		"the key read fails":     {lookup: down},
+		"the version read fails": {live: down},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, id, tid := newFixture(t), admin(), uuid.New()
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateWon}, nil).AnyTimes()
+			f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, tc.lookup)
+			f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(!tc.missing, tc.live).MaxTimes(1)
+			m := lifecyclemocks.NewMockCitations(gomock.NewController(t))
+			m.EXPECT().CheckCitable(gomock.Any(), id.TenantID, gomock.Any()).Return(tc.scan).MaxTimes(1)
+			doc, note := uuid.New(), "Signed."
+
+			_, _, err := f.svc.WithCitations(m).RecordContractExecution(context.Background(), id, moveKey, tid,
+				ContractExecution{ExecutedOn: "2026-12-01", DocumentVersionID: &doc, Note: &note})
+
+			if tc.want == (errcode.Code{}) {
+				assert.ErrorIs(t, err, down)
+				return
+			}
+			assert.Equal(t, tc.want, codeOf(t, err))
 		})
 	}
 }
@@ -240,7 +287,11 @@ func TestMoveRefusals(t *testing.T) {
 			}, want: errcode.TenderStateConflict},
 		{name: "contract execution naming a deleted version", tender: lifecycle.Tender{State: lifecycle.StateWon},
 			setup: func(c *moveCase) {
-				c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(false, nil)
+				// Live at the first check, deleted by the time the Tender row is locked.
+				c.cites(t, nil)
+				gomock.InOrder(
+					c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil),
+					c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(false, nil))
 			},
 			run: func(s *Tenders, ctx context.Context, id identity.Identity, tid uuid.UUID) error {
 				doc := uuid.New()

@@ -298,7 +298,7 @@ HTTP 201
 [Asserts]
 header "Cache-Control" == "no-store"
 jsonpath "$.method" == "PUT"
-jsonpath "$.url" contains "{{hse_section}}"
+jsonpath "$.url" contains "/staging/tenants/{{tenant}}/"
 jsonpath "$.max_bytes" > 0
 jsonpath "$.expires_at" isString
 [Captures]
@@ -331,6 +331,7 @@ jsonpath "$.errorCode" == "UPLOAD_NOT_FOUND"
 
 PUT {{upload_url}}
 X-Amz-Checksum-Sha256: {{checksum}}
+x-amz-tagging: recorded=false
 `%PDF bid bond`
 HTTP 200
 
@@ -356,20 +357,44 @@ HTTP 201
 jsonpath "$.file_name" == "bond.pdf"
 jsonpath "$.media_type" == "application/pdf"
 jsonpath "$.content_hash" == "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"
-jsonpath "$.section_state" == "approved"
-jsonpath "$.deliverable_state" == "approved"
+jsonpath "$.section_state" == "drafting"
+jsonpath "$.scan_state" == "pending"
 jsonpath "$.version_no" == 1
 [Captures]
 file_version: jsonpath "$.id"
 
-# A file version is read through a presigned link.
+# The file is read once it is scanned clean and encrypted; until then both routes answer 409 DOCUMENT_SCAN_PENDING.
 GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{hse_section}}/versions/{{file_version}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+[Options]
+retry: 60
+retry-interval: 1000
+HTTP 200
+[Asserts]
+jsonpath "$.scan_state" == "clean"
+jsonpath "$.download_url" == "/api/v1/tenders/{{tender}}/sections/{{hse_section}}/versions/{{file_version}}/content"
+jsonpath "$.expires_at" == null
+jsonpath "$.content" == null
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{hse_section}}/versions/{{file_version}}/content
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
-jsonpath "$.download_url" contains "{{hse_section}}"
-jsonpath "$.expires_at" isString
-jsonpath "$.content" == null
+header "Content-Type" == "application/pdf"
+header "Content-Disposition" == "attachment; filename=bond.pdf"
+body == "%PDF bid bond"
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{hse_section}}/versions/{{newUuid}}/content
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "CONTENT_VERSION_NOT_FOUND"

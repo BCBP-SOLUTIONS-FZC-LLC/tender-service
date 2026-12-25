@@ -17,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
 type Client struct {
@@ -28,6 +29,7 @@ type Client struct {
 var (
 	_ portcomm.RecordsSource   = (*Client)(nil)
 	_ portauth.LibraryPromoter = (*Client)(nil)
+	_ portdoc.ClientMatcher    = (*Client)(nil)
 )
 
 // WithWriteTimeout sets the timeout of the library creation call (§16.19).
@@ -80,6 +82,19 @@ func (c *Client) Promote(ctx context.Context, tenantID uuid.UUID, key string, ca
 		return portauth.LibraryItem{}, errcode.Wrap(errcode.CompanyRecordsUnavailable, "", err)
 	}
 	return portauth.LibraryItem{}, errcode.Wrap(errcode.InternalError, "", err)
+}
+
+// MatchClients asks which active clients have a contact with the address, within the write timeout and with one retry
+// (§16.19).
+func (c *Client) MatchClients(ctx context.Context, tenantID uuid.UUID, sender string) ([]uuid.UUID, error) {
+	var out struct {
+		ClientIDs []uuid.UUID `json:"client_ids"`
+	}
+	err := c.peer.Do(ctx, peer.Call{
+		Operation: "match_client", Method: http.MethodPost, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/clients:match",
+		Tenant: tenantID, Caller: peer.System, Body: map[string]any{"address": sender}, Timeout: c.writeTimeout, Retries: 1, Response: &out,
+	})
+	return out.ClientIDs, err
 }
 
 func New(p *peer.Client, readTimeout time.Duration) *Client {

@@ -60,7 +60,7 @@ type SubmissionDeps struct {
 	PackageReader  portcomm.PackageReader
 	PackageObjects port.PackageObjects
 	Sealer         portseal.RecordSealer
-	KeyService     port.KeyService
+	RecordKeys     port.RecordKeys
 	Sealed         port.SealedObjects
 	Evidence       port.EvidenceLog
 	Outbox         port.Outbox
@@ -391,7 +391,7 @@ func (s *Submissions) checkDocuments(ctx context.Context, t lifecycle.Tender, p 
 	if b.ProofDocumentVersion != nil && p.documents[*b.ProofDocumentVersion].Role != sealing.RoleProofOfDelivery {
 		return errcode.New(errcode.SubmissionReferenceInvalid, "the proof of delivery is not a document with that role")
 	}
-	return nil
+	return s.d.Cited.CheckCitable(ctx, t.TenantID, ids)
 }
 
 // CheckReturnables applies the tenant's returnables hard stop to a main or revised offer (§7.4.15 step 5).
@@ -835,7 +835,7 @@ func (s *Submissions) putSealed(ctx context.Context, tenantID, recordID, tenderI
 	if err != nil {
 		return stored{}, false, err
 	}
-	dataKey, err := s.d.KeyService.DataKey(ctx, tenantID, sealing.TableSubmission, recordID)
+	dataKey, err := s.d.RecordKeys.RecordsDataKey(ctx, tenantID, sealing.TableSubmission, recordID)
 	if err != nil {
 		return stored{}, false, err
 	}
@@ -1103,7 +1103,7 @@ func (s *Submissions) Content(ctx context.Context, id identity.Identity, tenderI
 	if err != nil {
 		return Content{}, objectStoreError(err)
 	}
-	plain, err := openSealedCopy(ctx, s.d.KeyService, s.d.Metrics, s.d.Log, sealedCopy{kind: integrityKindSubmission, table: sealing.TableSubmission,
+	plain, err := openSealedCopy(ctx, s.d.RecordKeys, s.d.Metrics, s.d.Log, sealedCopy{kind: integrityKindSubmission, table: sealing.TableSubmission,
 		tenantID: rec.TenantID, rowID: rec.ID, wrapped: meta[metaWrappedKey], hash: rec.SealedHash}, body)
 	if err != nil {
 		return Content{}, err

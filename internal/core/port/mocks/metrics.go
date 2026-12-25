@@ -245,6 +245,18 @@ func (mr *MockMetricsMockRecorder) ExtractionOutcome(outcome, n any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExtractionOutcome", reflect.TypeOf((*MockMetrics)(nil).ExtractionOutcome), outcome, n)
 }
 
+// HandoverResult mocks base method.
+func (m *MockMetrics) HandoverResult(result string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "HandoverResult", result)
+}
+
+// HandoverResult indicates an expected call of HandoverResult.
+func (mr *MockMetricsMockRecorder) HandoverResult(result any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandoverResult", reflect.TypeOf((*MockMetrics)(nil).HandoverResult), result)
+}
+
 // IdempotencyOutcome mocks base method.
 func (m *MockMetrics) IdempotencyOutcome(result string) {
 	m.ctrl.T.Helper()
@@ -387,6 +399,30 @@ func (m *MockMetrics) ResponseResultStoreFailure() {
 func (mr *MockMetricsMockRecorder) ResponseResultStoreFailure() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResponseResultStoreFailure", reflect.TypeOf((*MockMetrics)(nil).ResponseResultStoreFailure))
+}
+
+// ScanRequestRefused mocks base method.
+func (m *MockMetrics) ScanRequestRefused(status int) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ScanRequestRefused", status)
+}
+
+// ScanRequestRefused indicates an expected call of ScanRequestRefused.
+func (mr *MockMetricsMockRecorder) ScanRequestRefused(status any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanRequestRefused", reflect.TypeOf((*MockMetrics)(nil).ScanRequestRefused), status)
+}
+
+// ScanVerdict mocks base method.
+func (m *MockMetrics) ScanVerdict(verdict string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ScanVerdict", verdict)
+}
+
+// ScanVerdict indicates an expected call of ScanVerdict.
+func (mr *MockMetricsMockRecorder) ScanVerdict(verdict any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanVerdict", reflect.TypeOf((*MockMetrics)(nil).ScanVerdict), verdict)
 }
 
 // SecurityEvent mocks base method.

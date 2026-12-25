@@ -46,6 +46,7 @@ components:
       - internal/core/service/write
       - internal/core/service/ratelimit
       - internal/core/service/evidence
+      - internal/core/service/filecontent
 
   # Lifecycle module.
   domain_lifecycle:
@@ -333,6 +334,7 @@ deps:
   port_documents:
     mayDependOn:
       - domain_documents
+      - domain_authoring
 
   service_documents:
     mayDependOn:

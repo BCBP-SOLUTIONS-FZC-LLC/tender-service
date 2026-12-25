@@ -222,7 +222,7 @@ func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
 		reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, sectionReadLimit, sectionReadLimit).Return([]authoring.Section{late}, nil),
 	)
 	reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{versionID}).Return(
-		map[uuid.UUID]authoring.ContentVersion{versionID: {ID: versionID, FileName: &fileName}}, nil)
+		map[uuid.UUID]authoring.ContentVersion{versionID: {ID: versionID, FileName: &fileName, ScanState: authoring.ScanClean}}, nil)
 
 	src, err := a.renderSource(context.Background(), tenant, d)
 	require.NoError(t, err)

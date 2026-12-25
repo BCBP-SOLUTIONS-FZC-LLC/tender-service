@@ -136,7 +136,7 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return UploadURL{}, err
 		}
-		return a.presignUpload(ctx, res.ID, rec)
+		return a.presignUpload(ctx, id.TenantID, res.ID, rec)
 	}
 	t, err := a.fileTender(ctx, id, tenderID)
 	if err != nil {
@@ -162,7 +162,7 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 	if err != nil {
 		return UploadURL{}, err
 	}
-	return a.presignUpload(ctx, res.ID, rec)
+	return a.presignUpload(ctx, id.TenantID, res.ID, rec)
 }
 
 // storeUpload writes the upload record on the key row. The key's completion clears the row's protected column, so
@@ -193,8 +193,9 @@ func (a *Authoring) rewriteUpload(ctx context.Context, id identity.Identity, key
 	return a.storeUpload(ctx, id, key, deliverableID, tg.section.ID, uploadID, in)
 }
 
-func (a *Authoring) presignUpload(ctx context.Context, uploadID uuid.UUID, rec uploadRecord) (UploadURL, error) {
-	put, err := a.d.Objects.PresignPut(ctx, rec.ObjectKey, base64SHA256(rec.SHA256), rec.SizeBytes, uploadTTL)
+// presignUpload lets the file be written to staging, where its plain bytes wait for the scan (§7.3.7 step 4).
+func (a *Authoring) presignUpload(ctx context.Context, tenantID, uploadID uuid.UUID, rec uploadRecord) (UploadURL, error) {
+	put, err := a.d.Objects.PresignPut(ctx, authoring.UploadStagingKey(tenantID, rec.ObjectKey), base64SHA256(rec.SHA256), rec.SizeBytes, uploadTTL)
 	if err != nil {
 		return UploadURL{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
 	}
@@ -256,14 +257,8 @@ func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *
 	if err != nil {
 		return Submitted{}, false, err
 	}
-	info, err := a.d.Objects.Head(ctx, rec.ObjectKey)
-	switch {
-	case errors.Is(err, port.ErrObjectMissing):
-		return Submitted{}, false, errcode.New(errcode.UploadNotFound, "")
-	case err != nil:
-		return Submitted{}, false, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
-	case info.SHA256 != base64SHA256(in.SHA256) || in.SHA256 != rec.SHA256 || info.Size != rec.SizeBytes:
-		return Submitted{}, false, errcode.New(errcode.UploadHashMismatch, "")
+	if err := a.checkUpload(ctx, id.TenantID, rec, in.SHA256); err != nil {
+		return Submitted{}, false, err
 	}
 	kti, err := a.d.Reads.LatestKTI(ctx, id.TenantID, tenderID)
 	if err != nil {
@@ -273,6 +268,7 @@ func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *
 		version: authoring.ContentVersion{
 			ID: a.newID(), TenantID: id.TenantID, SectionID: rec.SectionID, ObjectKey: rec.ObjectKey, ContentHash: rec.SHA256,
 			AuthorID: id.UserID, KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, FileName: &rec.FileName, MediaType: &rec.MediaType,
+			SizeBytes: &rec.SizeBytes,
 		},
 		recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps),
 	}
@@ -286,6 +282,61 @@ func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *
 		return out, replayed, err
 	}
 	return a.submitted(ctx, id, tenderID, rec.SectionID, res.ID)
+}
+
+// checkUpload compares the confirmed hash with what an earlier confirmation of the upload recorded, or with the staged
+// object. A recorded upload may have no staged object any more (§7.3.7 step 5).
+func (a *Authoring) checkUpload(ctx context.Context, tenantID uuid.UUID, rec uploadRecord, confirmed string) error {
+	var prior authoring.ContentVersion
+	err := a.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var err error
+		prior, err = a.d.Store.LockUploadVersion(ctx, tenantID, rec.SectionID, rec.ObjectKey)
+		return err
+	})
+	switch {
+	case err == nil:
+		if err := prior.FileRefusal(); err != nil && prior.ScanState != authoring.ScanPending {
+			return err
+		}
+		if confirmed != rec.SHA256 || prior.ContentHash != rec.SHA256 {
+			return errcode.New(errcode.UploadHashMismatch, "")
+		}
+		return nil
+	case !errors.Is(err, authoring.ErrNotFound):
+		return err
+	}
+	info, err := a.d.Objects.Head(ctx, authoring.UploadStagingKey(tenantID, rec.ObjectKey))
+	switch {
+	case errors.Is(err, port.ErrObjectMissing):
+		return errcode.New(errcode.UploadNotFound, "")
+	case err != nil:
+		return errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	case info.SHA256 != base64SHA256(confirmed) || confirmed != rec.SHA256 || info.Size != rec.SizeBytes:
+		return errcode.New(errcode.UploadHashMismatch, "")
+	}
+	return nil
+}
+
+// inheritUpload gives a later version of one upload the earlier one's scan state and key, read with that row locked: the
+// versions share one stored object, so it is scanned and encrypted once (§7.3.7 step 6).
+func (a *Authoring) inheritUpload(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error) {
+	prior, err := a.d.Store.LockUploadVersion(ctx, v.TenantID, v.SectionID, v.ObjectKey)
+	if errors.Is(err, authoring.ErrNotFound) {
+		v.ScanState = authoring.ScanPending
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	if prior.ScanState != authoring.ScanPending {
+		if err := prior.FileRefusal(); err != nil {
+			return v, err
+		}
+	}
+	v.ScanState, v.ScanEngine, v.ScanClearedAt, v.ScanCompletedAt = prior.ScanState, prior.ScanEngine, prior.ScanClearedAt, prior.ScanCompletedAt
+	v.ObjectVersionID, v.WrappedDataKey, v.DataKeyVersion = prior.ObjectVersionID, prior.WrappedDataKey, prior.DataKeyVersion
+	v.EncryptedAt, v.BoundVersionID = prior.EncryptedAt, prior.BoundVersionID
+	return v, nil
 }
 
 // confirmReplay answers a completed confirmation from its content version alone, because the upload record dies with the

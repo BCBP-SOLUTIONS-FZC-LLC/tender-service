@@ -161,7 +161,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		packages: &subPackages{}, dataKeys: newKeyBook(t)}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
-		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys,
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}), RecordKeys: e.dataKeys,
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -193,8 +193,9 @@ func (e *subEnv) document(t *testing.T, role string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
-		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
-		VALUES ($1, $2, $3, $4, 1, 'k', $5, 4, 'application/pdf', now(), $6, 'claim', 0)`, id, e.id.TenantID, e.tender, uuid.New(), "hash-"+id.String(), role)
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, scan_state, scan_completed_at)
+		VALUES ($1, $2, $3, $4, 1, 'k', $5, 4, 'application/pdf', now(), $6, 'claim', 0, 'clean', now())`,
+		id, e.id.TenantID, e.tender, uuid.New(), "hash-"+id.String(), role)
 	require.NoError(t, err)
 	return id
 }
@@ -1434,7 +1435,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: newRecordSealer(e.stamps, decisionStamps{}),
-		KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
+		RecordKeys: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
 	mutate(&deps)
@@ -1858,6 +1859,92 @@ func TestCorrectionMarksEveryNamedDocumentVersionCited(t *testing.T) {
 	assert.False(t, sealingCited(t, untouched), "a document no record names is not")
 }
 
+// subPlaces are the places of a Submission record that name a document (§7.2.22 step 18).
+var subPlaces = map[string]func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID{
+	"proof": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, sealing.RoleProofOfDelivery)
+		b.ProofDocumentVersion = &id
+		return id
+	},
+	"attachment": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, "unknown")
+		b.AttachmentVersions = []uuid.UUID{id}
+		return id
+	},
+	"addendum": func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) uuid.UUID {
+		id := e.document(t, documents.RoleAddendum)
+		b.AboutDocumentVersion = &id
+		return id
+	},
+}
+
+func TestRecordSubmissionTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		for place, name := range subPlaces {
+			t.Run(state+" "+place, func(t *testing.T) {
+				e := newSubEnv(t)
+				e.activate(t)
+				body := e.offer()
+				setScan(t, name(t, e, &body), state)
+
+				_, _, err := e.record("unclean", body)
+
+				assert.Equal(t, code, codeName(t, err))
+				assert.Zero(t, sealingRecords(t, e.tender))
+				assert.Empty(t, e.sealed.objects, "nothing is sealed")
+				assert.Zero(t, e.stamps.signs)
+			})
+		}
+	}
+}
+
+func TestRecordSubmissionRefusesADocumentBlockedAfterItsFirstCheck(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.lock.before = func() { setScan(t, e.proof, "infected") }
+
+	_, _, err := e.record("raced", e.offer())
+
+	assert.Equal(t, "DOCUMENT_BLOCKED", codeName(t, err))
+	assert.Nil(t, e.lock.before, "the verdict landed inside the recording")
+	assert.Zero(t, sealingRecords(t, e.tender))
+	assert.False(t, sealingCited(t, e.proof))
+}
+
+func TestCorrectSubmissionTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			fixed, stored := e.offer(), len(e.sealed.objects)
+			setScan(t, subPlaces["attachment"](t, e, &fixed), state)
+
+			_, _, err := e.correct("unclean", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+
+			assert.Equal(t, code, codeName(t, err))
+			assert.Equal(t, 1, sealingRecords(t, e.tender))
+			assert.Len(t, e.sealed.objects, stored, "nothing more is sealed")
+		})
+	}
+}
+
+func TestIssuePackageTakesOnlyCleanDocuments(t *testing.T) {
+	for state, code := range uncleanStates {
+		t.Run(state, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(uuid.New())
+			setScan(t, subPlaces["attachment"](t, e, &body), state)
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+			assert.Equal(t, code, codeName(t, err))
+			assert.Empty(t, e.sealed.objects)
+			assert.Empty(t, e.packages.applied)
+		})
+	}
+}
+
 // sealingNoDepartments fails a test that reads the working departments of a Tender, as a restricted Tender must not.
 type sealingNoDepartments struct {
 	*lockHook
@@ -2082,7 +2169,7 @@ func TestRecordReturnsTheDependencyFailureOfTheSealedRecordBuild(t *testing.T) {
 			d.Sealer = newRecordSealer(&decisionKeys{}, sealingStamper{err: errcode.New(errcode.TimestampUnavailable, "")})
 		}, "TIMESTAMP_UNAVAILABLE"},
 		{"the data key is one that cannot seal", func(d *svcseal.SubmissionDeps, _ *sealingBucket) {
-			d.KeyService = closedKeys{newKeyBook(t)}
+			d.RecordKeys = closedKeys{newKeyBook(t)}
 		}, "ENCRYPTION_UNAVAILABLE"},
 		{"the read-back of an existing object fails", func(_ *svcseal.SubmissionDeps, b *sealingBucket) {
 			b.putErr, b.getErr = port.ErrObjectExists, storeDown
@@ -2346,7 +2433,7 @@ func TestSubmissionsList_TenderInAClosedState_StillListsItsRecords(t *testing.T)
 
 // sealingKeys is a key service that unwraps by what the test sets, and notes the wrapped key it was handed.
 type sealingKeys struct {
-	port.KeyService
+	port.RecordKeys
 	unwrap func(wrapped string) (*libenv.DataKey, error)
 	mu     sync.Mutex
 	asked  []string
@@ -2354,7 +2441,7 @@ type sealingKeys struct {
 	tenant []uuid.UUID
 }
 
-func (k *sealingKeys) UnwrapDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+func (k *sealingKeys) UnwrapRecordsDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
 	k.mu.Lock()
 	k.asked = append(k.asked, wrapped)
 	k.rows = append(k.rows, row)
@@ -2440,7 +2527,7 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 		}, "OBJECT_STORE_UNAVAILABLE", false},
 		{"the transit engine cannot unwrap the data key", func(_ *testing.T, _ *subEnv, _ sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys {
 			keys := &sealingKeys{unwrap: func(string) (*libenv.DataKey, error) { return nil, errcode.New(errcode.EncryptionUnavailable, "") }}
-			d.KeyService = keys
+			d.RecordKeys = keys
 			return keys
 		}, "ENCRYPTION_UNAVAILABLE", true},
 	}
@@ -3105,7 +3192,7 @@ func newOffpkgEnv(t *testing.T) *offpkgEnv {
 	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
-		Sealer: newRecordSealer(e.stamps, decisionStamps{}), KeyService: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Sealer: newRecordSealer(e.stamps, decisionStamps{}), RecordKeys: e.dataKeys, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
 		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
 	})

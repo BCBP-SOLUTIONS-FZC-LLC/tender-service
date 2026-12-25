@@ -3,15 +3,13 @@ package commercial
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash"
 	"io"
 	"slices"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -48,10 +46,11 @@ type PackagingDeps struct {
 	Keys     portcomm.KeyInfoReader
 	Profiles port.ProfileSource
 	Objects  port.PackageObjects
-	Crypto   port.KeyService
-	Evidence port.EvidenceLog
-	Writes   *write.Runner
-	Log      port.Logger
+	// RecordKeys opens the stored packages (§3.10).
+	RecordKeys port.RecordKeys
+	Evidence   port.EvidenceLog
+	Writes     *write.Runner
+	Log        port.Logger
 	// MaxFiles and MaxBytes are PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES.
 	MaxFiles int
 	MaxBytes int64
@@ -272,6 +271,9 @@ func (s *Packaging) Request(ctx context.Context, id identity.Identity, key *writ
 	if err := s.checkNatives(ctx, t, in.NativeFileVersionIDs); err != nil {
 		return commercial.SubmissionPackage{}, false, err
 	}
+	if err := s.requireCleanFiles(ctx, id.TenantID, in.ArtifactIDs, in.NativeFileVersionIDs); err != nil {
+		return commercial.SubmissionPackage{}, false, err
+	}
 	p := commercial.SubmissionPackage{
 		ID: s.newID(), TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, Envelope: in.Envelope, RequestedBy: id.UserID,
 		ArtifactIDs: in.ArtifactIDs, NativeFileVersionIDs: in.NativeFileVersionIDs,
@@ -314,6 +316,26 @@ func packageState(t lifecycle.Tender) error {
 	}
 	return nil
 }
+
+// requireCleanFiles refuses a step over a file that is not clean, or over an artifact made from one (§7.3.7 step 16):
+// a blocked file ahead of a waiting one.
+func (s *Packaging) requireCleanFiles(ctx context.Context, tenantID uuid.UUID, artifactIDs, nativeIDs []uuid.UUID) error {
+	if len(artifactIDs)+len(nativeIDs) == 0 {
+		return nil
+	}
+	states, err := s.d.Store.UncleanFileStates(ctx, tenantID, artifactIDs, nativeIDs)
+	if err != nil || len(states) == 0 {
+		return err
+	}
+	for _, state := range states {
+		if state != scanPending {
+			return errcode.New(errcode.DocumentBlocked, "")
+		}
+	}
+	return errcode.New(errcode.DocumentScanPending, "")
+}
+
+const scanPending = "pending"
 
 // checkNatives refuses a content version that is not the current version of an approved native-file Deliverable of the
 // Tender (§7.4.25 step 4).
@@ -397,6 +419,9 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 	if p.State != commercial.PackageAssembled || p.ObjectKey == nil || p.SizeBytes == nil || p.PackageHash == nil {
 		return Download{}, errcode.New(errcode.SubmissionPackageNotReady, "")
 	}
+	if err := s.requireCleanFiles(ctx, id.TenantID, p.ArtifactIDs, p.NativeFileVersionIDs); err != nil {
+		return Download{}, err
+	}
 	size := *p.SizeBytes
 	start, length := int64(0), size
 	if rng != nil {
@@ -412,26 +437,34 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 	if err != nil {
 		return Download{}, s.objectFailure(p, err)
 	}
-	key, err := s.d.Crypto.UnwrapDataKey(ctx, id.TenantID, TablePackage, p.ID, info.Metadata[metaWrappedKey])
+	key, err := s.d.RecordKeys.UnwrapRecordsDataKey(ctx, id.TenantID, TablePackage, p.ID, info.Metadata[metaWrappedKey])
 	if err != nil {
 		return Download{}, err
 	}
+	body := &checkedBody{key: key, pkg: p, s: s}
 	var src io.Reader
-	var closer io.Closer = io.NopCloser(nil)
 	if start == 0 && length == size {
 		obj, _, err := s.d.Objects.Open(ctx, *p.ObjectKey)
 		if err != nil {
+			_ = body.Close()
 			return Download{}, s.objectFailure(p, err)
 		}
-		src, closer = port.TamperCounting(s.d.Metrics, envelope.NewDecryptReader(key, size, obj)), obj
+		body.object = obj
+		// A whole download holds its last part back until it matched the recorded hash (§7.2.19, §7.4.27 step 5).
+		plain, err := envelope.NewVerifiedReader(key, size, *p.PackageHash, obj)
+		if err != nil {
+			_ = body.Close()
+			return Download{}, s.readFailure(p, err)
+		}
+		body.plain = plain
+		src = port.TamperCounting(s.d.Metrics, plain)
 	} else {
 		at := port.TamperCountingAt(s.d.Metrics, envelope.NewReaderAt(key, size, func(off, n int64) ([]byte, error) { return s.d.Objects.ReadRange(ctx, *p.ObjectKey, off, n) }))
 		src = io.NewSectionReader(at, start, length)
 	}
-	body := &checkedBody{src: bufio.NewReader(src), closer: closer, want: *p.PackageHash, hash: sha256.New(), whole: start == 0 && length == size,
-		log: s.d.Log, packageID: p.ID}
+	body.src = bufio.NewReader(src)
 	if _, err := body.src.Peek(1); err != nil && !errors.Is(err, io.EOF) {
-		_ = closer.Close()
+		_ = body.Close()
 		return Download{}, s.readFailure(p, err)
 	}
 	return Download{Name: "submission-package-" + p.ID.String() + ".zip", Size: size, Start: start, Length: length, Body: body}, nil
@@ -469,26 +502,32 @@ func (s *Packaging) logIntegrity(p commercial.SubmissionPackage, err error) {
 	}
 }
 
-// checkedBody hashes the bytes of a whole download as they go out and logs a package hash that differs (§7.4.27 step 5).
+// checkedBody is a download's plain bytes: it logs a check that fails while they go out (§7.4.27 step 5) and closes the
+// data key, the reader and the stored object with the stream.
 type checkedBody struct {
-	src       *bufio.Reader
-	closer    io.Closer
-	hash      hash.Hash
-	want      string
-	whole     bool
-	log       port.Logger
-	packageID uuid.UUID
+	src    *bufio.Reader
+	plain  io.Closer
+	object io.Closer
+	key    *libenv.DataKey
+	pkg    commercial.SubmissionPackage
+	s      *Packaging
 }
 
 func (b *checkedBody) Read(p []byte) (int, error) {
 	n, err := b.src.Read(p)
-	if b.whole {
-		b.hash.Write(p[:n])
-		if errors.Is(err, io.EOF) && hex.EncodeToString(b.hash.Sum(nil)) != b.want && b.log != nil {
-			b.log.Error("package archive differs from its recorded hash", map[string]any{"package_id": b.packageID.String()})
-		}
+	if errors.Is(err, envelope.ErrTampered) {
+		b.s.logIntegrity(b.pkg, err)
 	}
 	return n, err
 }
 
-func (b *checkedBody) Close() error { return b.closer.Close() }
+func (b *checkedBody) Close() error {
+	if b.plain != nil {
+		_ = b.plain.Close()
+	}
+	b.key.Close()
+	if b.object != nil {
+		return b.object.Close()
+	}
+	return nil
+}

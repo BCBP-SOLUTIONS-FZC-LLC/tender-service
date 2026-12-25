@@ -124,7 +124,6 @@ func (p *Privacy) file(ctx context.Context, id identity.Identity, key *write.Key
 }
 
 // checkSubject refuses a subject the tenant does not hold and a document version a record cites (§19.4 steps 1 and 6).
-// A handover sender is answered as unknown until handovers are built.
 func (p *Privacy) checkSubject(ctx context.Context, tenantID uuid.UUID, in lifecycle.ErasureInput) error {
 	unknown := errcode.New(errcode.ErasureSubjectUnknown, "")
 	switch in.SubjectKind {
@@ -137,10 +136,11 @@ func (p *Privacy) checkSubject(ctx context.Context, tenantID uuid.UUID, in lifec
 			return unknown
 		}
 	case lifecycle.SubjectContact:
-		if *in.OwnerKind != lifecycle.OwnerTenderPartner {
-			return unknown
+		owner := p.d.Store.TenderExists
+		if *in.OwnerKind == lifecycle.OwnerHandoverSender {
+			owner = p.d.Store.HandoverExists
 		}
-		exists, err := p.d.Store.TenderExists(ctx, tenantID, *in.OwnerID)
+		exists, err := owner(ctx, tenantID, *in.OwnerID)
 		if err != nil {
 			return err
 		}

@@ -32,7 +32,7 @@ const (
 	EnvProd    = "prod"
 )
 
-const DeployedPhase = 2
+const DeployedPhase = 3
 
 type Config struct {
 	Workload Workload
@@ -128,11 +128,11 @@ type Storage struct {
 	ReplicaArtifactBucket string
 	SignatureHost         string
 	PresignPutTTL         time.Duration
-	PresignGetTTL         time.Duration
-	ExportPresignGetTTL   time.Duration
 	OpenBaoAddr           string
 	OpenBaoAuthRole       string
-	OpenBaoTokenFile      SecretFile
+	// OpenBaoDepartureAuthRole is the role of the key destroyer, the only client that may delete a tenant key (LLD §17.6).
+	OpenBaoDepartureAuthRole string
+	OpenBaoTokenFile         SecretFile
 	// OpenBaoRootCAs holds the roots read from OPENBAO_CA_FILE for the erasure key client; nil leaves the system roots.
 	OpenBaoRootCAs     *x509.CertPool
 	TransitMount       string
@@ -169,7 +169,11 @@ type Rules struct {
 	// ExportLinkBaseURL is the front-end page the emailed export link opens; the token follows in its fragment (§5.2.1.12.4).
 	ExportLinkBaseURL string
 	// ExportWindow is how long after the window opens the emailed link lasts (§19.6 export step 8).
-	ExportWindow              time.Duration
+	ExportWindow time.Duration
+	// The scan job's bounds (LLD §7.2.22 step 5).
+	ScanStatusAfter           time.Duration
+	ScanAttemptTimeout        time.Duration
+	ScanMaxAttempts           int64
 	ExtractionRetryBase       time.Duration
 	LoopInterval              time.Duration
 	LoopPassBudget            time.Duration
@@ -331,6 +335,7 @@ var inboundQueues = map[string]int{
 	"QUEUE_URL_SERVICEACCOUNT": 1,
 	"QUEUE_URL_DOMAINPROFILE":  1,
 	"QUEUE_URL_COMPANYRECORDS": 2,
+	"QUEUE_URL_DOCUMENTSCAN":   1,
 }
 
 func loadEvents(r *reader, w Workload) Events {
@@ -368,13 +373,18 @@ var peerTimeouts = map[string]map[string]time.Duration{
 	"COMPANY_RECORDS":     {"WRITE": time.Second, "READ": 5 * time.Second, "DELETE": 10 * time.Second},
 	"TENDER_REPORTING":    {"": 10 * time.Second},
 	"AUDIT_LOG":           {"": 5 * time.Second},
+	"DOCUMENT_SCAN":       {"": 2 * time.Second},
+	"EMAIL_INGESTION":     {"": 10 * time.Second},
 }
 
-var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
+// workerPeers are called by the worker alone: the scan job (LLD §16.14).
+var workerPeers = map[string]bool{"DOCUMENT_SCAN": true}
+
+var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2, "EMAIL_INGESTION": 3}
 
 // optionalPeers are read when set and never required by the API or the worker. Only the restore_reconciliation job reads
 // the Audit Log (§20.6), and it stops at start when the address is empty.
-var optionalPeers = map[string]bool{"AUDIT_LOG": true}
+var optionalPeers = map[string]bool{"AUDIT_LOG": true, "EMAIL_INGESTION": true}
 
 func loadPeers(r *reader, w Workload) map[string]Peer {
 	need := w == API || w == Worker
@@ -384,8 +394,12 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 		if phase == 0 {
 			phase = 1
 		}
+		called := need
+		if workerPeers[name] {
+			called = w == Worker
+		}
 		p := Peer{
-			BaseURL:  r.required(name+"_BASE_URL", need && phase <= DeployedPhase && !optionalPeers[name]),
+			BaseURL:  r.required(name+"_BASE_URL", called && phase <= DeployedPhase && !optionalPeers[name]),
 			Timeouts: map[string]time.Duration{},
 		}
 		for class, def := range classes {
@@ -403,24 +417,24 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 func loadStorage(r *reader, w Workload) Storage {
 	need := w == API || w == Worker || w == Reconciler
 	st := Storage{
-		AWSRegion:             r.required("AWS_REGION", need),
-		DocumentBucket:        r.required("DOCUMENT_BUCKET", need),
-		ArtifactBucket:        r.required("ARTIFACT_BUCKET", need),
-		SignatureHost:         r.required("OBJECT_STORE_SIGNATURE_HOST", need),
-		PresignPutTTL:         r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
-		PresignGetTTL:         r.limit("PRESIGN_GET_TTL", 5*time.Minute),
-		ExportPresignGetTTL:   r.limit("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
-		OpenBaoAddr:           r.required("OPENBAO_ADDR", need),
-		OpenBaoAuthRole:       r.str("OPENBAO_AUTH_ROLE", "tender-service"),
-		OpenBaoTokenFile:      SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
-		TransitMount:          r.required("TRANSIT_MOUNT", need),
-		ErasureKeyTemplate:    r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
-		DocumentKeyTemplate:   r.required("TRANSIT_DOCUMENT_KEY_TEMPLATE", need),
-		EncryptionTimeout:     r.limit("ENCRYPTION_TRANSIT_TIMEOUT", time.Second),
-		EncryptionRetries:     int(r.integer("ENCRYPTION_TRANSIT_RETRIES", 1)),
-		ReplicaRegion:         r.str("REPLICA_REGION", ""),
-		ReplicaDocumentBucket: r.str("REPLICA_DOCUMENT_BUCKET", ""),
-		ReplicaArtifactBucket: r.str("REPLICA_ARTIFACT_BUCKET", ""),
+		AWSRegion:        r.required("AWS_REGION", need),
+		DocumentBucket:   r.required("DOCUMENT_BUCKET", need),
+		ArtifactBucket:   r.required("ARTIFACT_BUCKET", need),
+		SignatureHost:    r.required("OBJECT_STORE_SIGNATURE_HOST", need),
+		PresignPutTTL:    r.limit("PRESIGN_PUT_TTL", 15*time.Minute),
+		OpenBaoAddr:      r.required("OPENBAO_ADDR", need),
+		OpenBaoAuthRole:  r.str("OPENBAO_AUTH_ROLE", "tender-service"),
+		OpenBaoTokenFile: SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
+
+		OpenBaoDepartureAuthRole: r.str("OPENBAO_DEPARTURE_AUTH_ROLE", "tender-departure"),
+		TransitMount:             r.required("TRANSIT_MOUNT", need),
+		ErasureKeyTemplate:       r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
+		DocumentKeyTemplate:      r.required("TRANSIT_DOCUMENT_KEY_TEMPLATE", need),
+		EncryptionTimeout:        r.limit("ENCRYPTION_TRANSIT_TIMEOUT", time.Second),
+		EncryptionRetries:        int(r.integer("ENCRYPTION_TRANSIT_RETRIES", 1)),
+		ReplicaRegion:            r.str("REPLICA_REGION", ""),
+		ReplicaDocumentBucket:    r.str("REPLICA_DOCUMENT_BUCKET", ""),
+		ReplicaArtifactBucket:    r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
 	st.OpenBaoRootCAs = loadRootCAs(r, "OPENBAO_CA_FILE")
 	st.OpenBaoCAFile, _ = r.raw("OPENBAO_CA_FILE")
@@ -498,6 +512,9 @@ func loadRules(r *reader, w Workload) Rules {
 		LoopInterval:              r.limit("LOOP_INTERVAL", 15*time.Second),
 		LoopPassBudget:            r.limit("LOOP_PASS_BUDGET", 30*time.Second),
 		EncryptionLease:           r.limit("ENCRYPTION_LEASE", 5*time.Minute),
+		ScanStatusAfter:           r.limit("SCAN_STATUS_AFTER", 5*time.Minute),
+		ScanAttemptTimeout:        r.limit("SCAN_ATTEMPT_TIMEOUT", 60*time.Minute),
+		ScanMaxAttempts:           r.count("SCAN_MAX_ATTEMPTS", 5),
 		ExtractionLease:           r.limit("EXTRACTION_LEASE", 2*time.Minute),
 		ObjectPartTimeout:         r.limit("OBJECT_PART_TIMEOUT", 30*time.Second),
 		StageRetryLease:           r.limit("STAGE_RETRY_LEASE", 2*time.Minute),

@@ -374,7 +374,7 @@ func TestSecuritySetStatusAnswers200WithTheMovedRecord(t *testing.T) {
 	h := newSecHTTP(t)
 	doc := uuid.New()
 	h.store.EXPECT().LockSecurity(gomock.Any(), gomock.Any(), h.sec).Return(h.record(domaincomm.SecurityRequested, 2), nil)
-	h.docs.EXPECT().Get(gomock.Any(), gomock.Any(), doc).Return(documents.Version{ID: doc, TenderID: &h.tender}, nil)
+	h.docs.EXPECT().Get(gomock.Any(), gomock.Any(), doc).Return(documents.Version{ID: doc, TenderID: &h.tender, ScanState: documents.ScanClean}, nil)
 	h.store.EXPECT().SetSecurityStatus(gomock.Any(), gomock.Any(), h.sec, int64(2), domaincomm.SecurityReceived, &doc, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _ uuid.UUID, _ int64, _ domaincomm.SecurityStatus, _ *uuid.UUID, valid *string) error {
 			require.NotNil(t, valid)

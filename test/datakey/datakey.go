@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/encerr"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/enctest"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
@@ -85,6 +86,12 @@ func (s *Source) binding(row uuid.UUID) keys.Binding {
 		s.tb.Fatal(err)
 	}
 	return b
+}
+
+// Closed reports whether the key was closed: an open key fails these 16 bytes as tampered, a closed one refuses the call.
+func Closed(key *envelope.DataKey) bool {
+	_, err := envelope.OpenPart(key, 1, make([]byte, envelope.TagSize))
+	return encerr.ReasonOf(err) == encerr.ReasonInvalidInput
 }
 
 // New is one data key of a fresh source, for a test that needs a single key.

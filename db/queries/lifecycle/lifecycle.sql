@@ -189,19 +189,19 @@ SELECT count(*) AS active_count FROM tender
 WHERE tenant_id = sqlc.arg(tenant_id) AND counts_toward_limit;
 
 -- name: FindTendersByMailThread :many
--- Handover matching, first signal. Live Tenders that an earlier handover on the same mail thread created or joined.
-SELECT DISTINCT t.id, t.received_at, t.state
+-- Handover matching, first signal. Live Tenders whose filed handover has a Message-ID the mail answers (LLD §7.1.15 step 9).
+SELECT DISTINCT t.id, t.received_at, t.client_id
 FROM handover h
 JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
-WHERE h.tenant_id = sqlc.arg(tenant_id) AND h.mail_thread_id = sqlc.arg(mail_thread_id)
+WHERE h.tenant_id = sqlc.arg(tenant_id) AND h.internet_message_id = ANY(sqlc.arg(thread_refs)::text[])
   AND t.state IN ('received','assessing','active','submitted','won','on_hold')
 ORDER BY t.received_at DESC, t.id DESC;
 
--- name: FindLiveTendersByClientReference :many
--- Handover matching, second signal.
-SELECT t.id, t.received_at, t.state, t.client_id
+-- name: ListLiveClientReferences :many
+-- Handover matching, second signal: the service looks each reference up as a whole word in the mail.
+SELECT t.id, t.received_at, t.client_id, t.client_reference::text AS client_reference
 FROM tender t
-WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.client_reference = sqlc.arg(client_reference)
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND length(t.client_reference) >= 5
   AND t.state IN ('received','assessing','active','submitted','won','on_hold')
 ORDER BY t.received_at DESC, t.id DESC;
 
@@ -400,13 +400,50 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND stage_type = 'generic' ORDER BY workfl
 
 -- name: InsertHandover :one
 -- A repeated delivery inserts nothing.
-INSERT INTO handover (id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id,
-                      mail_thread_id, client_reference, matched_tender_id, tender_id, protected)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(message_ref), sqlc.arg(state), sqlc.arg(received_at),
-        sqlc.arg(hold_expires_at), sqlc.narg(decided_at), NULL, sqlc.narg(mail_thread_id), sqlc.narg(client_reference),
-        sqlc.narg(matched_tender_id), sqlc.narg(tender_id), sqlc.arg(protected))
+-- The hold time is read on the database's clock, which also expires it.
+INSERT INTO handover (id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, internet_message_id,
+                      thread_refs, sender_check, mail_kind, mail_kind_source, mail_kind_confidence, unreadable,
+                      hold_reasons, matched_tender_id, tender_id, protected)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(message_ref), sqlc.arg(state)::handover_state, sqlc.arg(received_at),
+        now() + make_interval(days => sqlc.arg(hold_days)::int),
+        CASE WHEN sqlc.arg(state)::handover_state <> 'held' THEN now() END,
+        sqlc.narg(internet_message_id), sqlc.arg(thread_refs)::text[], sqlc.arg(sender_check)::handover_sender_check,
+        sqlc.arg(mail_kind)::handover_mail_kind, sqlc.arg(mail_kind_source)::handover_mail_kind_source,
+        sqlc.narg(mail_kind_confidence), sqlc.arg(unreadable),
+        sqlc.narg(hold_reasons)::text[]::handover_hold_reason[], sqlc.narg(matched_tender_id), sqlc.narg(tender_id),
+        sqlc.arg(protected))
 ON CONFLICT (tenant_id, message_ref) DO NOTHING
 RETURNING *;
+
+-- name: InsertHandoverFileLink :exec
+INSERT INTO handover_file_link (tenant_id, handover_id, link_no, state, reason, state_changed_at)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(handover_id), sqlc.arg(link_no), sqlc.arg(state)::handover_link_state,
+        sqlc.narg(reason)::handover_link_reason, now());
+
+-- name: ListHandoverLinks :many
+SELECT * FROM handover_file_link
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = ANY(sqlc.arg(handover_ids)::text[]::uuid[])
+ORDER BY handover_id, link_no;
+
+-- name: GetHandoverLinkForUpdate :one
+SELECT * FROM handover_file_link
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id) AND link_no = sqlc.arg(link_no)
+FOR UPDATE;
+
+-- name: MoveHandoverLink :one
+UPDATE handover_file_link SET state = sqlc.arg(state)::handover_link_state, state_changed_at = now(),
+                              state_changed_by_subject_id = sqlc.arg(subject_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id) AND link_no = sqlc.arg(link_no)
+RETURNING *;
+
+-- name: CountTenderMailLinks :many
+-- The handovers of one Tender that have file links, each with its outstanding count (LLD §7.2.23 step 10).
+SELECT h.id, count(*) FILTER (WHERE l.state = 'needs_download') AS outstanding
+FROM handover h
+JOIN handover_file_link l ON l.tenant_id = h.tenant_id AND l.handover_id = h.id
+WHERE h.tenant_id = sqlc.arg(tenant_id) AND h.tender_id = sqlc.arg(tender_id)
+GROUP BY h.id, h.received_at
+ORDER BY h.received_at, h.id;
 
 -- name: GetHandoverByMessageRef :one
 SELECT * FROM handover WHERE tenant_id = sqlc.arg(tenant_id) AND message_ref = sqlc.arg(message_ref);
@@ -419,8 +456,7 @@ SELECT * FROM handover WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(i
 
 -- name: ListHeldHandovers :many
 -- Held list. Newest first. The service decrypts the page in one batch call.
-SELECT id, message_ref, received_at, hold_expires_at, mail_thread_id, client_reference, matched_tender_id, protected, record_version
-FROM handover
+SELECT * FROM handover
 WHERE tenant_id = sqlc.arg(tenant_id) AND state = 'held'
   AND (sqlc.narg(after_received_at)::timestamptz IS NULL
        OR (received_at, id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -429,8 +465,7 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: ListReopenableHandovers :many
 -- Handovers closed by expiry whose documents are not purged.
-SELECT id, message_ref, received_at, decided_at, matched_tender_id, record_version
-FROM handover
+SELECT * FROM handover
 WHERE tenant_id = sqlc.arg(tenant_id) AND state = 'rejected' AND rejection_reason = 'expired' AND purged_at IS NULL
   AND (sqlc.narg(after_decided_at)::timestamptz IS NULL
        OR (decided_at, id) < (sqlc.narg(after_decided_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -458,12 +493,23 @@ UPDATE handover SET state = 'rejected', rejection_reason = 'expired', decided_at
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held' AND hold_expires_at <= now()
 RETURNING *;
 
+-- name: ClaimExpiredHandovers :many
+SELECT tenant_id::uuid AS tenant_id, handover_id::uuid AS handover_id FROM claim_expired_handovers(sqlc.arg(batch)::int);
+
+-- name: GetHandoverHoldDays :one
+SELECT handover_hold_days FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: SetHandoverProtected :exec
+UPDATE handover SET protected = sqlc.arg(protected)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected IS NOT NULL;
+
 -- name: ReopenHandover :one
 -- One statement moves the handover back to held and restores its documents, because the document trigger allows the
--- restore of an expired handover's versions only in the statement that reopens it.
+-- restore of an expired handover's versions only in the statement that reopens it. The hold time runs on the database's
+-- clock, which also expires it.
 WITH h AS (
   UPDATE handover SET state = 'held', rejection_reason = NULL, decided_at = NULL, decided_by_subject_id = NULL,
-                      hold_expires_at = sqlc.arg(new_hold_expires_at)
+                      hold_expires_at = now() + make_interval(days => sqlc.arg(hold_days)::int)
   WHERE handover.tenant_id = sqlc.arg(tenant_id) AND handover.id = sqlc.arg(id) AND handover.state = 'rejected'
     AND handover.rejection_reason = 'expired'
   RETURNING handover.id
@@ -477,11 +523,16 @@ WITH h AS (
 SELECT (SELECT count(*) FROM h) AS handovers_reopened, (SELECT count(*) FROM d) AS versions_restored;
 
 -- name: ListHandoversReadyToClear :many
--- Retention purge role. A handover whose versions are all purged has its message text cleared.
+-- Retention purge role. A decided handover with no unpurged version has its message text cleared once its Tender is
+-- terminal or, when rejected, once the deleted-document retention has passed since the decision (LLD §7.2.9 step 7).
 SELECT h.id, h.tenant_id FROM handover h
-WHERE h.purged_at IS NULL AND h.state IN ('rejected','attached','new_tender')
-  AND EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id)
-  AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id AND v.purged_at IS NULL)
+LEFT JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
+LEFT JOIN tenant_settings s ON s.tenant_id = h.tenant_id
+WHERE h.purged_at IS NULL AND h.state <> 'held'
+  AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.tenant_id = h.tenant_id AND v.handover_id = h.id AND v.purged_at IS NULL)
+  AND (t.terminal_at IS NOT NULL
+       OR (h.state = 'rejected' AND h.decided_at <= now() - make_interval(days => COALESCE(s.deleted_document_retention_days, 30))))
+ORDER BY h.decided_at
 LIMIT sqlc.arg(batch_limit);
 
 -- name: ClearHandoverText :exec

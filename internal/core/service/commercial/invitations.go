@@ -234,6 +234,11 @@ func (s *Invitations) SetStatus(ctx context.Context, id identity.Identity, tende
 		case inv.RecordVersion != version:
 			return staleInvitation(inv.RecordVersion)
 		}
+		if received != nil {
+			if err := s.d.Documents.LockCitable(ctx, id.TenantID, []uuid.UUID{*c.DocumentID}); err != nil {
+				return err
+			}
+		}
 		to := c.To
 		if received != nil && p.OfferDueAt != nil && received.After(*p.OfferDueAt) {
 			to = commercial.InvitationLate
@@ -281,7 +286,7 @@ func (s *Invitations) offerReceived(ctx context.Context, tenantID, tenderID, pac
 		*doc.VendorID != inv.VendorID {
 		return time.Time{}, invalid
 	}
-	return doc.ReceivedAt, nil
+	return doc.ReceivedAt, documents.Citable(doc)
 }
 
 // lockInvitation locks the open Tender, the Package and the invitation, in that order (§10.2). An invitation of another

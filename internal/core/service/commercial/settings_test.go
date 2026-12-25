@@ -301,13 +301,13 @@ func newPutLimitsRig(t *testing.T) *putLimitsRig {
 	return &putLimitsRig{settingsRig: r, depts: depts, roles: roles}
 }
 
-// tenantRoles has the Catalog serve the tenant's roles by these codes.
+// tenantRoles has the Catalog serve the tenant's roles by these codes, each active and assignable.
 func (r *putLimitsRig) tenantRoles(codes ...string) {
-	m := map[string]uuid.UUID{}
+	m := map[string]port.TenantRole{}
 	for _, c := range codes {
-		m[c] = uuid.New()
+		m[c] = port.TenantRole{ID: uuid.New(), Active: true, Assignable: true}
 	}
-	r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(m, true, nil)
+	r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(m, nil)
 }
 
 func TestSettingsPutLimits_RoleChecks(t *testing.T) {
@@ -326,24 +326,28 @@ func TestSettingsPutLimits_RoleChecks(t *testing.T) {
 		require.Len(t, e.Fields, 1)
 		assert.Equal(t, "limits[1].approver_role", e.Fields[0].Field, "§7.6.14 step 8")
 	})
-	t.Run("a role is accepted on its form while the Catalog does not serve the read", func(t *testing.T) {
+	t.Run("a retired or unassignable role is refused on its entry", func(t *testing.T) {
 		r := newPutLimitsRig(t)
-		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, false, nil)
-		put := []commercial.ApprovalLimit{madeUp}
-		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
-		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2}, nil)
-		r.store.EXPECT().ReplaceLimits(gomock.Any(), r.admin.TenantID, int64(2), put).Return(commercial.Settings{RecordVersion: 3, ApprovalLimits: put}, nil)
-		r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
-		got, err := r.svc.PutLimits(context.Background(), r.admin, 2, put)
-		require.NoError(t, err, "§16.7 rule 8, open item B25")
-		assert.EqualValues(t, 3, got.RecordVersion)
+		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(map[string]port.TenantRole{
+			"director":     {ID: uuid.New(), Assignable: true},
+			"chief_wizard": {ID: uuid.New(), Active: true},
+		}, nil)
+		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{director, madeUp})
+		assertCode(t, err, errcode.ApprovalLimitInvalid)
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 2)
+		assert.Equal(t, errcode.FieldError{Field: "limits[0].approver_role", Message: "is a retired role"}, e.Fields[0])
+		assert.Equal(t, errcode.FieldError{Field: "limits[1].approver_role", Message: "is a role that cannot be assigned"}, e.Fields[1])
 	})
-	t.Run("an outage of the read refuses the list", func(t *testing.T) {
-		r := newPutLimitsRig(t)
-		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, false, down)
-		_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{director})
-		assertCode(t, err, errcode.DepartmentsUnavailable)
-	})
+	for name, failure := range map[string]error{"an outage": down, "an unmapped refusal": errcode.New(errcode.InternalError, "")} {
+		t.Run(name+" of the read refuses the list", func(t *testing.T) {
+			r := newPutLimitsRig(t)
+			r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, failure)
+			// The store mock has no expectation, so a write fails the test: no failure lets a role through (§16.7 rule 8).
+			_, err := r.svc.PutLimits(context.Background(), r.admin, 2, []commercial.ApprovalLimit{director})
+			assert.ErrorIs(t, err, failure)
+		})
+	}
 	t.Run("a list that names no tenant role reads no roles", func(t *testing.T) {
 		r := newPutLimitsRig(t)
 		r.depts.EXPECT().Active(gomock.Any(), r.admin.TenantID).Return(map[uuid.UUID]string{dept: "Finance"}, nil)
@@ -368,6 +372,57 @@ func TestSettingsPutLimits_RoleChecks(t *testing.T) {
 			fields = append(fields, f.Field)
 		}
 		assert.Equal(t, []string{"limits[0].approver_department_id", "limits[1].approver_role"}, fields)
+	})
+}
+
+func TestSettingsLimitsWarnOfRolesThatNoLongerQualify(t *testing.T) {
+	limit := func(role string) commercial.ApprovalLimit {
+		return commercial.ApprovalLimit{DecisionKind: "bid", MinValue: new("1"), ApproverRole: &role}
+	}
+	dept := uuid.New()
+	byDepartment := commercial.ApprovalLimit{DecisionKind: "price", MinValue: new("1"), ApproverDepartmentID: &dept, ApproverRoleLevel: new("approver")}
+	rig := func(t *testing.T, limits ...commercial.ApprovalLimit) *putLimitsRig {
+		r := newPutLimitsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil).AnyTimes()
+		r.store.EXPECT().Settings(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 2, ApprovalLimits: limits}, nil)
+		return r
+	}
+
+	t.Run("each role once, by its code, with the first reason that applies", func(t *testing.T) {
+		r := rig(t, limit("vp"), limit("gone"), limit("director"), limit("fixed"), limit("vp"), limit("both"), byDepartment)
+		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(map[string]port.TenantRole{
+			"director": {ID: uuid.New(), Active: true, Assignable: true},
+			"vp":       {ID: uuid.New(), Assignable: true},
+			"fixed":    {ID: uuid.New(), Active: true},
+			"both":     {ID: uuid.New()},
+		}, nil)
+		row, check, err := r.svc.Limits(context.Background(), r.admin)
+		require.NoError(t, err)
+		assert.Len(t, row.ApprovalLimits, 7, "a warning blocks nothing (§7.6.14 step 8a)")
+		assert.True(t, check.Checked)
+		assert.Equal(t, []commercial.RoleWarning{
+			{ApproverRole: "both", Reason: commercial.RoleRetired},
+			{ApproverRole: "fixed", Reason: commercial.RoleNotAssignable},
+			{ApproverRole: "gone", Reason: commercial.RoleNotFound},
+			{ApproverRole: "vp", Reason: commercial.RoleRetired},
+		}, check.Warnings)
+	})
+	t.Run("a failed read answers the limits unchecked", func(t *testing.T) {
+		r := rig(t, limit("vp"))
+		r.roles.EXPECT().Roles(gomock.Any(), r.admin.TenantID).Return(nil, errcode.New(errcode.InternalError, ""))
+		row, check, err := r.svc.Limits(context.Background(), r.admin)
+		require.NoError(t, err)
+		assert.Len(t, row.ApprovalLimits, 1)
+		assert.False(t, check.Checked)
+		assert.Empty(t, check.Warnings)
+	})
+	t.Run("limits that name no role are checked without a read", func(t *testing.T) {
+		r := rig(t, byDepartment)
+		// The roles mock has no expectation, so a read fails the test.
+		_, check, err := r.svc.Limits(context.Background(), r.admin)
+		require.NoError(t, err)
+		assert.True(t, check.Checked)
+		assert.Empty(t, check.Warnings)
 	})
 }
 

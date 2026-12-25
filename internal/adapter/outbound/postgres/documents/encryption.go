@@ -28,18 +28,26 @@ func (s *Store) ClaimEncryptions(ctx context.Context, batch int, lease time.Dura
 	})
 	out := make([]portdoc.VersionRef, len(rows))
 	for i, r := range rows {
-		out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.DocumentVersionID}
+		out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.VersionID, Kind: r.TargetKind}
 	}
 	return out, err
 }
 
 func (s *Store) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey, stagingVersion string) error {
 	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
-		return q.StartEncryption(ctx, sqlcgen.StartEncryptionParams{
+		return written(q.StartEncryption(ctx, sqlcgen.StartEncryptionParams{
 			UploadID: pg.Text(&uploadID), WrappedKey: pg.Text(&wrappedKey), StagingVersion: pg.Text(&stagingVersion),
 			TenantID: tenantID, ID: versionID,
-		})
+		}))
 	})
+}
+
+// written answers ErrNotFound when a write matched no row.
+func written(rows int64, err error) error {
+	if err == nil && rows == 0 {
+		return documents.ErrNotFound
+	}
+	return err
 }
 
 func (s *Store) ClearEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string) error {
@@ -50,10 +58,10 @@ func (s *Store) ClearEncryption(ctx context.Context, tenantID, versionID uuid.UU
 
 func (s *Store) AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error {
 	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
-		return q.AdvanceEncryptionPart(ctx, sqlcgen.AdvanceEncryptionPartParams{
+		return written(q.AdvanceEncryptionPart(ctx, sqlcgen.AdvanceEncryptionPartParams{
 			NextPart: pgtype.Int4{Int32: int32(nextPart), Valid: true}, //nolint:gosec // a part number
 			TenantID: tenantID, ID: versionID, UploadID: pg.Text(&uploadID),
-		})
+		}))
 	})
 }
 
@@ -73,7 +81,7 @@ func (s *Store) CompleteEncryption(ctx context.Context, tenantID, versionID uuid
 		return e
 	})
 	if err != nil {
-		return documents.Version{}, nil, err
+		return documents.Version{}, nil, notFound(err)
 	}
 	return version(row), many(dups), nil
 }
@@ -85,7 +93,7 @@ func (s *Store) FailEncryption(ctx context.Context, tenantID, versionID uuid.UUI
 		n, e = q.FailEncryption(ctx, sqlcgen.FailEncryptionParams{NextAttemptAt: pg.Timestamp(&next), TenantID: tenantID, ID: versionID})
 		return e
 	})
-	return int(n), err
+	return int(n), notFound(err)
 }
 
 func (s *Store) ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error {

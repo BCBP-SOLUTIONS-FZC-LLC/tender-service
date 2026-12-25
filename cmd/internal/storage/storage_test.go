@@ -54,6 +54,22 @@ func TestDestroyerRefusesASettingTheLibraryRefuses(t *testing.T) {
 	assert.ErrorContains(t, err, "platform-encryption")
 }
 
+// The destroyer logs in under the departure role, never the role of the API and worker (LLD §17.6). A role the library
+// refuses is the observable difference, as a Kubernetes login needs a pod.
+func TestDestroyerTakesTheDepartureRole(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
+	cfg := &config.Config{Storage: config.Storage{
+		OpenBaoAddr: "http://127.0.0.1:1", TransitMount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}",
+		DocumentKeyTemplate: "document-{tenant_id}", OpenBaoAuthRole: "not a role", OpenBaoDepartureAuthRole: "tender-departure",
+	}}
+	_, err := Destroyer(cfg)
+	require.NoError(t, err)
+
+	cfg.Storage.OpenBaoAuthRole, cfg.Storage.OpenBaoDepartureAuthRole = "tender-service", "not a role"
+	_, err = Destroyer(cfg)
+	assert.ErrorContains(t, err, "platform-encryption")
+}
+
 // The destroyer and the readiness probe both take the probe tenant of the settings (LLD §12.14 rule 9, §16.16 rule 6).
 func TestTheKeyClientsTakeTheProbeTenant(t *testing.T) {
 	t.Setenv("APP_ENV", "local")

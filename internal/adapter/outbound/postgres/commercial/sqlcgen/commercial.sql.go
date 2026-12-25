@@ -807,7 +807,7 @@ func (q *Queries) GetLatestPriceChangeAt(ctx context.Context, arg GetLatestPrice
 }
 
 const getLatestPricingHandoff = `-- name: GetLatestPricingHandoff :one
-SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff
 WHERE tenant_id = $1 AND tender_id = $2
 ORDER BY sent_at DESC, id DESC
 LIMIT 1
@@ -831,6 +831,8 @@ func (q *Queries) GetLatestPricingHandoff(ctx context.Context, arg GetLatestPric
 		&i.VendorPrices,
 		&i.BundleObjectKey,
 		&i.BundleHash,
+		&i.BundleSizeBytes,
+		&i.BundleVersionIds,
 		&i.ReturnedAt,
 		&i.PricedDeliverableID,
 		&i.DirectCost,
@@ -845,7 +847,7 @@ func (q *Queries) GetLatestPricingHandoff(ctx context.Context, arg GetLatestPric
 }
 
 const getLatestReturnedPricingHandoff = `-- name: GetLatestReturnedPricingHandoff :one
-SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff
 WHERE tenant_id = $1 AND tender_id = $2 AND returned_at IS NOT NULL
 ORDER BY sent_at DESC, id DESC
 LIMIT 1
@@ -870,6 +872,8 @@ func (q *Queries) GetLatestReturnedPricingHandoff(ctx context.Context, arg GetLa
 		&i.VendorPrices,
 		&i.BundleObjectKey,
 		&i.BundleHash,
+		&i.BundleSizeBytes,
+		&i.BundleVersionIds,
 		&i.ReturnedAt,
 		&i.PricedDeliverableID,
 		&i.DirectCost,
@@ -942,7 +946,7 @@ func (q *Queries) GetPackagingRulesInForce(ctx context.Context, arg GetPackaging
 }
 
 const getPricingHandoff = `-- name: GetPricingHandoff :one
-SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff WHERE tenant_id = $1 AND id = $2
 `
 
 type GetPricingHandoffParams struct {
@@ -963,6 +967,8 @@ func (q *Queries) GetPricingHandoff(ctx context.Context, arg GetPricingHandoffPa
 		&i.VendorPrices,
 		&i.BundleObjectKey,
 		&i.BundleHash,
+		&i.BundleSizeBytes,
+		&i.BundleVersionIds,
 		&i.ReturnedAt,
 		&i.PricedDeliverableID,
 		&i.DirectCost,
@@ -977,7 +983,7 @@ func (q *Queries) GetPricingHandoff(ctx context.Context, arg GetPricingHandoffPa
 }
 
 const getPricingHandoffForUpdate = `-- name: GetPricingHandoffForUpdate :one
-SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetPricingHandoffForUpdateParams struct {
@@ -998,6 +1004,8 @@ func (q *Queries) GetPricingHandoffForUpdate(ctx context.Context, arg GetPricing
 		&i.VendorPrices,
 		&i.BundleObjectKey,
 		&i.BundleHash,
+		&i.BundleSizeBytes,
+		&i.BundleVersionIds,
 		&i.ReturnedAt,
 		&i.PricedDeliverableID,
 		&i.DirectCost,
@@ -1307,22 +1315,26 @@ func (q *Queries) InsertInvitation(ctx context.Context, arg InsertInvitationPara
 }
 
 const insertPricingHandoff = `-- name: InsertPricingHandoff :one
-INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash)
+INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash,
+                             bundle_size_bytes, bundle_version_ids)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7::jsonb, $8, $9)
+        $6, $7::jsonb, $8, $9,
+        $10, $11::text[]::uuid[])
 RETURNING id, record_version, created_at
 `
 
 type InsertPricingHandoffParams struct {
-	ID              uuid.UUID       `db:"id"`
-	TenantID        uuid.UUID       `db:"tenant_id"`
-	TenderID        uuid.UUID       `db:"tender_id"`
-	SentAt          time.Time       `db:"sent_at"`
-	SentBySubjectID uuid.UUID       `db:"sent_by_subject_id"`
-	KtiVersionID    uuid.UUID       `db:"kti_version_id"`
-	VendorPrices    json.RawMessage `db:"vendor_prices"`
-	BundleObjectKey string          `db:"bundle_object_key"`
-	BundleHash      string          `db:"bundle_hash"`
+	ID               uuid.UUID       `db:"id"`
+	TenantID         uuid.UUID       `db:"tenant_id"`
+	TenderID         uuid.UUID       `db:"tender_id"`
+	SentAt           time.Time       `db:"sent_at"`
+	SentBySubjectID  uuid.UUID       `db:"sent_by_subject_id"`
+	KtiVersionID     uuid.UUID       `db:"kti_version_id"`
+	VendorPrices     json.RawMessage `db:"vendor_prices"`
+	BundleObjectKey  string          `db:"bundle_object_key"`
+	BundleHash       string          `db:"bundle_hash"`
+	BundleSizeBytes  int64           `db:"bundle_size_bytes"`
+	BundleVersionIds []string        `db:"bundle_version_ids"`
 }
 
 type InsertPricingHandoffRow struct {
@@ -1342,6 +1354,8 @@ func (q *Queries) InsertPricingHandoff(ctx context.Context, arg InsertPricingHan
 		arg.VendorPrices,
 		arg.BundleObjectKey,
 		arg.BundleHash,
+		arg.BundleSizeBytes,
+		arg.BundleVersionIds,
 	)
 	var i InsertPricingHandoffRow
 	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
@@ -1767,7 +1781,7 @@ func (q *Queries) ListLibraryVersionStatus(ctx context.Context, arg ListLibraryV
 
 const listPricingHandoffs = `-- name: ListPricingHandoffs :many
 
-SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, bundle_size_bytes, bundle_version_ids, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at
 FROM pricing_handoff
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::timestamptz IS NULL OR (sent_at, id) < ($3::timestamptz, $4::uuid))
@@ -1809,6 +1823,8 @@ func (q *Queries) ListPricingHandoffs(ctx context.Context, arg ListPricingHandof
 			&i.VendorPrices,
 			&i.BundleObjectKey,
 			&i.BundleHash,
+			&i.BundleSizeBytes,
+			&i.BundleVersionIds,
 			&i.ReturnedAt,
 			&i.PricedDeliverableID,
 			&i.DirectCost,

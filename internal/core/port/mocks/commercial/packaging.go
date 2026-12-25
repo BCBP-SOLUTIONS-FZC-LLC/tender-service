@@ -242,6 +242,21 @@ func (mr *MockPackageStoreMockRecorder) Supersede(ctx, tenantID, tenderID, kind,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Supersede", reflect.TypeOf((*MockPackageStore)(nil).Supersede), ctx, tenantID, tenderID, kind, envelope)
 }
 
+// UncleanFileStates mocks base method.
+func (m *MockPackageStore) UncleanFileStates(ctx context.Context, tenantID uuid.UUID, artifactIDs, nativeIDs []uuid.UUID) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UncleanFileStates", ctx, tenantID, artifactIDs, nativeIDs)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UncleanFileStates indicates an expected call of UncleanFileStates.
+func (mr *MockPackageStoreMockRecorder) UncleanFileStates(ctx, tenantID, artifactIDs, nativeIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UncleanFileStates", reflect.TypeOf((*MockPackageStore)(nil).UncleanFileStates), ctx, tenantID, artifactIDs, nativeIDs)
+}
+
 // MockPackageReader is a mock of PackageReader interface.
 type MockPackageReader struct {
 	ctrl     *gomock.Controller

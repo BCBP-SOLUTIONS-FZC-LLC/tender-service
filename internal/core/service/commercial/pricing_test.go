@@ -13,6 +13,8 @@ import (
 	"testing/iotest"
 	"time"
 
+	libenv "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-encryption/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,16 +23,19 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/test/datakey"
 )
 
 // prNow is the date of the rig's fixed clock.
@@ -56,7 +61,33 @@ type prRig struct {
 	entries   []evidence.Draft
 	entryErr  error
 	uploads   map[string][]byte
+	metadata  map[string]map[string]string
 	uploadErr error
+	lockErr   error
+	records   *prRecordKeys
+}
+
+// prRecordKeys issues real data keys and records what each was asked for.
+type prRecordKeys struct {
+	src              *datakey.Source
+	issued, opened   []string
+	issueErr, unwrap error
+}
+
+func (k *prRecordKeys) RecordsDataKey(_ context.Context, tenant uuid.UUID, table string, row uuid.UUID) (*libenv.DataKey, error) {
+	if k.issueErr != nil {
+		return nil, k.issueErr
+	}
+	k.issued = append(k.issued, tenant.String()+"/"+table+"/"+row.String())
+	return k.src.Key(row), nil
+}
+
+func (k *prRecordKeys) UnwrapRecordsDataKey(_ context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) (*libenv.DataKey, error) {
+	if k.unwrap != nil {
+		return nil, k.unwrap
+	}
+	k.opened = append(k.opened, tenant.String()+"/"+table+"/"+row.String())
+	return k.src.Unwrap(row, keys.WrappedKey(wrapped)), nil
 }
 
 func newPrRig(t *testing.T) *prRig {
@@ -71,7 +102,7 @@ func newPrRig(t *testing.T) *prRig {
 		tenders: lifecyclemocks.NewMockTenderAccess(ctrl), keys: mocks.NewMockIdempotencyStore(ctrl),
 		id:     identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), RequestID: "req-1"},
 		tender: uuid.New(), handoff: uuid.New(), kti: uuid.New(), boq: uuid.New(), est: uuid.New(), pkg: uuid.New(),
-		uploads: map[string][]byte{},
+		uploads: map[string][]byte{}, metadata: map[string]map[string]string{}, records: &prRecordKeys{src: datakey.NewSource(t)},
 	}
 	log := mocks.NewMockEvidenceLog(ctrl)
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
@@ -81,8 +112,11 @@ func newPrRig(t *testing.T) *prRig {
 		r.entries = append(r.entries, d)
 		return evidence.Entry{}, nil
 	}).AnyTimes()
-	r.svc = NewPricing(PricingDeps{Tx: tx, Store: r.store, Documents: r.docs, Keys: r.ktis, Objects: r.objects, Tenders: r.tenders,
-		Evidence: log, Writes: write.NewRunner(tx, r.keys), Lease: time.Minute})
+	locks := commercialmocks.NewMockVersionLocks(ctrl)
+	locks.EXPECT().LockCitable(gomock.Any(), r.id.TenantID, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, []uuid.UUID) error { return r.lockErr }).AnyTimes()
+	r.svc = NewPricing(PricingDeps{Tx: tx, Store: r.store, Documents: r.docs, Cited: locks, Keys: r.ktis, RecordKeys: r.records, Objects: r.objects,
+		Tenders: r.tenders, Evidence: log, Writes: write.NewRunner(tx, r.keys), Lease: time.Minute})
 	r.svc.now = func() time.Time { return prNow }
 	r.svc.newID = func() uuid.UUID { return r.handoff }
 	return r
@@ -116,7 +150,8 @@ func (r *prRig) entryTypes() []string {
 
 // version is a filed document version of the rig's Tender, named after the file it holds.
 func (r *prRig) version(id uuid.UUID, name string) documents.Version {
-	return documents.Version{ID: id, TenantID: r.id.TenantID, TenderID: &r.tender, Name: prStr(name)}
+	return documents.Version{ID: id, TenantID: r.id.TenantID, TenderID: &r.tender, Name: prStr(name), ScanState: documents.ScanClean,
+		WrappedDataKey: prStr("vault:v1:k")}
 }
 
 // opens expects the bytes of a version to be read once.
@@ -127,7 +162,8 @@ func (r *prRig) opens(v documents.Version, body string) {
 // stores expects one object to be put, as one part, and keeps its bytes.
 func (r *prRig) stores() {
 	r.objects.EXPECT().StartUpload(gomock.Any(), commercial.BundleObjectKey(r.id.TenantID, r.handoff), gomock.Any()).DoAndReturn(
-		func(_ context.Context, key string, _ map[string]string) (string, error) {
+		func(_ context.Context, key string, meta map[string]string) (string, error) {
+			r.metadata[key] = meta
 			return "up-" + key, r.uploadErr
 		})
 	r.objects.EXPECT().UploadPart(gomock.Any(), commercial.BundleObjectKey(r.id.TenantID, r.handoff), gomock.Any(), int32(1), gomock.Any()).DoAndReturn(
@@ -151,6 +187,16 @@ func (r *prRig) returned() commercial.Handoff {
 	h.ReturnedAt, h.PricedDeliverableID, h.RecordVersion = &at, &d, 2
 	h.DirectCost, h.IndirectCost, h.RiskCost, h.Currency = prStr("1.00"), prStr("2.00"), prStr("3.00"), prStr("AED")
 	return h
+}
+
+// opened decrypts the stored package with the key its metadata carries.
+func (r *prRig) opened(t *testing.T) []byte {
+	t.Helper()
+	key := commercial.BundleObjectKey(r.id.TenantID, r.handoff)
+	dk := r.records.src.Unwrap(r.handoff, keys.WrappedKey(r.metadata[key]["wrapped-data-key"]))
+	plain, err := io.ReadAll(envelope.NewDecryptReader(dk, envelope.PlainSize(int64(len(r.uploads[key]))), bytes.NewReader(r.uploads[key])))
+	require.NoError(t, err)
+	return plain
 }
 
 func unzip(t *testing.T, b []byte) map[string][]byte {
@@ -215,15 +261,14 @@ func TestPricingList(t *testing.T) {
 }
 
 func TestPricingGet(t *testing.T) {
-	down := errors.New("signing failed")
+	down := errors.New("database down")
 	cases := []struct {
 		name    string
 		stored  func(r *prRig) (commercial.Handoff, error)
-		presign error
 		wantErr errcode.Code
 		wantRaw error
 	}{
-		{name: "a hand-off of the Tender with a link to its package", stored: func(r *prRig) (commercial.Handoff, error) { return r.sent(), nil }},
+		{name: "a hand-off of the Tender", stored: func(r *prRig) (commercial.Handoff, error) { return r.sent(), nil }},
 		{name: "a hand-off of another Tender is not found", stored: func(r *prRig) (commercial.Handoff, error) {
 			h := r.sent()
 			h.TenderID = uuid.New()
@@ -233,8 +278,6 @@ func TestPricingGet(t *testing.T) {
 			return commercial.Handoff{}, commercial.ErrNotFound
 		}, wantErr: errcode.PricingHandoffNotFound},
 		{name: "the store fails", stored: func(*prRig) (commercial.Handoff, error) { return commercial.Handoff{}, down }, wantRaw: down},
-		{name: "a link that cannot be signed", stored: func(r *prRig) (commercial.Handoff, error) { return r.sent(), nil }, presign: down,
-			wantErr: errcode.ObjectStoreUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,10 +285,7 @@ func TestPricingGet(t *testing.T) {
 			r.viewer(nil)
 			h, err := tc.stored(r)
 			r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(h, err)
-			if err == nil && h.TenderID == r.tender {
-				r.objects.EXPECT().PresignGet(gomock.Any(), h.BundleObjectKey, "", 5*time.Minute).Return("https://objects/bundle", tc.presign)
-			}
-			got, url, err := r.svc.Get(context.Background(), r.id, r.tender, r.handoff)
+			got, err := r.svc.Get(context.Background(), r.id, r.tender, r.handoff)
 			switch {
 			case tc.wantRaw != nil:
 				assert.ErrorIs(t, err, tc.wantRaw)
@@ -254,16 +294,151 @@ func TestPricingGet(t *testing.T) {
 			default:
 				require.NoError(t, err)
 				assert.Equal(t, h, got)
-				assert.Equal(t, "https://objects/bundle", url)
 			}
 		})
 	}
 	t.Run("a caller without standing is refused before the store is read", func(t *testing.T) {
 		r := newPrRig(t)
 		r.viewer(errcode.New(errcode.TenderNotFound, ""))
-		_, _, err := r.svc.Get(context.Background(), r.id, r.tender, r.handoff)
+		_, err := r.svc.Get(context.Background(), r.id, r.tender, r.handoff)
 		assertCode(t, err, errcode.TenderNotFound)
 	})
+	for _, state := range []documents.ScanState{documents.ScanInfected, documents.ScanFailed, documents.ScanUnscannable} {
+		t.Run("a packed version found "+string(state)+" closes the hand-off", func(t *testing.T) {
+			r := newPrRig(t)
+			r.viewer(nil)
+			h := r.sent()
+			h.BundleVersionIDs = []uuid.UUID{r.boq, r.est}
+			r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(h, nil)
+			blocked := r.version(r.est, "programme.mpp")
+			blocked.ScanState = state
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.est).Return(blocked, nil)
+			_, err := r.svc.Get(context.Background(), r.id, r.tender, r.handoff)
+			assertCode(t, err, errcode.DocumentBlocked)
+		})
+	}
+}
+
+// packed expects one content read of a hand-off whose package holds plain, sealed as the create stores it.
+func (r *prRig) packed(t *testing.T, plain []byte) (commercial.Handoff, []byte, map[string]string) {
+	t.Helper()
+	dk := r.records.src.Key(r.handoff)
+	sealed, err := envelope.SealAll(dk, plain)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	h := r.sent()
+	h.BundleSizeBytes, h.BundleHash, h.BundleVersionIDs = int64(len(plain)), hex.EncodeToString(sum[:]), []uuid.UUID{r.boq}
+	return h, sealed, map[string]string{"wrapped-data-key": string(dk.Wrapped()), "data-key-version": "1"}
+}
+
+func TestPricingContent(t *testing.T) {
+	down := errors.New("store down")
+	plain := []byte("PK the zip with the vendor prices")
+	serve := func(t *testing.T, r *prRig, sealed []byte, h commercial.Handoff, meta map[string]string) {
+		t.Helper()
+		r.viewer(nil)
+		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(h, nil)
+		r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+		r.objects.EXPECT().Head(gomock.Any(), h.BundleObjectKey).Return(port.ObjectInfo{VersionID: "v7", Metadata: meta}, nil)
+		r.objects.EXPECT().Get(gomock.Any(), h.BundleObjectKey, "v7").Return(io.NopCloser(bytes.NewReader(sealed)), nil)
+	}
+
+	t.Run("the package is decrypted with the erasure key of its hand-off", func(t *testing.T) {
+		r := newPrRig(t)
+		h, sealed, meta := r.packed(t, plain)
+		serve(t, r, sealed, h, meta)
+		got, body, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+		require.NoError(t, err)
+		read, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.NoError(t, body.Close())
+		assert.Equal(t, plain, read)
+		assert.Equal(t, h, got)
+		assert.Equal(t, []string{r.id.TenantID.String() + "/pricing_handoff/" + r.handoff.String()}, r.records.opened)
+	})
+
+	t.Run("a package that does not match its row is refused before a byte is answered", func(t *testing.T) {
+		r := newPrRig(t)
+		h, sealed, meta := r.packed(t, plain)
+		h.BundleHash = hex.EncodeToString(make([]byte, 32))
+		serve(t, r, sealed, h, meta)
+		_, _, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+		assertCode(t, err, errcode.InternalError)
+	})
+
+	t.Run("a packed version that was blocked closes the download before the object is read", func(t *testing.T) {
+		r := newPrRig(t)
+		r.viewer(nil)
+		h := r.sent()
+		h.BundleVersionIDs = []uuid.UUID{r.boq}
+		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(h, nil)
+		blocked := r.version(r.boq, "boq.xlsx")
+		blocked.ScanState = documents.ScanInfected
+		r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(blocked, nil)
+		_, _, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+		assertCode(t, err, errcode.DocumentBlocked)
+	})
+
+	t.Run("a member without a grant on the restricted Tender is refused before the store is read", func(t *testing.T) {
+		r := newPrRig(t)
+		r.viewer(errcode.New(errcode.TenderNotFound, ""))
+		_, _, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+		assertCode(t, err, errcode.TenderNotFound)
+	})
+
+	t.Run("a hand-off of another tenant is not found", func(t *testing.T) {
+		r := newPrRig(t)
+		r.viewer(nil)
+		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(commercial.Handoff{}, commercial.ErrNotFound)
+		_, _, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+		assertCode(t, err, errcode.PricingHandoffNotFound)
+	})
+
+	failures := []struct {
+		name  string
+		setup func(r *prRig, h commercial.Handoff, sealed []byte, meta map[string]string)
+		want  errcode.Code
+		raw   error
+	}{
+		{name: "the version read fails", raw: down, setup: func(r *prRig, _ commercial.Handoff, _ []byte, _ map[string]string) {
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(documents.Version{}, down)
+		}},
+		{name: "the object cannot be read", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig, h commercial.Handoff, _ []byte, _ map[string]string) {
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+			r.objects.EXPECT().Head(gomock.Any(), h.BundleObjectKey).Return(port.ObjectInfo{}, down)
+		}},
+		{name: "the erasure key is gone", want: errcode.EncryptionUnavailable, setup: func(r *prRig, h commercial.Handoff, _ []byte, meta map[string]string) {
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+			r.objects.EXPECT().Head(gomock.Any(), h.BundleObjectKey).Return(port.ObjectInfo{Metadata: meta}, nil)
+			r.records.unwrap = errcode.New(errcode.EncryptionUnavailable, "")
+		}},
+		{name: "the body cannot be got", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig, h commercial.Handoff, _ []byte, meta map[string]string) {
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+			r.objects.EXPECT().Head(gomock.Any(), h.BundleObjectKey).Return(port.ObjectInfo{Metadata: meta}, nil)
+			r.objects.EXPECT().Get(gomock.Any(), h.BundleObjectKey, "").Return(nil, down)
+		}},
+		{name: "the body breaks on its first read", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig, h commercial.Handoff, _ []byte, meta map[string]string) {
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(r.version(r.boq, "boq.xlsx"), nil)
+			r.objects.EXPECT().Head(gomock.Any(), h.BundleObjectKey).Return(port.ObjectInfo{Metadata: meta}, nil)
+			r.objects.EXPECT().Get(gomock.Any(), h.BundleObjectKey, "").Return(io.NopCloser(iotest.ErrReader(down)), nil)
+		}},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPrRig(t)
+			h, sealed, meta := r.packed(t, plain)
+			r.viewer(nil)
+			r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(h, nil)
+			tc.setup(r, h, sealed, meta)
+			_, _, err := r.svc.Content(context.Background(), r.id, r.tender, r.handoff)
+			if tc.raw != nil {
+				assert.ErrorIs(t, err, tc.raw)
+			} else {
+				assertCode(t, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestPricingStatus(t *testing.T) {
@@ -389,10 +564,27 @@ func TestPricingCreate(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, replayed)
 		assert.Equal(t, stored, got)
-		bundle := r.uploads[commercial.BundleObjectKey(r.id.TenantID, r.handoff)]
-		require.NotEmpty(t, bundle)
+		objectKey := commercial.BundleObjectKey(r.id.TenantID, r.handoff)
+		stored2 := r.uploads[objectKey]
+		require.NotEmpty(t, stored2)
+		bound := r.id.TenantID.String() + "/pricing_handoff/" + r.handoff.String()
+		assert.Equal(t, []string{bound}, r.records.issued, "a new key of the erasure key, bound to the hand-off (§7.6.7 step 4)")
+		meta := r.metadata[objectKey]
+		assert.Equal(t, "1", meta["data-key-version"])
+		require.NotEmpty(t, meta["wrapped-data-key"])
+		assert.NotContains(t, string(stored2), "vendor_prices.json", "no entry of the archive is readable in the stored object")
+		assert.NotContains(t, string(stored2), "bill_of_quantities/boq.xlsx")
+		reader, err := envelope.NewVerifiedReader(r.records.src.Unwrap(r.handoff, keys.WrappedKey(meta["wrapped-data-key"])),
+			inserted.BundleSizeBytes, inserted.BundleHash, bytes.NewReader(stored2))
+		require.NoError(t, err)
+		plain, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		bundle := plain
+		assert.NotEqual(t, bundle, stored2)
 		sum := sha256.Sum256(bundle)
-		assert.Equal(t, hex.EncodeToString(sum[:]), inserted.BundleHash, "the row records the SHA-256 of the stored package")
+		assert.Equal(t, hex.EncodeToString(sum[:]), inserted.BundleHash, "the row records the SHA-256 of the package before encryption")
+		assert.Equal(t, int64(len(bundle)), inserted.BundleSizeBytes)
+		assert.Equal(t, []uuid.UUID{r.boq, r.est}, inserted.BundleVersionIDs)
 		assert.Equal(t, commercial.BundleObjectKey(r.id.TenantID, r.handoff), inserted.BundleObjectKey)
 		assert.Equal(t, r.handoff, inserted.ID)
 		assert.Equal(t, r.id.TenantID, inserted.TenantID)
@@ -442,7 +634,7 @@ func TestPricingCreate(t *testing.T) {
 		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(r.sent(), nil)
 		_, _, err := r.svc.Create(context.Background(), r.id, key, r.tender, in)
 		require.NoError(t, err)
-		files := unzip(t, r.uploads[commercial.BundleObjectKey(r.id.TenantID, r.handoff)])
+		files := unzip(t, r.opened(t))
 		assert.Len(t, files, 3)
 		assert.JSONEq(t, `[]`, string(files["vendor_prices.json"]), "a Tender with no selection sends an empty list")
 	})
@@ -588,6 +780,20 @@ func TestPricingCreate(t *testing.T) {
 			v.PurgedAt = &prNow
 			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
 		}},
+		{name: "a bill of quantities the scan blocked", want: errcode.DocumentBlocked, setup: func(r *prRig) {
+			r.writer(lifecycle.StateActive)
+			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
+			v := r.version(r.boq, "boq.xlsx")
+			v.ScanState = documents.ScanInfected
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
+		}},
+		{name: "a clean bill of quantities not yet encrypted", want: errcode.DocumentScanPending, setup: func(r *prRig) {
+			r.writer(lifecycle.StateActive)
+			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
+			v := r.version(r.boq, "boq.xlsx")
+			v.WrappedDataKey = nil
+			r.docs.EXPECT().Get(gomock.Any(), r.id.TenantID, r.boq).Return(v, nil)
+		}},
 		{name: "the document read fails", raw: down, setup: func(r *prRig) {
 			r.writer(lifecycle.StateActive)
 			r.ktis.EXPECT().LatestKeyVersion(gomock.Any(), r.id.TenantID, r.tender).Return(documents.KeyVersion{ID: r.kti}, nil)
@@ -646,6 +852,16 @@ func TestPricingCreate(t *testing.T) {
 			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
 			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
 			r.docs.EXPECT().Open(gomock.Any(), r.id.TenantID, boq).Return(nil, errcode.New(errcode.DocumentVersionNotFound, ""))
+		}},
+		{name: "the erasure key refuses a new data key", want: errcode.EncryptionUnavailable, setup: func(r *prRig) {
+			boq, est := r.createSetup(true)
+			free(r)
+			r.keys.EXPECT().Claim(gomock.Any(), r.id.TenantID, "k-1", "f-1", gomock.Any()).Return(nil, nil)
+			r.keys.EXPECT().SetPending(gomock.Any(), r.id.TenantID, "k-1", "pricing_handoff", r.handoff).Return(nil)
+			r.store.EXPECT().SelectedVendorPrices(gomock.Any(), r.id.TenantID, r.tender).Return(nil, nil)
+			r.opens(boq, "b")
+			r.opens(est, "e")
+			r.records.issueErr = errcode.New(errcode.EncryptionUnavailable, "")
 		}},
 		{name: "the object store is down", want: errcode.ObjectStoreUnavailable, setup: func(r *prRig) {
 			boq, est := r.createSetup(true)
