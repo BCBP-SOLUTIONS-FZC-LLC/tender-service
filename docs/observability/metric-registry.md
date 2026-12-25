@@ -2,7 +2,7 @@
 
 This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.13.1, the version `go.mod` pins.
 
-The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked phase 3 belongs to a release phase that is not deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
+The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. Release phases 1 to 3 are deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
 
 Two rows emit a subset of their values. `..._security_events_total` emits `tenancy_violation` for a path tenant that differs from the header, `caller_not_admitted` and `fresh_auth_refused`. `..._approval_stage_duration_seconds` emits the stages `step_read`, `checks`, `data_key`, `object_put`, `completion` and `total`.
 
@@ -96,7 +96,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-acl` | Tender ACL Service |
 | `org-membership` | Org & Membership |
 | `audit-log` | IAM Audit Log, tenant entry read of the restore reconciliation |
-| `catalog` | Catalog department list |
+| `catalog` | Catalog department list and role list |
 | `user-profile` | User Profile, signature and availability reads |
 | `signature-image` | Signature image fetch from object storage |
 | `token-service` | Token Service |
@@ -107,6 +107,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
 | `document-scan` | Document Scan Service, scan request and status read |
+| `email-ingestion` | Email Intake Service, departure delete |
 | `converter` | File converter of Client Packaging and renderer of the artifacts |
 | `openbao` | Transit engine, erasure keys only (sealing keys are counted by platform-sealing) |
 | `s3` | Object storage |
@@ -221,7 +222,7 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
-| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
+| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the nine queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
 | `..._consumer_after_step_failures_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 that have an after-commit step | An after-commit step of an inbound event failed and the message was acknowledged without a retry (§6.3.2 step 10) | yes |
 
 ### Privacy

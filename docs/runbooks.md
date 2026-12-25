@@ -110,7 +110,7 @@ Anchor `document-scan`.
 | `TenderInfectedFileFound` | ticket |
 | `TenderScanRefused` | ticket |
 
-Procedure covers: a file is closed until the Document Scan Service answers `clean` for it. For a backlog, check the health of the Document Scan Service, its event queue and the `document_scan` loop of the worker; a file whose staging object is missing is asked about for ever and keeps the alert raised. For a refusal, check that the service is admitted by the Document Scan Service. For an infected file, its records name the versions that were blocked; nothing needs to be removed by hand.
+Procedure covers: a file is closed until the Document Scan Service answers `clean` for it. For a backlog, check the health of the Document Scan Service, its event queue and the `document_scan` loop of the worker; a file with no staging object is blocked as `object_missing`, and while the bucket does not answer the job retries and blocks nothing. For a refusal, check that the service is admitted by the Document Scan Service. For an infected file, its records name the versions that were blocked; nothing needs to be removed by hand.
 
 ## Deadline jobs
 
