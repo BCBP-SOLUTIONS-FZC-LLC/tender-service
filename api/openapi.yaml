@@ -4622,6 +4622,7 @@ components:
       description: Request body of `POST /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls`.
     HandoverLinkConfirmRequest:
       type: object
+      additionalProperties: false
       properties:
         items:
           type: array
@@ -4629,6 +4630,7 @@ components:
           maxItems: 20
           items:
             type: object
+            additionalProperties: false
             properties:
               upload_id:
                 type: string
@@ -4649,6 +4651,7 @@ components:
               media_type:
                 type: string
                 maxLength: 255
+                pattern: ^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$
               sha256:
                 type: string
                 pattern: ^[0-9a-f]{64}$
@@ -4681,6 +4684,7 @@ components:
       description: Response of `POST /api/v1/handovers/{handover_id}/links/{link_no}/files`.
     HandoverLinkStateRequest:
       type: object
+      additionalProperties: false
       properties:
         state:
           type: string
@@ -4718,6 +4722,7 @@ components:
       description: Malware scan state of the file. A file is opened only when it is clean.
     HandoverDecisionRequest:
       type: object
+      additionalProperties: false
       properties:
         decision:
           type: string
@@ -4985,9 +4990,11 @@ components:
           description: Moves only along the state_transition rows of machine 'handover'.
         rejection_reason:
           type: string
+          nullable: true
           enum:
           - declined
           - expired
+          - null
           description: Set when, and only when, the state is rejected. Declined by a person, expired by
             the deadline job.
         received_at:
@@ -5059,6 +5066,7 @@ components:
           description: Links not listed.
         matched_tender:
           type: object
+          nullable: true
           properties:
             tender_id:
               type: string
@@ -5085,7 +5093,8 @@ components:
           - tender_id
           - title
           - state
-          description: The live Tender the handover matched, suggested to the person who decides it.
+          description: The live Tender the handover matched, suggested to the person who decides it. Null
+            when none matched or the caller has no standing on it.
         tender_id:
           type: string
           format: uuid
@@ -13801,6 +13810,8 @@ paths:
         - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
         '503':
         - ENCRYPTION_UNAVAILABLE
       parameters:
@@ -13830,6 +13841,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -13844,6 +13857,8 @@ paths:
       x-error-codes:
         '401':
         - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_NOT_FOUND
         '503':
@@ -13863,6 +13878,8 @@ paths:
                 $ref: '#/components/schemas/HandoverDetail'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -13879,18 +13896,26 @@ paths:
       x-error-codes:
         '400':
         - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_NOT_FOUND
         '409':
         - HANDOVER_NOT_HELD
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - TENDER_CLOSED
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '422':
         - CLIENT_ARCHIVED
         - CLIENT_REFERENCE_INVALID
         - HANDOVER_TARGET_INVALID
+        - IDEMPOTENCY_KEY_REUSED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -13917,10 +13942,14 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
         '500':
@@ -13940,10 +13969,17 @@ paths:
         - IDEMPOTENCY_KEY_REQUIRED
         '401':
         - IDENTITY_MISSING
+        '403':
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_NOT_FOUND
         '409':
         - HANDOVER_REOPEN_REFUSED
+        - IDEMPOTENCY_KEY_IN_FLIGHT
+        '422':
+        - IDEMPOTENCY_KEY_REUSED
+        '503':
+        - ENCRYPTION_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -13963,12 +13999,18 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/handovers/{handover_id}/links/{link_no}/upload-urls:
     post:
       tags:
@@ -13984,6 +14026,7 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_LINK_NOT_FOUND
         - HANDOVER_NOT_FOUND
@@ -13995,6 +14038,8 @@ paths:
         - ARCHIVE_TOO_LARGE
         - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '429':
         - RATE_LIMITED
         '503':
@@ -14033,6 +14078,8 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -14055,6 +14102,7 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_LINK_NOT_FOUND
         - HANDOVER_NOT_FOUND
@@ -14062,13 +14110,17 @@ paths:
         '409':
         - HANDOVER_LINK_STATE_INVALID
         - HANDOVER_REJECTED
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - TENDER_CLOSED
         '413':
         - ARCHIVE_TOO_LARGE
         - HANDOVER_TOO_LARGE
         - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '422':
+        - IDEMPOTENCY_KEY_REUSED
         - ROLE_NOT_IN_TAXONOMY
         - UPLOAD_HASH_MISMATCH
         - UPLOAD_OBJECT_MISSING
@@ -14111,6 +14163,8 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
         '500':
@@ -14132,6 +14186,7 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '404':
         - HANDOVER_LINK_NOT_FOUND
         - HANDOVER_NOT_FOUND
@@ -14139,6 +14194,8 @@ paths:
         - HANDOVER_LINK_STATE_INVALID
         - HANDOVER_REJECTED
         - TENDER_CLOSED
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '503':
         - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
@@ -14173,6 +14230,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
