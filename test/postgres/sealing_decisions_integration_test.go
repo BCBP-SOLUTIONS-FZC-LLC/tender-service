@@ -67,9 +67,15 @@ type decisionKeys struct {
 	digest []byte
 	// down fails every signature.
 	down error
+	// onSign runs once, at the start of a signature, between the claim of the key and the effect.
+	onSign func()
 }
 
 func (k *decisionKeys) Sign(_ context.Context, _ uuid.UUID, _ int, digest []byte) ([]byte, int, error) {
+	if f := k.onSign; f != nil {
+		k.onSign = nil
+		f()
+	}
 	if k.down != nil {
 		return nil, 0, k.down
 	}

@@ -69,6 +69,90 @@ func (e *decisionsHTTP) twoSlotBidWith(t *testing.T, key string) map[string]any 
 		"Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
 }
 
+func (e *decisionsHTTP) bidWith(key string) *apiResponse {
+	return e.api.do(e.id, http.MethodPost, e.path(), map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."},
+		"Idempotency-Key", key)
+}
+
+func TestDecisionRoute_SameKeyWhileTheFirstRequestSigns_Answers409InFlight(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	key := uuid.NewString()
+	var second *apiResponse
+	e.keys.onSign = func() { second = e.bidWith(key) }
+
+	first := e.bidWith(key)
+
+	require.NotNil(t, second, "the second request was sent while the first was in its seal call")
+	second.refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	created := first.ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, "sealed", created["state"])
+	assert.Equal(t, 1, e.keys.signs, "the second request signed nothing")
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender))
+	assert.Equal(t, created["id"], e.bidWith(key).ok(t, http.StatusCreated).JSON(t)["id"], "a later retry replays the first answer")
+}
+
+func TestDecisionRoute_SameKeyWhileTheFirstRequestCommits_WaitsAndReplaysTheFirstAnswer(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	keys := &sealingParkedClaim{IdempotencyStore: pgidem.NewStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	e.released.IdempotencyStore = keys
+	// Armed during the signature, so the claim that parks is the one of the effect transaction, not the lease claim.
+	e.keys.onSign = func() { keys.armed.Store(true) }
+	key := uuid.NewString()
+	var running sync.WaitGroup
+	release := sync.OnceFunc(func() { close(keys.release) })
+	t.Cleanup(func() {
+		release()
+		running.Wait()
+	})
+	send := func() <-chan *apiResponse {
+		out := make(chan *apiResponse, 1)
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			out <- e.bidWith(key)
+		}()
+		return out
+	}
+	answer := func(from <-chan *apiResponse, who string) *apiResponse {
+		select {
+		case res := <-from:
+			return res
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the %s request was not answered", who)
+			return nil
+		}
+	}
+
+	firstAnswer := send()
+	select {
+	case <-keys.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first request did not reach its effect transaction")
+	}
+	secondAnswer := send()
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+			AND wait_event_type = 'Lock' AND query LIKE '%idempotency_key%'`, keys.pid).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 30*time.Second, 5*time.Millisecond, "the second request waits on the key row the first one holds (§10.3 rule 4)")
+	select {
+	case res := <-secondAnswer:
+		t.Fatalf("the second request was answered while the first held the key: %d %s", res.Status, res.Body)
+	default:
+	}
+
+	release()
+	first, second := answer(firstAnswer, "first"), answer(secondAnswer, "second")
+
+	created := first.ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, "sealed", created["state"])
+	assert.Equal(t, created, second.ok(t, http.StatusCreated).JSON(t), "the second request replays the first answer, not IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.Equal(t, 1, e.keys.signs, "the second request signed nothing")
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender))
+}
+
 func TestDecisionRoutesTakeApproveAndSeal(t *testing.T) {
 	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
 	takeKey := uuid.NewString()
