@@ -724,6 +724,67 @@ func TestQuarantineRetryRecordsTheMoveInTheTenderChain(t *testing.T) {
 	assert.Equal(t, eventsBefore, outboxTypes(t, x.tender.String()), "a retry publishes no event")
 }
 
+// sharedEngineFailure records the same bytes twice and fails their one scan until both are blocked.
+func sharedEngineFailure(t *testing.T) (*scanEnv, uuid.UUID, documents.Version, documents.Version, []byte) {
+	t.Helper()
+	e := newScanEnv(t)
+	tender := e.tender(t)
+	content := []byte("bill of quantities")
+	original := e.recordPending(t, tender, "a.pdf", content)
+	duplicate := e.recordPending(t, tender, "b.pdf", content)
+	e.client.onSend = func(portdoc.ScanRequest) (portdoc.ScanReport, error) {
+		return portdoc.ScanReport{}, portdoc.ErrScanRejected
+	}
+	e.run(t, time.Hour, time.Hour, original)
+	e.run(t, time.Hour, time.Hour, original)
+	require.Equal(t, "failed", scanOf(t, duplicate.ID).State)
+	e.client.onSend = nil
+	return e, tender, original, duplicate, content
+}
+
+// §7.2.11 step 8: every version that shares the object returns to pending together, each with its move.
+func TestScanRetryReturnsEveryVersionSharingTheObject(t *testing.T) {
+	for name, deleteDuplicate := range map[string]bool{"both live": false, "a deleted duplicate": true} {
+		t.Run(name, func(t *testing.T) {
+			e, tender, original, duplicate, _ := sharedEngineFailure(t)
+			if deleteDuplicate {
+				_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tender, duplicate.DocumentID, duplicate.ID, "")
+				require.NoError(t, err)
+			}
+
+			_, err := e.roles(t).Retry(e.ctx, e.id, e.key(), tender, original.DocumentID, original.ID)
+			require.NoError(t, err)
+
+			for _, v := range []documents.Version{original, duplicate} {
+				got := scanOf(t, v.ID)
+				assert.Equal(t, "pending", got.State)
+				assert.Equal(t, "received", got.Ingest)
+				assert.Equal(t, "1", schemaScalar(t, `SELECT count(*)::text FROM evidence_log WHERE chain_key = $1 AND entry_type = $2
+					AND payload->>'document_version_id' = $3 AND payload->>'to_state' = 'received'`, tender, documents.EntryIngestMoved, v.ID.String()))
+			}
+		})
+	}
+}
+
+// §7.2.22 step 12: a version whose object was cleared and encrypted since takes that state, as a new duplicate does.
+func TestScanRetryOfADuplicateTakesTheStateOfItsClearedOriginal(t *testing.T) {
+	e, tender, original, duplicate, content := sharedEngineFailure(t)
+	_, err := unguarded(t).Exec(context.Background(), `UPDATE document_version SET scan_state = 'pending', ingest_state = 'received',
+		quarantine_reason = NULL, scan_completed_at = NULL WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	e.encrypt(t, tender, original, content)
+
+	got, err := e.roles(t).Retry(e.ctx, e.id, e.key(), tender, duplicate.DocumentID, duplicate.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, documents.ScanClean, got.ScanState)
+	body, err := e.download(t, tender, got)
+	require.NoError(t, err)
+	assert.Equal(t, string(content), body)
+	assert.Equal(t, "1", schemaScalar(t, `SELECT count(*)::text FROM outbox_events WHERE event_type = 'TenderDocumentVersionReceived'
+		AND payload::jsonb #>> '{data,document_version_id}' = $1`, duplicate.ID.String()), "ingestion hears of it")
+}
+
 func documentsRolePath(tender uuid.UUID, v map[string]any) string {
 	return fmt.Sprintf("/api/v1/tenders/%v/documents/%v/versions/%v/role", tender, v["document_id"], v["version_id"])
 }

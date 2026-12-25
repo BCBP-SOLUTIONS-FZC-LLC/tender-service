@@ -476,8 +476,9 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND scan_state = 'pe
 RETURNING scan_attempts;
 
 -- name: LockPendingSharers :many
+-- A purged version shares too: it holds the object's scan until a verdict ends it (§7.2.22 step 7).
 SELECT * FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND purged_at IS NULL AND scan_state = 'pending'
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND scan_state = 'pending'
 ORDER BY id
 FOR UPDATE;
 
@@ -691,9 +692,9 @@ DELETE FROM scan_request WHERE (tenant_id, request_id) IN (
 
 -- ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
 
--- name: RetryScan :one
--- A version quarantined with engine_error waits for a new scan. It becomes a duplicate when a live original of its
--- bytes exists (§7.2.22 step 10, §3.4).
+-- name: RetryScan :many
+-- Every version that shares the object of a version quarantined with engine_error waits for a new scan, a purged owner
+-- included. One whose bytes have another live original becomes its duplicate (§7.2.11 step 8, §3.4).
 UPDATE document_version v SET ingest_state = 'received', quarantine_reason = NULL, scan_state = 'pending', scan_attempts = 0,
   scan_completed_at = NULL, scan_requested_at = NULL, scan_accepted_at = NULL, scan_next_attempt_at = NULL,
   duplicate_of_id = COALESCE(v.duplicate_of_id, (SELECT o.id FROM document_version o
@@ -701,9 +702,25 @@ UPDATE document_version v SET ingest_state = 'received', quarantine_reason = NUL
       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.scan_state IN ('pending', 'clean')
       AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
     LIMIT 1))
-WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.id = sqlc.arg(id) AND v.scan_state = 'failed' AND v.ingest_state = 'quarantined'
-  AND v.quarantine_reason = 'engine_error' AND v.deleted_at IS NULL
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.scan_state = 'failed' AND v.ingest_state = 'quarantined'
+  AND v.quarantine_reason = 'engine_error'
+  AND v.object_key = (SELECT r.object_key FROM document_version r WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(id)
+    AND r.deleted_at IS NULL AND r.scan_state = 'failed' AND r.ingest_state = 'quarantined' AND r.quarantine_reason = 'engine_error')
 RETURNING *;
+
+-- name: TakeSharedScan :many
+-- A retried version whose object was cleared since takes the scan state and key of that row, as a new duplicate does
+-- (§7.2.22 step 12). Nothing would scan it again.
+UPDATE document_version v SET scan_state = 'clean', scan_completed_at = d.scan_completed_at, scan_engine = d.scan_engine,
+  scan_object_version_id = d.scan_object_version_id, object_version_id = d.object_version_id, wrapped_data_key = d.wrapped_data_key,
+  data_key_version = d.data_key_version, encrypted_at = d.encrypted_at,
+  announced_at = CASE WHEN d.wrapped_data_key IS NOT NULL AND (v.tender_id IS NOT NULL OR v.tenant_purpose = 'library_item')
+    AND v.archive_expansion IS NULL AND v.deleted_at IS NULL THEN now() ELSE v.announced_at END
+FROM (SELECT c.* FROM document_version c WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.object_key = sqlc.arg(object_key)
+  AND c.scan_state = 'clean' AND c.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+  ORDER BY (c.wrapped_data_key IS NULL), c.id LIMIT 1) d
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.object_key = sqlc.arg(object_key) AND v.scan_state = 'pending'
+RETURNING v.*;
 
 -- name: SetArchiveRetry :one
 -- A quarantined archive returns to Received and its expansion is pending again, with no attempt counted and
