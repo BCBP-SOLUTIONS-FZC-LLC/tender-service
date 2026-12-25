@@ -218,39 +218,59 @@ func decodeBody(c *gin.Context, dst any) ([]byte, bool) {
 	return body, true
 }
 
-type linkFileJSON struct {
+// The upload request names a client file id and the recording the upload id, so each refuses the other's fields as
+// unknown (LLD §5.2.1.5.5, §5.2.1.5.6).
+type linkUploadJSON struct {
 	uploadJSON
+	Kind *string `json:"kind"`
+}
+
+type linkRecordingJSON struct {
 	UploadID     *uuid.UUID `json:"upload_id"`
+	Name         *string    `json:"name"`
+	SizeBytes    *int64     `json:"size_bytes"`
+	MediaType    *string    `json:"media_type"`
+	SHA256       *string    `json:"sha256"`
 	Kind         *string    `json:"kind"`
 	DocumentRole *string    `json:"document_role"`
 }
 
-// recording validates one file of a link request; the upload request names a client file id and the confirmation the
-// upload id (LLD §5.2.1.5.5, §5.2.1.5.6).
-func (f linkFileJSON) recording(field string, confirm bool) (documents.Recording, []*errcode.FieldError) {
-	u, bad := f.upload(field, !confirm)
-	add := func(name, msg string) { bad = append(bad, &errcode.FieldError{Field: field + name, Message: msg}) }
-	if f.Name != nil && len(*f.Name) > maxNameBytes {
-		add("name", "is over 255 bytes")
-	}
-	if f.Kind != nil && !slices.Contains([]string{"file", "archive"}, *f.Kind) {
-		add("kind", "is not file or archive")
-	}
+func (f linkUploadJSON) recording(field string) (documents.Recording, []*errcode.FieldError) {
+	u, bad := f.upload(field, true)
+	return linkRecording(field, u, f.Name, f.Kind, bad)
+}
+
+func (f linkRecordingJSON) recording(field string) (documents.Recording, []*errcode.FieldError) {
+	u, bad := uploadJSON{Name: f.Name, SizeBytes: f.SizeBytes, MediaType: f.MediaType, SHA256: f.SHA256}.upload(field, false)
+	out, bad := linkRecording(field, u, f.Name, f.Kind, bad)
 	if fe := web.Optional(field+"document_role", f.DocumentRole, 64); fe != nil {
 		bad = append(bad, fe)
 	}
-	out := documents.Recording{Upload: u, Archive: f.Kind != nil && *f.Kind == "archive", Role: f.DocumentRole}
-	switch {
-	case !confirm:
-	case f.UploadID == nil:
-		add("upload_id", "is required")
-	default:
+	out.Role = f.DocumentRole
+	if f.UploadID == nil {
+		bad = append(bad, &errcode.FieldError{Field: field + "upload_id", Message: "is required"})
+	} else {
 		out.UploadID = *f.UploadID
 	}
 	return out, bad
 }
 
-func linkRecordings(files []linkFileJSON, field string, confirm bool) ([]documents.Recording, error) {
+// linkRecording adds what both link requests bound beyond the shared upload file.
+func linkRecording(field string, u documents.Upload, name, kind *string, bad []*errcode.FieldError,
+) (documents.Recording, []*errcode.FieldError) {
+	add := func(f, msg string) { bad = append(bad, &errcode.FieldError{Field: field + f, Message: msg}) }
+	if name != nil && len(*name) > maxNameBytes {
+		add("name", "is over 255 bytes")
+	}
+	if kind != nil && !slices.Contains([]string{"file", "archive"}, *kind) {
+		add("kind", "is not file or archive")
+	}
+	return documents.Recording{Upload: u, Archive: kind != nil && *kind == "archive"}, bad
+}
+
+func linkRecordings[F interface {
+	recording(field string) (documents.Recording, []*errcode.FieldError)
+}](files []F, field string) ([]documents.Recording, error) {
 	switch {
 	case len(files) == 0:
 		return nil, web.Validation(field, "holds at least 1 item")
@@ -260,7 +280,7 @@ func linkRecordings(files []linkFileJSON, field string, confirm bool) ([]documen
 	out := make([]documents.Recording, len(files))
 	var bad []*errcode.FieldError
 	for i, f := range files {
-		r, fe := f.recording(fmt.Sprintf("%s[%d].", field, i), confirm)
+		r, fe := f.recording(fmt.Sprintf("%s[%d].", field, i))
 		out[i], bad = r, append(bad, fe...)
 	}
 	return out, web.Fields(bad...)
@@ -272,12 +292,12 @@ func (h *handoverHandlers) linkUploadURLs(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Files []linkFileJSON `json:"files"`
+		Files []linkUploadJSON `json:"files"`
 	}
 	if _, ok := decodeBody(c, &req); !ok {
 		return
 	}
-	files, err := linkRecordings(req.Files, "files", false)
+	files, err := linkRecordings(req.Files, "files")
 	if err != nil {
 		web.AbortWithError(c, err)
 		return
@@ -292,7 +312,7 @@ func (h *handoverHandlers) linkFiles(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Items []linkFileJSON `json:"items"`
+		Items []linkRecordingJSON `json:"items"`
 	}
 	body, ok := decodeBody(c, &req)
 	if !ok {
@@ -303,7 +323,7 @@ func (h *handoverHandlers) linkFiles(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	items, err := linkRecordings(req.Items, "items", true)
+	items, err := linkRecordings(req.Items, "items")
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

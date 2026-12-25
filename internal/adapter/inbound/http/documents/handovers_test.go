@@ -287,9 +287,12 @@ func TestHandoverLinkRoutes(t *testing.T) {
 			"a handover id that is not one": {"PUT", "/api/v1/handovers/x/links/2/state", `{"state":"not_needed"}`, "HANDOVER_NOT_FOUND", nil},
 			"files with no key":             {"POST", base + "/files", `{"items":[` + item + `}]}`, "IDEMPOTENCY_KEY_REQUIRED", nil},
 			"no item":                       {"POST", base + "/files", `{"items":[]}`, "VALIDATION_FAILED", key},
-			"no upload id":                  {"POST", base + "/files", `{"items":[` + file + `]}`, "VALIDATION_FAILED", key},
+			"no upload id":                  {"POST", base + "/files", `{"items":[` + strings.Replace(file, `"client_file_id":"1",`, "", 1) + `]}`, "VALIDATION_FAILED", key},
 			"21 items":                      {"POST", base + "/files", `{"items":[` + strings.Repeat(item+"},", 20) + item + `}]}`, "UPLOAD_BATCH_TOO_LARGE", key},
 			"a state that is not one":       {"PUT", base + "/state", `{"state":"fetched"}`, "VALIDATION_FAILED", nil},
+			"a slot with an upload id":      {"POST", base + "/upload-urls", `{"files":[` + strings.TrimSuffix(file, "}") + `,"upload_id":"` + uuid.NewString() + `"}]}`, "VALIDATION_FAILED", nil},
+			"a slot with a role":            {"POST", base + "/upload-urls", `{"files":[` + strings.TrimSuffix(file, "}") + `,"document_role":"boq"}]}`, "VALIDATION_FAILED", nil},
+			"a recording with a client id":  {"POST", base + "/files", `{"items":[` + item + `,"client_file_id":"1"}]}`, "VALIDATION_FAILED", key},
 		} {
 			w := a.do(tc.method, tc.path, tc.body, tc.headers...)
 			assert.Contains(t, w.Body.String(), tc.code, name)
