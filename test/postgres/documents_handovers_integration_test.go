@@ -19,6 +19,8 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -255,6 +257,87 @@ func TestTwoDeliveriesOfOneMailAtOnceMakeOneHandover(t *testing.T) {
 	assert.Equal(t, 1, m.scalar(t, `SELECT count(*) FROM handover WHERE tenant_id = $1`, m.id.TenantID))
 	assert.Equal(t, 1, m.scalar(t, `SELECT count(*) FROM document_version WHERE tenant_id = $1 AND handover_id IS NOT NULL`, m.id.TenantID))
 	assert.Equal(t, 1, count(outboxTypes(t, answers[0].JSON(t)["handover_id"].(string)), "TenderMailLinksPending"))
+}
+
+// handoverLockHook runs once, just before the first lock of a handover.
+type handoverLockHook struct {
+	portlc.HandoverStore
+	hook func()
+}
+
+func (b *handoverLockHook) LockHandover(ctx context.Context, tenantID, handoverID uuid.UUID) (lifecycle.Handover, error) {
+	if hook := b.hook; hook != nil {
+		b.hook = nil
+		hook()
+	}
+	return b.HandoverStore.LockHandover(ctx, tenantID, handoverID)
+}
+
+// stageLinkFile takes a link's upload slot, puts the bytes there and returns the item of a recording.
+func (m *mailEnv) stageLinkFile(t *testing.T, handover, name string, content []byte) map[string]any {
+	t.Helper()
+	u := upload(name, content)
+	file := map[string]any{"name": name, "size_bytes": u.SizeBytes, "media_type": u.MediaType, "sha256": u.SHA256}
+	asked := map[string]any{"client_file_id": name}
+	for k, v := range file {
+		asked[k] = v
+	}
+	slot := m.api.do(m.id, http.MethodPost, "/api/v1/handovers/"+handover+"/links/1/upload-urls", map[string]any{"files": []any{asked}}).
+		ok(t, http.StatusOK).JSON(t)["slots"].([]any)[0].(map[string]any)
+	id := uuid.MustParse(slot["upload_id"].(string))
+	m.objects.put(documents.StagingKey(m.id.TenantID, id), content)
+	file["upload_id"] = id
+	return file
+}
+
+// §7.2.23 step 6: a mail filed while its files are recorded has the recording run again, so the files enter the Tender.
+func TestLinkFilesOfAMailFiledMeanwhileEnterTheTender(t *testing.T) {
+	m := newMailEnv(t)
+	id := m.deliver(t, mail("m-refiled", "stranger@example.com", nil, pendingLink))["handover_id"].(string)
+	file := m.stageLinkFile(t, id, "late.pdf", []byte("%PDF-1.7 late"))
+	pool := tenantPool(t, postgres.RoleApp)
+	store := &handoverLockHook{HandoverStore: pglc.NewStore(pool), hook: func() {
+		m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/match", map[string]any{"decision": "attach", "tender_id": m.tender}).
+			ok(t, http.StatusOK)
+	}}
+	racing := newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{
+		Handovers: svcdoc.NewHandovers(m.docs, store, pgdoc.NewStore(pool), svclc.NewGate(m.tenders), m.contacts, openCrypto{}),
+	}))
+
+	racing.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/links/1/files", map[string]any{"items": []any{file}}).ok(t, http.StatusCreated)
+
+	require.Nil(t, store.hook, "the mail was filed before the recording locked it")
+	assert.Equal(t, 1, m.scalar(t, `SELECT count(*) FROM document_version WHERE handover_id = $1 AND tender_id = $2`, id, m.tender))
+	assert.Zero(t, m.scalar(t, `SELECT count(*) FROM document_version WHERE handover_id = $1 AND tender_id IS NULL`, id))
+}
+
+// A repeated recording answers what it stored after the Tender closed, or after the mail was rejected, at view level.
+func TestReplayedLinkRecordingAnswersAfterTheMailIsDecidedOrItsTenderCloses(t *testing.T) {
+	for name, decide := range map[string]func(t *testing.T, m *mailEnv, id string){
+		"rejected": func(t *testing.T, m *mailEnv, id string) {
+			m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/match", map[string]any{"decision": "reject"}).ok(t, http.StatusOK)
+		},
+		"its Tender closed": func(t *testing.T, m *mailEnv, id string) {
+			m.api.keyed(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/match", map[string]any{"decision": "attach", "tender_id": m.tender}).
+				ok(t, http.StatusOK)
+			closeTender(t, m.tender)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMailEnv(t)
+			id := m.deliver(t, mail("m-replay", "stranger@example.com", nil, pendingLink))["handover_id"].(string)
+			body := map[string]any{"items": []any{m.stageLinkFile(t, id, "a.pdf", []byte("%PDF-1.7 a"))}}
+			record := func() *apiResponse {
+				return m.api.do(m.id, http.MethodPost, "/api/v1/handovers/"+id+"/links/1/files", body, "Idempotency-Key", "rec-"+id)
+			}
+			first := record().ok(t, http.StatusCreated).JSON(t)
+			decide(t, m, id)
+
+			again := record().ok(t, http.StatusCreated).JSON(t)
+
+			assert.Equal(t, first["versions"].([]any)[0].(map[string]any)["version_id"], again["versions"].([]any)[0].(map[string]any)["version_id"])
+		})
+	}
 }
 
 // The thread of a filed mail suggests its Tender before the reference does (LLD §7.1.15 step 9).

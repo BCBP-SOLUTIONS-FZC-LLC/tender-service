@@ -17,8 +17,15 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// maxLinkUploads bounds the files a handover takes by hand (LLD §7.2.23 step 6).
-const maxLinkUploads = 100
+const (
+	// maxLinkUploads bounds the files a handover takes by hand (LLD §7.2.23 step 6).
+	maxLinkUploads = 100
+	// refiledRuns bounds the runs of a recording whose handover is filed under it. A held handover is filed once, so the
+	// second run sees the Tender.
+	refiledRuns = 3
+)
+
+var errRefiled = errors.New("the handover was filed after it was read")
 
 // LinkView is one file link with its address, which is nil once the purge cleared the mail's text.
 type LinkView struct {
@@ -85,16 +92,21 @@ func (h *Handovers) linkTarget(ctx context.Context, id identity.Identity, handov
 			return stored, none, errcode.New(errcode.TenderClosed, "")
 		}
 	}
-	links, err := h.store.Links(ctx, id.TenantID, []uuid.UUID{handoverID})
+	link, err := h.link(ctx, id.TenantID, handoverID, linkNo)
+	return stored, link, err
+}
+
+func (h *Handovers) link(ctx context.Context, tenantID, handoverID uuid.UUID, linkNo int) (lifecycle.FileLink, error) {
+	links, err := h.store.Links(ctx, tenantID, []uuid.UUID{handoverID})
 	if err != nil {
-		return stored, none, err
+		return lifecycle.FileLink{}, err
 	}
 	for _, l := range links[handoverID] {
 		if l.LinkNo == linkNo {
-			return stored, l, nil
+			return l, nil
 		}
 	}
-	return stored, none, errcode.New(errcode.HandoverLinkNotFound, "")
+	return lifecycle.FileLink{}, errcode.New(errcode.HandoverLinkNotFound, "")
 }
 
 func takesUploads(l lifecycle.FileLink) error {
@@ -105,8 +117,9 @@ func takesUploads(l lifecycle.FileLink) error {
 }
 
 // lockLink locks the handover, the Tender of a filed one, then the link row, and checks their states again (LLD §7.2.23
-// step 6).
+// step 6). A caller that drafted from an earlier read passes a check of the locked handover, run before the Tender lock.
 func (h *Handovers) lockLink(ctx context.Context, tenantID, handoverID uuid.UUID, linkNo int,
+	still func(lifecycle.Handover) error,
 ) (lifecycle.Handover, *lifecycle.Tender, lifecycle.FileLink, error) {
 	var link lifecycle.FileLink
 	locked, err := h.store.LockHandover(ctx, tenantID, handoverID)
@@ -115,6 +128,11 @@ func (h *Handovers) lockLink(ctx context.Context, tenantID, handoverID uuid.UUID
 	}
 	if locked.State != lifecycle.HandoverHeld && !locked.State.Filed() {
 		return locked, nil, link, errcode.New(errcode.HandoverRejected, "")
+	}
+	if still != nil {
+		if err := still(locked); err != nil {
+			return locked, nil, link, err
+		}
 	}
 	var tender *lifecycle.Tender
 	if locked.TenderID != nil {
@@ -180,6 +198,18 @@ func (h *Handovers) RecordLinkFiles(ctx context.Context, id identity.Identity, k
 		out, err := h.linkRecorded(ctx, id, handoverID, linkNo, items)
 		return out, true, err
 	}
+	for run := 1; ; run++ {
+		out, replayed, err := h.recordLinkFiles(ctx, id, key, handoverID, linkNo, items)
+		if !errors.Is(err, errRefiled) || run == refiledRuns {
+			return out, replayed, err
+		}
+	}
+}
+
+// recordLinkFiles is one run of the recording from its first step.
+func (h *Handovers) recordLinkFiles(ctx context.Context, id identity.Identity, key *write.Key, handoverID uuid.UUID, linkNo int,
+	items []documents.Recording,
+) (LinkRecording, bool, error) {
 	stored, link, err := h.linkTarget(ctx, id, handoverID, linkNo)
 	if err != nil {
 		return LinkRecording{}, false, err
@@ -211,7 +241,12 @@ func (h *Handovers) RecordLinkFiles(ctx context.Context, id identity.Identity, k
 	replayed, err := h.docs.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		filed, dupObjects = nil, nil
 		result := idempotency.Result{Status: 201, Type: resultHandover, ID: handoverID}
-		locked, tender, link, err := h.lockLink(ctx, id.TenantID, handoverID, linkNo)
+		locked, tender, link, err := h.lockLink(ctx, id.TenantID, handoverID, linkNo, func(l lifecycle.Handover) error {
+			if !sameTender(l.TenderID, stored.TenderID) {
+				return errRefiled
+			}
+			return nil
+		})
 		if err != nil {
 			return result, err
 		}
@@ -344,11 +379,28 @@ func (h *Handovers) alreadyRecorded(ctx context.Context, v documents.Version) (b
 	return true, nil
 }
 
-// linkRecorded reads what a recording, or its replay, answers.
+// linkRecorded reads what a recording, or its replay, answers. The stored answer stands after the Tender closed or the
+// handover was rejected, and needs view level only, as the replay of a document recording does.
 func (h *Handovers) linkRecorded(ctx context.Context, id identity.Identity, handoverID uuid.UUID, linkNo int,
 	items []documents.Recording,
 ) (LinkRecording, error) {
-	stored, link, err := h.linkTarget(ctx, id, handoverID, linkNo)
+	if err := h.docs.tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
+		return LinkRecording{}, err
+	}
+	stored, err := h.read(ctx, id.TenantID, handoverID)
+	if err != nil {
+		return LinkRecording{}, err
+	}
+	if stored.TenderID != nil {
+		_, err := h.docs.tenders.Load(ctx, id, *stored.TenderID, access.LevelView, false)
+		if e, ok := errcode.As(err); ok && e.Code == errcode.TenderNotFound {
+			return LinkRecording{}, errcode.New(errcode.HandoverNotFound, "")
+		}
+		if err != nil {
+			return LinkRecording{}, err
+		}
+	}
+	link, err := h.link(ctx, id.TenantID, handoverID, linkNo)
 	if err != nil {
 		return LinkRecording{}, err
 	}
@@ -371,7 +423,7 @@ func (h *Handovers) MarkLink(ctx context.Context, id identity.Identity, handover
 	}
 	var out lifecycle.FileLink
 	_, err = h.docs.local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
-		locked, _, link, err := h.lockLink(ctx, id.TenantID, handoverID, linkNo)
+		locked, _, link, err := h.lockLink(ctx, id.TenantID, handoverID, linkNo, nil)
 		if err != nil {
 			return idempotency.Result{}, err
 		}

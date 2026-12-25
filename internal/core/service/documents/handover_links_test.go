@@ -26,6 +26,7 @@ func (f *handoverFixture) linked(t *testing.T, state lifecycle.LinkState, tender
 	if tender != nil {
 		h.State, h.TenderID = lifecycle.HandoverAttached, &tender.ID
 		f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender.ID, access.LevelEdit, true).Return(*tender, nil).AnyTimes()
+		f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender.ID, access.LevelView, false).Return(*tender, nil).AnyTimes()
 		f.tenders.EXPECT().Lock(gomock.Any(), f.tenant, tender.ID).Return(*tender, nil).AnyTimes()
 		f.tenders.EXPECT().Holders(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	}
@@ -235,6 +236,63 @@ func TestRecordLinkFiles(t *testing.T) {
 		_, _, err := f.svc.RecordLinkFiles(ctx, f.person(), key, h.ID, 1, []documents.Recording{it})
 		assert.Equal(t, errcode.RoleNotInTaxonomy, codeFrom(t, err))
 	})
+}
+
+func TestRecordLinkFilesRunsAgainWhenTheMailIsFiled(t *testing.T) {
+	// A store that answers a filed mail at every lock and a held one at every read never settles, so the run is bounded.
+	f := newHandoverFixture(t)
+	f.admits()
+	held := f.heldHandover(t, lifecycle.HandoverContent{})
+	filed := held
+	tender := uuid.New()
+	filed.State, filed.TenderID = lifecycle.HandoverAttached, &tender
+	it := linkFile(1, "a.pdf")
+	raw, _ := hex.DecodeString(it.Upload.SHA256)
+	f.objects.EXPECT().Head(gomock.Any(), gomock.Any()).
+		Return(port.ObjectInfo{Size: it.Upload.SizeBytes, SHA256: base64.StdEncoding.EncodeToString(raw)}, nil).Times(refiledRuns)
+	f.store.EXPECT().GetHandover(gomock.Any(), f.tenant, held.ID).Return(held, nil).Times(refiledRuns)
+	f.store.EXPECT().Links(gomock.Any(), f.tenant, []uuid.UUID{held.ID}).Return(map[uuid.UUID][]lifecycle.FileLink{
+		held.ID: {{HandoverID: held.ID, LinkNo: 1, State: lifecycle.LinkNeedsDownload}},
+	}, nil).Times(refiledRuns)
+	f.store.EXPECT().LockHandover(gomock.Any(), f.tenant, held.ID).Return(filed, nil).Times(refiledRuns)
+
+	_, _, err := f.svc.RecordLinkFiles(context.Background(), f.person(), f.keyed(t), held.ID, 1, []documents.Recording{it})
+
+	require.ErrorIs(t, err, errRefiled)
+}
+
+func TestReplayedLinkRecordingAuthorizesAtViewLevel(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		load, links error
+		linkNo      int
+		code        errcode.Code
+	}{
+		"a hidden Tender":      {load: errcode.New(errcode.TenderNotFound, ""), linkNo: 1, code: errcode.HandoverNotFound},
+		"a failed Tender read": {load: assert.AnError, linkNo: 1},
+		"a failed link read":   {links: assert.AnError, linkNo: 1},
+		"a number with no row": {linkNo: 2, code: errcode.HandoverLinkNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newHandoverFixture(t)
+			f.admits()
+			h := f.heldHandover(t, lifecycle.HandoverContent{})
+			tender := uuid.New()
+			h.State, h.TenderID = lifecycle.HandoverAttached, &tender
+			f.store.EXPECT().GetHandover(gomock.Any(), f.tenant, h.ID).Return(h, nil)
+			f.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{}, tc.load)
+			f.store.EXPECT().Links(gomock.Any(), f.tenant, []uuid.UUID{h.ID}).
+				Return(map[uuid.UUID][]lifecycle.FileLink{h.ID: {{HandoverID: h.ID, LinkNo: 1}}}, tc.links).AnyTimes()
+
+			_, err := f.svc.linkRecorded(ctx, f.person(), h.ID, tc.linkNo, nil)
+
+			if tc.code != (errcode.Code{}) {
+				assert.Equal(t, tc.code, codeFrom(t, err))
+				return
+			}
+			assert.ErrorIs(t, err, assert.AnError)
+		})
+	}
 }
 
 func TestLinkRoutesPassOnEveryFailure(t *testing.T) {
